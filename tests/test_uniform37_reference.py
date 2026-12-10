@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from app import import_preview_cache, table_import
+from app import identity_complement, import_preview_cache, table_import
 from test_automatic_table_import import preview as preview_table
 from test_feedback31_reference import payload
 from test_folder_evidence import accepted, account, complete, table
@@ -38,19 +38,25 @@ def test_standalone_exact37_uses_source_reference_roles_without_changing_pinned_
         raw = payload(rows, headers, suffix)
     legacy = table_import.parse(raw, suffix="." + suffix, profile=predecessor)
     assert not legacy["rows"] and legacy["records"][0]["reason_code"] == "conflicting_field"
+    # Before the same-class identity reading (I1) the third row, whose own
+    # columns are blank, had no own account; its query columns now supply it.
+    with identity_complement.reading(False):
+        former = table_import.parse(raw, suffix="." + suffix, profile=successor)
+    assert [record["reason_code"] for record in former["records"]][-1] == "missing_identity"
     cid = make_case("Synthetic standalone uniform reference roles")
     view = preview_table(client, cid, raw, "synthetic." + suffix)
-    assert view["automatic"] and view["stats"]["ok"] == 1
+    assert view["automatic"] and view["stats"]["ok"] == 2
     assert view["table_summary"]["profile"] == successor
     import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view)
     assert job["stage"] == "done"
     sid = job["result"]["source_id"]
     base = f"/api/v1/cases/{cid}"
-    flow, = client.get(base + "/flows").json()["items"]
-    assert (flow["trade_no"], flow["raw_self_account"], flow["amount"]) == ("SYN-PRIMARY", "SYN-A", "12.34")
+    flows = sorted(client.get(base + "/flows").json()["items"], key=lambda flow: flow["trade_no"])
+    assert [(flow["trade_no"], flow["raw_self_account"], flow["amount"]) for flow in flows] == [
+        ("SYN-PRIMARY", "SYN-A", "12.34"), ("SYN-QUERY", "SYN-A", "12.34")]
     journal = client.get(base + f"/sources/{sid}/report").json()["items"]
-    assert [r["reason_code"] for r in journal] == ["transaction_valid", "conflicting_field", "missing_identity"]
+    assert [r["reason_code"] for r in journal] == ["transaction_valid", "conflicting_field", "transaction_valid"]
     assert client.get(base + f"/sources/{sid}/file").content == raw
 
 
@@ -89,10 +95,16 @@ def test_unknown_padding_and_invalid_financial_values_are_not_admitted(client, m
     assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
 
 
-def test_query_only_owner_does_not_gain_an_identity_from_reference_contract(client, make_case):
-    _, receipt = accepted(client, make_case("Synthetic query only remains unresolved"), [("rows.csv", payload([
-        row(**{"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY", "查询卡号": "SYN-QUERY-CARD"})], COLUMNS))], scope_bank=None)
-    assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
+def test_query_only_owner_takes_its_identity_from_the_query_columns(client, make_case):
+    """Ruling of 2026-12-10 (I1): a directory member of this family reads its
+    query columns like the same table alone; the former reading left it unresolved."""
+    files = [("rows.csv", payload([
+        row(**{"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY", "查询卡号": "SYN-QUERY-CARD"})], COLUMNS))]
+    with identity_complement.reading(False):
+        _, former = accepted(client, make_case("Synthetic former query only"), files, scope_bank=None)
+    assert former["ok"] == 0 and former["table_summary"]["unresolved"] == 1
+    _, receipt = accepted(client, make_case("Synthetic query only"), files, scope_bank=None)
+    assert receipt["ok"] == 1
 
 
 def test_reference37_does_not_inherit31_institution_or_select_a_query_ledger(client, make_case):
@@ -103,9 +115,14 @@ def test_reference37_does_not_inherit31_institution_or_select_a_query_ledger(cli
         ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))], scope_bank=None)
     assert receipt["ok"] == 1
     flow = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]
-    assert flow["raw_self_account"] == "SYN-C1"
+    # The account class comes first (I1; coordinator ruling of 2026-12-10 on
+    # 178c29c0: any blank own cell takes the same row's class, nodes keyed by
+    # account): the query account, not the card, is the own account; the row
+    # is marked card_over_query and the card is bound to no account. It
+    # inherits no institution from the 31-column contract.
+    assert flow["raw_self_account"] == "SYN-QUERY-PARENT"
     own = next(item for item in client.get(f"/api/v1/cases/{cid}/resolution").json()["entities"] if item["entity_id"] == flow["payer_account"])
-    assert own["kind"] == "card" and own["bank"] == "" and own["parent_entity_id"] is None
+    assert own["bank"] == "" and own["parent_entity_id"] is None
 
 
 def test_old_profile_keeps37_reference_conflict():

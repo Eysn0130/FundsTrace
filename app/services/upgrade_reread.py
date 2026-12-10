@@ -56,13 +56,19 @@ from .cases import ServiceError
 #      exports stating the same real transaction number, apart only in text,
 #      hold the later row across uploads too) are rules of the same duplicate
 #      reading v7 and ride on this generation.
-REREAD_GENERATION = 5
+#   6  the same-class identity reading identity-column-complement-v1 (I1,
+#      ruling of 2026-12-10): own account and card columns of one class
+#      (本方, 本端, 交易, 查询, bare 账号/卡号) read row by row by tier, the
+#      uniform bank query-feedback families included. Recorded only where a
+#      header has a column it reads otherwise; sources imported before this
+#      generation are read again here.
+REREAD_GENERATION = 6
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {5: "ee23700ad72818b7046778522da4061a"}
+READINGS_PINNED = {6: "1cf7c3c1b464b48b8698ff2b0ae6a268"}
 
 
 def readings_digest():
@@ -121,13 +127,14 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import long_number_reading, table_import, table_structure_reading
+    from app import identity_complement, long_number_reading, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
     return {table_import.BALANCE_READING_RECEIPT_KEY: lambda value: value == table_import.BALANCE_READING,
             trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
             long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
+            identity_complement.RECEIPT_KEY: lambda value: value == identity_complement.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
@@ -136,8 +143,8 @@ def read_otherwise(recorded, parser_version):
 
     Every reading the profile records (``current_readings``) must be recorded
     at its current version; a reading recorded only when the rows needed it
-    (``_data_readings``: balance, balance meaning, long numbers, the table
-    decoding of a family table) must name the version this program writes.
+    (``_data_readings``: balance, balance meaning, long numbers, the
+    same-class identity reading, the table decoding of a family table) must name the version this program writes.
     Anything else recorded is a reading this program no longer records.
     """
     if recorded is None:
