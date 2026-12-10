@@ -179,9 +179,16 @@ def test_the_parser_leaves_identity_to_the_rules():
     # Query, role-less and other-side headings never become the own side.
     for heading, field in (("查询账户", "self_account"), ("被查询账号", "self_account"), ("查询对象名称", "self_name"),
                            ("银行账号", "self_account"), ("账户号", "self_account"), ("主体账户", "self_account"),
-                           ("本方卡片编号", "self_account"), ("付款方户名", "self_name")):
+                           ("本方卡片编号", "self_account"), ("付款方户名", "self_name"),
+                           ("非本方账户", "self_account"), ("本人转入账户", "self_account"), ("本方余额", "self_account"),
+                           ("本方开户行", "self_account"), ("本方交易流水号", "self_account"),
+                           ("本方证件号码", "self_account"), ("本方开户机构", "self_name")):
         text = (f"交易时间,交易金额,{heading},标记\n2026-01-01 10:00:00,100.25,SYN-A,收\n").encode()
         assert refused({field: (3, "model_verified")}, text), heading
+    # A heading that names the own side's account or name is the model's to propose.
+    for heading, field in (("本方主体账户", "self_account"), ("本方主体名称", "self_name")):
+        text = (f"交易时间,交易金额,{heading},标记\n2026-01-01 10:00:00,100.25,SYN-A,收\n").encode()
+        assert not refused({field: (3, "model_verified")}, text), heading
     # Nor in a two-ended table, where the rules read no own side.
     two_ended = ("交易时间,交易金额,付款账号,收款账号,本方主体\n"
                  "2026-01-01 10:00:00,100.25,SYN-A,SYN-B,SYN-A\n").encode()
@@ -413,3 +420,11 @@ def test_going_back_on_a_confirmation_forgets_it(client, make_case, models):
                 json={"mode": second["mode"], "mapping": mapping,
                       "ready_revision": second["ready_evidence"]["revision"]}).raise_for_status()
     assert db.q_raw("select count(*) as n from import_column_memory")[0]["n"] == 0
+
+
+def test_an_expired_preview_shows_no_answers(client, make_case, models):
+    _, rule = models
+    case = make_case()
+    view, _decision = ready(client, case, rule)
+    db.x("update import_sessions set expires_at=timestamp '2000-01-01 00:00:00' where import_id=?", [view["import_id"]])
+    assert staged(client, case, view).status_code == 409

@@ -39,7 +39,7 @@ _LEDGER_TIME = "trade_time"
 _LEDGER_AMOUNTS = frozenset({"amount", "income", "expense", "debit", "credit"})
 # A field is open in a region when no single-candidate rule column covers it.
 _COVERS = {
-    "direction": frozenset({"direction", "income", "expense", "debit", "credit",
+    "direction": frozenset({"direction", "income", "expense", "debit", "credit", "income_amt", "expense_amt",
                             "payer_account", "payee_account", "payer_name", "payee_name"}),
     "self_account": frozenset({"self_account", "self_card"}),
     "self_name": frozenset({"self_name"}),
@@ -112,12 +112,26 @@ def _region_reasons(summary, regions, whole_file):
     return reasons
 
 
-def _open_fields(unique, reasons):
+def _open_fields(unique, reasons, present=frozenset()):
+    """Fields no rule column covers. `present` holds every field with any rule candidate:
+    tied candidates stay with the rules and the user (the write entry refuses them too)."""
     held = {field for fields in unique.values() for field in fields}
     if _LEDGER_TIME not in held or not held & _LEDGER_AMOUNTS:
         return []
     return [field for field in import_columns.FIELDS
-            if not held & _COVERS[field] and (field not in _NEEDS or reasons & _NEEDS[field])]
+            if not (held | present) & _COVERS[field] and (field not in _NEEDS or reasons & _NEEDS[field])]
+
+
+def _present_fields(summary):
+    """(member, header row) -> every field with a rule candidate, tied or not."""
+    present = {}
+    for proof in summary.get("mapping_evidence", ()):
+        try:
+            key = (proof["member_path"], int(str(proof["header_row"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        present.setdefault(key, set()).add(proof["field"])
+    return present
 
 
 def _columns(cells, header, unique):
@@ -175,7 +189,7 @@ _LIVE_STAGES = frozenset({"ready", "parsing", "importing", "done"})
 
 def _bound_revision(session):
     """The revision whose questions stay readable for this session, or None."""
-    from .. import import_ready_evidence
+    from .. import import_ready_evidence, imports
 
     if session is None:
         return None
@@ -183,7 +197,7 @@ def _bound_revision(session):
     if session["stage"] == "ready":
         # As import_ready_evidence.require_revision: a retained, unexpired preview only.
         if (session["source_state"] != "retained" or not session["expires_at"]
-                or session["expires_at"] <= datetime.now(timezone.utc).replace(tzinfo=None)):
+                or session["expires_at"] <= imports._now()):
             return None
         return (request.get(import_ready_evidence._KEY) or {}).get("revision")
     return request.get(COMMITTED_REVISION) if session["stage"] in _LIVE_STAGES else None
@@ -219,8 +233,9 @@ def _layout(case_id, import_id, preview):
     # Reasons are placed among all of the file's regions, asked or not.
     every = [(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]]
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
+    present = _present_fields(summary)
     open_cells = [(key, fields) for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
-                  if (fields := _open_fields(unique.get(key, {}), reasons[key]))]
+                  if (fields := _open_fields(unique.get(key, {}), reasons[key], present.get(key, set())))]
     return session, manifest, revision, members, regions, unique, open_cells
 
 
@@ -496,7 +511,8 @@ def _prune(case_id):
     for import_id, bound in plans:
         session = _session_state(case_id, import_id)
         # After the import a plan is kept only while its questions are unanswered (late answers).
-        if not _live(case_id, import_id, bound) or session["stage"] != "ready" and not pending(case_id, import_id, bound):
+        # Dropped here, at the case's next enqueue: memory only, bounded by the imports of this process.
+        if not _live(case_id, import_id, bound) or (session["stage"] != "ready" and not pending(case_id, import_id, bound)):
             with _plans_lock:
                 if _plans.get(import_id, (None, None))[1] == bound:
                     del _plans[import_id]

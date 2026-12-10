@@ -7435,7 +7435,10 @@ _MODEL_COVERS = {
 }
 # Own identity from a model only under a heading that names the own side itself.
 _MODEL_OWN_WORDS = ("本方", "本端", "我方", "本人")
-_MODEL_OTHER_WORDS = ("查询", "对方", "对手", "对端", "收款", "付款", "交易对")
+_MODEL_OTHER_WORDS = ("查询", "对方", "对手", "对端", "收款", "付款", "交易对", "非", "他方", "转入", "转出",
+                      "收方", "付方", "来账", "往账")
+# And only under a heading that names an account or a name.
+_MODEL_OWN_OBJECTS = {"self_account": (("账", "帐"), ("号", "户")), "self_name": (("名",),)}
 
 
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
@@ -7461,6 +7464,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         if field in {"self_account", "self_name"} and (
                 query_owner or "卡" in name or any(word in name for word in _MODEL_OTHER_WORDS)
                 or not any(word in name for word in _MODEL_OWN_WORDS)
+                or not all(any(word in name for word in words) for words in _MODEL_OWN_OBJECTS[field])
                 or _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
                 or any(other in _IDENTITY_TIERS or other in _QUERY_OWNER_HEADINGS for other in names)
                 or any(item.get("contract_owner") for items in candidates.values() for item in items)
