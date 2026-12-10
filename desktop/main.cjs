@@ -19,8 +19,9 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-// The Agent panel: on in the installed app (--no-agent turns it off), opt-in for synthetic development runs.
-let agentWorkbench = app.isPackaged ? !process.argv.includes('--no-agent') : synthetic && process.argv.includes('--agent-workbench');
+// The Agent panel: opt-in (--agent in the installed app, --agent-workbench for synthetic development runs) until its
+// conversations and files are kept across restarts; today they live in a per-run folder removed on exit.
+let agentWorkbench = app.isPackaged ? process.argv.includes('--agent') : synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
 const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
@@ -434,7 +435,7 @@ else {
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             nodePath:paths.executable, temporaryRoot:temporaryRoot || await agentRunRoot(),
             localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
-            fixture:process.argv.includes('--agent-workbench-acceptance') ? {
+            fixture:!app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
               model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
               entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
               overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
@@ -557,6 +558,11 @@ else {
       async function agentRunRoot() {
         const parent = path.join(app.getPath('userData'), 'agent-workbench');
         await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+        // This instance holds the single-instance lock: any run folder left here belongs to a run that crashed or was
+        // killed (it may hold a copy of the model keys), so it goes before a new one is made.
+        for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^run-[A-Za-z0-9]{6}$/.test(entry.name)) await fs.rm(path.join(parent, entry.name), { recursive: true, force: true }).catch(() => {});
+        }
         return temporaryRoot = await fs.mkdtemp(path.join(parent, 'run-'));
       }
       notifyHarnessChangeSoon = () => notifyHarnessChange();

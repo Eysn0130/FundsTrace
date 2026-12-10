@@ -30,7 +30,7 @@
 2. 后台 2+1 复核用的 Harness（`app/services/official_review_host.py`）照旧本机隔离、只放本机模型端口，与本目录无关。
 3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源（含 ws:、localhost 写法）发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。这条防的是网页和外发请求；前台 Agent 与用户同权限、无沙箱，本机文件和进程本来就在它的能力范围内。
 4. 案件之间互相隔离：会话、工作区、数据接口按案件分开；完全权限下的文件访问不另加路径拦截，与上游一致。
-5. 全产品一个 Harness 版本：目前只在 Agent 工作台模式内成立（设置 Host 与案件 Host 共用 0.2.3-alpha.4 运行包，回执 `runtime/reviewed.json`）；安装版的设置运行时仍是 0.2.2-rc.5（`managed-runtime.mjs`），在打包统一（第⑦步）时收敛；后台 2+1 用 `official_review_host.py` 里另行固定的版本。
+5. 全产品一个 Harness 版本：Agent 面板的设置 Host、案件 Host 和工具 Host，在开发版和安装版里都用同一个 0.2.3-alpha.4 运行包（回执见 `runtime/reviewed.json`，安装版放在 `resources/harness-runtime`），rc.5 已移除。后台 2+1 仍用 `official_review_host.py` 里另行固定的版本，由 Windows 运行环境线收敛到同一份运行包。
 
 ## 读回与检查
 
