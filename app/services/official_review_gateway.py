@@ -508,11 +508,18 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     models._shutdown(abandoned)
                 server.shutdown()
                 thread.join()
-                with guard:
+                # A request handler still forwarding an abandoned model turn holds the guard
+                # until that turn's own deadline (on Windows a shutdown does not wake it). The
+                # review has ended either way, so its stage is set without waiting for it.
+                held = guard.acquire(timeout=1)
+                try:
                     if ended is not None:
                         self.last_review_stage = ended
                     elif session.terminal_failure is not None:
                         self.last_review_stage = session.terminal_failure
+                finally:
+                    if held:
+                        guard.release()
         with guard:
             try:
                 self.official_review_receipt = session.receipt(result)
