@@ -89,6 +89,8 @@ class _ReviewExchange:
         self.answer = None
         self.failed = False
         self.terminal_failure = None
+        # Set once the host has returned: a request handler still running reads nothing more.
+        self.closed = False
 
     def approved_request(self, payload, protocol, prompt, pages, call, witness):
         """The body this review expects in place of `payload`, or None when they differ."""
@@ -103,7 +105,7 @@ class _ReviewExchange:
 
     def accept(self, path, raw, versions=()):
         """`versions` holds every MCP-Protocol-Version header line of the request."""
-        if self.failed or self.answer is not None:
+        if self.failed or self.answer is not None or self.closed:
             raise ValueError("Review is closed")
         if path == _MCP_PATH:
             # The header is checked before the body is read, so a wrong revision
@@ -141,6 +143,8 @@ class _ReviewExchange:
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None)
         self.before_request()
+        if self.closed:
+            raise ValueError("Review is closed")
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
         self.answer_constrained = self.answer_constrained or constrain
@@ -256,6 +260,8 @@ class _ReviewExchange:
             raise ValueError("No matching native witness call")
         self.read_attempted = True
         self.before_request()
+        if self.closed:
+            raise ValueError("Review is closed")
         answer = self.read(self.call.page)
         scope = answer["范围"]
         if (answer["列页"] != self.call.page or self.binding is None
@@ -338,8 +344,10 @@ class _ReviewExchange:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
             proof["mcp_versions"] = self.mcp_versions
-        if isolation := getattr(self.provider.host, "facts", None):
-            proof["isolation"] = deepcopy(isolation)
+        # What isolated this run travels with its result; a host shared by two
+        # reviews may already hold the next run's facts.
+        if isolation := getattr(result, "facts", None) or getattr(self.provider.host, "facts", None):
+            proof["isolation"] = dict(isolation)
         return proof
 
 
@@ -498,16 +506,27 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     ended = getattr(exc, "stage", None)
                 raise
             finally:
-                # The host is gone: a model turn still in flight has no reader.
+                # The host is gone: nothing more is read, and a model turn still in flight has no reader.
+                session.closed = True
                 if (abandoned := self._forwarding) is not None:
                     models._shutdown(abandoned)
                 server.shutdown()
                 thread.join()
-                with guard:
+                # A handler forwarding that abandoned turn holds the guard until the turn's own
+                # deadline: on Windows a shutdown does not wake its receive. The session is
+                # closed, so the review's stage is set without waiting for that handler.
+                held = guard.acquire(timeout=1) if abandoned is not None else guard.acquire()
+                try:
                     if ended is not None:
                         self.last_review_stage = ended
                     elif session.terminal_failure is not None:
                         self.last_review_stage = session.terminal_failure
+                finally:
+                    if held:
+                        guard.release()
+        if not held:
+            # The host ended while a model turn was still on its way: the review is unfinished.
+            raise models.ProviderError("official review unavailable")
         with guard:
             try:
                 self.official_review_receipt = session.receipt(result)
@@ -529,7 +548,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
-            self._forwarding = conn.sock
+            self._forwarding = forwarding = conn.sock
             timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
             timer.daemon = True
             timer.start()
@@ -544,5 +563,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             finally:
                 timer.cancel()
         finally:
-            self._forwarding = None
+            # Only this turn's socket: a later review may already have its own.
+            if self._forwarding is locals().get("forwarding"):
+                self._forwarding = None
             conn.close()
