@@ -418,8 +418,12 @@ def environment(folder, extra):
         "PATH": f"{root}\\System32;{root}", "PATHEXT": ".COM;.EXE;.BAT;.CMD", "OS": "Windows_NT",
         "NUMBER_OF_PROCESSORS": os.environ.get("NUMBER_OF_PROCESSORS", "1"),
         "PROCESSOR_ARCHITECTURE": os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"),
-        "TEMP": folder, "TMP": folder, "USERPROFILE": folder, **extra,
+        "TEMP": folder, "TMP": folder, "USERPROFILE": folder,
+        # Creating a process in an AppContainer fails (203, variable not found) without these two.
+        "APPDATA": os.path.join(folder, "roaming"), "LOCALAPPDATA": os.path.join(folder, "local"), **extra,
     }
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        os.makedirs(values[name], exist_ok=True)
     for name, value in values.items():
         if not name or "=" in name or "\0" in name or "\0" in value:
             raise ValueError("Invalid environment entry")
