@@ -8,27 +8,66 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    runs-on: windows-2022
+  crt:
+    runs-on: windows-2025-vs2026
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.11'
-      - name: Inventory the CPU and Vulkan archives (members, hashes, PE imports)
+      - name: VS installs, redist CRT, signatures, staged server with and without app-local CRT
         shell: pwsh
         run: |
-          $base = 'https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-'
-          foreach ($kind in 'cpu', 'vulkan') {
-            Invoke-WebRequest -Uri "$base$kind-x64.zip" -OutFile "$env:RUNNER_TEMP\$kind.zip" -UseBasicParsing
-            Write-Output "== $kind"
-            python -I scripts/llama_runtime.py inventory "$env:RUNNER_TEMP\$kind.zip"
+          $ErrorActionPreference = 'Continue'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -all -products * -format json | ConvertFrom-Json | ForEach-Object { "VS $($_.installationVersion) $($_.installationPath)" }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          "latest VC install: $vs"
+          Get-ChildItem "$vs\VC\Auxiliary\Build\*.txt" | ForEach-Object { "$($_.Name): $((Get-Content $_.FullName -Raw).Trim())" }
+          Get-ChildItem "$vs\VC\Redist\MSVC" | ForEach-Object { "redist dir: $($_.Name)" }
+          $ver = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt" -Raw).Trim()
+          Get-ChildItem "$vs\VC\Redist\MSVC\$ver\x64" | ForEach-Object { "x64 sub: $($_.Name)" }
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\$ver\x64" -Directory | Where-Object Name -like 'Microsoft.VC*.CRT'
+          "CRT dir(s): $($crt.FullName -join ' | ')"
+          Get-ChildItem $crt[0].FullName | ForEach-Object {
+            $sig = Get-AuthenticodeSignature $_.FullName
+            $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+            [void]$chain.Build($sig.SignerCertificate)
+            $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Subject
+            "$($_.Name) $($_.Length) $($_.VersionInfo.FileVersion) $($_.VersionInfo.OriginalFilename) $((Get-FileHash $_.FullName).Hash) $($sig.Status) [$($sig.SignerCertificate.Subject)] root=[$root]"
           }
-          Write-Output "== upstream release asset digests"
-          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12548' -Headers @{ 'User-Agent' = 'probe' }
-          $release.assets | Where-Object { $_.name -like '*win-*-x64.zip' } | ForEach-Object { "$($_.name) $($_.size) $($_.digest)" }
-          Write-Output "== System32 VC runtime present on runner"
-          Get-ChildItem C:\Windows\System32\vcruntime140*.dll, C:\Windows\System32\msvcp140*.dll | Select-Object Name
+          "== System32 copies"
+          Get-ChildItem C:\Windows\System32\vcruntime140*.dll, C:\Windows\System32\msvcp140.dll | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion)" }
+          "== stage server closure"
+          Invoke-WebRequest -Uri 'https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-cpu-x64.zip' -OutFile "$env:RUNNER_TEMP\cpu.zip" -UseBasicParsing
+          $dir = Join-Path $env:RUNNER_TEMP '模型 运行\llama'
+          Expand-Archive "$env:RUNNER_TEMP\cpu.zip" "$env:RUNNER_TEMP\x"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $keep = @('llama-server.exe','llama-server-impl.dll','llama-common.dll','llama.dll','mtmd.dll','ggml.dll','ggml-base.dll','libomp.dll') + (Get-ChildItem "$env:RUNNER_TEMP\x\ggml-cpu-*.dll").Name
+          foreach ($n in $keep) { Copy-Item "$env:RUNNER_TEMP\x\$n" $dir }
+          foreach ($n in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') { Copy-Item (Join-Path $crt[0].FullName $n) $dir }
+          $p = Start-Process (Join-Path $dir 'llama-server.exe') -ArgumentList '--version' -WorkingDirectory $dir -PassThru -Wait -NoNewWindow
+          "server --version exit: $($p.ExitCode)"
+          "== docker"
+          docker version --format '{{.Server.Os}} {{.Server.Version}}' 2>&1
+          docker images --format '{{.Repository}}:{{.Tag}}' 2>&1 | Select-Object -First 20
+          [System.Environment]::OSVersion.Version.ToString()
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Toolchain evidence of the b12548 windows-cpu build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          api() { curl -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/ggml-org/llama.cpp/$1"; }
+          sha=$(api git/ref/tags/b12548 | jq -r .object.sha); echo "tag sha $sha"
+          api releases/tags/b12548 | jq -r '"published " + .published_at'
+          runs=$(api "actions/runs?head_sha=$sha&per_page=50")
+          echo "$runs" | jq -r '.workflow_runs[] | "\(.id) \(.name) \(.event) \(.conclusion) \(.created_at)"'
+          for run in $(echo "$runs" | jq -r '.workflow_runs[] | select(.name|test("[Rr]elease")) | .id'); do
+            api "actions/runs/$run/jobs?per_page=100" | jq -r '.jobs[] | "\(.id) \(.name) \(.runner_name) \(.labels|join(","))"' > jobs.txt; cat jobs.txt
+            for job in $(grep -i 'windows' jobs.txt | grep -i cpu | cut -d' ' -f1); do
+              echo "== log $job"
+              curl -sSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/ggml-org/llama.cpp/actions/jobs/$job/logs" -o log.txt; wc -c log.txt
+              grep -E 'Image:|Version:|Visual Studio|vcvars|VCTools|MSVC|clang version|lld|Microsoft \(R\)|14\.[45][0-9]\.' log.txt | head -60
+            done
+          done
