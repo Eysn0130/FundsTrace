@@ -31,17 +31,19 @@ def ready(provider):
         return False
 
 
-def binding(runtime, *, measured=False):
+def binding(runtime, *, measured=False, agree=None):
     """The binding key for the review round: "none" while the host is not ready,
-    else its version and whether votes may be adopted. A settled answer under
-    one key does not stop the question under another."""
+    else its version, whether votes may be adopted and, where agreeing answers
+    are reviewed too (`agree`, the domain's opened fields), which fields. A
+    settled answer under one key does not stop the question under another."""
     try:
         review = runtime.status().get("review") or {}
     except Exception:
         review = {}
     if review.get("state") != "ready":
         return "none"
-    return f"{REVIEW_VERSION}:{'adopt' if measured else 'record'}"
+    key = f"{REVIEW_VERSION}:{'adopt' if measured else 'record'}"
+    return key if agree is None else f"{key}:agree={agree}"
 
 
 UNAVAILABLE = "review_isolation_unavailable"
@@ -71,14 +73,29 @@ def choice(provider, text, question, options):
     return value if value in codes else None
 
 
-def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False):
+def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False,
+                agree=False):
     """The decision with the first round of review added where it applies.
 
     `measured` is False until the domain has measured review votes on held-out
     material: a two-of-three result is then recorded (`review_vote_unmeasured`)
     and never adopted.
+
+    `agree`: the two first answers already passed the gate together and the
+    domain may adopt three votes of three; the review answers the same question
+    independently and its choice is recorded in `review` (the caller applies
+    `gates.unanimous`). A host that cannot serve leaves the decision as it was:
+    the agreeing answers stay a suggestion, never a failure.
     """
-    if decision.gate.passed or not gates.reviewable(decision.first, decision.gate, threshold=threshold,
+    if decision.gate.passed:
+        if not agree or not ready(provider):
+            return decision
+        try:
+            named = choice(provider, asked_text, question, options)
+        except (_Unserved, Unavailable):
+            return decision
+        return replace(decision, review=named)
+    if not gates.reviewable(decision.first, decision.gate, threshold=threshold,
                                                     abstain=abstain):
         return decision
     # The binding expected a review: a host that cannot serve now leaves the

@@ -67,3 +67,19 @@ def review_vote(first: Mapping[str, Choice], review: str | None, *, threshold: f
     if not any(answer.choice == review and _grounded(answer, threshold, abstain) for answer in first.values()):
         return Gate(False, None, "review_disagree")
     return Gate(True, review, None)
+
+
+def unanimous(first: Mapping[str, Choice], gate: Gate, review: str | None, *, abstain: Collection[str] = ()) -> Gate:
+    """Three votes of three: the two first answers passed the gate together and
+    the review, asked the same question without their answers, named the same
+    option. Kept apart from `review_vote` (two of three), which never makes an
+    item unanimous."""
+    if not gate.passed:
+        return Gate(False, None, gate.reason)
+    if type(review) is not str:
+        return Gate(False, None, "review_invalid")
+    if review in abstain:
+        return Gate(False, None, "review_abstained")
+    if review != gate.choice:
+        return Gate(False, None, "review_disagree")
+    return Gate(True, review, None)
