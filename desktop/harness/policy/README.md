@@ -14,12 +14,15 @@
 | 自动审查 `dsh-experimental-auto-review` | 用它自带的补丁开启 | 用户要求权限菜单四项与上游一致 |
 | 新会话默认权限 | 设置档首次启动时写为完全权限（seed v2），之后以用户选择为准 | 用户要求 |
 | 「工作区内修改」 | 显示为「案件内修改」，功能不变 | 用户要求（案件即项目） |
+| 白板插件 `fundstrace-canvas`（`client/canvas`） | 多插一个客户端插件：经上游公开的 `documentPreviews.register` 和 `sidebar.right.tab.document` 槽位，让 `.canvas`（JSON Canvas）在上游文档标签里以白板打开；React 取上游模块表 | 用户要求 0.2.1 带白板；上游没有这个文件类型 |
+| 网关多两条路由 `outputs/save`、`outputs/read`（及 `outputs/create`） | 只对案件目录里已有的 `.canvas` 整份替换或读取，保存带基线哈希，别处改过就不覆盖；新建只建带编号的空白板 | 白板的保存；不是上游接口 |
+| 工具角色的 Host（`role:'tools'`） | 每个窗口一个，承载「···」里的浏览器、终端；工作区不属于任何案件，换案件不关；只复制设置，不复制凭据和 agents；Host 停止后其 home 与关闭的案件一样清理 | 用户要求浏览器、终端不受案件限制 |
 
 其余能力全部按上游默认，包括 Agent 命令行、上网、插件与插件市场、创造模式、账号登录、远程连接、MCP、子智能体选模型、Office（LibreOffice 随运行包）、文件访问和联网。
 
 ## 各案件怎样拿到用户设置
 
-设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。
+设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。例外是工具角色：浏览器和终端挂在窗口自己的工具 Host 上，不属于任何案件，看不到案件的会话。
 
 ## 保留的底线
 
@@ -27,7 +30,7 @@
 2. 后台 2+1 复核用的 Harness（`app/services/official_review_host.py`）照旧本机隔离、只放本机模型端口，与本目录无关。
 3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源（含 ws:、localhost 写法）发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。这条防的是网页和外发请求；前台 Agent 与用户同权限、无沙箱，本机文件和进程本来就在它的能力范围内。
 4. 案件之间互相隔离：会话、工作区、数据接口按案件分开；完全权限下的文件访问不另加路径拦截，与上游一致。
-5. 全产品一个 Harness 版本：目前只在 Agent 工作台模式内成立（设置 Host 与案件 Host 共用 0.2.3-alpha.4 运行包，回执 `runtime/reviewed.json`）；安装版的设置运行时仍是 0.2.2-rc.5（`managed-runtime.mjs`），在打包统一（第⑦步）时收敛；后台 2+1 用 `official_review_host.py` 里另行固定的版本。
+5. 全产品一个 Harness 版本：Agent 面板的设置 Host、案件 Host 和工具 Host，在开发版和安装版里都用同一个 0.2.3-alpha.4 运行包（回执见 `runtime/reviewed.json`，安装版放在 `resources/harness-runtime`），rc.5 已移除。后台 2+1 仍用 `official_review_host.py` 里另行固定的版本，由 Windows 运行环境线收敛到同一份运行包。
 
 ## 读回与检查
 

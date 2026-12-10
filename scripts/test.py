@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = 12
+PYTHON_SHARDS = 18
 
 
 def pytest_addoption(parser):

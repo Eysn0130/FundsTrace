@@ -31,15 +31,18 @@ async function availablePort() {
 // Hosts run as upstream's do (no extra confinement): the Agent panel follows the user's own settings.
 // settingsProfile() returns the settings Host's profile folder (upstream's user layer: plugins, providers, permission
 // and every other setting); each case Host starts from a copy of it. settingsRoot keeps the settings Host's home.
-export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot}) {
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick'}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
-  const {cliPath}=await verifyStage(runtimeDir);
+  // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
+  const {cliPath}=await verifyStage(runtimeDir,{mode:verify});
   const {stdout}=await run(node,['--version']);
   if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');
   const extraEntries=[
     {id:'fundstrace-peer',name:path.join(adapterRoot,'workbench/auth.mjs')},
     {id:'fundstrace-embed',name:path.join(adapterRoot,'client','embed','index.js')},
+    // 白板: .canvas files open as JSON Canvas boards in upstream's document tabs.
+    {id:'fundstrace-canvas',name:path.join(adapterRoot,'client','canvas','index.js')},
     ...(fixture?.entries || []),
   ];
   // The default foreground model is the local 2+1 review model; users may add API providers in settings.
@@ -58,6 +61,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
   // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
+  // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
     const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
@@ -66,7 +70,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
     const home=homeFor(await realpath(root),identity);
     await mkdir(home,{mode:0o700,recursive:true});
-    // The settings Host's home is never purged with closed cases (it holds settings and credentials).
+    // The settings Host's home is never purged (it holds settings and credentials). A case home goes once its case is
+    // closed and nothing runs in it; a window's tools home goes the same way once its Host has stopped.
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.running++;
     let released=false;
@@ -96,7 +101,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
     // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
     // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
-    if (role==='case' && settingsProfile) {
+    if (role!=='settings' && settingsProfile) {
       const source=await settingsProfile();
       if (!source) throw Error('Settings unavailable');
       const sourceDsh=path.dirname(path.dirname(source)), sourceHome=path.dirname(sourceDsh);
@@ -107,12 +112,13 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       await rm(target,{recursive:true,force:true});
       await rename(incoming,target);
       const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
-      for (const name of ['.credentials.yaml','.env']) {
+      // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
+      for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
         await rm(path.join(home,'dsh',name),{force:true});
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
       // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
-      await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
+      if (role!=='tools') await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }

@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listOutputs, resolveOutput, renameOutput, trashOutput } from './outputs.mjs';
+import { listOutputs, resolveOutput, renameOutput, trashOutput, saveCanvas, readCanvas, createCanvas } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -13,11 +13,12 @@ const prefix = '/__agent/';
 const assets = new Map([['loader.js', 'loader.js']].map(([route, name]) => [prefix + route, new URL(name, import.meta.url)]));
 // FundsTrace's own workbench chrome: the confirmed panel, sidebar, composer and avatar.
 const uiPrefix = prefix + 'ui/';
-const uiRoot = fileURLToPath(new URL('../../../docs/prototypes/agent-workbench/', import.meta.url));
+// Development serves it from docs/prototypes; the installed app passes harness-adapter/ui.
+const defaultUiRoot = fileURLToPath(new URL('../../../docs/prototypes/agent-workbench/', import.meta.url));
 const uiTypes = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html; charset=utf-8',
   '.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
 
-async function uiAsset(target) {
+async function uiAsset(target, uiRoot) {
   const relative = decodeURIComponent(new URL(target, 'http://local').pathname.slice(uiPrefix.length));
   const type = uiTypes[path.extname(relative)];
   if (!type || relative.split('/').some(part => !part || part.startsWith('.'))) return null;
@@ -35,7 +36,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -45,15 +46,17 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
 
   function acquireView(id) {
     if (!owners.has(id)) {
-      const view = { key:randomBytes(32).toString('hex'), binding:null };
+      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null };
       owners.set(id,view); keys.set(view.key,view);
     }
     return owners.get(id);
   }
-  function closeBinding(view) {
-    const old = view?.binding;
+  // A view has the case binding (its conversations and files) and, once asked for, a tools binding (浏览器, 终端) on a
+  // workspace of no case, which stays when the case changes.
+  function closeBinding(view, slot = 'binding') {
+    const old = view?.[slot];
     if (!old) return;
-    view.binding = null;
+    view[slot] = null;
     old.abort.abort();
     for (const socket of old.connections) socket.destroy();
     const stopping = old.opening.then(host => host.stop(), () => {});
@@ -66,21 +69,36 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     return keys.get(req.headers[ownerHeader]);
   }
   function bound(view, path) {
-    const binding = view?.binding;
-    return binding?.host && path.startsWith(binding.path) ? binding : undefined;
+    for (const binding of [view?.binding, view?.tools]) if (binding?.host && path.startsWith(binding.path)) return binding;
+    return undefined;
   }
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
     const host = view.binding?.host;
     if (!host?.work) { res.writeHead(410).end(); return; }
+    // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
+    const caseRelative = id => !path.isAbsolute(id) ? id : id.startsWith(host.work + path.sep) ? id.slice(host.work.length + 1) : '';
     const url = new URL(target,'http://local'), action = url.pathname.slice((prefix+'outputs/').length);
     const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
     if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
+    // A shown board checks for changes made elsewhere (by the Agent, another window) while it has none of its own.
+    if (action === 'read' && req.method === 'GET') {
+      const latest = await readCanvas(host.work,caseRelative(url.searchParams.get('id') ?? '')).catch(() => null);
+      // Unchanged since the hash the board already holds: the hash alone, not the whole text again.
+      json(200,latest && latest.hash === url.searchParams.get('known') ? {hash:latest.hash} : latest); return;
+    }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
-    if (req.method === 'POST' && ['rename','trash','reveal','open'].includes(action)) {
-      let body = '';
-      for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413).end(); return; } }
-      let input; try { input = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
+    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create'].includes(action)) {
+      // A board can be large; every other action is a few names.
+      const limit = action === 'save' ? 9 * 1024 * 1024 : 4096;
+      // Bytes first, decoded once: a character split across chunks must not become U+FFFD.
+      const chunks = []; let size = 0;
+      for await (const chunk of req) { size += chunk.length; if (size > limit) { res.writeHead(413).end(); return; } chunks.push(chunk); }
+      let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
+      // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
+      if (typeof input?.id === 'string') input.id = caseRelative(input.id);
+      if (action === 'save') { json(200,await saveCanvas(host.work,input.id,input.text,input.base).catch(() => ({saved:false}))); return; }
+      if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }
       if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }
       if (action === 'trash') { json(200,{trashed:await trashOutput(host.work,input.id,file => system.trashItem(file)).catch(() => false)}); return; }
       const file = await resolveOutput(host.work,input.id);
@@ -108,7 +126,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       return;
     }
     if (target.startsWith(uiPrefix) && req.method === 'GET') {
-      const asset = await uiAsset(target).catch(() => null);
+      const asset = await uiAsset(target, uiRoot).catch(() => null);
       if (!asset) { res.writeHead(404).end(); return; }
       res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
       return;
@@ -124,7 +142,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
     if (binding) track(binding,next);
     next.on('response',response=>{
-      if (binding && view.binding !== binding) { response.destroy(); res.writeHead(410).end(); return; }
+      if (binding && view.binding !== binding && view.tools !== binding) { response.destroy(); res.writeHead(410).end(); return; }
       const headers = {...response.headers};
       delete headers['set-cookie'];
       if (binding) {
@@ -150,7 +168,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const next = forward(req,binding.host.port,'/api/remote.mux',{'x-ft-harness':binding.host.peer},true);
     track(binding,next);
     next.on('upgrade',(reply,socket,pending)=>{
-      if (view.binding !== binding || client.destroyed) {socket.destroy();client.destroy();return;}
+      if ((view.binding !== binding && view.tools !== binding) || client.destroyed) {socket.destroy();client.destroy();return;}
       track(binding,socket);
       client.write('HTTP/1.1 101 Switching Protocols\r\n'+reply.rawHeaders.reduce((s,v,i)=>s+v+(i%2?'\r\n':': '),'')+'\r\n');
       if (head.length) socket.write(head);
@@ -169,8 +187,8 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     origin,
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
-      const b=owners.get(id)?.binding;
-      return Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux');
+      const view=owners.get(id);
+      return [view?.binding, view?.tools].some(b => Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux'));
     },
     async open(id,caseId) {
       const view=acquireView(id);
@@ -194,10 +212,23 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
       catch(error) { if(view.binding===binding) closeBinding(view); throw error; }
     },
+    // The tools binding: one Host per window on its own workspace (no case), reused until the window navigates away.
+    async openTools(id) {
+      const view=acquireView(id);
+      if (view.tools) { await view.tools.opening; return view.tools.path; }
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null};
+      binding.opening=startHost({caseId:'tools',caseKey:'fundstrace-tools',identity:id+'-fundstrace-tools',role:'tools',signal:abort.signal});
+      view.tools=binding;
+      try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
+      catch(error) { if(view.tools===binding) closeBinding(view,'tools'); throw error; }
+    },
+    // The case changed: its binding goes, the tools stay.
     close(id) {closeBinding(owners.get(id));},
-    forget(id) {const v=owners.get(id);closeBinding(v);if(v)keys.delete(v.key);owners.delete(id);},
+    // The window navigated away: both go.
+    closeAll(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');},
+    forget(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
     async dispose() {
-      for(const v of owners.values())closeBinding(v);
+      for(const v of owners.values()){closeBinding(v);closeBinding(v,'tools');}
       owners.clear();keys.clear();
       server.closeAllConnections();
       await Promise.allSettled([...retirements,new Promise(r=>server.close(r))]);

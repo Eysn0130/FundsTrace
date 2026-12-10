@@ -26,4 +26,3 @@ def product_cards(state):
     path.
     """
     return runtime_present(state) or getattr(state, "desktop_model_trial", None) is not None
-
