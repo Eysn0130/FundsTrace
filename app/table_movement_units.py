@@ -90,7 +90,16 @@ _REGION_WORDS = re.compile(r"本表|全表|整表|表内|本页|以下|以上|�
 _SPACED_LETTERS = re.compile(r"(?<![a-z])[a-z](?:\s[a-z])+(?![a-z])")
 # A number may stand in the cell, never right after a word that counts in it,
 # and never beside a counting verb.
-_NUMBER_COUNTED = re.compile(rf"(?:以|按|用|依|照|为|為|是|每|代表|等于|折合|[:=]){_FILL}[0-9]")
+_NUMBER_COUNTED = re.compile(rf"(?:以|按|用|依|照|为|為|是|每|代表|等于|折合){_FILL}[0-9]")
+# After a colon or equals sign a number is counted only when what precedes it
+# names a measure (金额=10000, 倍率:100); a key and its value (ref=1234) are not.
+_KEYED_NUMBER = re.compile(rf"[:=]{_FILL}[0-9]")
+_MEASURE_KEY = re.compile(rf"(?:金额|数额|发生额|单位|倍率|比例|尺度|面额|[{_UNIT_CHARS}]|{_CURRENCY_WORDS}|"
+                          rf"(?<![a-z])(?:{_ISO_WORDS})){_FILL}$")
+
+
+def _keyed_number(value):
+    return any(_MEASURE_KEY.search(value[:match.start()]) for match in _KEYED_NUMBER.finditer(value))
 _COUNTING = re.compile(r"(?<![共合总累小统會会设])计(?!息|费|提|收|划|算机)|計|列示|表示|记载|記載|填列|结算|核算|"
                        r"入账|入帐|记账|记帐|登记|列报|显示|顯示|标示|为准|为基数|汇总|录入|展示|结存|换算|換算|"
                        r"折算|折(?!扣)|为单位|反映|披露|填报|报送|结转")
@@ -128,9 +137,13 @@ NARRATIVE_OBJECTS = ("日", "月", "年", "季度", "实际", "规定", "合同"
 _NARRATIVE = re.compile("(?:" + "|".join(sorted(NARRATIVE_OBJECTS, key=len, reverse=True)) + ")+")
 
 
+# An object naming a business thing (以账户余额为主, 按交易记录核对) is a narrative one.
+_BUSINESS_NOUN = re.compile(r"账户|余额|金额|交易|资金|款项|存款|收入|支出|记录")
+
+
 def _narrative(word):
-    """Whether an object is made only of narrative words."""
-    return bool(_NARRATIVE.fullmatch(word))
+    """Whether an object is made only of narrative words, or names a business thing."""
+    return bool(_NARRATIVE.fullmatch(word) or _BUSINESS_NOUN.search(word))
 
 
 # g. 计价 and 计量 with what they name (计价:卢比, 金额计价为里拉, 金额折合卢比计价).
@@ -183,7 +196,8 @@ def record_scope(text):
     """How far a cue in a valid record row reaches (R1): "none" or "region"."""
     value = _SPACED_LETTERS.sub(lambda m: m.group().replace(" ", ""), _plain(text))  # U S D is USD
     if (_REGION_WORDS.search(value) or _SCALING.search(value) or _NUMERAL.search(value)
-            or _LATIN_COUNTED.search(value) or _NUMBER_COUNTED.search(value) or _counted_object(value)
+            or _LATIN_COUNTED.search(value) or _NUMBER_COUNTED.search(value) or _keyed_number(value)
+            or _counted_object(value)
             or _DIGIT.search(value) and _COUNTING.search(value)):
         return "region"
     left, last = [], 0

@@ -86,6 +86,8 @@ RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为
             "可追溯计量的业务", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
             "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
             "账户余额足以支付本期分摊费用",
+            # Real-case review of 693ac4c: a business object after 以; a key and its value.
+            "以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单",
             # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
             "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款",
             # 可用, 依据 and a narrative object made of narrative words.
@@ -168,6 +170,8 @@ DECLARATIONS = [
     "交易金额按千万列示", "交易金额按千列示", "本笔2万元，交易金额按（1万元）显示", "本笔2万元，交易金额按1万元显示",
     "金额按照每格1万元显示", "交易金额按“1分”记录", "金额按原值÷100显示", "金额按原值除以100显示",
     "导出金额按原值的1/100显示", "导出金额按小数点右移两位显示", "2026-07-01 10:00:00到账，余额以实际为准",
+    # Real-case review of 693ac4c: what must still keep the region.
+    "余额以卢比", "收入按里拉", "金额=10000", "单位:100", "倍率:100",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -262,6 +266,12 @@ def test_a_workbook_reads_alike():
     assert read(_workbook(records([NARRATIVES[1]] * 4)), suffix=".xlsx")[0] == AMOUNTS
     amounts, held = read(_workbook(records(["", "金额单位：万元（下同）", "", ""])), suffix=".xlsx")
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
+
+
+@pytest.mark.parametrize("note", ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单",
+                                  "余额不足，以账户余额为主核对"])
+def test_a_business_object_or_a_keyed_number_states_no_unit(note):
+    assert table_movement_units.record_scope(note) == "none"
 
 
 def test_letters_other_than_the_closed_list_keep_the_region():
