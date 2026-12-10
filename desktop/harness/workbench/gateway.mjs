@@ -13,11 +13,12 @@ const prefix = '/__agent/';
 const assets = new Map([['loader.js', 'loader.js']].map(([route, name]) => [prefix + route, new URL(name, import.meta.url)]));
 // FundsTrace's own workbench chrome: the confirmed panel, sidebar, composer and avatar.
 const uiPrefix = prefix + 'ui/';
-const uiRoot = fileURLToPath(new URL('../../../docs/prototypes/agent-workbench/', import.meta.url));
+// Development serves it from docs/prototypes; the installed app passes harness-adapter/ui.
+const defaultUiRoot = fileURLToPath(new URL('../../../docs/prototypes/agent-workbench/', import.meta.url));
 const uiTypes = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html; charset=utf-8',
   '.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
 
-async function uiAsset(target) {
+async function uiAsset(target, uiRoot) {
   const relative = decodeURIComponent(new URL(target, 'http://local').pathname.slice(uiPrefix.length));
   const type = uiTypes[path.extname(relative)];
   if (!type || relative.split('/').some(part => !part || part.startsWith('.'))) return null;
@@ -35,7 +36,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -125,7 +126,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       return;
     }
     if (target.startsWith(uiPrefix) && req.method === 'GET') {
-      const asset = await uiAsset(target).catch(() => null);
+      const asset = await uiAsset(target, uiRoot).catch(() => null);
       if (!asset) { res.writeHead(404).end(); return; }
       res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
       return;
