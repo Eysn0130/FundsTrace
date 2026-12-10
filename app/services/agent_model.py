@@ -222,6 +222,9 @@ def _handler(gateway):
                     raise ConnectionAbortedError("cut before the request")
                 upstream.request("POST", "/v1/chat/completions", body=body, headers=headers)
                 response = upstream.getresponse()
+                # llama-server answers an empty 200 to a client that went away: after a cut, that is not an answer.
+                if flight.cut:
+                    raise ConnectionAbortedError("cut before the answer")
                 self.send_response(response.status)
                 for name in ("Content-Type",):
                     if response.getheader(name):

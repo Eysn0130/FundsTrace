@@ -58,15 +58,22 @@ def main():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if mode.get("hang"):
-                # Busy reading a long prompt; like llama-server, it notices a client that went away
-                # (between batches) and stops. Only that ends the wait on Windows, where shutting a
-                # socket down does not wake a reader blocked on it in another thread.
+                # Busy reading a long prompt. Like llama-server (its HTTP thread polls the connection every
+                # second), it notices a client that went away, answers an empty 200 and closes. Only that
+                # ends the wait on Windows, where shutting a socket down does not wake a reader blocked
+                # on it in another thread.
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
-                    readable, _, _ = select.select([self.connection], [], [], 0.1)
+                    readable, _, _ = select.select([self.connection], [], [], 1)
                     if readable and self.connection.recv(1, socket.MSG_PEEK) == b"":
                         (HERE / f"cut-{os.getpid()}.json").write_text("{}")
                         self.close_connection = True
+                        try:
+                            self.send_response(200)
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                        except OSError:
+                            pass
                         return
             if self.path == "/v1/systemone":
                 answers = {key: {"choice": next(iter(question["criteria"])), "confidence": 0.75,

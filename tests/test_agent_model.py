@@ -69,12 +69,16 @@ def test_only_the_two_openai_routes_answer_and_only_with_the_key(channel, lab):
     _, models = request(channel, "GET", "/v1/models")
     assert models.status == 200 and json.loads(models.read())["data"][0]["id"] == "qwen35-4b"
     assert lab.started() == []  # listing the model does not load it
-    for method, path in [("GET", "/props"), ("POST", "/completion"), ("GET", "/slots"), ("POST", "/tokenize"),
+    for method, path in [("PUT", "/v1/chat/completions"), ("DELETE", "/v1/models"), ("GET", "/props"), ("POST", "/completion"), ("GET", "/slots"), ("POST", "/tokenize"),
                          ("GET", "/health"), ("POST", "/v1/completions"), ("GET", "/v1/chat/completions")]:
         _, response = request(channel, method, path, body={} if method == "POST" else None)
         assert response.status == 404, path
-    _, keyless = request(channel, "POST", "/v1/chat/completions", chat(), key=False)
-    assert keyless.status == 401
+    connection, keyless = request(channel, "POST", "/v1/chat/completions", chat(), key=False)
+    assert keyless.status == 401 and json.loads(keyless.read())["error"]["type"] == "invalid_api_key"
+    # The refused body was read: the same connection serves the next request.
+    connection.request("GET", "/v1/models", headers={"Host": f"127.0.0.1:{channel.port}",
+                                                     "Authorization": f"Bearer {described['apiKey']}"})
+    assert connection.getresponse().status == 200
     _, wrong = request(channel, "POST", "/v1/chat/completions", chat(), headers={"Authorization": "Bearer x"})
     assert wrong.status == 401
     _, rebound = request(channel, "GET", "/v1/models", headers={"Host": f"example.test:{channel.port}"})
@@ -102,13 +106,13 @@ def test_a_stream_passes_through_to_its_end(channel):
 
 
 def _cut_stream(response, started):
-    rest = b""
+    rest, interrupted = b"", False
     try:
         while chunk := response.read1(65536):
             rest += chunk
     except (IncompleteRead, HTTPException, OSError):
-        pass
-    return rest, time.monotonic() - started
+        interrupted = True
+    return rest, interrupted, time.monotonic() - started
 
 
 def _wait_for(predicate, seconds=5):
@@ -141,9 +145,10 @@ def test_the_background_takes_qwen_first(channel, lab, framing, claim):
     worker = threading.Thread(target=background)
     worker.start()
     assert leased.wait(10)
-    rest, elapsed = _cut_stream(response, started)
-    # The stream in flight ends without its normal end, well before its own 10 seconds.
-    assert b"[DONE]" not in first + rest and elapsed < 8
+    rest, interrupted, elapsed = _cut_stream(response, started)
+    # The stream in flight ends without its normal end (the client sees an interrupted response, not a
+    # complete one that happens to lack [DONE]), well before its own 10 seconds.
+    assert interrupted and b"[DONE]" not in first + rest and elapsed < 8
     assert _wait_for(lambda: list(lab.bin.glob("cut-*.json")))
     # New requests during the lease are told to come back shortly.
     _, busy = request(channel, "POST", "/v1/chat/completions", chat())
@@ -193,12 +198,12 @@ def test_a_cut_before_the_answer_starts_is_a_503_to_retry(channel, lab):
         client.join(10)
     response = result["response"]
     assert response.status == 503 and 0 < int(response.getheader("Retry-After")) <= 10
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 5  # the model notices within its one-second poll
 
 
 def test_foreground_use_keeps_the_models_loaded_until_it_ends(channel, lab, monkeypatch):
-    monkeypatch.setattr(mr, "IDLE_SECONDS", 0.5)
-    lab.modes(**{"qwen35-4b": {"stream_chunks": 8, "chunk_seconds": 0.25}})
+    monkeypatch.setattr(mr, "IDLE_SECONDS", 1)
+    lab.modes(**{"qwen35-4b": {"stream_chunks": 12, "chunk_seconds": 0.25}})
     request(channel, "POST", "/v1/chat/completions", chat())[1].read()  # arms the idle clock
     _, response = request(channel, "POST", "/v1/chat/completions", chat(stream=True))
     assert response.status == 200

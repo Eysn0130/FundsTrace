@@ -116,28 +116,28 @@ def test_the_shipped_server_stops_a_foreground_stream_the_background_cuts(tmp_pa
         received = response.read1(65536)
         while received.count(b"data:") < 3:
             received += response.read1(65536)
-        started = time.monotonic()
+        started = time.perf_counter()
         with runtime.lease(("qwen35-4b",)) as provider:
-            claimed = time.monotonic() - started
+            claimed = time.perf_counter() - started
             try:
                 while chunk := response.read1(65536):
                     received += chunk
             except (HTTPException, OSError):
                 pass
-            cut = time.monotonic() - started
+            cut = time.perf_counter() - started
             host, port = provider.endpoints["qwen35-4b"]
-            served = time.monotonic()
+            served = time.perf_counter()
             background = HTTPConnection(host, port, timeout=60)
             background.request("POST", "/completion", body=json.dumps({"prompt": "Once", "n_predict": 4}),
                                headers={"Content-Type": "application/json"})
             answer = background.getresponse()
             assert answer.status == 200 and json.loads(answer.read())["content"] is not None
-            served = time.monotonic() - served
+            served = time.perf_counter() - served
         tokens = received.count(b"data:")
         print(json.dumps({"tokens_before_cut": tokens, "claim_s": round(claimed, 3), "cut_s": round(cut, 3),
                           "background_served_s": round(served, 3)}))
         assert b"[DONE]" not in received and tokens < 7000
-        assert served < 10
+        assert served < 2
     finally:
         agent_model.close(app)
         runtime.close()
