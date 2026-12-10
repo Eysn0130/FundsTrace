@@ -282,11 +282,18 @@ function Invoke-Native {
         return $Text
     } finally { if (-not $TimedOut) { $Process.Dispose() } }
 }
+function Invoke-Nsis([string]$Label, [string]$FileName, [string]$RawArguments) {
+    # NSIS installs, upgrades and uninstalls now unpack the Harness runtime's ~42k files: allow 15 minutes and
+    # print the measured duration (no paths or data) so the limit can be set from evidence.
+    $Watch = [Diagnostics.Stopwatch]::StartNew()
+    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 900) }
+    finally { Write-Host ("NSIS {0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds) }
+}
 function Invoke-Uninstall {
     $Uninstaller = Join-Path $InstallRoot 'Uninstall FundsTrace.exe'
     if (-not (Test-Path -LiteralPath $Uninstaller -PathType Leaf)) { throw 'Owned uninstaller is missing.' }
     # _?= keeps the real uninstaller in the waited process; NSIS requires this last and unquoted.
-    [void](Invoke-Native -FileName $Uninstaller -RawArguments "/S _?=$InstallRoot" -TimeoutSeconds 180)
+    Invoke-Nsis 'uninstall' $Uninstaller "/S _?=$InstallRoot"
     Wait-Removed
 }
 function Assert-Sentinel {
@@ -435,7 +442,7 @@ try {
     if ($FreshInstallOnly) {
         $Stage = 'freshInstalled'
         $MayHaveInstalled = $true
-        [void](Invoke-Native -FileName $InstallerPath -RawArguments "/S /D=$InstallRoot" -TimeoutSeconds 240)
+        Invoke-Nsis 'fresh install' $InstallerPath "/S /D=$InstallRoot"
         Assert-Installed $CurrentVersion
         Assert-InstalledResources
         $Report.currentVersion = $CurrentVersion
@@ -498,7 +505,7 @@ try {
     $Stage = 'priorInstalled'
     $MayHaveInstalled = $true
     # /D is NSIS syntax: absolute path, last argument, deliberately no quotes even with spaces.
-    [void](Invoke-Native -FileName $PriorInstaller -RawArguments "/S /D=$InstallRoot" -TimeoutSeconds 240)
+    Invoke-Nsis 'prior install' $PriorInstaller "/S /D=$InstallRoot"
     Assert-Installed $Baseline.prior.version
     $Report.priorVersion = $Baseline.prior.version; $Report.checks.priorInstalled = 'passed'
     $ObsoleteFile = Join-Path $InstallRoot 'fundstrace-upgrade-obsolete-sentinel.txt'
@@ -798,7 +805,7 @@ public static class FundsTraceUpdateWindowState {
         $Report.checks.productionUpdateRelaunchClose = 'passed'
     } else {
         # Let NSIS find the existing custom directory from its registered identity.
-        [void](Invoke-Native -FileName $InstallerPath -RawArguments '/S' -TimeoutSeconds 240)
+        Invoke-Nsis 'upgrade' $InstallerPath '/S'
     }
     Assert-Installed $CurrentVersion
     Assert-Sentinel
@@ -861,7 +868,7 @@ public static class FundsTraceUpdateWindowState {
 
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
-    [void](Invoke-Native -FileName $InstallerPath -RawArguments '/S' -TimeoutSeconds 240)
+    Invoke-Nsis 'reinstall' $InstallerPath '/S'
     Assert-Installed $CurrentVersion
     Assert-Sentinel
     $Report.checks.sameVersionReinstalled = 'passed'
