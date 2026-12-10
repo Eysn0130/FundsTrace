@@ -151,3 +151,11 @@ def test_the_candidate_binds_its_runtime_receipt():
     assert "llamaRuntimeReceiptSha256 = Get-Sha256 (Join-Path $EvidenceRoot 'llama-receipt.json')" in build
     workflow = (ROOT / ".github" / "workflows" / "windows-candidate.yml").read_text(encoding="utf-8")
     assert workflow.count("源码 FundsTrace/build/desktop/llama-receipt.json") == 2  # candidate and evidence artifacts
+
+
+def test_web_interface_notices_match_the_pinned_release():
+    # Every npm package of the compiled web interface keeps its license text in the shipped NOTICE, for this release.
+    from scripts import llama_webui_notices as notices
+
+    assert notices.check() > 0
+    assert notices.MANIFEST.relative_to(ROOT).as_posix() == "desktop/licenses/llama-webui-packages.json"
