@@ -30,7 +30,8 @@ from typing import Mapping, NamedTuple
 import unicodedata
 import zipfile
 
-from ... import account_keys, balance_chain, table_structure_reading as structure, table_tiered_headers
+from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
+    table_tiered_headers
 from .evidence import Finding, Tool, Unavailable, render
 
 
@@ -48,10 +49,14 @@ _VALUE_CHARS = 32
 _HEADING_CHARS = 20
 _STATED_CHARS = 40
 _DIGITS = re.compile(r"[0-9]+")
-# 标签：, the label holding a letter (not a clock like 10:00).
-_LABEL = re.compile(r"([^\s:：]{1,20})\s*[:：]")
+# 标签：, starting a cell or after a blank or a separating mark, the label holding a
+# letter (not a clock like 10:00); a value runs to the next such label.
+_SEPARATORS = "，,；;、。（(｜|）)"
+_LABEL = re.compile(rf"(?:^|(?<=[\s{_SEPARATORS}]))([^\s:：{_SEPARATORS}]{{1,20}})\s*[:：]")
 _LETTER = re.compile(r"[^\W\d_]")
 _DECLARED = ("户名", "姓名", "名称", "账号", "帐号", "卡号", "账户", "帐户", "币种", "币别", "货币")
+# Heading rows are neither ledger rows nor statements.
+_HEADING_ROWS = frozenset({"repeated_header", table_tiered_headers.PARENT_REASON, structure.UPPER_HEADER_REASON})
 # Record reasons of rows that are not ledger rows: they stay outside the table.
 # A row held as a possible total (TOTAL_PENDING_REASON) may be a transaction and stays a ledger row.
 _NOT_LEDGER = frozenset({"blank_record", "repeated_header", "preamble", "auxiliary_table", "feedback_only",
@@ -69,7 +74,11 @@ _SIGNED = re.compile(r"^[+\-]|[+\-]$|\.")
 NEAR, FOOTER, SHEET_HEAD, WITHIN = 0, 1, 2, 3
 _PLACE_MARK = {FOOTER: "（表后）", SHEET_HEAD: "（表首）", WITHIN: "（表内）"}
 _STEP = {1: "up", -1: "down", 0: "flat"}
-_SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", None: "未证"}
+# A row whose chain step runs against the direction the rules read as written
+# (or that the rules record as a chain breakpoint, D4 step 6) is not proven.
+CONFLICT = "conflict"
+_STEPS = ("up", "down", "flat", CONFLICT, None)
+_SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", CONFLICT: "反", None: "未证"}
 
 
 class Region(NamedTuple):
@@ -85,7 +94,8 @@ class Region(NamedTuple):
     the sheet's head (SHEET_HEAD); a pair without its place is NEAR. `decided` maps a column to the field the rules gave it in this
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
-    balance cannot be read as a chain; `segments` counts the closed segments.
+    balance cannot be read as a chain; `segments` counts the closed segments;
+    `timed` counts the proven rows whose time reads to the time of day.
     """
     member_path: str
     header_row: int
@@ -98,6 +108,7 @@ class Region(NamedTuple):
     steps: Mapping[int, str] | None = None
     chain: str | None = "no_balance_column"
     segments: int = 0
+    timed: int = 0
 
 
 def region(member_path, header_row, headings, rows, **parts):
@@ -270,16 +281,20 @@ def _statements(region):
             following = columns[index + 1] if index + 1 < len(columns) else None
             if not labels and text in _DECLARED and following is not None:
                 value = str(cells[following]).strip()
+                if value in _DECLARED or value[-1] in ":：":
+                    continue
                 found.append((place, row, column, following, text, value, f"「{text}」「{value}」"))
                 continue
             for number, match in enumerate(labels):
                 end = labels[number + 1].start() if number + 1 < len(labels) else len(text)
-                value = text[match.end():end].strip()
+                value = text[match.end():end].strip().rstrip(_SEPARATORS + " ")
                 if value:
                     found.append((place, row, column, None, match[1], value,
-                                  f"「{text[match.start():end].strip()}」"))
+                                  f"「{text[match.start():end].strip().rstrip(_SEPARATORS + ' ')}」"))
                 elif following is not None and number + 1 == len(labels):
                     value = str(cells[following]).strip()
+                    if not value or value in _DECLARED or value[-1] in ":：":
+                        continue
                     found.append((place, row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
     return found
 
@@ -335,8 +350,11 @@ def direction_balance(region, column):
 
     The steps are the shared balance chain's (balance_chain.analyse over each
     own-account and currency stream, every row offered both ways), so a ledger
-    in mixed order, a break or a clock running backwards leaves rows unproven
-    rather than read the wrong way.
+    in mixed order, a break or a clock running backwards leaves rows unproven.
+    A step against a direction the rules read as written is counted apart
+    ("反"), never as proven. Known edge (D4): on a ledger with dates only, a
+    day's rows may close either way and the chain takes the balance as the
+    one after each row, as the rules do; `numbers["timed"]` is 0 there.
     """
     column = _column(region, column)
     if region.steps is None:
@@ -349,19 +367,21 @@ def direction_balance(region, column):
         table.setdefault(value, Counter())[region.steps.get(row)] += 1
         first.setdefault(value, row)
     values = sorted(table, key=lambda value: (-sum(table[value].values()), first[value]))
-    proven = sum(1 for row in region.rows if region.steps.get(row))
-    head = f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段）："
+    proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
+    against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
+    head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
+            + (f"；另{against}行余额与写明方向相反，不计" if against else "") + "）：")
     parts = [f"{'；' if index else ''}{'空' if value == '' else _show(value)} "
-             + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in ("up", "down", "flat", None))
+             + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in _STEPS
+                        if step != CONFLICT or table[value][step])
              for index, value in enumerate(values)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个取值未列）" if dropped else ""), SHORT)
-    numbers = {"rows": len(region.rows), "proven": proven, "segments": region.segments, "values": len(values)}
+    numbers = {"rows": len(region.rows), "proven": proven, "conflict": against, "segments": region.segments,
+               "timed": region.timed, "values": len(values)}
     for index, value in enumerate(values[:shown], 1):
-        numbers.update({f"value{index}_{step or 'unproven'}": table[value][step]
-                        for step in ("up", "down", "flat", None)})
+        numbers.update({f"value{index}_{step or 'unproven'}": table[value][step] for step in _STEPS})
     rest = values[shown:]
-    numbers.update({f"rest_{step or 'unproven'}": sum(table[value][step] for value in rest)
-                    for step in ("up", "down", "flat", None)})
+    numbers.update({f"rest_{step or 'unproven'}": sum(table[value][step] for value in rest) for step in _STEPS})
     basis = sorted(other for other, field in region.decided.items() if field in _CHAIN_FIELDS and other != column)
     cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
         (region.member_path, first[value], column) for value in values[:shown])
@@ -394,6 +414,24 @@ _BOUND = ("case_id", "import_id", "preview_revision", "source_sha256", "member_p
           "region_last_row")
 # One investigation reads one region at a time.
 _CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 1, threading.Lock()
+
+
+def _written(plan, member_path, header_row, last):
+    """{row: "up" | "down"} the rules read as written, and the rows they record as chain breakpoints."""
+    from ... import table_import
+
+    results = {result["_source_row"]: result for result in plan["rows"]}
+    written, breaks = {}, set()
+    for record in plan["records"]:
+        if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
+            continue
+        if table_amount_sign.BREAKPOINT in (record.get("details") or {}):
+            breaks.add(record["source_row"])
+        result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
+        sign = table_import._ledger_sign(result) if result is not None else 0
+        if sign:
+            written[record["source_row"]] = "up" if sign > 0 else "down"
+    return written, breaks
 
 
 def _entries(plan, member_path, header_row, last):
@@ -504,6 +542,8 @@ def _load(session, member_path, header_row, last):
         ledger = {record["source_row"] for record in plan["records"]
                   if record["member_path"] == member_path and header_row < record["source_row"] <= last
                   and record.get("reason_code") not in _NOT_LEDGER}
+        headings_read = {record["source_row"] for record in plan["records"]
+                         if record["member_path"] == member_path and record.get("reason_code") in _HEADING_ROWS}
         # Just above this region: from after the previous page's last row read
         # as a transaction with its time (or its heading row), whatever the
         # rules made of the rows between; the sheet's head stands apart for a
@@ -537,11 +577,16 @@ def _load(session, member_path, header_row, last):
         chain = (None if len(balances) == 1 and balance_chain.eligible_heading(headings.get(balances[0]) or "")
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
-        steps, segments = None, 0
+        steps, segments, timed = None, 0, 0
         if chain is None:
             entries = _entries(plan, member_path, header_row, last)
             if any(key is not None for _row, key, _entry in entries):
                 steps, segments = chain_steps(entries)
+                written, breaks = _written(plan, member_path, header_row, last)
+                steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
+                         for row, step in steps.items()}
+                timed = sum(1 for row, _key, entry in entries if steps.get(row) not in (None, CONFLICT)
+                            and entry.clock is not None and not entry.clock[2])
             else:
                 chain = "no_own_account"
     finally:
@@ -550,9 +595,9 @@ def _load(session, member_path, header_row, last):
     # A non-ledger row inside the table is no footer; only one after its last ledger row is.
     end = max(ledger, default=header_row)
     outside = tuple((row, cells, WITHIN if place[row] == FOOTER and row < end else place[row])
-                    for row, cells in sorted(read.items()) if row not in ledger)
+                    for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
-                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments)
+                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed=timed)
 
 
 def _read(binding):
@@ -563,6 +608,7 @@ def _read(binding):
     Unavailable when the preview moved on, the region is not the preview's or
     the original cannot be read back as registered.
     """
+    from ... import import_originals
     from ..cases import ServiceError
     from .. import import_ready_evidence, imports
 
@@ -591,7 +637,7 @@ def _read(binding):
             cached = _load(session, member_path, header_row, last)
         except Unavailable:
             raise
-        except (*_READ_ERRORS, ServiceError):
+        except (*_READ_ERRORS, import_originals.ET.ParseError, ServiceError):
             raise Unavailable("source_unreadable") from None
         current()
         with _CACHE_LOCK:
@@ -635,7 +681,7 @@ def check(name, target, columns):
     keys, columns = _TARGETS[name], sorted(set(columns))
     if len(columns) < len(keys):
         raise ArgumentError(f"本题可查的列不足{len(keys)}列，不能用 {name}。")
-    allowed = "、".join(map(str, columns))
+    allowed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
     example = json.dumps(dict(zip(keys, columns)))
     if not isinstance(target, Mapping) or set(target) != set(keys):
         wanted = "不带参数，传 {}" if not keys else f"参数只要 {'、'.join(keys)}，例：{example}"
@@ -643,7 +689,7 @@ def check(name, target, columns):
     taken = {}
     for key in keys:
         value = target[key]
-        if isinstance(value, str) and value.strip().isdigit():
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,6}", value.strip()):
             value = int(value.strip())
         if type(value) is not int or value not in columns:
             raise ArgumentError(f"{key} 须是本题可查的列号之一：{allowed}。例：{example}")

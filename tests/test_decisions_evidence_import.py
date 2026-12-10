@@ -133,6 +133,38 @@ def test_statements_inside_and_after_the_table_are_marked():
     assert found.text == "表外声明2条：第8行（表后）「打印人：乙」（无列相等）；第5行（表内）「备注：承前页」（无列相等）。"
 
 
+@pytest.mark.parametrize("cell,expected", [
+    ("户名：SYN甲，账号：SYN-0000000000000000001，币种：人民币",
+     "表外声明3条：第1行「户名：SYN甲」（无列相等）；第1行「账号：SYN-0000000000000000001」（列1相等1/1）；"
+     "第1行「币种：人民币」（无列相等）。"),
+    ("户名：张三；账号：6222021234567890123（币种：人民币）",
+     "表外声明3条：第1行「户名：张三」（无列相等）；第1行「账号：6222021234567890123」（无列相等）；"
+     "第1行「币种：人民币」（无列相等）。"),
+    ("账号:6222021234567890123币种:人民币",
+     "表外声明1条：第1行「账号:6222021234567890123币种:人民币」（无列相等）。"),
+])
+def test_a_statement_value_runs_to_the_next_label_after_a_separator_and_is_never_cut(cell, expected):
+    found = declarations(region(_M, 3, {1: "本方账号"}, [(4, {1: "SYN-0000000000000000001"})],
+                                outside=((1, {1: cell}),)))
+
+    assert found.text == expected
+
+
+def test_a_label_followed_by_another_label_is_no_statement():
+    found = declarations(region(_M, 3, {1: "本方账号"}, [(4, {1: "001"})],
+                                outside=((1, {1: "户名：", 2: "账号：", 3: "001"}), (2, {1: "户名", 2: "账号"}))))
+
+    assert found.text == "表外声明1条：第1行「账号：」「001」（列1相等1/1）。"
+
+
+def test_steps_against_the_written_direction_are_counted_apart():
+    found = direction_balance(_LEDGER._replace(steps={5: "down", 6: evidence_import.CONFLICT, 7: "up"}), 2)
+
+    assert found.text == ("列2「借贷标志」按余额链（已证2/4行，1段；另1行余额与写明方向相反，不计）：\"借\" 增0 减1 平0 反1 未证0；"
+                          "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
+    assert (found.numbers["proven"], found.numbers["conflict"], found.numbers["value1_conflict"]) == (2, 1, 1)
+
+
 def test_declarations_say_when_there_are_none():
     found = declarations(_LEDGER._replace(outside=()))
 
@@ -488,3 +520,43 @@ def test_a_date_beside_a_clock_is_one_time_and_proves_a_balance_after_each_row(c
 
     assert found.text == ("列3「收付标志」按余额链（已证2/3行，1段）：\"X\" 增1 减0 平0 未证1；"
                           "\"Y\" 增0 减1 平0 未证0。")
+
+
+@needs_reader
+def test_a_dated_ledger_with_the_balance_before_each_row_is_not_proven_against_its_written_direction(
+        client, make_case):
+    original = ("交易日期,交易金额,借贷标志,余额,本方账号,对方账号\n"
+                "2026-01-01,10.00,贷,100.00,SYN-A,SYN-B\n"
+                "2026-01-01,5.00,借,110.00,SYN-A,SYN-B\n"
+                "2026-01-01,20.00,贷,105.00,SYN-A,SYN-B\n"
+                "2026-01-01,7.00,借,125.00,SYN-A,SYN-B\n").encode()
+
+    found = _direction_proven(client, make_case, original, "SYN-dated")
+
+    assert (found.numbers["proven"], found.numbers["conflict"], found.numbers["timed"]) == (0, 3, 0)
+
+
+@needs_reader
+def test_an_unreadable_original_an_oversized_region_and_a_moved_region_are_unavailable(client, make_case, monkeypatch):
+    binding = _binding(preview(client, make_case("SYN limits"), _ORIGINAL, filename="SYN-limits.csv"))
+    tool = evidence_import.TOOLS["declarations"]
+    evidence_import._CACHE.clear()
+
+    with pytest.raises(evidence.Unavailable, match="stale"):
+        tool.run({**binding, "region_last_row": binding["region_last_row"] + 1}, {})
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_import, "MAX_CELLS", 5)
+        with pytest.raises(evidence.Unavailable, match="outside_limits"):
+            tool.run(binding, {})
+
+    def broken(*args, **kwargs):
+        raise import_originals.ET.ParseError("synthetic")
+        yield
+    with monkeypatch.context() as patch:
+        patch.setattr(import_originals, "iter_region_rows", broken)
+        with pytest.raises(evidence.Unavailable, match="source_unreadable"):
+            tool.run(binding, {})
+
+    first = tool.run(binding, {})
+    evidence_import._CACHE.clear()
+    assert tool.run(binding, {}) == first
