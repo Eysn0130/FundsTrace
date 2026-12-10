@@ -4,7 +4,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const smoke = require('./import-recovery-smoke.cjs');
-const { syntheticCsv, assertInterrupted, assertReceipt } = smoke;
+const { syntheticCsv, assertResuming, assertReceipt, assertResumedReceipt } = smoke;
 
 test('native recovery fixture has independent exact-money and duplicate expectations', () => {
   const lines = syntheticCsv().toString('utf8').trimEnd().split('\n');
@@ -17,13 +17,15 @@ test('native recovery fixture has independent exact-money and duplicate expectat
   assert.equal(lines.filter(line => line === lines[0]).length, 3);
 });
 
-test('a done or other failed task cannot pass interruption coverage', () => {
-  const interrupted = { stage: 'error', error_code: 'import_interrupted', recoverable: true,
-    source_available: true, result: null, done: 0 };
-  assert.doesNotThrow(() => assertInterrupted(interrupted));
-  assert.throws(() => assertInterrupted({ ...interrupted, stage: 'done' }));
-  assert.throws(() => assertInterrupted({ ...interrupted, error_code: 'import_failed' }));
-  assert.throws(() => assertInterrupted({ ...interrupted, result: { ok: 1 } }));
+test('only a queued automatic redo (P6) passes interruption coverage, not a done or failed task', () => {
+  const resuming = { stage: 'parsing', error_code: null, recoverable: false, source_available: true,
+    result: null, resumed_after_restart: true, resumed_notice: null };
+  assert.doesNotThrow(() => assertResuming(resuming));
+  assert.doesNotThrow(() => assertResuming({ ...resuming, stage: 'importing' }));
+  assert.throws(() => assertResuming({ ...resuming, stage: 'done' }));
+  assert.throws(() => assertResuming({ ...resuming, stage: 'error', error_code: 'import_interrupted', recoverable: true }));
+  assert.throws(() => assertResuming({ ...resuming, resumed_after_restart: false }));
+  assert.throws(() => assertResuming({ ...resuming, result: { ok: 1 } }));
 });
 
 test('native completion checks the independent row, duplicate and batch receipt', () => {
@@ -31,6 +33,11 @@ test('native completion checks the independent row, duplicate and batch receipt'
     result: { total: 20003, ok: 20000, rows_dup: 3, skipped: 0, batch_id: '2' } };
   assert.doesNotThrow(() => assertReceipt(job));
   assert.throws(() => assertReceipt({ ...job, result: { ...job.result, rows_dup: 0 } }));
+  const resumed = { ...job, resumed_after_restart: true,
+    resumed_notice: '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账' };
+  assert.doesNotThrow(() => assertResumedReceipt(resumed));
+  assert.throws(() => assertResumedReceipt(job));
+  assert.throws(() => assertResumedReceipt({ ...resumed, resumed_notice: null }));
 });
 
 test('the shipped recovered-import polling survives one HTTP timeout and still validates the receipt', async () => {
@@ -38,7 +45,8 @@ test('the shipped recovered-import polling survives one HTTP timeout and still v
   const start = source.indexOf("    const receipt = await check('recoveredImportCompleted'");
   const end = source.indexOf('    async function verifyCommitted()', start);
   assert.ok(start >= 0 && end > start);
-  const job = { stage: 'done', error_code: null,
+  const job = { stage: 'done', error_code: null, resumed_after_restart: true,
+    resumed_notice: '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账',
     result: { total: 20003, ok: 20000, rows_dup: 3, skipped: 0, batch_id: '2' } };
   let elapsed = 0, reads = 0;
   const timeouts = [], wait = async ms => { elapsed += ms; };
@@ -125,4 +133,16 @@ test('the shipped failure path records only a safe error category and failed-che
   assert.deepEqual(JSON.parse(JSON.stringify(report.failures)), [{ check: 'syntheticFailure', errorName: 'TimeoutError', elapsedMs: 124 }]);
   assert.equal(process.exitCode, 1); assert.equal(JSON.stringify(report).includes(privateValue), false);
   assert.deepEqual(smoke.failureDetails({ name: privateValue, message: privateValue }, 42), { errorName: 'UNCLASSIFIED', elapsedMs: 42 });
+});
+
+test('the shipped sequence answers the first screen before waiting for the redo and never recommits by hand', () => {
+  const source = fs.readFileSync(require.resolve('./import-recovery-smoke.cjs'), 'utf8');
+  const order = ["check('interruptedImportQueuedForAutomaticRedo'", "check('interruptionLeftNoPartialBatchFlowOrSource'",
+    "check('resumedImportBoundToCaseAndToken'", "check('workbenchFirstScreenAnswered'", "check('recoveredImportCompleted'",
+    "check('doneReceiptNeverReplayed'"].map(marker => source.indexOf(marker));
+  assert.ok(order.every(index => index > 0));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.equal(source.includes('import_interrupted'), false);
+  assert.equal(source.slice(order[0], order[4]).includes('/preview'), false);
+  assert.equal(source.slice(order[0], order[4]).includes('/commit`, post(commitRequest)))'), false);
 });

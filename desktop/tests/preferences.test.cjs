@@ -119,7 +119,7 @@ test('sandbox preload exposes only the narrow preferences API', () => {
     window: { addEventListener() {} },
     require(name) {
       assert.equal(name, 'electron');
-      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
+      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages', 'FundsRuntimeState'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });
@@ -129,6 +129,22 @@ test('sandbox preload exposes only the narrow preferences API', () => {
   exposed.changeAppearance({ theme: 'light' });
   assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label'],
     [CHANNEL, 'change-appearance', 'fund_appearance', { theme: 'light' }]]);
+});
+
+test('runtime-state preload offers a query and a subscription with state, progress and a reason only', async () => {
+  const listeners = new Map(), exposed = new Map(), calls = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../preload.cjs'), 'utf8'), {
+    window: { addEventListener() {} }, require: () => ({ contextBridge: { exposeInMainWorld: (name, value) => exposed.set(name, value) },
+      ipcRenderer: { on: (name, listener) => listeners.set(name, listener), sendSync: () => true, invoke: async (...args) => { calls.push(args); return { state: 'idle' }; } } }),
+  });
+  const api = exposed.get('FundsRuntimeState');
+  assert.deepEqual(Object.keys(api).sort(), ['get', 'subscribe']); assert.equal(Object.isFrozen(api), true);
+  await api.get(); assert.deepEqual(calls, [['funds-trace:runtime-state']]);
+  const seen = [], stop = api.subscribe(value => seen.push(JSON.parse(JSON.stringify(value))));
+  listeners.get('funds-trace:runtime-state')({}, { state: 'preparing', done: 3, total: 9, path: 'C:\\never', extra: 1 });
+  listeners.get('funds-trace:runtime-state')({}, null);
+  stop(); listeners.get('funds-trace:runtime-state')({}, { state: 'ready', done: 9, total: 9 });
+  assert.deepEqual(seen, [{ state: 'preparing', done: 3, total: 9 }]);
 });
 
 test('source-copy preload forwards only IDs, action and opaque tickets, never renderer paths', async () => {

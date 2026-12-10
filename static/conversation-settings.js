@@ -4,8 +4,29 @@
   const endpoint = document.querySelector('meta[name="funds-conversation-settings"]')?.content;
   const desktop = window.FundsDesktopHarnessSettings;
   if (window !== window.top || (!desktop && endpoint !== '/synthetic/settings')) return;
+  // First use of the installed app: the Agent's components may still be unpacking. The sections say so and fill in
+  // by themselves once they are ready.
+  let preparing=false,stopWaiting=null;
+  function waitForRuntime(){
+    if(stopWaiting||!window.FundsRuntimeState)return;
+    stopWaiting=window.FundsRuntimeState.subscribe(next=>{
+      if(next.state==='preparing'||next.state==='idle')return;
+      stopWaiting?.();stopWaiting=null;preparing=false;
+      for(const section of sections)section.render();
+      // Failed: the sections say they cannot be read (the panel shows why).
+      if(next.state!=='ready')for(const section of sections)section.announce?.('暂时无法读取这些设置。');
+      // The models page also needs its account list again (its first request failed while preparing).
+      if(next.state==='ready')refresh(Boolean(document.querySelector('[data-settings-panel="models"]:not([hidden])'))).catch(()=>{});
+    });
+  }
   async function request(action) {
-    if (desktop) return action ? desktop.change(action) : desktop.read();
+    if (desktop) {
+      try { return await (action ? desktop.change(action) : desktop.read()); }
+      catch (error) {
+        if (/DSH_PREPARING/.test(error?.message)) { preparing=true; waitForRuntime(); for(const section of sections)section.render(); }
+        throw error;
+      }
+    }
     const response = await fetch(endpoint, action ? {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(action), cache:'no-store',
     } : {cache:'no-store'});
@@ -266,6 +287,7 @@
     }
     function announce(text){status.textContent=text;status.hidden=!text}
     const section={
+      announce:text=>announce(text),
       async choosePreset(cards,input,revision){
         if(choosingPreset)return;
         choosingPreset=true;
@@ -302,7 +324,11 @@
         if(disposed||openEditor||choosingPreset||body.contains(document.activeElement)&&document.activeElement.dataset.editing)return;
         const focus=body.contains(document.activeElement)?document.activeElement.dataset.preference:null;
         body.replaceChildren();
-        if(!state){body.setAttribute('aria-busy','true');return}
+        if(!state){
+          body.setAttribute('aria-busy','true');
+          if(preparing)body.append(el('p','Agent 组件准备中，完成后这里会自动显示。','fta-description'));
+          return;
+        }
         body.removeAttribute('aria-busy');
         if(id==='appearance'){
           fieldGroup(section,body,'会话文字',['textFontFamily','fontSize','codeFontFamily','codeFontSize'],{
@@ -643,7 +669,9 @@
       drawFields();body.append(form);(choices||fieldsBox.querySelector('input,textarea'))?.focus();
     }
     sections.add(section);section.render();
-    refresh(id==='models').catch(()=>announce('暂时无法读取这些设置。'));
+    // While the Agent's components are preparing, the section says so (render) and refills when ready: no error.
+    refresh(id==='models').then(()=>{if(status.textContent==='暂时无法读取这些设置。')announce('')},
+      error=>{if(!/DSH_PREPARING/.test(error?.message))announce('暂时无法读取这些设置。')});
     const release=()=>{openEditor?.finishInput?.();disposed=true;sections.delete(section);seat.replaceChildren()};
     release.beforeClose=async()=>{
       if(modelWrite)await modelWrite;

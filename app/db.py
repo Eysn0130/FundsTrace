@@ -557,6 +557,14 @@ create table if not exists source_number_members (
     case_id integer not null, source_id varchar not null, member_path varchar not null,
     primary key (case_id, source_id, member_path)
 );
+-- Members whose cells under no heading were read too (review of df74368,
+-- H1): a member completed before (by a build that marked a table without
+-- number columns complete unread) states unknown unnamed text unless its
+-- header names every column. Not packaged yet (the unnamed_numbers layer).
+create table if not exists source_number_unnamed (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    primary key (case_id, source_id, member_path)
+);
 -- Same-side pending groups and folds (app/same_side_pairs.py): derived with
 -- events and mirror folds, never packaged.
 create table if not exists same_side_state (
@@ -669,6 +677,16 @@ create table if not exists import_column_decisions (
     position varchar not null, decision_json varchar not null, recorded_at timestamp not null,
     primary key (import_id, position)
 );
+-- Column uses the user confirmed, keyed by the digest of the whole heading row
+-- (every cell in order) and the field. A later preview with the same heading
+-- row offers the same column for confirmation again, with no model call.
+-- Digests and column numbers only, on this machine, outside every case and
+-- case package. Deleting a row forgets it.
+create table if not exists import_column_memory (
+    header_sha256 varchar not null, field varchar not null, column_number integer not null,
+    heading_sha256 varchar not null, confirmed_at timestamp not null,
+    primary key (header_sha256, field)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.
@@ -677,6 +695,33 @@ create table if not exists import_upload_staging (
     suffix varchar not null,
     run_id varchar not null,
     created_at timestamp not null
+);
+-- Re-reading registered originals after an interpretation upgrade (P5,
+-- app/services/upgrade_reread.py), one row per case. snapshot_dir holds the
+-- previous revision a revert restores, staging_dir an attempt not yet
+-- committed, removed at the next start. code_identity is the program that
+-- wrote the snapshot, tracked_digest the canvas references it left,
+-- review_json the originals left for review, attempts the starts that began
+-- the current re-read, forced a user request past the large-case wait.
+-- Local undo history, never packaged.
+create table if not exists case_rereads (
+    case_id integer primary key, generation integer not null, declined_generation integer not null,
+    state varchar not null, snapshot_dir varchar, staging_dir varchar, write_revision varchar,
+    summary_json varchar, progress_done integer not null, progress_total integer not null,
+    updated_at_utc timestamp not null, code_identity varchar, review_json varchar,
+    tracked_digest varchar, attempts integer not null default 0, forced boolean not null default false
+);
+alter table case_rereads add column if not exists tracked_digest varchar;
+alter table case_rereads add column if not exists attempts integer default 0;
+alter table case_rereads add column if not exists forced boolean default false;
+-- A read of originals that came back, added to this generation's revision (its snapshot stays
+-- the revert point), and the file mapping the case's flows back to those before this generation.
+alter table case_rereads add column if not exists restore_due boolean default false;
+alter table case_rereads add column if not exists mapping_file varchar;
+-- Revision folders no longer needed, deleted after the commit that released
+-- them and again at the next start: never found by scanning.
+create table if not exists reread_folder_gc (
+    path varchar primary key, registered_at timestamp not null
 );
 """
 

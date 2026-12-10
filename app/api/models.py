@@ -775,6 +775,10 @@ class ImportPreview(ContractModel):
     table_summary: TableSummary | None = None
     automatic: bool = False
     layout_model_assisted: bool = False
+    # Cells of this preview sent to the background 2+1 (asked, or offered from
+    # the user's earlier confirmation); left out when 0, as when the models
+    # cannot answer now.
+    column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None
@@ -855,6 +859,14 @@ class ImportSourceColumnEdit(ContractModel):
     primary: Literal["reported_transaction_place", "summary", "channel"] | None = None
 
 
+class ColumnDecisionChoice(ContractModel):
+    """Use one staged 2+1 column choice of this preview (`receipt_id` is its
+    position). An unproved choice needs the user's confirmation in its mapping
+    cell and is then the user's own choice."""
+    receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    confirmed_by_user: bool = False
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -864,6 +876,9 @@ class RepreviewRequest(ContractModel):
     reference_policy: Literal["transaction-reference-v1"] | None = None
     ready_revision: ReadyEvidenceRevision | None = None
     column_edits: list[ImportSourceColumnEdit] | None = Field(default=None, max_length=256)
+    # Repreview only: a commit uses what the preview froze. One batch, one
+    # preview revision: any choice that does not hold refuses the whole batch.
+    column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -906,6 +921,17 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+class ImportModelMapping(ContractModel):
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    member_path: str
+    header_row: int
+    column: int
+    basis: Literal["model_verified", "manual_override"]
+    model_suggested: bool
+    decided_by: Literal["two_plus_one", "user_memory"]
+    proof_kind: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -934,6 +960,8 @@ class ImportResult(ContractModel):
     member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
     readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
                                      description="Session-level readings this source was read by, name to version.")
+    # Column uses frozen from 2+1 into this import (codes only).
+    model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):
@@ -981,8 +1009,93 @@ class ImportSession(ContractModel):
     recoverable: bool
     resumed_after_restart: bool = False
     resumed_notice: str | None = None
+    upgrade_reread: bool = False
+    upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+
+
+class RereadFact(ContractModel):
+    amount: Amount
+    currency: str | None
+    payer_account: str | None
+    payee_account: str | None
+    trade_time: str | None
+    balance: Amount | None
+
+
+class RereadRow(ContractModel):
+    """One original row the re-read changed, named by its original (file, member, digest prefix, row)."""
+    filename: str
+    member_path: str
+    original: str
+    source_row: int
+    change: Literal["added", "removed", "changed", "display", "other"]
+    before: RereadFact | None
+    after: RereadFact | None
+
+
+class RereadCurrency(ContractModel):
+    currency: str
+    added: int
+    removed: int
+    changed: int
+    added_amount: Amount
+    removed_amount: Amount
+
+
+class RereadSkippedSource(ContractModel):
+    source_id: str
+    filename: str
+    reason: str
+    rows: int | None = None
+
+
+class RereadSummary(ContractModel):
+    """``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency
+    lines do; ``display`` and ``other`` count original rows; ``sources`` counts originals."""
+    added: int
+    removed: int
+    changed: int
+    display: int = 0
+    other: int
+    sources: int = 0
+    total: int
+    verdicts_to_confirm: int
+    by_currency: list[RereadCurrency]
+    rows: list[RereadRow]
+    skipped_sources: list[RereadSkippedSource]
+    generation: int
+    completed_at_utc: str
+    restored: bool = False
+
+
+class RereadApplyRequest(ContractModel):
+    """``force_large``: re-read a case too large for one package member now; its package
+    cannot be exported until case packages split large tables."""
+    force_large: bool = False
+
+
+class RereadProgress(ContractModel):
+    done: int
+    total: int
+
+
+class RereadStatus(ContractModel):
+    """Re-reading retained originals after an interpretation upgrade (P5)."""
+    case_id: Identifier
+    generation: int
+    state: Literal["none", "pending", "running", "current", "reverted", "failed", "waiting", "review", "deferred"]
+    progress: RereadProgress | None
+    summary: RereadSummary | None
+    message: str | None
+    revert_available: bool
+    revert_blocked: str | None
+    needs_review: list[RereadSkippedSource]
+    queued: bool | None = None
+    large: bool = False
+    rereadable: int | None = None
+    restoring: bool = False
 
 
 class ImportSessionList(ContractModel):
@@ -1105,7 +1218,8 @@ class SameSideNumberCell(ContractModel):
     heading: str
     column: int
     value: str
-    kind: Literal["issued", "ordinal"]
+    # "unnamed": a cell no heading names (review of 3beacb1, H-b), heading "无列名".
+    kind: Literal["issued", "ordinal", "unnamed"]
 
 
 class SameSideRecord(ContractModel):
@@ -1126,15 +1240,25 @@ class SameSideRecord(ContractModel):
 class SameSidePairCandidate(ContractModel):
     left: SameSideRecord
     right: SameSideRecord
-    # "historical": two rows a former import kept apart that differ in no
-    # number cell, their row ordinal included.
-    relation: Literal["possible", "same_number", "ordinal", "historical"]
+    # same-side-pending-v8: numbers that may be one, or a row beside one
+    # whose cells can no longer be read ("possible", ruling D3); a row's
+    # related number naming the other's own number while the other facts
+    # match only in part ("related", F47); the same numbers on rows of two files
+    # that a source read through its originals does not prove one row
+    # ("unproved", ruling 2026-12-04 item 1).
+    relation: Literal["possible", "related", "unproved"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None
     # Whether this pair's own answer decides it: not a chain of other
     # answers, nor a group answer (withdrawn on the group).
     withdrawable: bool
+    # Only when the two amounts differ (F47, item 3): the record whose amount
+    # counts if the pair is judged one payment, kept by the smallest stable
+    # content key ("other" when a standing fold keeps a third record), and
+    # the exact difference of the two amounts (null across currencies).
+    kept: Literal["left", "right", "other"] | None = None
+    amount_difference: Amount | None = None
 
 
 class SameSidePairPage(ContractModel):
@@ -1917,7 +2041,10 @@ class ColumnUseDecision(ContractModel):
                    "counter_name"]
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    basis: Literal["model_header_choice"]
+    # remembered_confirmation: the column the user confirmed under the same
+    # whole heading row on this machine, offered again without a model.
+    basis: Literal["model_header_choice", "remembered_confirmation"]
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
     first: list[ColumnUseFirst]
@@ -1926,11 +2053,29 @@ class ColumnUseDecision(ContractModel):
     material_counts: dict[str, Any]
     runtime_revision: str | None
     gate: dict[str, str]
+    # suggested: staged beside this preview; frozen: in the import session
+    # (proved, or confirmed by the user); superseded: the user remapped since.
+    status: Literal["suggested", "frozen", "superseded"] = "suggested"
 
 
 class ColumnUseDecisions(ContractModel):
     revision: str
     decisions: list[ColumnUseDecision]
+    # Planned questions of this revision with no answer yet.
+    pending: int = 0
+
+
+class ColumnMemoryEntry(ContractModel):
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    column: int
+    heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    confirmed_at: str
+
+
+class ColumnMemory(ContractModel):
+    """Column uses the user confirmed on this machine, by whole heading row (digests only)."""
+    entries: list[ColumnMemoryEntry]
 
 
 class ColumnUseAskRequest(ContractModel):

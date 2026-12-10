@@ -55,6 +55,16 @@ try {
     Copy-Item -LiteralPath $StageDir -Destination (Join-Path $HarnessRoot "stage") -Recurse
     Remove-Item -LiteralPath $StageDir -Recurse -Force
     Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
+    # The background review reads only its subset of the same stage, with its profile and support files, and runs
+    # the same Node under a file name of its own (excluded from Windows Error Reporting). electron-builder's
+    # afterPack copies this tree beside harness-runtime.
+    $ReviewRoot = Join-Path $ProjectRoot "build/desktop/review-runtime"
+    if (Test-Path -LiteralPath $ReviewRoot) { Remove-Item -LiteralPath $ReviewRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $ReviewRoot | Out-Null
+    Invoke-Checked { & $PythonExe -m app.services.official_review_runtime (Join-Path $HarnessRoot "stage") (Join-Path $ReviewRoot "files") win32-x64 }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/profile") -Destination (Join-Path $ReviewRoot "profile") -Recurse
+    foreach ($Support in @("relay.mjs", "realpath.mjs")) { Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/$Support") -Destination $ReviewRoot }
+    Copy-Item -LiteralPath (Join-Path $HarnessRoot "node/bin/node.exe") -Destination (Join-Path $ReviewRoot "fundstrace-review-node.exe")
     # The local review models' llama.cpp server: the pinned upstream files (desktop/llama-runtime.json) and the
     # Visual C++ runtime they import, app-local beside them. electron-builder packs build/desktop/llama; afterPack and
     # the installed-app check verify it against the pin and build/desktop/llama-receipt.json.
