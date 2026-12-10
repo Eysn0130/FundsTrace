@@ -4,8 +4,26 @@
   const endpoint = document.querySelector('meta[name="funds-conversation-settings"]')?.content;
   const desktop = window.FundsDesktopHarnessSettings;
   if (window !== window.top || (!desktop && endpoint !== '/synthetic/settings')) return;
+  // First use of the installed app: the Agent's components may still be unpacking. The sections say so and fill in
+  // by themselves once they are ready.
+  let preparing=false,stopWaiting=null;
+  function waitForRuntime(){
+    if(stopWaiting||!window.FundsRuntimeState)return;
+    stopWaiting=window.FundsRuntimeState.subscribe(next=>{
+      if(next.state==='preparing'||next.state==='idle')return;
+      stopWaiting?.();stopWaiting=null;preparing=false;
+      for(const section of sections)section.render();
+      if(next.state==='ready')refresh().catch(()=>{});
+    });
+  }
   async function request(action) {
-    if (desktop) return action ? desktop.change(action) : desktop.read();
+    if (desktop) {
+      try { return await (action ? desktop.change(action) : desktop.read()); }
+      catch (error) {
+        if (/DSH_PREPARING/.test(error?.message)) { preparing=true; waitForRuntime(); for(const section of sections)section.render(); }
+        throw error;
+      }
+    }
     const response = await fetch(endpoint, action ? {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(action), cache:'no-store',
     } : {cache:'no-store'});
@@ -302,7 +320,11 @@
         if(disposed||openEditor||choosingPreset||body.contains(document.activeElement)&&document.activeElement.dataset.editing)return;
         const focus=body.contains(document.activeElement)?document.activeElement.dataset.preference:null;
         body.replaceChildren();
-        if(!state){body.setAttribute('aria-busy','true');return}
+        if(!state){
+          body.setAttribute('aria-busy','true');
+          if(preparing)body.append(el('p','Agent 组件准备中，完成后这里会自动显示。','fta-description'));
+          return;
+        }
         body.removeAttribute('aria-busy');
         if(id==='appearance'){
           fieldGroup(section,body,'会话文字',['textFontFamily','fontSize','codeFontFamily','codeFontSize'],{

@@ -7,8 +7,25 @@
   const base = new URL('.', document.currentScript.src).pathname;
   let harnessCase = null, harnessPath = null, stopFonts = () => {}, toolsPathPromise = null;
   // One Harness binding per window: the case's conversation, file view and managers share it.
+  // The installed app may still be unpacking the Harness (first use): everything that opens one waits for it here.
+  // onProgress sees {state:'preparing'|'idle', done, total}; a failure rejects with its reason code.
+  function runtimeReady(onProgress) {
+    const api = window.FundsRuntimeState;
+    if (!live || !api) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let settled = false, stop = () => {};
+      const look = state => {
+        if (settled) return;
+        if (!state || state.state === 'ready' || state.state === 'off') { settled = true; stop(); resolve(); return; }
+        if (state.state === 'failed') { settled = true; stop(); reject(Object.assign(Error('RUNTIME_FAILED'), {reason: state.reason || ''})); return; }
+        onProgress?.(state);
+      };
+      stop = api.subscribe(look);
+      api.get().then(look, () => { if (!settled) { settled = true; stop(); resolve(); } });
+    });
+  }
   function harnessFor(caseId) {
-    if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
+    if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = runtimeReady().then(() => window.FundsAgentWorkbench.open(caseId)); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
     return harnessPath;
   }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
@@ -391,7 +408,8 @@
     },
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
-    toolsPath: () => live ? (toolsPathPromise ||= window.FundsAgentWorkbench.tools().catch(error => { toolsPathPromise = null; throw error; })) : null,
+    runtimeReady,
+    toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
