@@ -42,7 +42,7 @@ if (isolatedRoot) {
   app.setPath('sessionData', storage);
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
-// Read after the name is set, so userData is the app's own folder.
+// Decided once the app's name is set (startup flags only; there is no settings switch).
 if (app.isPackaged) agentWorkbench = agentPanelWanted();
 app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
@@ -434,6 +434,8 @@ else {
         // antivirus), the panel is unavailable and everything else carries on.
         try {
           const paths = await runtimePaths();
+          // The data service's port, before the windows' origin becomes the gateway's.
+          const dataPort = Number(new URL(origin).port);
           const { createGateway } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'gateway.mjs')).href);
           const { prepareHosts, homeFor } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'host.mjs')).href);
           const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
@@ -448,7 +450,10 @@ else {
             // Recycle Bin. Development runs keep them in the run's temporary folder.
             ...(app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', 'cases'),
               dataDir:await fs.realpath(path.join(app.getPath('userData'), 'data')), trash:file => shell.trashItem(file)} : {}),
-            localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
+            // Installed app: the data service's foreground relay to the local model, asked at each Host start (its key
+            // changes with each data-service start). Development: a llama server named by FT_AGENT_LOCAL_MODEL_PORT.
+            localModel: app.isPackaged ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
+              : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
             fixture:!app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
               model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
               entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],

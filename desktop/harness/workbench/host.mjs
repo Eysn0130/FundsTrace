@@ -54,19 +54,27 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     {id:'fundstrace-canvas',name:path.join(adapterRoot,'client','canvas','index.js')},
     ...(fixture?.entries || []),
   ];
-  // The default foreground model is the local 2+1 review model; users may add API providers in settings.
-  let route, overlay=fixture?.overlay || '';
-  if (!fixture && localModel) {
-    if (!Number.isInteger(localModel.port) || localModel.port<1024 || localModel.port>65535 || !/^[A-Za-z0-9._-]+$/.test(localModel.model)) throw Error('Invalid local model');
-    route={provider:localProvider, model:localModel.model};
-    extraEntries.push({id:'fundstrace-local-model', name:'@deepseek-ai/dsh-llm-pi-ai/provider', config:{
-      // The loopback llama server needs no key; pi-ai still requires a non-empty one.
+  // The default foreground model when the user has not chosen one: the local Qwen the background 2+1 review uses,
+  // through the data service's loopback relay (it yields to the review; upstream's own retry carries the answer on).
+  // localModel is {port, model} (development: a llama server on that port) or a function asked at every Host start
+  // for {baseUrl, model, apiKey} or null (installed app: GET /__desktop/agent-model).
+  const modelRoute=async()=>{
+    if (fixture || !localModel) return null;
+    const found=typeof localModel==='function' ? await localModel().catch(()=>null) : {baseUrl:'http://127.0.0.1:'+localModel.port+'/v1',model:localModel.model,apiKey:'loopback-no-auth'};
+    if (!found) return null;
+    const url=new URL(found.baseUrl);
+    if (url.protocol!=='http:' || url.hostname!=='127.0.0.1' || !url.port || url.pathname!=='/v1' || !/^[A-Za-z0-9._-]+$/.test(found.model)
+      || typeof found.apiKey!=='string' || !found.apiKey) throw Error('Invalid local model');
+    return {model:found.model, key:found.apiKey, entry:{id:'fundstrace-local-model', name:'@deepseek-ai/dsh-llm-pi-ai/provider', config:{
+      // The key travels in the Host's environment only (it changes with every data-service start).
       provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
-      baseURL:'http://127.0.0.1:'+localModel.port+'/v1',
-      models:[{id:localModel.model, name:'循迹助手', contextWindow:32768}],
-    }});
-    overlay='- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+localModel.model+'\n';
-  }
+      baseURL:url.origin+'/v1',
+      models:[{id:found.model, name:'循迹助手', contextWindow:32768}],
+      // A background review can hold the model for minutes: upstream retries (429/503 with Retry-After, a cut stream)
+      // keep the answer going instead of failing it.
+      retryPolicy:{mode:'normal', maxRetries:60, backoff:{maxDelayMs:10000}},
+    }}, overlay:'- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+found.model+'\n'};
+  };
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
   // Registry changes run one at a time.
@@ -92,7 +100,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
-    const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
+    // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
+    const local=role==='tools' ? null : await modelRoute();
+    const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
+    const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;
     if (caseRoot && role!=='settings') {
@@ -163,7 +174,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if (role!=='tools') await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
-    if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
+    if (local) { env.FT_HARNESS_LOCAL_MODEL=local.model; env.FT_LOCAL_MODEL_KEY=local.key; }
     const command=node, args=[cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
