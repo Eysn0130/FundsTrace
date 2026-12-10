@@ -120,6 +120,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
+           "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
@@ -412,8 +413,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
-           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, long_numbers=True,
-           unit_statement=True):
+           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, balance_reading=True,
+           long_numbers=True, unit_statement=True):
     if not unit_statement:
         # The former unit-statement reading, for the reading gate's comparison;
         # every parse inside the block (members included) reads by it.
@@ -421,6 +422,23 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                    if name not in ("source", "mode", "mapping", "unit_statement")}
         with unit_statement_reading.reading(False):
             return _parse(source, mode, mapping, **options)
+    if not balance_reading:
+        # The former balance reading, for the reading gate's comparison.
+        with table_import.historical_balance_reading():
+            return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
+                          reference_policy=reference_policy, verified_reference=verified_reference,
+                          _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
+                          confirmed_layout=confirmed_layout, intake_policy=intake_policy,
+                          pdf_member_observations=pdf_member_observations, narrative_decisions=narrative_decisions,
+                          trial_members=trial_members, transaction_status_policy=transaction_status_policy,
+                          subaccount_choice=subaccount_choice, recognize_material_feedback=recognize_material_feedback,
+                          reported_bank_name_roles=reported_bank_name_roles, retain_physical_csv=retain_physical_csv,
+                          source_column_edits=source_column_edits, direction_alternatives=direction_alternatives,
+                          reported_direction_codes=reported_direction_codes, posting_selection=posting_selection,
+                          transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
+                          upload_notes=upload_notes, defer_unreadable=defer_unreadable,
+                          amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
+                          cell_reading=cell_reading, long_numbers=long_numbers)
     if not cell_reading:
         # The historical cell reading, for the reading gate's comparison.
         with table_import.historical_cell_reading():
@@ -1000,7 +1018,11 @@ def _bind_reading_history(case_id, plan, rows, stats):
         batch = cursor.fetchmany(1024)
     if links:
         plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
-    _table_history_conflicts(plan, rows, stats, conflicting, reason=table_import.READING_HISTORY_REASON)
+    # An archive's held row carries the archive basis, as its other history
+    # holds do; a package accepts the table basis on table sources only.
+    basis = (table_import.ARCHIVE_HISTORY_CONFLICT_BASIS if plan["profile"] in table_archive.SUPPORTED_PROFILES
+             else table_import.HISTORY_CONFLICT_BASIS)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=basis, reason=table_import.READING_HISTORY_REASON)
 
 
 def _bind_occurrence_history(case_id, plan, rows, stats):
@@ -2840,6 +2862,7 @@ _READING_GATES = {
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
+    table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
     unit_statement_reading.RECEIPT_KEY: (unit_statement_reading.VERSION, unit_statement_reading.REPREVIEW),
 }
@@ -2873,6 +2896,8 @@ def _reading_off(name, request):
         return {"cell_reading": False}
     if name == table_amount_sign.RECEIPT_KEY:
         return {"amount_sign": False}
+    if name == table_import.BALANCE_READING_RECEIPT_KEY:
+        return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
     if name == unit_statement_reading.RECEIPT_KEY:
@@ -2890,6 +2915,7 @@ def _readings_off(names, request):
 
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
+                  table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
                   unit_statement_reading.RECEIPT_KEY: unit_statement_reading.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
@@ -2947,6 +2973,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             continue
         if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
             continue  # The amount-sign reading did not read this source (a frozen profile).
+        if name == table_import.BALANCE_READING_RECEIPT_KEY and not (plan or {}).get(table_import.BALANCE_AFFECTED):
+            continue  # No balance column the reading reads.
         if name == long_number_reading.RECEIPT_KEY and not long_number_reading.applies(plan):
             continue  # No workbook: the long-number reading cannot read it otherwise.
         if name == table_import.CELL_READING_RECEIPT_KEY:
@@ -3047,12 +3075,12 @@ def _run(import_id):
                         # be told, so several are named together (review of
                         # 26da7f0).
                         # The amount-sign reading only reinterprets rows a
-                        # parse read; it never makes a source unreadable,
-                        # nor does the long-number or the unit-statement
-                        # reading (it only drops unit claims).
-                        concerned = [name for name in pending if name not in (
-                                         table_amount_sign.RECEIPT_KEY, long_number_reading.RECEIPT_KEY,
-                                         unit_statement_reading.RECEIPT_KEY) and (
+                        # parse read; it never makes a source unreadable.
+                        # Nor do the balance, long-number and unit-statement
+                        # readings (the last only drops unit claims).
+                        concerned = [name for name in pending if name not in {
+                                     table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
+                                     long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY} and (
                                      name != table_structure_reading.RECEIPT_KEY
                                      or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                         if not concerned:

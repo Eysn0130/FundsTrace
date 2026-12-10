@@ -7,7 +7,7 @@ The uploaded file is the original evidence, rather than a second raw-cell table.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 import contextlib
 import contextvars
 import csv
@@ -33,7 +33,7 @@ from .table_mapping import (
     ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
-from . import table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
+from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
@@ -1453,7 +1453,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD,
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
@@ -2683,7 +2683,10 @@ def _merged_misaligned_row(row, headers, candidates, mode, profile, reference_po
     for column in sorted({item["index"] for field in ("summary", "channel") for item in candidates.get(field, ())}):
         merged = [*row[:column], delimiter.join(row[column:column + extra + 1]), *row[column + extra + 1:]]
         outcome, *_ = _interpret_table_row(merged, candidates, mode, profile, reference_policy, source_contract, sign_contract)
-        if outcome[0] is not None and _merged_row_balance_closes(merged, candidates):
+        # A written direction stands beside non-closing same-row balances
+        # (F11: only a breakpoint is noted); here they must close.
+        if (outcome[0] is not None and outcome[3].get("balance_basis") != table_contracts.BREAKPOINT_BASIS
+                and _merged_row_balance_closes(merged, candidates)):
             found.append((column, merged))
     return found[0] if len(found) == 1 else (None, None)
 
@@ -2691,8 +2694,10 @@ def _merged_misaligned_row(row, headers, candidates, mode, profile, reference_po
 def _merged_row_balance_closes(row, candidates):
     """Whether the merged row states both its own before and after balances.
 
-    The interpreter has checked them against the amount and direction. This
-    single call site takes the shared balance chain once it is available.
+    The caller has checked that they close with the amount and direction (the
+    interpreter notes a same-row break rather than refusing a written
+    direction). This single call site takes the shared balance chain once it
+    is available.
     """
     before = [item for item in candidates.get("balance_before", ()) if item.get("same_entry_before")]
     after = [item for item in candidates.get("balance", ()) if item.get("same_entry_after")]
@@ -4314,9 +4319,43 @@ def cell_reading_on():
     return not table_time_formats.READINGS_OFF.get()
 
 
+# The balance reading (F11, F13, D4 step 3): an unreadable balance no longer
+# withholds its row, a written direction stands against its own disagreeing
+# before/after balances (a breakpoint only), and a closed balance chain
+# (balance_chain) may settle an over-precise amount or an unwritten
+# direction. A session prepared before it is compared by the reading gate.
+BALANCE_READING_RECEIPT_KEY = "balance_reading"
+BALANCE_READING_VERSION = 1
+BALANCE_READING = "balance-reading-v1"
+# Set on a parsed plan when a region has a balance column the reading reads.
+BALANCE_AFFECTED = "_balance_reading_read"
+_BALANCE_READING_OFF = contextvars.ContextVar("balance_reading_off", default=False)
+
+
+def balance_reading_on():
+    """Whether balances are read by the current balance reading."""
+    return not _BALANCE_READING_OFF.get()
+
+
+@contextlib.contextmanager
+def historical_balance_reading(off=True):
+    """Read balances as before the balance reading (for the commit's reading gate)."""
+    token = _BALANCE_READING_OFF.set(bool(off))
+    try:
+        yield
+    finally:
+        _BALANCE_READING_OFF.reset(token)
+
+
 def source_readings(plan):
     """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
     readings = dict(table_structure_reading.readings_of(plan))
+    if plan.get(BALANCE_AFFECTED):
+        readings[BALANCE_READING_RECEIPT_KEY] = BALANCE_READING
+    from .services import trial_trace_decision
+    if meaning := plan.get(trial_trace_decision.MEANING_PLAN_KEY):
+        # A registered description's balance meaning was read by this extractor.
+        readings[trial_trace_decision.MEANING_READING] = meaning
     readings.update(long_number_reading.readings_of(plan))
     readings.update(unit_statement_reading.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
@@ -4606,16 +4645,276 @@ def _identity_proof_candidates(candidates, own_side):
     return filtered, fallback_roles
 
 
+_BALANCE_SIDES = {"贷": 1, "借": -1}
+
+
+def _balance_money(value, candidate):
+    """A balance reads by the amount rules; a trailing 贷/借 names its side (F11)."""
+    text = _text(value)
+    if not text or text[-1] not in _BALANCE_SIDES:
+        return _money(value, candidate)
+    number = text[:-1].strip()
+    if not number or number.startswith(("+", "-", "(", "（")):
+        return None, "invalid_amount"
+    amount, error = _money(number, candidate)
+    return (None if amount is None else amount * _BALANCE_SIDES[text[-1]]), error
+
+
+def _balance_field(row, candidates, name, notes, issues=None):
+    """Read one balance; leave it empty when unreadable or contradictory (F11).
+
+    The balance never withholds the row: the original cell stays in the
+    source, the record says why the balance is empty, and the amount counts.
+    Outside the balance reading (historical_balance_reading) such a balance
+    withholds the row as before (``invalid_balance`` in ``issues``).
+    """
+    if issues is not None and not balance_reading_on():
+        found = []
+        for candidate in candidates.get(name, []):
+            amount, error = _money(_value(row, candidate), candidate)
+            if error:
+                issues.append("invalid_balance")
+            if amount is not None:
+                found.append(amount)
+        if len(set(found)) > 1:
+            issues.append("invalid_balance")
+        return found[0] if found else None
+    found, unread = [], []
+    for candidate in candidates.get(name, []):
+        value = _value(row, candidate)
+        amount, error = _balance_money(value, candidate)
+        if error:
+            unread.append(_text(value))
+        elif amount is not None:
+            found.append(amount)
+    if unread or len(set(found)) > 1:
+        cells = "、".join(f"「{cell[:64]}」" for cell in unread[:2]) if unread else "多个余额原格"
+        notes["balance_reading"] = (f"余额原格{cells}无法按金额规则读取" if unread else f"{cells}互相不一致"
+                                    ) + "，余额留空，原格保留可查；金额照常计入"
+        return None
+    return found[0] if found else None
+
+
+_PLAIN_OVER_PRECISE = re.compile(r"[0-9]+\.[0-9]{3,}")
+
+
+def _with_cell(row, column, value):
+    changed = list(row)
+    changed[column] = format(value, "f")
+    return changed
+
+
+def _chain_direction(row, candidates, direction):
+    """Candidates whose direction the balance chain states (no source cell holds it)."""
+    return {**candidates, "direction": [{"index": len(row), "rechecked_direction": direction,
+                                         "source_name": "", "chain_direction": True}]}
+
+
+class _KeptCells:
+    """Only the cells a later balance reading reads (``_value``), by index.
+
+    The balance chain reads a row's balance after the whole member is parsed;
+    keeping these few cells, not the parsed row, releases every other cell
+    before the next record is interpreted.
+    """
+    __slots__ = ("_cells", "_length")
+
+    def __init__(self, row, items):
+        indices = {index for item in items if "source_component" not in item
+                   for index in (item["index"], *(item.get("owner_name_anchor_indices") or ()))}
+        self._cells = {index: row[index] for index in indices if index < len(row)}
+        self._length = len(row)
+
+    def __len__(self):
+        return self._length
+
+    def __getitem__(self, index):
+        return self._cells.get(index, "")
+
+
+def _chain_balance(row, items, headers):
+    """The written balance the chain may read, or None (an available balance never)."""
+    from . import balance_chain
+    if not items or not all(balance_chain.eligible_heading(item.get("source_name") or _text(headers[item["index"]]))
+                            for item in items if "index" in item and item["index"] < len(headers)):
+        return None
+    return _balance_field(row, {"balance": list(items)}, "balance", {})
+
+
+def _chain_candidate(row, candidates, mode, read_row, reason, details):
+    """The movements a row the balances may settle could stand for (F13, D4 step 3).
+
+    Never rounded or guessed here. An amount written past the cent offers both
+    neighbouring cent values; a positive amount with no written direction offers
+    a credit and a debit. The row is read once, through the full row reading;
+    only a closed balance chain may later choose a value (see _chain_amounts).
+    Rows failing for any other reason, and signed, scaled or decorated cells,
+    stay as they are.
+    """
+    if not any(_text(_value(row, item)) for item in candidates.get("balance", ())):
+        return None
+    if reason == "missing_direction":
+        if mode != "B" or details.get("validation_issues") != "missing_direction":
+            return None
+        full = read_row(row, "in")
+        reading = full[0][0]
+        if reading is None or not reading["self_account"] or reading["amount"] <= 0:
+            return None
+        return {"column": None, "original": None, "movements": (reading["amount"], -reading["amount"]),
+                "result": reading, "reading": (("direction", "in"), full)}
+    cells = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
+             if "index" in item and _PLAIN_OVER_PRECISE.fullmatch(_text(_value(row, item)))]
+    if len(cells) != 1 or cells[0].get("factor") != 1 or cells[0].get("signed"):
+        return None
+    column, original = cells[0]["index"], _text(_value(row, cells[0]))
+    exact = Decimal(original)
+    values = (exact.quantize(_CENT, rounding="ROUND_FLOOR"), exact.quantize(_CENT, rounding="ROUND_CEILING"))
+    full = read_row(_with_cell(row, column, values[0]))
+    reading = full[0][0]
+    sign = _ledger_sign(reading) if reading is not None and reading["self_account"] else 0
+    if not sign or reading["amount"] <= 0:
+        return None
+    return {"column": column, "original": original, "movements": tuple(sign * value for value in values),
+            "result": reading, "reading": (("cell", column, values[0]), full)}
+
+
+def _carried(found, key, compute):
+    """A first-pass check, found again by the balance chain's second pass."""
+    if key not in found:
+        found[key] = compute()
+    return found[key]
+
+
+def _kept_reading(reading, recheck):
+    """A row reading kept for the chain's second pass: the outcome's result and
+    details are copied before the row loop changes them in place; the reading
+    options only when a direction recheck will use them."""
+    (result, disposition, reason, details), row_candidates, policy, interpreter, options = reading
+    return ((None if result is None else dict(result), disposition, reason, dict(details)), row_candidates, policy,
+            interpreter, options if recheck else None)
+
+
+def _chain_columns(candidates, headers):
+    """Whether this region has a balance column the chain may read."""
+    from . import balance_chain
+    items = candidates.get("balance", ())
+    return bool(items) and all(balance_chain.eligible_heading(item.get("source_name") or _text(headers[item["index"]]))
+                               for item in items if "index" in item and item["index"] < len(headers))
+
+
+def _pending_row_facts(row, candidates, headers, candidate):
+    """Account, currency, amount and balance a pending row shows, where the
+    region has a balance column the chain reads (None otherwise). A blank or
+    unreadable balance or amount is None: the row then only breaks its own
+    stream."""
+    from . import balance_chain
+    if not _chain_columns(candidates, headers):
+        return None
+    balance = _chain_balance(row, candidates.get("balance", ()), headers)
+    if candidate is not None:
+        result = candidate["result"]
+        return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance)
+    account = next((text for item in candidates.get("self_account", ()) if (text := _text(_value(row, item)))), None)
+    currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
+    written = [cell for cell in currency_cells if cell]
+    currency = ("CNY" if not written else (code if len({_source_currency(cell) for cell in written}) == 1
+                                           and (code := _source_currency(written[0])) in _ISO_CURRENCIES else None))
+    cells = [(_value(row, item), item) for field in ("amount", "income_amt", "expense_amt")
+             for item in candidates.get(field, ()) if _text(_value(row, item))]
+    read = [_money(cell, item)[0] for cell, item in cells]
+    amounts = {abs(value) for value in read if value is not None and value != 0}
+    amount = (None if any(value is None for value in read) or len(amounts) > 1
+              else next(iter(amounts)) if amounts else Decimal(0))
+    return balance_chain.pending_facts(account, currency, amount, balance)
+
+
+def _ledger_sign(result):
+    own = result["self_account"]
+    if result["payee_account"] == own != result["payer_account"]:
+        return 1
+    if result["payer_account"] == own != result["payee_account"]:
+        return -1
+    return 0
+
+
+def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
+    """Read each member's own-account streams for the movements the chain proves.
+
+    Every data row keeps its physical place (balance_chain.streams): a
+    transaction or candidate in its own account's stream, a pending row by the
+    facts it shows (compared, never adopted), any row the reader could not
+    place (unreadable account, or never interpreted) as a break.
+
+    breaks: (member path, source row) of the amount-sign reading's reversal
+    class (table_amount_sign.chain_breaks) whose marks the strict pairing
+    writes only after this parse. A record of a liability book
+    (``source_book_kind``, F53: its balance rises with spending) is never
+    read as a deposit book's: it only breaks its stream.
+    """
+    from . import balance_chain
+
+    by_record = {result["_source_row"]: result for result in plan["rows"]}
+    members = defaultdict(list)
+    for record in plan["records"]:
+        # The amount-sign reading's reversal class (S0, F69) breaks in place.
+        reversal = (balance_chain.reversal_break(record["details"])
+                    or (record["member_path"], record["source_row"]) in breaks
+                    or record["details"].get(table_amount_sign.BOOK_KIND_FIELD) == table_amount_sign.LIABILITY_BOOK)
+        if record["disposition"] not in {"accepted", "unresolved", "non_monetary"} and not reversal:
+            continue
+        key = (record["member_path"], record["source_row"])
+        stashed = chain_rows.get(key)
+        candidate = candidates.get(key)
+        result = candidate["result"] if candidate else by_record.get(record["record_no"])
+        if stashed is None:
+            stream, entry = None, balance_chain.Entry(None, ())
+        elif result is not None and result.get("self_account") and result.get("currency"):
+            row, items, headers, _ = stashed
+            sign = _ledger_sign(result)
+            movements = candidate["movements"] if candidate else (sign * result["amount"],) if sign else ()
+            stamp = result.get("trade_time_utc") or result["trade_time"]
+            stream = (balance_chain.account_key(result["self_account"]), result["currency"])
+            entry = balance_chain.Entry(_chain_balance(row, items, headers), movements,
+                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
+        else:
+            stream, entry = balance_chain.pending_entry(stashed[3], record["disposition"])
+        if reversal:
+            # A reversal, the row it reverses, a possibly reversed row or a row
+            # of a pair breaks its stream in place and is never settled.
+            entry = balance_chain.Entry(None, ())
+        members[record["member_path"]].append((stream, key, entry))
+    proved = {}
+    for rows in members.values():
+        for stream in balance_chain.streams(rows).values():
+            chain = balance_chain.analyse(entry for _, entry in stream)
+            for (key, _), movement in zip(stream, chain.movement):
+                candidate = candidates.get(key)
+                if candidate is None or movement is None or movement not in candidate["movements"]:
+                    continue
+                amount = abs(movement)
+                if candidate["column"] is None:
+                    direction = "in" if movement > 0 else "out"
+                    basis = (f"原表未写收付方向；前后余额闭合证明本笔为{'入账' if movement > 0 else '出账'} "
+                             f"{amount}，按此计入")
+                else:
+                    direction = None
+                    basis = (f"原格「{candidate['original']}」超过两位小数，不四舍五入；"
+                             f"前后余额闭合证明本笔为 {amount}，按此计入")
+                proved[key] = {"column": candidate["column"], "amount": amount, "direction": direction,
+                               "basis": basis, "original": candidate["original"]}
+    return proved
+
+
 def _amount_field(row, candidates, name, issues):
     found = []
     for candidate in candidates.get(name, []):
         amount, error = _money(_value(row, candidate), candidate)
         if error:
-            issues.append("invalid_balance" if name in {"balance", "balance_before"} else error)
+            issues.append(error)
         if amount is not None:
             found.append(amount)
     if len(set(found)) > 1:
-        issues.append("invalid_balance" if name in {"balance", "balance_before"} else "conflicting_amount")
+        issues.append("conflicting_amount")
     return found[0] if found else None
 
 
@@ -5174,8 +5473,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     amount = _amount_field(row, candidates, "amount", issues)
     income = _amount_field(row, candidates, "income_amt", issues)
     expense = _amount_field(row, candidates, "expense_amt", issues)
-    balance = _amount_field(row, candidates, "balance", issues)
-    before = _amount_field(row, candidates, "balance_before", issues) if source_contract else None
+    balance = _balance_field(row, candidates, "balance", notes, issues)
+    before = _balance_field(row, candidates, "balance_before", notes, issues) if source_contract else None
     # The amount-sign reading (table_amount_sign) of an own-ledger row.
     reading = amount_sign if amount_sign is not None and mode == "B" else None
     split_negative = (income is not None and income < 0) or (expense is not None and expense < 0)
@@ -5394,8 +5693,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if source_contract:
         # All semantic candidates remain active; the contract was compiled once
         # for the entire region, not selected from each row's balance fit.
-        after = _amount_field(row, {"balance": [item for item in candidates.get("balance", [])
-                                              if item.get("same_entry_after")]}, "balance", issues)
+        after = _balance_field(row, {"balance": [item for item in candidates.get("balance", [])
+                                               if item.get("same_entry_after")]}, "balance", notes, issues)
         paired_before = before if any(item.get("same_entry_before") and _text(_value(row, item))
                                       for item in candidates.get("balance_before", [])) else None
         party_direction = None
@@ -5429,10 +5728,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         direction, contract_issues, contract_notes = table_contracts.resolve_direction(
             source_contract, mode="B" if fields["self_account"] else mode, amount=amount, direction=explicit_direction,
             signed_direction=read_direction or (sign_direction if signed else None), split_direction=split_direction,
-            party_direction=party_direction, before=paired_before, after=after)
+            party_direction=party_direction, before=paired_before, after=after,
+            written_break=balance_reading_on())
         if table_amount_sign.BREAKPOINT in notes and "balance_direction_conflict" in contract_issues:
             contract_issues = [issue for issue in contract_issues if issue != "balance_direction_conflict"]
-            contract_notes["balance_basis"] = "same_entry_breakpoint"
+            contract_notes["balance_basis"] = table_contracts.BREAKPOINT_BASIS
         issues.extend(contract_issues)
         notes.update(contract_notes)
         if sign_decided and not contract_issues and sign["basis"] in {
@@ -8447,10 +8747,14 @@ def _has_compact_dated_clock(row, candidates):
 
 def _interpret_table_row(row, candidates, mode, profile, reference_policy, source_contract, sign_contract,
                          *, check_direction=False, source_row=None, combined_column=None, transaction_status_policy=None,
-                         payer_role_conflict=None, endpoint_notes=(), amount_sign=None):
+                         payer_role_conflict=None, endpoint_notes=(), amount_sign=None, chain_direction=None):
     interpreter = _interpret_candidates if profile in ROLE_PROFILES else _interpret
     row_candidates, row_reference_policy = _typed_native_references(row, candidates, reference_policy)
     row_candidates = _row_time_declaration(row, row_candidates)
+    if chain_direction:
+        # A direction only the balance chain states (D4 step 3); every other
+        # row check below still applies.
+        row_candidates = _chain_direction(row, row_candidates, chain_direction)
     if profile == DEPOSIT_DIRECTION_TRIAL_PROFILE:
         direction = row_candidates["direction"][0]
         if _text(_value(row, direction)) == "存款":
@@ -8577,7 +8881,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
           withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None,
-          amount_sign=False, amount_sign_overrides=None, strict_pairing=frozenset()):
+          amount_sign=False, amount_sign_overrides=None, strict_pairing=frozenset(), chain_amounts=None,
+          chain_readings=None, chain_carry=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -8587,6 +8892,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
     amount_sign_overrides carries the amount-sign reading's second-pass
     decisions (see table_amount_sign.decide).
+    chain_amounts holds what a first pass found the balance chain proves for
+    rows it may settle: a cent value or a direction (see _chain_candidate).
+    chain_readings holds that pass's row readings (from its first chain
+    candidate on), so the second pass reinterprets only the rows whose reading
+    the chain changes; everything after a reading is replayed as before.
+    chain_carry holds the first pass's unit declarations and later-header
+    checks, which the second pass, reading the same rows, finds again.
     """
     arguments = dict(locals())
     day_month_proofs = {}
@@ -8989,6 +9301,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
+    precision_candidates, chain_rows, kept_readings = {}, {}, {}
+    carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
@@ -9101,13 +9415,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 item["reference_profile"] = VERIFIED_REFERENCE_POLICY
         verified_empty_rows = set(verified_reference.get("fallback_rows", ())) if verified_reference else set()
         source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
+        if balance_reading_on() and (candidates.get("balance") or candidates.get("balance_before")):
+            # The balance reading reads this region (the reading gate compares it).
+            plan[BALANCE_AFFECTED] = True
         header_names, feedback_header_names = _region_row_headers(headers, profile)
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
-        movement_units = table_movement_units.collect(
+        movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
-            endpoint_notes=direct_endpoint_notes)
+            endpoint_notes=direct_endpoint_notes))
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
@@ -9319,7 +9636,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason)
             elif (index in sections or (ambiguous_layouts and _unmistakable_header(row, profile, ambiguous_layouts))
-                  or not ambiguous_layouts and _later_header(row, candidates, profile)):
+                  or not ambiguous_layouts and _carried(carry["later"], (sheet["path"], index),
+                                                        lambda: _later_header(row, candidates, profile))):
                 if index in sections and len(row) == len(headers):
                     outcome, *_ = _interpret_table_row(
                         row, candidates, actual_mode, profile, active_reference_policy, source_contract,
@@ -9430,34 +9748,67 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The own account stated above the header (F3), cited per row.
                     row_money_candidates = {**row_money_candidates, **own_account["candidates"]}
                     structure_notes["own_account"] = own_account["cell"]
-                outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
-                    row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
-                    sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
-                    source_row=index, combined_column=combined_column, transaction_status_policy=transaction_status_policy,
-                    payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(index),
-                    endpoint_notes=(*endpoint_notes.get(0, ()), *endpoint_notes.get(index, ())),
-                    amount_sign=({"off": sign_off, "card": sign_card,
-                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
-                                                            document["header_rows"][-1] if document["header_rows"] else 0),
-                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
-                                  "status_columns": _status_columns(headers), "used": sign_used,
-                                  "status_filled": _filled_status_columns(
-                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
-                                      candidates, headers, status_filled, sheet["path"], row),
-                                  "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
-                                  "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
-                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
-                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
-                                  "mark": any(table_amount_sign.marked(_text(row[column]))
-                                              for column in _reversal_mark_columns(headers) if column < len(row))}
-                                 if sign_reading else None),
-                )
+                adopted = (chain_amounts or {}).get((sheet["path"], index))
+                sign_options = ({"off": sign_off, "card": sign_card,
+                                 "pairing": _strict_region(strict_regions, strict_pairing, headers,
+                                                           document["header_rows"][-1] if document["header_rows"] else 0),
+                                 "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
+                                 "status_columns": _status_columns(headers), "used": sign_used,
+                                 "status_filled": _filled_status_columns(
+                                     raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     candidates, headers, status_filled, sheet["path"], row),
+                                 "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
+                                 "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
+                                 "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
+                                 "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
+                                 "mark": any(table_amount_sign.marked(_text(row[column]))
+                                             for column in _reversal_mark_columns(headers) if column < len(row))}
+                                if sign_reading else None)
+
+                def read_row(reading, chain_direction=None):
+                    return _interpret_table_row(
+                        reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
+                        sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
+                        source_row=index, combined_column=combined_column,
+                        transaction_status_policy=transaction_status_policy,
+                        payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(index),
+                        endpoint_notes=(*endpoint_notes.get(0, ()), *endpoint_notes.get(index, ())),
+                        amount_sign=sign_options, chain_direction=chain_direction)
+                kept = chain_readings.pop((sheet["path"], index), {}) if chain_readings else {}
+                main_reading = (("cell", adopted["column"], adopted["amount"])
+                                if adopted and adopted["column"] is not None else ("main",))
+                reading = kept.get(main_reading) or read_row(
+                    _with_cell(row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
+                    else row)
+                if chain_amounts is None and precision_candidates:
+                    kept_readings[(sheet["path"], index)] = {("main",): _kept_reading(reading, check_direction_declaration)}
+                outcome, row_candidates, row_reference_policy, interpreter, options = reading
                 direction_excerpts = ()
                 if check_direction_declaration:
                     outcome, direction_excerpts = _recheck_direction(
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if adopted and adopted["direction"]:
+                    outcome = (kept.get(("direction", adopted["direction"])) or read_row(row, adopted["direction"]))[0]
+                    result, disposition, reason, parsed_details = outcome
+                    if "direction_basis" in parsed_details:
+                        parsed_details["direction_basis"] = table_contracts.CHAIN_DIRECTION_BASIS
+                    # The source states no direction: its ledger observation is not one.
+                    from . import source_ledger as ledger
+                    parsed_details.pop(ledger.FIELD, None)
+                if adopted and result is not None:
+                    parsed_details["balance_chain_basis"] = adopted["basis"]
+                    if adopted["original"] is not None:
+                        parsed_details["balance_chain_original"] = adopted["original"]
+                elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction"}
+                      and balance_reading_on()):
+                    candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details)
+                    if candidate is not None:
+                        precision_candidates[(sheet["path"], index)] = candidate
+                        which, full = candidate.pop("reading")
+                        kept_readings.setdefault((sheet["path"], index), {})[which] = _kept_reading(
+                            full, check_direction_declaration)
                 if reason == "invalid_time" and (column := _undecided_day_month(row_candidates)):
                     # The row waits for the order to be decided at its original position (F10).
                     parsed_details["reason"] = f"原表第 {column} 列日期的日、月顺序不能由整列确定，待决。"
@@ -9481,6 +9832,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       "reason": _beside_formula_basis(parsed_details, unit_origin)}
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
+                # A row of the amount-sign reading's reversal class keeps its
+                # account key, so it breaks only its own stream.
+                reversal = result is None and balance_chain.reversal_break(parsed_details)
+                if (disposition in {"unresolved", "non_monetary"} or reversal) and not money_problem and balance_reading_on() and (
+                        facts := _carried(carry["pending"], (sheet["path"], index), lambda: _pending_row_facts(
+                            row, row_candidates, headers, precision_candidates.get((sheet["path"], index))))):
+                    # What a pending row shows the chain, shared by import and analysis
+                    # and the same in both passes.
+                    parsed_details[balance_chain.PENDING_FIELD] = facts
+                if chain_amounts is None and (disposition in {"accepted", "unresolved", "non_monetary"} or reversal):
+                    # References only: balances are read if some row needs the chain.
+                    balance_items = row_candidates.get("balance", ())
+                    chain_rows[(sheet["path"], index)] = (_KeptCells(row, balance_items), balance_items, headers,
+                                                          parsed_details.get(balance_chain.PENDING_FIELD))
                 # An Excel amount format showing another currency (€, US$, $)
                 # contradicts a CNY reading no cell writes out: the default, a
                 # blank or a ¥ currency cell.
@@ -9645,7 +10010,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if fact is not None:
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
-                                           "strict": strict, "strict_claim": strict and _strict_claim(row, headers)})
+                                           "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
+                                           # Only the ordinary balance vocabulary feeds the chain.
+                                           "chain_balance": _chain_columns(candidates, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
@@ -9931,7 +10298,32 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             sheet["rows"] = []
         decoded = (None if arguments["decoded_csv"] is None
                    else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
-        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "day_month_orders": proven})
+        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "day_month_orders": proven,
+                         "chain_readings": None, "chain_carry": None})
+    if precision_candidates and (proved := _chain_amounts(
+            plan, precision_candidates, chain_rows,
+            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset())):
+        # The balance chain reads the records the amount-sign reading left
+        # (its reversal marks included) and keeps its decisions as they are.
+        sign_fallback = plan.get(table_amount_sign.FALLBACK)
+        plan["rows"].clear()
+        plan["records"].clear()
+        note_rows.clear()
+        # The second pass decodes the rows again: release this pass's copies.
+        chain_rows.clear()
+        precision_candidates.clear()
+        raw_rows = None
+        for sheet in sheets:
+            sheet["rows"] = []
+        decoded = (None if arguments["decoded_csv"] is None
+                   else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+        result = _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "chain_amounts": proved,
+                           "chain_readings": kept_readings, "chain_carry": carry,
+                           "amount_sign_overrides": (amount_sign_overrides if amount_sign_overrides is not None
+                                                     else {} if sign_reading else None)})
+        if sign_fallback:
+            result[table_amount_sign.FALLBACK] = sign_fallback
+        return result
     if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
@@ -9952,8 +10344,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             # The first pass consumed a member's one-shot decode; decode again.
             decoded = (None if arguments["decoded_csv"] is None
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+            # The chain's kept readings and checks belong to its own second pass.
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
-                             "withhold_yen": yen_needed})
+                             "withhold_yen": yen_needed, "chain_readings": None, "chain_carry": None})
     if day_watch is not None and _summary_rows(day_watch):
         structure_used.add("summary_row")
     if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):

@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1043,11 +1043,19 @@ def _table_journals(check, paths):
     # The cell reading version each table source records (readings layer):
     # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
     cell_readings = {}
+    # A standalone table read by amount-sign reading v2 or later ran the
+    # strict cancellation pairing on a copy (table_cancellations.resolve_strict):
+    # its unresolved rows may keep that pairing's finding (review of 2668a06).
+    strict_readers = set()
+    from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
                 where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
-            if reading := json.loads(value).get(table_import.CELL_READING_RECEIPT_KEY):
+            readings = json.loads(value)
+            if reading := readings.get(table_import.CELL_READING_RECEIPT_KEY):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
+            if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
+                strict_readers.add(source_id)
     if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
         _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
@@ -1217,7 +1225,8 @@ def _table_journals(check, paths):
             tiered_journal = tiered_members.get((source_id, path))
             cancellation_rule = source_profiles[source_id] in table_archive.CANCELLATION_PROFILES
             reason_codes = table_import.REASON_CODES | (frozenset(table_cancellations.REASONS)
-                                                        if cancellation_rule else frozenset())
+                                                        if cancellation_rule or source_id in strict_readers
+                                                        else frozenset())
             if source_profiles[source_id] in evidence_resolution.PROFILES:
                 reason_codes |= frozenset(import_attachments.REASONS) | {table_archive.UNREADABLE_REASON}
                 if role == "auxiliary":
@@ -1483,6 +1492,11 @@ def _table_journals(check, paths):
                 *table_archive.EVIDENCE_PROFILES, table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE,
             ):
                 detail_fields |= {table_archive.INTAKE_ROLE_DETAIL}
+            if isinstance(details, dict) and balance_chain.STATEMENT_FIELD in details:
+                if (details.get(table_archive.INTAKE_ROLE_DETAIL) != "description"
+                        or balance_chain.read_statement(details[balance_chain.STATEMENT_FIELD]) is None):
+                    _invalid("说明的余额含义记录无效")
+                detail_fields |= {balance_chain.STATEMENT_FIELD}
             if reason == table_archive.UNREADABLE_REASON:
                 detail_fields |= {table_archive.RETENTION_DETAIL}
             if source_profiles[source_id] in table_import.CONFIRMED_LAYOUT_PROFILES:

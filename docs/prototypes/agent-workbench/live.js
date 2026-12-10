@@ -133,6 +133,14 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     return embed;
   })();
   ready.catch(() => { avatar.state('lost', true); invalidate(); });
+  // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
+  // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
+  window.FundsLivePreviewSession = async () => {
+    await ready;
+    const mine = (state?.sessions || []).filter(item => item.workspaceId === workspaceId && !item.archived)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return mine[0]?.id || embed.start(workspaceId);
+  };
 
   async function sessionFor(session) {
     await ready;

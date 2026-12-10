@@ -36,13 +36,10 @@
 .cf-count {flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .cf-unread {flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .cf-pin-toggle {flex:none;display:grid;place-items:center;width:22px;height:22px;margin:-3px -4px -3px 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;opacity:0}
-.cf-pin-toggle::before {content:"";width:14px;height:14px;background:currentColor;
-  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat;
-  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.cf-pin-toggle svg {width:14px;height:14px}
 .cf-pin-toggle[aria-pressed=true] {opacity:1;color:var(--accent)}
-.cf-pin-toggle[aria-pressed=true]::before {
-  -webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E");
-  mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E")}
+.cf-pin-toggle .cf-pin-off, .cf-pin-toggle:hover .cf-pin-on {display:none}
+.cf-pin-toggle:hover .cf-pin-off {display:block}
 .cf-pin-toggle[aria-disabled=true] {cursor:default;color:var(--text-subtle)}
 .cf-row:is(:hover,:focus-within,:focus-visible) .cf-pin-toggle {opacity:1}
 .cf-pin-toggle:hover:not([aria-disabled=true]) {background:color-mix(in srgb,var(--text-primary) 8%,transparent);color:var(--text-primary)}
@@ -65,3 +62,7 @@
   .cf-row:is(:hover,:focus-visible,[data-listing]) {outline:1px solid Highlight}
   .cf-pin-toggle::before {background:CanvasText}
 }
+
+/* 「···」 groups: plain small headings; every item always shown. */
+.cf-group {padding:8px 10px 3px;color:var(--muted);font-size:11px;font-weight:600;letter-spacing:.02em}
+.cf-group:first-child {padding-top:4px}

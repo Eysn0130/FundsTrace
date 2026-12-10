@@ -111,12 +111,13 @@ def single_body(cid, imported, target="TARGET"):
 
 
 @pytest.mark.parametrize("network", [False, True])
-@pytest.mark.parametrize("anchor", ["", "generic"])
+@pytest.mark.parametrize("anchor", ["", "generic", "generic_unclosed"])
 def test_missing_typed_opening_anchor_is_not_defaulted_or_replaced_by_request(client, make_case, network, anchor):
     cid = make_case("Synthetic absent book anchor")
-    rows = [book_row("B", "EXT", "B", "100.00", "" if anchor == "" else "100.00", 0, 1, "SOURCE"),
+    first = {"": "", "generic": "100.00", "generic_unclosed": "90.00"}[anchor]
+    rows = [book_row("B", "EXT", "B", "100.00", first, 0, 1, "SOURCE"),
             book_row("B", "B", "C", "100.00", "0.00", 1, 2, "TARGET")]
-    if anchor == "generic":
+    if anchor.startswith("generic"):
         for row in rows:
             row["交易余额"] = row.pop("本笔交易后账面余额")
     body = single_body(cid, import_books(client, cid, rows))
@@ -126,6 +127,15 @@ def test_missing_typed_opening_anchor_is_not_defaulted_or_replaced_by_request(cl
         body["accounts"] = [{"account": body.pop("account"), "conditions": body.pop("conditions")}]
         body["boundary"] = "terminal_no_return_declared"
     value = client.post("/api/analysis/principal" + ("/network" if network else ""), json=body).json()
+    if anchor == "generic":
+        # Balance chain (D4): 100.00 - 100.00 = 0.00 closes, so the ordinary
+        # 交易余额 is the book balance and anchors 0.00; the request's own
+        # conditions still establish nothing.
+        assert value["status"] == "ok", value
+        conditions = value["accounts"][0]["conditions"] if network else value["conditions"]
+        assert conditions["opening_balance"] == "0.00" and conditions["coverage"] == "unknown"
+        assert [(t["min"], t["max"], t["fifo"]) for t in value["targets"]] == [("100.00", "100.00", "100.00")]
+        return
     assert value["status"] == "unknown" and value["targets"] == []
     assert "opening_balance_unknown" in value["reasons"]
 
@@ -201,9 +211,14 @@ def test_request_opening_and_availability_do_not_change_source_derived_model(cli
     after = client.post("/api/analysis/principal", json={**body, "conditions": {
         "opening_balance": "999.00", "balance_kind": "unknown", "coverage": "complete_declared",
         "no_overdraft": True, "funds_available": True}}).json()
+    # F33: the user's conditions are recomputed beside the source-derived model,
+    # never into it. A declared 999.00 opening contradicts the proved balances.
+    declared = after.pop("user_declared")
     assert before == after
     assert after["status"] == "ok" and after["conditions"]["opening_balance"] == "0.00"
     assert after["conditions"]["coverage"] == "unknown" and not after["conditions"]["funds_available"]
+    assert declared["condition_basis"] == "user_declared_not_independently_certified"
+    assert (declared["status"], declared["targets"]) == ("inconsistency", [])
 
 
 def test_cancellation_journal_does_not_disappear_from_public_book_model(client, make_case):

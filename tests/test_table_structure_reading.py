@@ -1246,7 +1246,10 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     # amount-sign reading share the readings layer.
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
-                "amount_sign": "amount-sign-reading-v2", "unit_statement": "unit-statement-reading-v1"}
+                "amount_sign": "amount-sign-reading-v3",
+                # The balance column was read by the balance reading (T3).
+                table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
+                "unit_statement": "unit-statement-reading-v1"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
