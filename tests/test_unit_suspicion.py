@@ -173,14 +173,17 @@ MERGED = [
     ("merge_split", "所有交易金额", "10000", "held", "merged_pair", "（人民币万元）"),
     ("merge_whole", "所有交易金额（人民币万元）", "10000", "held", "merged_whole", ""),
 ]
-# NOTES: the WB release books the remarks that only state this row's own amount.
+# NOTES: remarks with no unit cue book every row, as on main. A remark the former cue finds and that holds
+# a number (本笔手续费5元, 本行ATM取款500元) is not released (advisor's ruling on eca0e51: a quantity
+# cannot be told reliably from a scale statement; the 2+1 review or the user decides).
 NOTES = [
-    ("salary", "工资", "4800", 2), ("goods", "货款2万元已结清", "20000", 2), ("refund", "退款", "80", 2),
-    ("interest", "利息", "2", 2), ("fee", "手续费5元", "5", 2), ("atm", "ATM取款", "500", 2),
-    ("rmb", "人民币跨行转账", "500", 2), ("insufficient", "余额不足", "2", 2),
-    ("bank_atm", "本行ATM取款500元", "500", 2), ("this_payment", "本笔货款2万元已结清", "20000", 2),
-    ("this_fee", "本笔手续费5元", "5", 2), ("fee_many", "本笔手续费5元", "5", 20),
-    ("fee_many_control", "手续费5元", "5", 20), ("allocated", "账户余额足以支付本期分摊费用", "2", 2),
+    ("salary", "工资", "4800", 2, "raw"), ("goods", "货款2万元已结清", "20000", 2, "raw"),
+    ("refund", "退款", "80", 2, "raw"), ("interest", "利息", "2", 2, "raw"), ("fee", "手续费5元", "5", 2, "raw"),
+    ("atm", "ATM取款", "500", 2, "raw"), ("rmb", "人民币跨行转账", "500", 2, "raw"),
+    ("insufficient", "余额不足", "2", 2, "raw"), ("bank_atm", "本行ATM取款500元", "500", 2, "held"),
+    ("this_payment", "本笔货款2万元已结清", "20000", 2, "held"), ("this_fee", "本笔手续费5元", "5", 2, "held"),
+    ("fee_many", "本笔手续费5元", "5", 20, "held"), ("fee_many_control", "手续费5元", "5", 20, "raw"),
+    ("allocated", "账户余额足以支付本期分摊费用", "2", 2, "raw"),
 ]
 
 
@@ -199,26 +202,17 @@ def test_astra_merged_regions(key, text, factor, expected, where, second):
     check(text, factor, expected, where, second, xlsx=True)
 
 
-@pytest.mark.parametrize("key,text,first,size", NOTES, ids=[n[0] for n in NOTES])
-def test_astra_notes_book_every_row(key, text, first, size):
-    check(text, "1", "raw", "note", first_amount=first, size=size)
+@pytest.mark.parametrize("key,text,first,size,expected", NOTES, ids=[n[0] for n in NOTES])
+def test_astra_notes(key, text, first, size, expected):
+    check(text, "1", expected, "note", first_amount=first, size=size)
 
 
-def test_fee_many_books_twenty_rows_of_62():
-    raw, suffix, _ = material("本笔手续费5元", first_amount="5", size=20)
-    result = booked(raw, suffix)
-    assert len(result) == 20 and sum(result.values()) == Decimal("62.00")
-
-
-# WB in four directions.
 @pytest.mark.parametrize("text,first,expected", [
-    ("本笔手续费5元", "5", "raw"),             # the stated amount is this row's own: booked
-    ("本笔手续费5元", "6", "held"),            # it is not: held
-    ("本笔每笔手续费5元", "5", "held"),        # a scope word beside it: held
-    ("本笔手续费5元，金额以万元列示", "5", "held"),  # a scale beside it: held
-    ("手续费5元", "6", "raw"),                 # no own-record word: no statement, as on main
+    ("本笔手续费5元", "5", "held"),   # the former cue and a number: never released, whatever the row's amount
+    ("本笔手续费5元", "6", "held"),
+    ("手续费5元", "6", "raw"),        # no cue: as on main
 ])
-def test_wb_four_ways(text, first, expected):
+def test_a_remark_with_a_number_is_not_released(text, first, expected):
     check(text, "1", expected, "note", first_amount=first)
 
 
@@ -255,14 +249,15 @@ def test_a_statement_across_two_rows_after_the_records(text, second):
 
 
 # Release regressions: the real-case remarks (synthetic equivalents) keep every row.
+# Narratives with no number, unit or currency left once codes, dates and addresses are removed.
 RELEASED = ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "合同款人民币转入",
             "同城人民币跨行转账", "本行同名账户人民币转入", "支付某某计量检测公司服务费", "账户余额不足以扣款",
             "可用余额以银行系统记录为准", "可追溯计量的业务", "本行人民币活期转账", "活期计息入账",
             "2026-07-01 10:00:00到账", "订单号:20261210123",
             # Real-case review of dceeabe: 为主 assigns nothing; an x inside a code is no multiplier.
-            "余额以实际为准", "订单号AB12X34CD", "流水号12E34AB",
+            "余额以实际为准",
             # Real-case review of e80ad80: 除 in 去除, 分 in 部分 and 分公司, 用 in 费用 and 信用; a bare quantity (WC).
-            "去除暂估部分", "辽宁分公司", "费用9万", "费用9万盛港", "使用信用卡支付"]
+            "去除暂估部分", "辽宁分公司", "使用信用卡支付"]
 
 
 @pytest.mark.parametrize("place", ["note", "summary", "extra"])
@@ -300,7 +295,7 @@ def test_a_two_sheet_workbook_reads_another_sheets_statement():
     ("本行开具的各笔流水金额以万元列示", "note", "", "2", 2, []),
     ("本行出具的全部流水金额以万元列示", "preamble", "", "2", 2, []),
     ("所有交易金额", "footer_pair", "（人民币万元）", "2", 2, []),
-    ("本笔手续费5元", "note", "", "5", 20, ["5.00"] + ["3.00"] * 19),
+    ("本笔手续费5元", "note", "", "5", 20, []),
 ])
 def test_through_v1(client, make_case, text, where, second, first, size, expected):
     raw, suffix, _ = material(text, where, second, first, size)
@@ -358,9 +353,12 @@ def test_a_fixed_phrase_with_wei_assigns_nothing(text):
     assert not unit_suspicion.unknown_object(text)
 
 
-def test_an_over_long_number_is_not_comparable():
+def test_wa_never_releases_a_number_unit_or_currency():
     from app import unit_suspicion
-    assert not unit_suspicion.wb("本笔手续费" + "1" * 35 + "元", {Decimal(5)})
+    for text in ("本笔手续费" + "1" * 35 + "元", "本行ATM存款2万元", "费用9万", "支付$5", "合计三笔", "本行美元户"):
+        assert not unit_suspicion.wa(text), text
+    for text in ("账户余额不足以扣款", "合同款人民币转入", "ref=1234 转账", "2026-07-01 10:00:00到账"):
+        assert unit_suspicion.wa(text), text
 
 
 @pytest.mark.parametrize("text", ["金额9万", "单位万", "以万计", "按9万元", "9万=1"])
@@ -380,15 +378,83 @@ def test_address_columns_state_nothing():
     assert booked(stream.getvalue().encode(), ".csv") == {"2026-07-01": Decimal(2), "2026-07-02": Decimal(3)}
 
 
-# WC's guard (before sending bc1ed0b for review): a quantity that is a row amount times a power of ten
-# suggests the column is shown at a scale (金额 2, 本行ATM存款2万元): the region is held.
+# The WB and WC releases and their guard are withdrawn (advisor's ruling on eca0e51): a remark holding a
+# number reads exactly as on main where the former cue finds it (held), and as on main where nothing does.
 @pytest.mark.parametrize("place", ["note", "summary", "extra"])
-@pytest.mark.parametrize("text,first,expected", [
-    ("本行ATM存款2万元", "2", "held"),       # 20000 = 2 × 10^4
-    ("本行ATM存款2万元", "20000", "raw"),    # equal: WB books it
-    ("费用9万", "3", "raw"),                 # 90000 / 3 is no power of ten: WC books it
-    ("费用9万", "9", "held"),                # 90000 = 9 × 10^4
-    ("费用9万", "0.09", "held"),             # 90000 = 0.09 × 10^6
+@pytest.mark.parametrize("text,first", [("本行ATM存款2万元", "2"), ("本行ATM存款2万元", "20000"), ("费用9万", "3"),
+                                        ("费用9万", "9"), ("费用9万", "0.09")])
+def test_a_quantity_remark_reads_as_on_main(text, first, place):
+    raw, suffix, _ = material(text, place, first_amount=first)
+    assert booked(raw, suffix) == booked(raw, suffix, reading=False)
+
+
+# Real-case review of eca0e51: addresses, masks, dates and codes in record rows state nothing; on a record
+# row an English scale or a ratio needs an amount word (or 单位, 口径) beside it.
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text", ["IP: 10.1.2.3 MAC: A1-B2-C3-D4-E5-F6", "2408:8456:abcd::1", "卡号6222****1234转入",
+                                  "尾号**1234", "POS消费 12/31", "编号A/12", "设备号:ab12-99 终端:7788"])
+def test_addresses_masks_and_codes_keep_every_row(text, place):
+    check(text, "1", "raw", place)
+
+
+@pytest.mark.parametrize("text,factor", [("金额*100", "100"), ("金额/100", ".01"), ("原值÷100", ".01"),
+                                          ("AllAmountsInMillions", "1000000"), ("导出金额按原值的1/100显示", "100")])
+def test_ratios_beside_an_amount_word_keep_the_region(text, factor):
+    check(text, factor, "held", "note")
+    check(text, factor, "held", "summary")
+
+
+# Advisor's review of eca0e51 (B1, B2, H1 to H5, M1 to M4), synthetic forms of each finding.
+@pytest.mark.parametrize("text,where,first", [
+    ("本行凭证1格1万元", "note", "2"),            # B1: the former cue and a number
+    ("每格1万元", "note", "10000"),              # B2: a scope word and a scale, even at the row's own amount
+    ("每格1万元", "summary", "10000"),
+    ("数值按小数点左移两位", "note", "2"),         # H1: 数值, 小数点
+    ("导出流水小数点右移2位", "summary", "2"),
+    ("金额为美元", "note", "2"),
+    ("unit: thousand", "note", "2"),            # H2: English assigning words
+    ("uom=k", "note", "2"),
+    ("amounts in 1000", "note", "2"),
+    ("金额以fen计", "note", "2"),
+    ("金额比例1:100", "note", "2"),               # H3: a ratio is no clock time
+    ("factor=100", "footer", "2"),              # H4: a measure key keeps its number
+    ("系数:100", "footer", "2"),
+    ("倍率=100", "note", "2"),
+    ("本表币种美元", "footer", "2"),               # H5: a currency with a scope on a line with no transaction
+    ("折算为美元列示", "footer", "2"),
+    ("万美元", "footer", "2"),
+    ("USD'000", "footer", "2"),
+    ("USD mn", "footer", "2"),
+    ("港币万元", "footer", "2"),
+    ("x100", "footer", "2"),                    # M1: a ratio alone after the records
+    ("÷100", "footer", "2"),
+    ("/100", "footer", "2"),
+    ("1%", "footer", "2"),
+    ("缩小100倍", "footer", "2"),
+    ("百分之一", "footer", "2"),
+    ("万块", "footer", "2"),                      # M2: 块 is a unit
+    ("=金额*100", "note", "2"),                   # M3: text beginning with = is read like any text
 ])
-def test_wc_holds_a_quantity_ten_powers_away_from_the_rows_amount(text, first, expected, place):
-    check(text, "1", expected, place, first_amount=first)
+def test_advisor_findings_keep_the_region(text, where, first):
+    raw, suffix, _ = material(text, where, first_amount=first)
+    assert booked(raw, suffix) == {}, (text, where)
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text", ["万", "K", "分", "数字货币充值", "汇率1:7.1"])
+def test_one_character_or_a_named_phrase_on_a_record_row_states_nothing(text, place):
+    """M4: a lone scale character, 数字货币 or an exchange rate on a record row is no statement (as on main)."""
+    raw, suffix, _ = material(text, place)
+    assert booked(raw, suffix) == booked(raw, suffix, reading=False)
+
+
+@pytest.mark.parametrize("text,where,first", [("本行凭证1格1万元", "note", "2"), ("每格1万元", "note", "10000"),
+                                              ("amounts in 1000", "note", "2"), ("万美元", "footer", "2"),
+                                              ("x100", "footer", "2")])
+def test_advisor_findings_through_v1(client, make_case, text, where, first):
+    raw, suffix, _ = material(text, where, first_amount=first)
+    cid = make_case(f"R1 advisor {text}")
+    view = preview(client, cid, raw, "synthetic" + suffix)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0

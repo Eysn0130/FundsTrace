@@ -235,14 +235,16 @@ def record_scope(text):
 def _record_row(row, columns):
     """Whether a physical row is itself a transaction record: a whole amount or a whole time in its region's columns."""
     for index in columns:
-        value = source._raw(row[index]) if index < len(row) else None
+        cell = row[index] if index < len(row) else None
+        if isinstance(cell, source._WorkbookValue) and cell.formula:
+            return True  # a formula cell is read by its stored result (cell reading): a value
+        value = source._raw(cell)
         if isinstance(value, bool) or value is None:
             continue
         if isinstance(value, (int, float, Decimal, datetime.date)):
             return True
         text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
-        # A formula cell is read by its stored result (cell reading): a value.
-        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text) or text.startswith("="):
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
             return True
     return False
 
@@ -346,6 +348,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     active = unit_statement_reading.active()
     claims = []
     cells = []
+    formulas = set()
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -372,7 +375,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                         or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
                     claim = ("", "", "")
             if active:
-                # The conservative ruling reads every text cell (below).
+                # The conservative ruling reads every text cell (below); a true formula
+                # cell is read by its stored result, never as a statement.
+                if isinstance(cell, source._WorkbookValue) and cell.formula:
+                    formulas.add((pos, col))
                 cells.append((pos, col, claim, value))
             elif claim:
                 claims.append((pos, col, claim, value))
@@ -390,7 +396,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     scalar_columns = {first + 1: unit_columns(initial)}
     record_scopes = {first + 1: record_columns(initial)}
     cores = {first + 1: core_columns(initial)}
-    mappings = {first + 1: initial}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -401,7 +406,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             cores[pos] = core_columns(candidates)
-            mappings[pos] = candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
 
@@ -476,7 +480,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
 
     # The conservative ruling (unit_suspicion): rule 1 is the former cue, rules
     # 2 to 4 one cell's features, rule 5 two neighbouring cells. On a valid
-    # record row only WA and WB release a suspect cell; anywhere else a suspect
+    # record row only WA releases a suspect cell; anywhere else a suspect
     # cell keeps the region's rule (before the header: every region).
     by_row = defaultdict(list)
     for pos, col, claim, value in cells:
@@ -520,17 +524,9 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         for col, claim, value in items:
             if unit_cell(pos, col, region):
                 continue
-            # A formula is read by its stored result, never as a statement.
-            wide = (kind != "record" or col not in cores[region]) and not value.lstrip().startswith("=")
+            wide = (kind != "record" or col not in cores[region]) and (pos, col) not in formulas
             texts = joined.get((pos, col), [])
-            suspected = bool(claim) or bool(texts) or wide and unit_suspicion.suspect(value)
-            scaled = False
-            if kind == "record" and wide and not suspected and unit_suspicion.prefilter(value):
-                # A quantity ten powers away from this row's amount (金额 2, 本行ATM存款2万元)
-                # suggests the column is shown at a scale: the region's rule.
-                scaled = unit_suspicion.scaled_quantity(
-                    value, unit_suspicion.row_amounts(rows[pos - 1], mappings[region]))
-                suspected = scaled
+            suspected = bool(claim) or bool(texts) or wide and unit_suspicion.suspect(value, kind == "record")
             if not suspected:
                 continue
             scope = claim[0] if claim else ""
@@ -541,10 +537,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                         and claim[1] in _ROW_SUBJECTS and (claim[2] in source._UNIT or claim[2] in MINOR_UNITS)):
                     place(pos, col, claim, value, region)
                     continue
-                amounts = unit_suspicion.row_amounts(rows[pos - 1], mappings[region])
-                if not scaled and scope not in {"另表", "本文件"} and all(
-                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) or unit_suspicion.wc(text, amounts)
-                        for text in (value, *texts)):
+                # WA is the only release (advisor's ruling on eca0e51).
+                if scope not in {"另表", "本文件"} and all(unit_suspicion.wa(text) for text in (value, *texts)):
                     continue
             claim = claim or ("", "", "")
             if claim[0] in {"本行", "本笔"}:

@@ -71,14 +71,13 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_a_remark_only_mentioning_a_quantity_is_released_by_wc(profile):
-    """WC (real-case review of e80ad80): the only scale is a quantity (2万元, 5千元) and nothing names an
-    amount, a scope or an assignment, so no magnitude can be stated; the former reading held the region."""
+def test_a_remark_mentioning_a_quantity_reads_as_on_main(profile):
+    """A remark the former cue finds and that holds a number is not released (advisor's ruling on eca0e51):
+    a quantity cannot be told reliably from a scale statement."""
     for note in ("本行ATM存款2万元", "本行代发工资3笔共计5千元"):
         raw = csv_bytes(records(["", note, "", ""]))
-        amounts, held = read(raw, profile)
-        assert read(raw, profile, reading=False)[0] == []
-        assert amounts == AMOUNTS, (note, held)
+        assert read(raw, profile) == read(raw, profile, reading=False)
+        assert read(raw, profile)[0] == []
 
 
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
