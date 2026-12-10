@@ -101,17 +101,19 @@ test('a preview that asks nothing, or a host without the answers, is submitted a
   } finally { flow.dispose(); }
 });
 
-test('columns all three models chose alike are read in at once and a held automatic upload then goes in', async () => {
+test('columns all three models chose alike are read in at once, and the file then waits for the user', async () => {
   const auto = { ...suggestion('self_account'), admission: 'auto' };
   const { flow, calls } = harness({
     previews: { first: preview('first', { column_questions: 1 }) }, answers: [{ pending: 0, decisions: [auto] }],
   });
   try {
     await flow.upload(() => [{ name: 'first', size: 1 }]);
-    await until(() => calls.commits.length === 1);
+    await until(() => calls.repreviews.length === 1);
     expect(calls.repreviews).toEqual([{ mode: 'B', mapping: { amount: 'SYN-金额' },
       column_decisions: [{ receipt_id: `${revision.slice(0, 12)}:0:1:self_account` }] }]);
-    expect(calls.commits).toEqual(['first']);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(calls.commits).toEqual([]);
+    expect(flow.snapshot().items[0].phase).toBe('ready');
   } finally { flow.dispose(); }
 });
 

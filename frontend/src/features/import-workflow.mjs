@@ -110,14 +110,15 @@ export function createImportWorkflow(options) {
     }
     if (same() && autos().length && item.phase === 'ready') await finish(item, value, autos(), false);
   }
-  // Columns all three models chose alike are read in by a repreview; a held automatic upload then goes in.
+  // Columns all three models chose alike are read in by a repreview, and the file then waits for the user's import.
   async function finish(item, value, adopted, submit) {
     update(item, { autoHeld: false });
     if (adopted.length) {
       while (alive() && item.preview === value && (running || withdrawing || items.some(active))) await pause(lifetime.signal);
       if (!alive() || item.preview !== value || item.dirty) return;
       await repreview(item.id, undefined, undefined, adopted.map(decision => decision.position));
-      if (item.preview === value || item.phase !== 'ready' || item.dirty) return;
+      // A preview holding a column the models' agreement mapped is never submitted by itself (AGENTS).
+      return;
     }
     if (!submit) return;
     update(item, { autoSubmit: true });
