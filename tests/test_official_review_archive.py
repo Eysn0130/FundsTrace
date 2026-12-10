@@ -46,9 +46,24 @@ def _small_archive(archive):
     return archive
 
 
+class _Container:
+    """Records the container preparations, in place of the Windows container these stand-in trees cannot pass."""
+
+    def __init__(self):
+        self.prepared = []
+
+    def prepare(self, readable, node):
+        self.prepared.append(readable[0])
+
+    def cancel(self):
+        pass
+
+
 def _host(tmp_path, archive):
-    return host.create_review_host({"archive": str(archive), "unpackRoot": str(tmp_path / "r"),
-                                    "node": str(tmp_path / "node")})
+    review_host = host.create_review_host({"archive": str(archive), "unpackRoot": str(tmp_path / "r"),
+                                           "node": str(tmp_path / "node")})
+    review_host._container = _Container()
+    return review_host
 
 
 def test_folder_name_follows_the_receipts():
@@ -98,6 +113,8 @@ def test_prepare_unpacks_once_and_checks_every_time(tmp_path, monkeypatch):
 
     review_host.prepare()
     assert review_host.prepared["unpacked"] is False and len(checked) == 2
+    # The container was prepared once, for the new folder; a check of the same tree does not repeat it.
+    assert review_host._container.prepared == [str((folder / "files").absolute())]
 
 
 def test_a_tree_that_fails_its_check_is_unpacked_again(tmp_path, monkeypatch):
