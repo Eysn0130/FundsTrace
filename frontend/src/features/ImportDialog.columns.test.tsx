@@ -48,11 +48,13 @@ describe('columns the background models suggest', () => {
     expect(screen.queryByText('正在智能识别 1 个字段')).toBeNull();
     expect(row(columns[0]).textContent).toContain('已识别');
     expect(client.commit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '全部确认（1）' }));
+    expect((screen.getByRole('button', { name: '确认所选（0）' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '确认本方账号为本列' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（1）' }));
     await waitFor(() => expect(row(columns[1]).textContent).toContain('已识别'));
     expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping,
       column_decisions: [{ receipt_id: position, confirmed_by_user: true }] }, expect.any(AbortSignal));
-    expect(screen.queryByRole('button', { name: /全部确认/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /确认所选/ })).toBeNull();
     expect(client.commit).not.toHaveBeenCalled();
   });
 
@@ -60,7 +62,7 @@ describe('columns the background models suggest', () => {
     const client = clientFor([{ pending: 0, decisions: [decision('remembered_confirmation')] }]);
     show(client);
     await waitFor(() => expect(row(columns[1]).textContent).toContain('沿用上次确认·待确认'));
-    expect(screen.getByRole('button', { name: '全部确认（1）' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '确认所选（0）' })).toBeTruthy();
   });
 
   it('shows nothing new when the models name no column', async () => {
@@ -69,7 +71,7 @@ describe('columns the background models suggest', () => {
     await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByText(/正在智能识别/)).toBeNull());
     expect(row(columns[1]).textContent).toContain('未映射');
-    expect(screen.queryByRole('button', { name: /全部确认/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /确认所选/ })).toBeNull();
   });
 });
 
@@ -88,5 +90,15 @@ describe('columns mapped by the models\' agreement', () => {
     fireEvent.click(within(row(columns[1])).getByRole('button', { name: '撤回这项' }));
     await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping,
       column_decisions: [{ receipt_id: position, rejected_by_user: true }] }, expect.any(AbortSignal)));
+  });
+});
+
+describe('which suggestions start ticked', () => {
+  it('ticks a counterparty name for the user but never a direction or own account', async () => {
+    const name = { ...decision('model_header_choice'), field: 'counter_name', column: 3, position: `${revision.slice(0, 12)}:0:1:counter_name` };
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice'), name] as ColumnSuggestions['decisions'] }]);
+    show(client);
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy());
+    expect((screen.getByRole('checkbox', { name: '确认本方账号为本列' }) as HTMLInputElement).checked).toBe(false);
   });
 });

@@ -455,10 +455,13 @@ export function createImportWorkflow(options) {
     start, stop, query, reviewReference, withdraw, dispose,
     repreview: id => repreview(id),
     // The user confirms every suggestion shown for this preview at once.
-    confirmColumns(id) {
+    // Only the suggestions the user has ticked are confirmed, in one repreview.
+    confirmColumns(id, receipts) {
       const item = items.find(row => row.id === id);
-      if (!item || item.phase !== 'ready' || item.dirty || !item.columnDecisions?.length) return Promise.resolve();
-      return repreview(id, item.columnDecisions.map(decision => decision.position));
+      const known = new Set((item?.columnDecisions ?? []).map(decision => decision.position));
+      const chosen = (receipts ?? []).filter(receipt => known.has(receipt));
+      if (!item || item.phase !== 'ready' || item.dirty || !chosen.length) return Promise.resolve();
+      return repreview(id, chosen);
     },
     // The user takes back one column the models' agreement mapped: the preview is read again without it.
     rejectColumn(id, receipt) {

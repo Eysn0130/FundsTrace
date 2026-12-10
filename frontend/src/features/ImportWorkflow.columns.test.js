@@ -54,7 +54,7 @@ test('suggestions stay for the user: confirming all sends their receipts in one 
     expect(item.autoHeld).toBe(false);
     expect(item.columnDecisions.map(decision => decision.field)).toEqual(['self_account', 'counter_name']);
     expect(calls.commits).toEqual([]);
-    await flow.confirmColumns('1');
+    await flow.confirmColumns('1', [`${revision.slice(0, 12)}:0:1:self_account`, `${revision.slice(0, 12)}:0:1:counter_name`]);
     expect(calls.repreviews).toEqual([{ mode: 'B', mapping: { amount: 'SYN-金额' }, column_decisions: [
       { receipt_id: `${revision.slice(0, 12)}:0:1:self_account`, confirmed_by_user: true },
       { receipt_id: `${revision.slice(0, 12)}:0:1:counter_name`, confirmed_by_user: true }] }]);
