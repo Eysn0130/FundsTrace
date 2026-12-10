@@ -483,3 +483,33 @@ def test_a_separator_chain_or_reference_after_a_narrative_keeps_every_row(text, 
     assert unit_suspicion.release(text)
     check(text, "1", "raw", place)
 
+
+# Advisor's review of ad5a203. H1: any number, currency or maths symbol, or non-CJK letter by Unicode
+# category after NFKC; M1: more currency and multiplier words; M2: tighter reference numbers and chains.
+H1 = "½ ⅒ ¹⁰ ① ⑩ Ⅹ ㈩ ١٠٠ 〡〢 卌 兩 ‰ ‱ ㌫ ¢ ₽ ฿ ₫ ₱ ₺ ₪ ₴ ₦ ₸ ㌦ к κ".split()
+M1_AD = ["镑", "铢", "盾", "欧", "刀", "先令", "便士", "钱", "塊", "釐", "翻", "番", "双", "对开", "筹码", "外汇"]
+M1_AFTER = [name + char for name in ("金额", "余额", "发生额", "人民币", "计量") for char in "美港日澳英韩"]
+M2_HELD = ["以实际为准/1AB234-1000000-AB12", "以实际为准/A12345-1000000-AB12", "以实际为准/AB12-1000000-10000W",
+           "以实际为准/AB12-1000000-E10", "以实际为准/HK12AB-1000000-AB12", "以实际为准/ABUS12-1000000-123",
+           "以实际为准/abcdefgh=10000000@ijklmnop=12345678", "以实际为准/abcdefgh=ABCDEFGHIJ@ijklmnop=12345678",
+           "以实际为准/abcdefgh=00001000@ijklmnop=12345678", "以实际为准/zoomabcd=12345678@ijklmnop=12345678",
+           "以实际为准/danweiab=12345678@ijklmnop=12345678", "以实际为准/beilvxyz=12345678@ijklmnop=12345678",
+           "以实际为准/abcThousand=12345678@ijklmnop=12345678", "以实际为准/abcdefgh=12345678@dollarab=12345678"]
+HELD_AD = ([f"以实际为准{x}" for x in H1] + [f"本行人民币{x}活期转账" for x in H1] + [f"以实际为准，{w}" for w in M1_AD]
+           + [f"以实际为准，{w}" for w in M1_AFTER] + [f"本行{w}活期转账" for w in M1_AFTER] + M2_HELD)
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra", "footer"])
+@pytest.mark.parametrize("text", HELD_AD)
+def test_review_of_ad5a203_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)
+
+
+@pytest.mark.parametrize("text", ["以实际为准，日常结算", "以实际为准，美好生活", "以实际为准/abcdefgh=12345678@ijklmnop=12345678"])
+def test_plain_words_after_ad5a203_are_still_released(text):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", "note")
+
