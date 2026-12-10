@@ -13,29 +13,31 @@
 
   // Groups and their kinds follow upstream's file-type classification (the one its tab and tree icons use).
   // A group only groups; its kinds hold the files and are what can be pinned to the rail.
-  const NOTES = '笔记/';
   const KINDS = {
     word: {name: 'Word', icon: 'word'}, excel: {name: 'Excel', icon: 'excel'}, ppt: {name: 'PowerPoint', icon: 'ppt'},
     pdf: {name: 'PDF', icon: 'pdf'}, image: {name: '图片', icon: 'image'},
-    code: {name: '代码', icon: 'code'}, web: {name: '网页', icon: 'html'},
-    notes: {name: '笔记', icon: 'markdown'},
-    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
-    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
+    python: {name: 'Python', icon: 'python'}, code: {name: '其他代码', icon: 'code'}, web: {name: '网页', icon: 'html'},
+    text: {name: '文本', icon: 'markdown'},
     browser: {name: '浏览器', page: 'browser', symbol: 'dsw-icon-globe-outline-regular'},
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
-    files: {name: '全部文件', page: 'files', icon: 'folder'},
+    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
+    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
+    files: {name: '文件夹', page: 'files', icon: 'folder'},
   };
-  // Groups (design §9): 办公 / PDF 与图片 / 代码与网页 / 笔记 / 工具. 笔记 and the tools are listed directly.
+  // 「···」 (design 第五版修订二): four groups, every item always shown. File kinds list the case's files on hover;
+  // tools open directly (白板 lists its boards and starts a new one).
   const GROUPS = [
     {name: '办公', kinds: ['word', 'excel', 'ppt']},
     {name: 'PDF 与图片', kinds: ['pdf', 'image']},
-    {name: '代码与网页', kinds: ['code', 'web']},
+    {name: '代码与网页', kinds: ['python', 'code', 'web', 'text']},
+    {name: '工具', kinds: ['browser', 'terminal', 'board', 'files']},
   ];
   const kindOf = (type, id) => /\.canvas$/i.test(id) ? 'board'
     : ['word', 'excel', 'ppt', 'pdf'].includes(type) ? type
     : type === 'image' || type === 'video' ? 'image'
+    : type === 'python' ? 'python'
     : type === 'html' ? 'web'
-    : type === 'markdown' && id.startsWith(NOTES) ? 'notes' : 'code';
+    : type === 'markdown' || type === 'other' || type === 'json' || type === 'yaml' ? 'text' : 'code';
   const LISTED = 8, MAX_PINS = 4;
 
   // ---- state -------------------------------------------------------------
@@ -125,14 +127,14 @@
   const rail = document.getElementById('appRail');
   const railSep = el('div', 'op-rail-sep'); railSep.setAttribute('aria-hidden', 'true');
   const railButton = el('button', 'op-rail'); railButton.type = 'button'; railButton.dataset.navPage = 'outputs';
-  railButton.setAttribute('aria-label', '本案文件'); railButton.title = '本案文件'; railButton.setAttribute('aria-haspopup', 'tree');
+  railButton.setAttribute('aria-label', '更多'); railButton.title = '更多'; railButton.setAttribute('aria-haspopup', 'menu');
   railButton.setAttribute('aria-expanded', 'false');
   let pinButtons = [];
+  const ICONS = '/__agent/ui/navigation/art/icons.svg';
+  const navIcon = (id, cls = '') => '<svg class="' + cls + '" width="16" height="16" aria-hidden="true"><use href="' + ICONS + '#' + id + '"></use></svg>';
   function paintRailIcon() {
-    // Outline when idle, the open folder while the file area is shown (the rail's outline/solid pair).
-    // Stacked documents (upstream's copy glyph), so the entry does not repeat 案件's folder; heavier while shown.
-    const glyph = symbolIcon('dsw-icon-copy-outline-regular', 'app-rail-glyph'), open = symbolIcon('dsw-icon-copy-outline-medium').firstChild;
-    if (open) { open.classList.add('app-rail-solid'); glyph.append(open); }
+    // The rail shows an outline glyph and fades to its solid twin while active; 「···」 is the same glyph in both.
+    const glyph = el('span', 'app-rail-glyph'); glyph.innerHTML = navIcon('i-more') + navIcon('i-more', 'app-rail-solid');
     railButton.replaceChildren(glyph, el('span', 'op-dot'));
     railButton.lastChild.hidden = true;
   }
@@ -140,8 +142,9 @@
   const placeRail = () => {
     const search = rail.querySelector('button[aria-label="全局搜索"]');
     const anchor = search ? search.nextSibling : rail.querySelector('.rail-spacer');
-    rail.insertBefore(railSep, anchor); rail.insertBefore(railButton, anchor);
+    rail.insertBefore(railSep, anchor);
     for (const b of pinButtons) rail.insertBefore(b, anchor);
+    rail.insertBefore(railButton, anchor);
   };
   placeRail();
   // The global search entry mounts from a module that may load after this one.
@@ -165,8 +168,8 @@
       b.addEventListener('pointerdown', event => startDrag(event, b));
       return b;
     });
-    let after = railButton;
-    for (const b of pinButtons) { after.after(b); after = b; }
+    // Pinned items sit right above 「···」, in pin order.
+    for (const b of pinButtons) railButton.before(b);
   }
   let drag = null, swallow = false;
   function startDrag(event, button) {
@@ -199,9 +202,6 @@
   const list = el('div', 'cf-menu cf-files'); list.id = 'caseFilesList'; list.popover = 'auto';
   list.setAttribute('role', 'menu'); document.body.append(list);
   let menuFor = null, listFor = null, listKind = null, listTimer = 0;
-  const expandedKey = () => 'fundstrace.agent.files.open.' + (dock()?.caseKey?.(caseId) || caseId);
-  const expanded = () => { try { return new Set(JSON.parse(localStorage.getItem(expandedKey())) || []); } catch { return new Set(); } };
-  const setExpanded = set => localStorage.setItem(expandedKey(), JSON.stringify([...set]));
   const byKind = () => {
     const all = categorize(files).sort((a, b) => b.mtime - a.mtime), out = {};
     for (const f of all) (out[f.kind] ||= []).push(f);
@@ -231,9 +231,27 @@
     menuFor?.setAttribute('aria-expanded', 'false');
     if (menu.contains(document.activeElement) || document.activeElement === document.body) menuFor?.focus();
   });
-  railButton.onclick = () => toggleMenu(railButton);
+  // 「···」 opens on hover (150 ms) and closes 300 ms after the pointer leaves it and the menus; a click keeps it open.
+  let fixed = false, hoverTimer = 0;
+  const overMenus = () => [railButton, menu, list, actions].some(node => node.matches(':hover'));
+  railButton.onclick = () => {
+    if (menu.matches(':popover-open') && menuFor === railButton && !fixed) { fixed = true; return; }
+    fixed = !(menu.matches(':popover-open') && menuFor === railButton);
+    toggleMenu(railButton);
+  };
+  railButton.addEventListener('pointerenter', () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => { if (!menu.matches(':popover-open')) { fixed = false; toggleMenu(railButton); } }, 150);
+  });
+  const leaveMenus = () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => { if (!fixed && menuFor === railButton && !overMenus()) closeMenu(); }, 300);
+  };
+  for (const node of [railButton, menu, list]) node.addEventListener('pointerleave', leaveMenus);
+  railButton.addEventListener('keydown', event => { if (event.key === 'ArrowDown') { event.preventDefault(); fixed = true; if (!menu.matches(':popover-open')) toggleMenu(railButton); } });
   // Clicks inside an iframe never reach this document: close the menus when focus leaves the window.
-  window.addEventListener('blur', () => { closeMenu(); });
+  // (A frame taking focus by itself, such as the conversation loading, does not close a menu the pointer is on.)
+  window.addEventListener('blur', () => { if (!overMenus()) closeMenu(); });
   document.addEventListener('pointerdown', event => {
     if (list.matches(':popover-open') && !list.contains(event.target) && !menu.contains(event.target) && !actions.contains(event.target) && !event.target.closest?.('.cf-pin')) closeList();
   }, true);
@@ -254,6 +272,8 @@
   function pinToggle(key) {
     const now = pins(), on = now.includes(key), full = !on && now.length >= MAX_PINS;
     const b = el('button', 'cf-pin-toggle'); b.type = 'button'; b.tabIndex = -1;
+    // The same pin glyphs as the conversation list: i-pin to pin, i-pinned while pinned, i-unpin on hover.
+    b.innerHTML = on ? navIcon('i-pinned', 'cf-pin-on') + navIcon('i-unpin', 'cf-pin-off') : navIcon('i-pin', 'cf-pin-add');
     b.setAttribute('aria-pressed', String(on));
     if (full) b.setAttribute('aria-disabled', 'true');
     b.setAttribute('aria-label', (on ? '取消置顶「' : '置顶「') + KINDS[key].name + '」到导航栏');
@@ -271,11 +291,16 @@
   function draw() {
     const focused = tree.contains(document.activeElement) ? document.activeElement.querySelector?.('.cf-label')?.textContent : null;
     const listing = listFor && tree.contains(listFor) ? listFor.dataset.kind : null;
-    const open = expanded(), groups = byKind(), items = [];
-    if (!files.length && loaded) items.push(el('p', 'cf-empty', '循迹写出的文件会出现在这里'));
-    const kindRow = (key, level) => {
+    const groups = byKind(), items = [];
+    const kindRow = key => {
+      const k = KINDS[key];
+      if (k.page) {
+        const r = row(k.name, {level: 2, icon: kindIcon(key), pin: pinToggle(key), onOpen: () => openPage(k.page, menuFor)});
+        r.dataset.kind = key; r.addEventListener('pointerenter', closeList);
+        return r;
+      }
       const members = groups[key] || [];
-      const r = row(KINDS[key].name, {level, icon: kindIcon(key), count: members.length, unread: members.some(f => meta.unread[f.id]), pin: pinToggle(key),
+      const r = row(k.name, {level: 2, icon: kindIcon(key), count: members.length || null, unread: members.some(f => meta.unread[f.id]), pin: pinToggle(key),
         onOpen: item => showList(item, key)});
       r.dataset.kind = key; r.setAttribute('aria-haspopup', 'menu');
       r.addEventListener('pointerenter', () => { clearTimeout(listTimer); listTimer = setTimeout(() => showList(r, key, false), 120); });
@@ -283,26 +308,13 @@
       return r;
     };
     for (const g of GROUPS) {
-      const present = g.kinds.filter(k => groups[k]?.length);
-      if (!present.length) continue;
-      const isOpen = open.has(g.name);
-      items.push(row(g.name, {level: 1, expandedState: isOpen, count: present.reduce((n, k) => n + groups[k].length, 0),
-        unread: !isOpen && present.some(k => groups[k].some(f => meta.unread[f.id])),
-        onOpen: () => { const s = expanded(); if (s.has(g.name)) s.delete(g.name); else s.add(g.name); setExpanded(s); closeList(); draw(); focusRow(g.name); }}));
-      if (isOpen) for (const k of present) items.push(kindRow(k, 2));
-    }
-    // 白板 always shows (it is also where a new board starts), right after 代码与网页.
-    items.push(kindRow('board', 1));
-    if (groups.notes?.length) items.push(kindRow('notes', 1));
-    const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
-    // Upstream's own pages: the user's terminal, the built-in browser and every file.
-    for (const key of ['terminal', 'browser', 'files']) {
-      const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
-      r.addEventListener('pointerenter', closeList);
-      items.push(r);
+      const head = el('div', 'cf-group', g.name); head.setAttribute('role', 'presentation');
+      items.push(head, ...g.kinds.map(kindRow));
     }
     tree.replaceChildren(...items);
     const first = tree.querySelector('[role=treeitem]'); if (first) first.tabIndex = 0;
+    // Upstream's file-type glyphs come from the conversation frame once it is ready: draw again then.
+    if (!harness()) { clearTimeout(draw.retry); draw.retry = setTimeout(() => { if (menu.matches(':popover-open')) draw(); }, 800); }
     // A refresh redraws the rows: keep the focused row and the row whose files are shown.
     if (listing) { const again = tree.querySelector('[data-kind="' + listing + '"]'); if (again) { listFor = again; again.setAttribute('data-listing', ''); } else closeList(); }
     if (focused) { const row = [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === focused); if (row) { first && (first.tabIndex = -1); row.tabIndex = 0; row.focus(); } }
@@ -332,7 +344,7 @@
       return r;
     });
     if (key === 'board') items.push(row('新建白板', {role: 'menuitem', icon: kindIcon('board'), onOpen: () => newBoard(menuFor || anchor)}));
-    if (members.length > LISTED || (!members.length && key !== 'board')) items.push(row(members.length ? '在「文件」中查看全部' : '还没有这类文件', {role: 'menuitem', onOpen: () => openPage('files', menuFor || anchor)}));
+    if (members.length > LISTED || (!members.length && key !== 'board')) items.push(row(members.length ? '在「文件」中查看全部' : !caseContext().caseId ? '打开一个案件后显示它的文件' : '当前案件还没有' + KINDS[key].name + '文件', {role: 'menuitem', onOpen: () => openPage('files', menuFor || anchor)}));
     list.setAttribute('aria-label', KINDS[key].name);
     list.replaceChildren(...items);
     listFor = anchor; listKind = key; anchor.setAttribute('data-listing', '');
@@ -448,7 +460,6 @@
     document.querySelectorAll('.cf-pin[aria-expanded=true]').forEach(b => b.setAttribute('aria-expanded', 'false'));
     listFor?.removeAttribute('data-listing'); listFor = listKind = null;
   });
-  function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
   tree.addEventListener('keydown', event => {
     const rows = [...tree.querySelectorAll('[role=treeitem]')], i = rows.indexOf(document.activeElement);
     if (i < 0) return;
