@@ -432,15 +432,17 @@ def _serial_books(receipts, payer_serial="SYN-A1"):
 @pytest.mark.parametrize("receipts,expected", [
     # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): the near one folds.
     ([(15, "SYN-B1"), (140, "SYN-B3")], (2, 0)),
-    # The mixed-column scene: receipts 6 s and 10 s after: the nearer one is the unique best and folds.
-    ([(15, "SYN-B1"), (19, "SYN-B3")], (2, 0)),
-    # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial. Time names the first,
-    # the serial the second: no fold, a dot naming rows 2 and 3 of B's ledger.
+    # The mixed-column scene: receipts 6 s and 10 s after: one payment against two receipts in one window,
+    # so the rule folds neither (P0-M, v19; through v18 the nearer one folded): a dot.
+    ([(15, "SYN-B1"), (19, "SYN-B3")], (3, 1)),
+    # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial: two receipts against
+    # one payment in the window, no fold, a dot (v19; through v18 the serial named rows 2 and 3 against time).
     ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
     # Without the rival: fold.
     ([(9, "SYN-B1")], (1, 0)),
-    # The serial names the receipt time chose: fold, the serial in its basis.
-    ([(9, "SYN-A1"), (55, "SYN-B2")], (2, 0)),
+    # The serial names the receipt time chose, yet a second receipt stands in the window: no fold, a dot
+    # (v19; through v18 it folded with the serial in its basis).
+    ([(9, "SYN-A1"), (55, "SYN-B2")], (3, 1)),
 ])
 def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_case, receipts, expected):
     """The bank32 scenes of the trial comparison, written with accounts (no card, no F34), through
@@ -460,12 +462,12 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
 
     count, dots, conflicts = state(cid)
     assert (count, dots) == expected
-    if dots:
-        assert conflicts == [{"nearest_row": 2, "same_serial_row": 3}]
+    # The window's unequal counts hold the records back before any serial is compared (P0-M, v19).
+    assert conflicts == [None] * dots
     ids = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]]
     folds = mirror_pairs.rule_groups(cid, ids)
     assert [group["facts"]["rule"] for group in folds] == (["120s"] if not dots else [])
-    if receipts[0] == (9, "SYN-A1"):
+    if receipts == [(9, "SYN-A1")]:
         assert folds[0]["facts"]["same_serial"] is True
     assert withdraw(client, cid, upload) == 200
     register(client, cid, b)
@@ -479,8 +481,10 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
 
 
 def test_placeholder_serials_are_no_evidence(client, make_case):
-    """A serial of one repeated character (0000) or a blank substitute names nothing: time decides."""
+    """A serial of one repeated character (0000) or a blank substitute names nothing: time decides. Two
+    payments against two receipts in one window, so the least gaps fold both (P0-M keeps equal counts)."""
     a, b = _serial_books([(9, "0000"), (55, "0000")], payer_serial="0000")
+    a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,0000\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic placeholder serials")
     count, _, _, dots = _state(client, cid)
     assert (count, dots) == (2, 0)
@@ -501,8 +505,10 @@ def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
 
 def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_case):
     """Inside the 120-second window, B's 08:00:55 receipt shares A's row counter 12: a short all-digit serial
-    is no evidence against time, which pairs 08:00:09 with 08:00:09."""
+    is no evidence against time, which pairs 08:00:09 with 08:00:09 (and A's own 08:00:55 payment with B's
+    08:00:55 receipt: two against two, P0-M keeps equal counts)."""
     a, b = _serial_books([(9, "27"), (55, "12")], payer_serial="12")
+    a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,13\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic short serials")
     count, _, _, dots = _state(client, cid)
     assert (count, dots) == (2, 0)

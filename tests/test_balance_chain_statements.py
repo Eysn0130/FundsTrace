@@ -30,7 +30,9 @@ PAYER = ("payer.csv", (HEAD + "".join(f"2026-07-09 10:00:00,SYN-A,{other},借,{a
 PAYEE = ("payee.csv", (HEAD + "2026-07-09 10:00:30,SYN-B,SYN-A,贷,100.00,600.00\n"
                        "2026-07-09 10:00:31,SYN-B,SYN-A,贷,100.00,700.00\n").encode())
 CHAINED = (7, [{"currency": "CNY", "amount": "600.00"}], 0)
-WITHHELD = (5, [{"currency": "CNY", "amount": "400.00"}], 2)
+# Withheld, the three payments to SYN-B have no posting order, yet they stand against two receipts in one
+# window: from v19 (P0-M) none of them folds either way, so the totals are those of the chained reading.
+WITHHELD = CHAINED
 
 
 @pytest.fixture

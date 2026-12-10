@@ -184,14 +184,16 @@ def test_a_receipt_halfway_between_two_payments_is_left_to_the_user(client, make
     # and either could be the payment's: left to the user.
     (("600.00", "700.00"), [(3, "300.00")]),
     # Balances that do not chain leave the two receipts alike in every
-    # respect the rules read: whichever one is folded, the facts are the same.
-    (("600.00", "900.00"), [(2, "200.00")]),
+    # respect the rules read, yet one ledger holds one record more than the
+    # other in the window: the least gap is no evidence of which receipt has
+    # no counterpart (P0-M, v19), so it is left to the user too.
+    (("600.00", "900.00"), [(3, "300.00")]),
 ], ids=["posting-order-known", "interchangeable"])
 def test_two_receipts_in_one_second_for_one_payment(client, make_case, balances, expected):
     cid, value = two_payments_one_receipt(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "转账")],
                                           [("2026-01-02 10:00:30", "100.00", balance, "转账") for balance in balances])
     assert edges(value) == expected
-    assert len(value["mirror_pending"]) == (expected == [(3, "300.00")])
+    assert len(value["mirror_pending"]) == 1
 
 
 def test_a_date_only_payment_against_two_receipts_that_day_is_left_to_the_user(client, make_case):
@@ -473,25 +475,28 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
 def test_a_two_transfers_verdict_the_rule_works_around_can_still_be_seen_and_changed(client, make_case):
     from test_mirror_pending_groups import decide
     cid = make_case("Synthetic verdict beside a new rule pair")
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
+    # Two payments and two receipts in one window (equal counts, P0-M): by the least gaps P1-Q1 and P2-Q2.
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账"),
+                                                          ("2026-01-02 10:00:40", "100.00", "800.00", "转账")]))
     register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账"),
                                                           ("2026-01-02 10:01:00", "100.00", "700.00", "转账")]))
     track_all(client, cid)
-    times = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}
-    p, q1, q2 = times["10:00:00"], times["10:00:30"], times["10:01:00"]
+    times = {(item["self_account"], item["trade_time"][-8:]): item["id"] for item in listing(client, cid)["items"]}
+    p, p2 = times[(A, "10:00:00")], times[(A, "10:00:40")]
+    q1, q2 = times[(B, "10:00:30")], times[(B, "10:01:00")]
     [rule] = modal_groups(client, cid, p)
     assert set(rule["member_ids"]) == {p, q1} and rule["facts"]["rule"] == "120s"
     assert decide(client, cid, rule, "separate").status_code == 200
-    # The rule now folds P with Q2; the user's answer about P and Q1 is still listed.
+    # The rule now folds P1 with Q2 (and P2 with Q1); the user's answer about P1 and Q1 is still listed.
     listed = {frozenset(group["member_ids"]): group for group in modal_groups(client, cid, p)}
     assert set(listed) == {frozenset((p, q1)), frozenset((p, q2))}
     assert listed[frozenset((p, q2))]["verdict"] == "same" and listed[frozenset((p, q2))]["facts"]["rule"] == "120s"
     told = listed[frozenset((p, q1))]
     assert told["verdict"] == "separate" and "rule" not in told["facts"]
-    # Changed back from that listing: P and Q1 are one transfer again.
+    # Changed back from that listing: P1 and Q1 are one transfer again, and the rule folds P2 with Q2.
     assert decide(client, cid, told, "same").status_code == 200
     roles = {item["id"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {p: "kept", q1: "folded", q2: None}
+    assert roles == {p: "kept", q1: "folded", p2: "kept", q2: "folded"}
     assert edges(graph(client, cid)) == [(2, "200.00")]
 
 
@@ -535,8 +540,10 @@ def test_an_oversized_group_naming_orders_is_not_compared_pair_by_pair(client, m
     # that differ, left to the user as for 3 payments and 2 receipts above
     # (ledger-mirror-pairs-v9; v8 folded 50 by time order past 64 records).
     (True, (200, 0, 1)),
-    # Equal balances give no order: the payments are alike, so any 50 fold.
-    (False, (150, 50, 0)),
+    # Equal balances give no order, yet the ledgers hold 150 and 50 records of
+    # the window: which 100 payments have no counterpart is no rule's to say
+    # (P0-M, v19), so it waits as one oversized group too.
+    (False, (200, 0, 1)),
 ], ids=["posting-order-known", "interchangeable"])
 def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case, database, monkeypatch, chained, expected):
     from app import mirror_pairs
@@ -604,13 +611,14 @@ def test_two_uncrossed_pairings_leaving_different_payments_are_left_to_the_user(
 @pytest.mark.parametrize("receipts_first", [False, True], ids=["payments-first", "receipts-first"])
 def test_the_one_uncrossed_optimal_pairing_is_folded(client, make_case, receipts_first):
     # P1 names an order Q1 contradicts. P1-Q2 with P2-Q1 and P1-Q2 with P2-Q3
-    # tie on seconds; only the second crosses no posting order: 3 笔 300.00.
+    # tie on seconds; only the second crosses no posting order: 3 笔 300.00
+    # through v18. Two payments against three receipts in one window: from
+    # v19 (P0-M) the rule folds none of them, all five wait with a dot; the
+    # exact comparison of settle stays covered by test_mirror_settle_exhaustive.
     payments = [("2026-01-02 10:00:00", "100.00", "900.00", "订单号 PAY0001"), ("2026-01-02 10:00:20", "100.00", "800.00", "转账")]
     receipts = [("2026-01-02 10:00:10", "100.00", "600.00", "订单号 PAY0009"), ("2026-01-02 10:00:20", "100.00", "700.00", "转账"),
                 ("2026-01-02 10:00:30", "100.00", "800.00", "转账")]
     cid, value = ordered_case(client, make_case, payments, receipts, receipts_first)
-    assert edges(value) == [(3, "300.00")] and value["mirror_pending"] == []
-    clock = lambda item: (item["self_account"] == item["payer_account"], item["trade_time"][-8:])
-    items = {item["id"]: item for item in listing(client, cid)["items"]}
-    folded = {frozenset((clock(item), clock(items[item["mirror_peer_id"]]))) for item in items.values() if item["mirror_role"] == "kept"}
-    assert folded == {frozenset(((True, "10:00:00"), (False, "10:00:20"))), frozenset(((True, "10:00:20"), (False, "10:00:30")))}
+    assert edges(value) == [(5, "500.00")]
+    [group] = value["mirror_pending"]
+    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (2, 3)
