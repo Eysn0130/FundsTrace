@@ -458,3 +458,76 @@ def test_advisor_findings_through_v1(client, make_case, text, where, first):
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+# Advisor's review of eca0e51, as transcribed (advisor/2026-12-10-R1-eca0e513-顾问复核要点.md).
+RECORD = ["note", "summary", "extra"]
+REVIEW = [
+    # B1
+    *[(t, w, "2") for t in ["本行凭证1格1万元", "本笔1格1万元", "本文件1格1万元", "本行1栏10万", "本行制表1万元1格"]
+      for w in ["note"]],
+    *[(t, w, "2") for t in ["本行凭证1格1万元统计", "本行凭证1格1万元计息", "本行凭证1格1万元计费", "本行凭证1格1万元累计"]
+      for w in ["summary", "extra"]],
+    # B2
+    *[(t, w, a) for t, a in [("每格1万元", "10000"), ("各格1万元", "10000"), ("每栏100元", "100"), ("整份每格1万元", "10000"),
+                             ("本行凭证每格1万元", "10000"), ("金额1=1000元", "1000"), ("1格=1万元", "10000"),
+                             ("表列1=100元", "100"), ("本笔5元=5000", "5")] for w in RECORD],
+    # H1
+    *[(t, w, "2") for t in ["发生额均为美元", "发生额为港元", "流水为美元", "数值为欧元", "数字小数点前挪两位"]
+      for w in ["note", "summary", "extra", "blank_column", "footer", "preamble"]],
+    # H2
+    *[(t, w, "2") for t in ["Unit: thousand", "Unit: RMB'000", "(Unit: RMB million)", "Unit: K", "Unit: cent",
+                            "Unit: 10000", "Thousands of RMB", "Thousand Yuan", "Multiplier: 1000",
+                            "Amounts in 10,000 yuan", "amounts in fen", "amounts in jiao"] for w in ["note", "footer"]],
+    # H3
+    *[(t, w, "2") for t in ["金额比例1:100", "金额换算比例 1:10000", "比例1:1000"] for w in ["note", "footer"]],
+    ("1:100", "footer", "2"),
+    # H4
+    *[(t, w, "2") for t in ["放大倍数:100", "数值放大倍数:100", "余额放大倍数:100", "发生额倍数:100", "乘数=100",
+                            "换算系数=10000", "factor=100", "multiplier=100", "unit=1000", "ratio=100"]
+      for w in ["note", "footer"]],
+    # H5
+    *[(t, w, "2") for t in ["以下均为美元", "均为美元", "全部为美元", "已折算为美元", "本位币为美元", "记账本位币：美元",
+                            "万美元", "USD'000", "USD mn", "港币万元"] for w in ["footer", "preamble"]],
+    # M1, M2
+    *[(t, "footer", "2") for t in ["x100", "÷100", "/100", "1%", "缩小100倍", "百分之一", "万块", "RMB mio", "mio", "万元表"]],
+    ("amt x 1000", "note", "2"),
+    # M3: text cells beginning with =
+    *[(t, w, "2") for t in ["=Amounts in billions of CNY", "= 金额x100", "=万元"] for w in ["note", "footer"]],
+    # Low: an unknown currency or a currency sign
+    *[(t, w, "2") for t in ["金额为里拉", "金额为雷亚尔", "金额为筹码", "金额为$", "amounts in $"] for w in RECORD],
+]
+
+
+@pytest.mark.parametrize("text,where,first", REVIEW)
+def test_review_of_eca0e51_keeps_the_region(text, where, first):
+    raw, suffix, _ = material(text, where, first_amount=first)
+    assert booked(raw, suffix) == {}, (text, where, booked(raw, suffix))
+
+
+@pytest.mark.parametrize("text,second", [("换算比例：", "1:100"), ("倍率", "100"), ("原值", "÷100"), ("每格", "1万元")])
+def test_review_two_cell_footers_keep_the_region(text, second):
+    raw, suffix, _ = material(text, "footer_pair", second)
+    assert booked(raw, suffix) == {}
+
+
+@pytest.mark.parametrize("text", ["M", "K", "W", "万", "千", "百", "分", "角", "数字货币", "汇率1:7.1"])
+def test_review_m4_a_lone_character_in_an_unmapped_column_reads_as_main(text):
+    raw, suffix, _ = material(text, "blank_column")
+    assert booked(raw, suffix) == booked(raw, suffix, reading=False)
+
+
+# Real-case review of e40169b: code strings (parameters, e-mail-like runs, order numbers) are set aside
+# before WA; scale statements stay.
+@pytest.mark.parametrize("place", RECORD)
+@pytest.mark.parametrize("text", ["ref=202612100000123456@bank", "id=12345678abc9", "货款20261210-01-AB12", "12345-67-ab8",
+                                  "备注：以账户余额为主 abcde=123456789012345678@abc"])
+def test_code_strings_do_not_block_a_narrative(text, place):
+    check(text, "1", "raw", place)
+
+
+@pytest.mark.parametrize("text", ["Unit: 10000", "金额=10000", "amt x 1000", "金额1e4", "USD'000", "金额x100", "10k",
+                                  "金额比例1:100"])
+def test_code_stripping_keeps_scale_statements(text):
+    from app import unit_suspicion
+    assert not unit_suspicion.wa(text)

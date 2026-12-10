@@ -75,7 +75,8 @@ def _plain_numbers(spaced):
     spaced = _DATE.sub(" ", spaced)
     spaced = _PHRASES.sub(" ", spaced)
     return _PARAMETER.sub(lambda m: m.group() if m["key"] in _MEASURE_KEYS or m["key"] in _ISO.split("|")
-                          or any(k in m["key"] for k in _MEASURE_KEY_PARTS) else " ", spaced)
+                          or any(k in m["key"] for k in _MEASURE_KEY_PARTS)
+                          or re.search("[元圆块十百千万亿分角厘]", m["key"]) else " ", spaced)
 
 
 # Words of this closed list hold a scale or minor character and name none,
@@ -117,7 +118,7 @@ _T4 = re.compile(rf"{_CURRENCY_NAMES}|折算币|本位币|原币|外币|本币|�
                  rf"(?<![a-z])(?:{_ISO})(?![a-z])")
 # R: M, an amount word; S, a word reaching beyond one record; V, a word assigning or showing.
 _M = re.compile(r"金额|数额|发生额|余额|款额|数字|数值|数目|原值|原始|表列|导出|流水|"
-                r"(?<![a-z])(?:amount|balance|figure|value|number|sum|shown|original)")
+                r"(?<![a-z])(?:amount|amt|balance|figure|value|number|sum|shown|original)")
 _M_COMPACT = re.compile(r"金额|数额|发生额|余额|款额|数字|数值|数目|原值|原始|表列|导出|流水|amount|balance|figure")
 _S_EXTRA = re.compile(r"整份|本账单|本对账单|本流水|本明细|每|各|(?<![a-z])(?:all|each|every|entire)(?![a-z])")
 # 用 assigns only as a connective: never in 费用, 使用, 用途, 用于, 信用 and the like;
@@ -222,7 +223,7 @@ def bare_scale(text, record=False):
     if re.fullmatch(r"[+-]?[0-9][0-9,]*(?:\.[0-9]+)?|[+-]?\.[0-9]+", compact) or address(text):
         return False
     stripped = re.sub(r"\s+", "", _CURRENCY_ANY.sub(" ", spaced))
-    rest = re.sub(r"元|块|单位|整|[^0-9a-z{0}]".format(_CJK), "", stripped)
+    rest = re.sub(r"元|块|单位|整|表|[^0-9a-z{0}]".format(_CJK), "", stripped)
     if not record:
         ratio = re.sub(r"[^0-9a-z{0}x×÷/*%‰.]".format(_CJK), "", stripped.replace("元", "").replace("单位", ""))
         if ratio and _RATIO_ONLY.fullmatch(ratio) and not re.fullmatch(r"[0-9.]+", ratio):
@@ -250,6 +251,10 @@ def unknown_object(text):
                for m in _ASSIGNED.finditer(_plain_numbers(spaced)))
 
 
+_UNIT_QUANTITY = re.compile(r"[0-9](?:[0-9,.]*)\s*(?:元|圆|块)")
+_EQUATION = re.compile(r"[0-9][0-9,.]*\s*(?:[十百千万亿]?(?:元|圆|块))?\s*=\s*[0-9]")
+# 币种：… labels are the currency reading's; only a functional currency is assigned here.
+_CURRENCY_ASSIGNED = re.compile(rf"(?:本位币|记账币)\s*(?:为|是|[:=])\s*(?!人民币|rmb|cny)(?:{_CURRENCY_NAMES}|(?<![a-z])(?:{_ISO})(?![a-z])|外币)")
 _COUNTING_V = re.compile(r"列示|表示|折算|换算|记载|填列|计")
 
 
@@ -267,11 +272,19 @@ def classes(text, record=False):
     found = []
     scales = hit["T"]
     compact = normalize(text)[1]
-    if record and "M" not in hit["R"] and not re.search("单位|口径", compact):
+    if record and "M" not in hit["R"] and not re.search("单位|口径|比例|倍率|倍数|系数|unit|uom", compact):
         scales = scales - {"T2", "T3"}
     currency_only = "T4" in scales and scales <= {"T4", "T5"}
     paired = "M" in hit["R"] or not record and ("S" in hit["R"] or _COUNTING_V.search(compact))
     if scales and hit["R"] and (not currency_only or paired):
+        found.append("T+R")
+    plain = _plain_numbers(normalize(text)[0])
+    # A quantity with a unit beside an amount or scope word (每栏100元, 表列1=100元), an equation of
+    # quantities (本笔5元=5000), an English scale beside a currency (Thousands of RMB), and on a line
+    # with no transaction a currency assigned (本位币为美元, 记账本位币：美元).
+    if ({"M", "S"} & hit["R"] and _UNIT_QUANTITY.search(plain) or _EQUATION.search(plain)
+            or "T2" in hit["T"] and _CURRENCY_ANY.search(plain)
+            or not record and _CURRENCY_ASSIGNED.search(plain)):
         found.append("T+R")
     if bare_scale(text, record):
         found.append("bare")
@@ -303,7 +316,7 @@ def suspect(text, record=False):
     return bool(classes(text, record))
 
 
-_LEFT_END = re.compile(rf"(?:金额|数额|发生额|余额|款额|数字|数值|原值|表列|倍率|amounts?|balance|figures?|values?|单位|口径|"
+_LEFT_END = re.compile(rf"(?:金额|数额|发生额|余额|款额|数字|数值|原值|表列|倍率|格|栏|amounts?|balance|figures?|values?|单位|口径|"
                        rf"{_VERBS}|以|按|为|是|in|[:=(\[（【])\s*$")
 _RIGHT_START = re.compile(rf"^\s*(?:[(\[（【《]|{_CURRENCY_NAMES}|人民币|rmb|cny|[0-9{_NUMERALS}]|"
                           rf"[十拾百佰千仟万萬亿億兆角分厘毛×*x÷/^%]|thousand|million|billion|k\b|mn\b|bn\b|(?:{_ISO})\b)")
@@ -321,11 +334,41 @@ def adjacent(left, right):
 _SYMBOLS = re.compile(r"[$€£¥₩₹]")
 
 
+# Code strings WA sets aside (real-case review of e40169b): a run of at least eight characters with no
+# Chinese and no space, holding a digit and a letter or one of - _ @ = . / #, or eight digits or more
+# (ref=202612100000123456@bank, 20261210-01-ab12, a serial number). A run naming an English scale or an
+# ISO code as a word stays, and so does one right after a measure key's = or : (金额=10000000, unit=1000).
+_CODE = re.compile(rf"[^\s{_CJK},，;；。、()（）\[\]【】]{{8,}}")
+_CODE_KEY = re.compile(rf"(?:金额|数额|发生额|余额|单位|倍|乘|除|放大|缩小|系数|换算|折算|比例|尺度|面额|口径|"
+                       rf"factor|multipl|units?|uom|ratio|scale|amount|amt)[^:=\s]{{0,6}}\s*[:=]\s*$")
+
+
+def _code_string(match, text):
+    token = match.group()
+    if re.fullmatch(r"[0-9]{8,}", token):
+        return True
+    if not (re.search(r"[0-9]", token) and re.search(r"[a-z\-_@=./#]", token)):
+        return False
+    if re.search(rf"(?<![a-z])(?:{_ISO}|{_T2_WORDS}|thousands?|millions?|billions?)(?![a-z])", token):
+        return False
+    key = re.match(r"([a-z_]+)\s*[=:]", token)
+    if key and (key.group(1) in _MEASURE_KEYS or any(part in key.group(1) for part in _MEASURE_KEY_PARTS)):
+        return False
+    return not (token[0] in "=:" and _CODE_KEY.search(text[:match.start()] + token[0]))
+
+
+def strip_codes(text):
+    """The cell with its code strings removed (see _CODE)."""
+    spaced, _ = normalize(text)
+    return _CODE.sub(lambda m: " " if _code_string(m, spaced) else m.group(), spaced)
+
+
 @lru_cache(maxsize=65536)
 def wa(text):
-    """WA, the only release: a valid record row's cell that, once addresses, plain parameters, dates,
-    the unassigned default currency and the closed non-unit words are removed, holds no number,
-    numeral, unit or scale character, currency, scope word or scale of any kind."""
+    """WA, the only release: a valid record row's cell that, once code strings, addresses, plain
+    parameters, dates, the unassigned default currency and the closed non-unit words are removed,
+    holds no number, numeral, unit or scale character, currency, scope word or scale of any kind."""
+    text = strip_codes(text)
     spaced, _ = normalize(text)
     plain = _plain_numbers(spaced)
     for match in _DEFAULT.finditer(plain):
@@ -336,4 +379,6 @@ def wa(text):
             or _SYMBOLS.search(plain)):
         return False
     hit = features(text)
-    return not (hit["T"] or "S" in hit["R"]) and _units().record_scope(text) == "none"
+    # An amount word assigned an unknown object (金额为里拉, 金额为筹码) is no narrative either.
+    return (not (hit["T"] or "S" in hit["R"]) and not unknown_object(text)
+            and _units().record_scope(text) == "none")
