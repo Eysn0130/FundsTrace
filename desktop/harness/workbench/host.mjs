@@ -60,6 +60,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
   // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
+  // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
     const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
@@ -69,7 +70,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const home=homeFor(await realpath(root),identity);
     await mkdir(home,{mode:0o700,recursive:true});
     // The settings Host's home is never purged with closed cases (it holds settings and credentials).
-    const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
+    // Only case homes are purged with closed cases; the settings and tools homes stay.
+    const record=homes.get(home) ?? {caseKey,running:0,keep:role!=='case'};
     homes.set(home,record); record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
@@ -98,7 +100,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
     // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
     // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
-    if (role==='case' && settingsProfile) {
+    if (role!=='settings' && settingsProfile) {
       const source=await settingsProfile();
       if (!source) throw Error('Settings unavailable');
       const sourceDsh=path.dirname(path.dirname(source)), sourceHome=path.dirname(sourceDsh);

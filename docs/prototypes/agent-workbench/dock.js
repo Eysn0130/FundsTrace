@@ -5,7 +5,7 @@
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
-  let harnessCase = null, harnessPath = null, stopFonts = () => {};
+  let harnessCase = null, harnessPath = null, stopFonts = () => {}, toolsPathPromise = null;
   // One Harness binding per window: the case's conversation, file view and managers share it.
   function harnessFor(caseId) {
     if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
@@ -390,6 +390,8 @@
       window.FundsAgentOutputs?.activity(sessions);
     },
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
+    // The window's tools Host (浏览器, 终端), started once and kept across cases.
+    toolsPath: () => live ? (toolsPathPromise ||= window.FundsAgentWorkbench.tools().catch(error => { toolsPathPromise = null; throw error; })) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),

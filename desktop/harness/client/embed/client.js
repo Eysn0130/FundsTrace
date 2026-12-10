@@ -254,7 +254,13 @@ window.__ModuleLoader__.load({
             let target;
             try { target = JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))); } catch { return; }
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
-            if (!target?.sessionId || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
+            if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
+            // The tools frame (浏览器, 终端 on a workspace of no case) brings no Session: use its latest, or a new empty one.
+            if (!target.sessionId && page) {
+              for (let i = 0; i < 100 && !ctx.workspaces.list.getSnapshot().items?.length; i++) await wait(100);
+              target.sessionId = ctx.sessions.list.getSnapshot().ids?.[0] || await ctx.uiWorkspace.connectWorkspace(await workspace());
+            }
+            if (!target.sessionId) return;
             // Startup restoration may replace an early navigation; open once the Session is listed.
             for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().ids.includes(target.sessionId); i++) await wait(100);
             for (let i = 0; i < 20 && !binding(target.sessionId); i++) {

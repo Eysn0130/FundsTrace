@@ -117,8 +117,13 @@
   host.append(page);
   const body = el('div', 'op-body');
   const gone = el('div', 'op-gone'); gone.hidden = true;
-  const frame = el('iframe', 'op-frame'); frame.title = '本案文件';
-  body.append(frame); page.append(body, gone);
+  // Two upstream documents: the case's (its files, 白板, 文件夹) and the tools' (浏览器, 终端 on a workspace of no
+  // case), which stays as it is when the case changes. Only the one in use shows.
+  const caseFrame = el('iframe', 'op-frame'); caseFrame.title = '案件文件';
+  const toolsFrame = el('iframe', 'op-frame op-tools'); toolsFrame.title = '浏览器与终端'; toolsFrame.hidden = true;
+  const TOOL_TABS = new Set(['browser', 'terminal']);
+  let frame = caseFrame;
+  body.append(caseFrame, toolsFrame); page.append(body, gone);
 
   const nav = window.FundsAppNavigation;
   nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); if (foldedForFull) fullScreen(false); } else sync(); paintDot(); }});
@@ -436,7 +441,7 @@
     saveMeta();
     // An open upstream tab for this file closes with it.
     const sessionId = sessionFor(f.id);
-    if (sessionId) frame.contentWindow?.postMessage({type: 'fundstrace-preview:close', path: f.id, sessionId}, location.origin);
+    if (sessionId) caseFrame.contentWindow?.postMessage({type: 'fundstrace-preview:close', path: f.id, sessionId}, location.origin);
     await refresh(true); relist();
   }
 
@@ -511,6 +516,11 @@
   async function show() {
     if (!view) return;
     const shown = view, d = view.id && meta.diff[view.id];
+    if (TOOL_TABS.has(view.tab)) {
+      body.hidden = false; gone.hidden = true;
+      load({tab: view.tab, ...(view.url ? {url: view.url} : {}), back: '返回画布'});
+      return;
+    }
     let sessionId = view.sessionId || (view.mode === 'diff' ? d.sessionId : sessionFor(view.id));
     // Like upstream: the file area opens on the case's latest Session, or a new empty one, without any chat first.
     if (!sessionId) sessionId = await dock().previewSession?.().catch(() => null);
@@ -527,8 +537,11 @@
   async function load(target, force = false) {
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
-    const path = await dock().harnessPath?.();
+    const tools = TOOL_TABS.has(target.tab);
+    const path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.());
     if (!path || !view || frameTarget !== target) return;
+    frame = tools ? toolsFrame : caseFrame;
+    caseFrame.hidden = tools; toolsFrame.hidden = !tools;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
     // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
@@ -562,7 +575,7 @@
     if (focus?.isConnected) focus.focus();
   }
   window.addEventListener('message', event => {
-    if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
+    if (event.origin !== location.origin || (event.source !== caseFrame.contentWindow && event.source !== toolsFrame.contentWindow)) return;
     if (event.data?.type === 'fundstrace-preview:escape') leave();
     else if (event.data?.type === 'fundstrace-preview:fullscreen') fullScreen(event.data.on === true);
     else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
@@ -611,8 +624,12 @@
     if (next === caseId) return;
     generation++; caseId = next; files = []; loaded = false; sessions = [];
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
-    view = null; frameTarget = null; frame.removeAttribute('src');
-    if (nav.page === 'outputs') nav.show('home');
+    caseFrame.removeAttribute('src');
+    // 浏览器 and 终端 are not the case's: they stay open; anything of the old case closes.
+    if (!TOOL_TABS.has(view?.tab)) {
+      view = null; frameTarget = null;
+      if (nav.page === 'outputs') nav.show('home');
+    }
     loadMeta(); paintDot(); closeMenu();
     if (caseId) refresh();
   }

@@ -45,15 +45,17 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
 
   function acquireView(id) {
     if (!owners.has(id)) {
-      const view = { key:randomBytes(32).toString('hex'), binding:null };
+      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null };
       owners.set(id,view); keys.set(view.key,view);
     }
     return owners.get(id);
   }
-  function closeBinding(view) {
-    const old = view?.binding;
+  // A view has the case binding (its conversations and files) and, once asked for, a tools binding (浏览器, 终端) on a
+  // workspace of no case, which stays when the case changes.
+  function closeBinding(view, slot = 'binding') {
+    const old = view?.[slot];
     if (!old) return;
-    view.binding = null;
+    view[slot] = null;
     old.abort.abort();
     for (const socket of old.connections) socket.destroy();
     const stopping = old.opening.then(host => host.stop(), () => {});
@@ -66,8 +68,8 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     return keys.get(req.headers[ownerHeader]);
   }
   function bound(view, path) {
-    const binding = view?.binding;
-    return binding?.host && path.startsWith(binding.path) ? binding : undefined;
+    for (const binding of [view?.binding, view?.tools]) if (binding?.host && path.startsWith(binding.path)) return binding;
+    return undefined;
   }
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
@@ -130,7 +132,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
     if (binding) track(binding,next);
     next.on('response',response=>{
-      if (binding && view.binding !== binding) { response.destroy(); res.writeHead(410).end(); return; }
+      if (binding && view.binding !== binding && view.tools !== binding) { response.destroy(); res.writeHead(410).end(); return; }
       const headers = {...response.headers};
       delete headers['set-cookie'];
       if (binding) {
@@ -156,7 +158,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const next = forward(req,binding.host.port,'/api/remote.mux',{'x-ft-harness':binding.host.peer},true);
     track(binding,next);
     next.on('upgrade',(reply,socket,pending)=>{
-      if (view.binding !== binding || client.destroyed) {socket.destroy();client.destroy();return;}
+      if ((view.binding !== binding && view.tools !== binding) || client.destroyed) {socket.destroy();client.destroy();return;}
       track(binding,socket);
       client.write('HTTP/1.1 101 Switching Protocols\r\n'+reply.rawHeaders.reduce((s,v,i)=>s+v+(i%2?'\r\n':': '),'')+'\r\n');
       if (head.length) socket.write(head);
@@ -175,8 +177,8 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     origin,
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
-      const b=owners.get(id)?.binding;
-      return Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux');
+      const view=owners.get(id);
+      return [view?.binding, view?.tools].some(b => Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux'));
     },
     async open(id,caseId) {
       const view=acquireView(id);
@@ -200,10 +202,23 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
       catch(error) { if(view.binding===binding) closeBinding(view); throw error; }
     },
+    // The tools binding: one Host per window on its own workspace (no case), reused until the window navigates away.
+    async openTools(id) {
+      const view=acquireView(id);
+      if (view.tools) { await view.tools.opening; return view.tools.path; }
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null};
+      binding.opening=startHost({caseId:'tools',caseKey:'fundstrace-tools',identity:id+'-fundstrace-tools',role:'tools',signal:abort.signal});
+      view.tools=binding;
+      try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
+      catch(error) { if(view.tools===binding) closeBinding(view,'tools'); throw error; }
+    },
+    // The case changed: its binding goes, the tools stay.
     close(id) {closeBinding(owners.get(id));},
-    forget(id) {const v=owners.get(id);closeBinding(v);if(v)keys.delete(v.key);owners.delete(id);},
+    // The window navigated away: both go.
+    closeAll(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');},
+    forget(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
     async dispose() {
-      for(const v of owners.values())closeBinding(v);
+      for(const v of owners.values()){closeBinding(v);closeBinding(v,'tools');}
       owners.clear();keys.clear();
       server.closeAllConnections();
       await Promise.allSettled([...retirements,new Promise(r=>server.close(r))]);
