@@ -23,17 +23,10 @@ def read(note):
 
 
 @pytest.mark.parametrize("note", ["单位往来款", "本笔货款", "本行转入", "本表共一页", "开户行代发工资",
-                                  "本笔分期", "本行分行转入"])
+                                  "本笔分期", "本行分行转入", "单位分红",
+                                  "本笔按分期还款", "本行按分行汇总", "单位按分红发放"])
 def test_remark_naming_a_row_or_an_organisation_keeps_the_amounts(note):
     assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
-
-
-@pytest.mark.parametrize("note", ["单位分红", "本笔按分期还款", "本行按分行汇总", "单位按分红发放"])
-def test_remark_with_a_minor_unit_after_an_assigning_word_is_held_by_the_conservative_ruling(note):
-    """单位 or 按 right before 分 is how 分 is assigned (单位分, 按分计). Under unit-statement-reading-v1's
-    conservative ruling (advisor, 2026-12-10) such a remark keeps the region; the former reading kept the rows."""
-    amounts, reasons = read(note)
-    assert amounts == [] and set(reasons) == {"unknown_unit"}
 
 
 @pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额",

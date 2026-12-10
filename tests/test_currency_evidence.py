@@ -96,23 +96,13 @@ def test_an_amount_cell_formatted_in_euro_never_books_cny(client, make_case):
 
 # Item 5: a unit or payment statement before a table without a currency column.
 
-# Before the header a foreign currency with a scope word or a showing or converting word is a suspect unit
-# statement under unit-statement-reading-v1 (advisor's ruling on eca0e51, H5): the region is held as
-# unknown_unit, never booked, where the currency reading alone would have read it.
-UNIT_HELD = {"所有款项均以美元支付", "除另有注明外均按美元表示", "按美元汇率折算为人民币", "如以外币支付，按当日汇率折算人民币"}
-
 @pytest.mark.parametrize("cover", ["Unit: USD", "所有款项均以美元支付", "除另有注明外均按美元表示"])
 def test_a_unit_or_payment_statement_withholds_the_cny_default(client, make_case, cover):
     cid = make_case("Synthetic unit statement")
     source = register(client, cid, ("plain.csv", _encode([[cover], HEAD, FIRST], ".csv")))
     [row] = _movements(source)
-    if cover in UNIT_HELD:
-        # unit-statement-reading-v1 (advisor's ruling on eca0e51, H5): a foreign currency with a scope
-        # word before the header is a suspect unit statement; the unit reading holds the region first.
-        assert (row["disposition"], row["reason_code"]) == ("unresolved", "unknown_unit")
-    else:
-        assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
-        assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，金额待核。"
+    assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
+    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，金额待核。"
     assert funds(client, cid)[0] == 0
 
 
@@ -563,9 +553,8 @@ def test_a_payment_statement_does_not_contradict_a_currency_column(client, make_
     cid = make_case("Synthetic payment statement over a currency column")
     source = register(client, cid, ("plain.csv", _encode([["所有款项均以美元支付"], [*HEAD, "币种"], [*FIRST, cell]], ".csv")))
     [row] = _movements(source)
-    # The currency reading reads no contradiction; the unit reading holds the region (UNIT_HELD).
-    assert row["reason_code"] == "unknown_unit"
-    assert funds(client, cid)[0] == 0
+    assert row["reason_code"] == "transaction_valid"
+    assert funds(client, cid) == CNY_1234
 
 
 @pytest.mark.parametrize("cover", ["Unit: 元", "Unit: CNY", "单位：元", "所有款项均以人民币支付", "按美元汇率折算为人民币",
@@ -576,9 +565,6 @@ def test_a_statement_naming_no_foreign_currency_keeps_the_default(client, make_c
     cid = make_case("Synthetic neutral statement")
     source = register(client, cid, ("plain.csv", _encode([[cover], HEAD, FIRST], ".csv")))
     [row] = _movements(source)
-    if cover in UNIT_HELD:
-        assert row["reason_code"] == "unknown_unit" and funds(client, cid)[0] == 0
-        return
     assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
     assert funds(client, cid) == CNY_1234
 

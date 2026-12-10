@@ -1,13 +1,8 @@
-"""A cue in a record row reaches its whole region unless it is shown to be less (R1, unit-statement-reading-v1).
+"""R1 (unit-statement-reading-v1) as a pure narrowing (advisor's ruling of 2026-12-10 on 7195f64).
 
-Ruling R1 (2026-12-10): ordinary remarks that merely contain a measure word
-followed later by 以/按 (账户余额不足以扣款), or that name this row together
-with a quantity (本行ATM存款2万元), no longer withhold every row of the region.
-A remark naming only its own record with a unit (此笔按万元列示) withholds its
-own row. Counterexamples kept (review of 0b5030c, B1): every other wording of
-a unit declaration, in a remark, a summary, another column or a footer line
-with a label cell, reads exactly as the former reading read it; no amount is
-read at another magnitude.
+In a valid transaction row a cell the former reading took for a unit statement is released when it is
+a pure narrative (no number, unit, currency, scale or scope word once addresses and plain codes are set
+aside: unit_suspicion.release). Everything else reads exactly as the former reading (main).
 """
 import io
 import json
@@ -81,19 +76,15 @@ def test_a_remark_mentioning_a_quantity_reads_as_on_main(profile):
 
 
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
+# Pure narratives: as written, no number, unit, currency, scale or scope word (codes set aside).
 RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为准", "本行人民币活期转账", "合同款人民币转入",
             "可追溯计量的业务", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
             "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
-            "账户余额足以支付本期分摊费用",
-            # Real-case review of 693ac4c: a business object after 以; a key and its value.
-            "以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "按交易记录核对",
-            "交易金额不足以支付手续费",
-            # Real-case review of 24d88ec: 计量 and 计价 in the name of a body or a thing.
-            "支付某某计量检测公司服务费", "天成计量检定中心年费", "计价器具维修",
-            # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
-            "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款",
-            # 可用, 依据 and a narrative object made of narrative words.
-            "可用余额充足", "依据合同入账", "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准"]
+            "账户余额足以支付本期分摊费用", "以账户余额为主", "备注：以账户余额为主核对", "abc=20261210 订单",
+            "按交易记录核对", "交易金额不足以支付手续费", "支付某某计量检测公司服务费",
+            "计价器具维修", "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款", "可用余额充足",
+            "依据合同入账", "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准",
+            "余额不足，以账户余额为主 ref=202612100000123456@bank"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -188,45 +179,31 @@ DECLARATIONS = [
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
 @pytest.mark.parametrize("statement", DECLARATIONS)
 def test_every_declaration_wording_keeps_the_region(statement, place):
-    """No declaration wording passes the narrow release, and every one reads exactly as the former
-    reading read it: the region where its cue reached the region, a row-scoped statement (本笔金额以万元计)
-    for its row, and a wording no cue finds (港币, 换算为万元) as before."""
+    """No declaration wording is released: every one reads exactly as the former reading (main)."""
+    from app import unit_suspicion
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME, "footer": NOTE}[place]
     rows = records([""] * 4) if place == "footer" else records(["", "", statement, ""], column)
     if place == "footer":
         # A label cell and a statement cell after the records: no transaction of its own.
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
-    current, former = read(raw), read(raw, reading=False)
-    assert table_movement_units.record_scope(statement) == "region"
-    claim = table_movement_units._statement(statement)
-    if place == "footer" and claim and claim[0] in {"本行", "本笔"}:
-        # A row-scoped statement on a line with no transaction is the region's (Astra item 4).
-        assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
-        return
-    # The conservative ruling (advisor, 2026-12-10) only adds holds: as before, or every row held.
-    assert current == former or current[0] == [], (current, former)
-    if place in ("remark", "footer") and former[0] == []:
-        assert {reason for _row, reason in current[1]} == {"unknown_unit"}, current
+    assert not unit_suspicion.release(statement)
+    assert read(raw) == read(raw, reading=False)
 
 
-@pytest.mark.parametrize("note,amounts", [
-    # 本笔 with no scope word and a unit the row's amount can take: the former row conversion.
-    ("本笔金额以万元列示", ["1.03", "2.03", "30300.00", "4.03"]),
-    # 本行 (also the bank) passes only WA or WB; an unverifiable 本笔 statement holds the region.
-    ("本行金额以万元列示", []), ("本笔金额以万元计", []), ("本笔金额以美分计", []), ("本行金额以分计", []),
-    ("本行金额折合USDT入账", []), ("本笔金额USDT", []), ("本笔起按万元计", [])])
-def test_a_row_scoped_statement_under_the_conservative_ruling(note, amounts):
+@pytest.mark.parametrize("note", ["本笔金额以万元列示", "本行金额以万元列示", "本笔金额以万元计", "本笔金额以美分计",
+                                  "本行金额以分计", "本行金额折合USDT入账", "本笔金额USDT", "本笔起按万元计"])
+def test_a_row_scoped_statement_reads_as_main(note):
     raw = csv_bytes(records(["", "", note, ""]))
-    assert read(raw)[0] == amounts
+    assert read(raw) == read(raw, reading=False)
 
 
-@pytest.mark.parametrize("note", ["金额以美刀计", "金额以10000核算", "金额以「USDT」计"])
-def test_a_scale_or_currency_remark_conflicts_with_a_heading_in_ten_thousands_and_a_usd_column(note):
-    raw = (csv_bytes(records(["", note, "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
-           .replace(",CNY,".encode(), ",USD,".encode()))
-    amounts, held = read(raw)
-    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
+@pytest.mark.parametrize("note", ["金额以美刀计", "金额以10000核算", "金额以「USDT」计", "金额以元表示", "本表币种：港币"])
+def test_a_scale_or_currency_remark_under_a_heading_in_ten_thousands_reads_as_main(note):
+    raw = (csv_bytes(records(["", note, "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1))
+    assert read(raw) == read(raw, reading=False)
+    assert read(raw.replace(",CNY,".encode(), ",USD,".encode())) == read(raw.replace(",CNY,".encode(), ",USD,".encode()),
+                                                                     reading=False)
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -241,13 +218,6 @@ def test_a_scoped_declaration_in_a_remark_still_scales_every_row(note, profile):
 def test_a_declaration_above_the_header_still_withholds_rows_with_narratives(cover):
     amounts, held = read(csv_bytes(records([NARRATIVES[0]] * 4), cover=cover), start=3)
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
-
-
-def test_a_remark_counting_in_yuan_conflicts_with_a_heading_in_ten_thousands():
-    """交易金额(万元) with 金额以元表示: the two scales conflict; 1.03 is never booked as 10300.00."""
-    raw = csv_bytes(records(["金额以元表示", "", "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
-    amounts, held = read(raw)
-    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
 
 
 def test_a_scaled_heading_still_scales_rows_with_narratives():
@@ -272,34 +242,11 @@ def test_a_workbook_reads_alike():
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
 
 
-@pytest.mark.parametrize("note", ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单",
-                                  "余额不足，以账户余额为主核对"])
-def test_a_business_object_or_a_keyed_number_states_no_unit(note):
-    """Made only of business nouns and narrative words, or a key and its value."""
-    assert table_movement_units.record_scope(note) == "none"
-
-
-def test_letters_other_than_the_closed_list_keep_the_region():
-    assert table_movement_units.record_scope("交易金额以USDT结算") == "region"
-    assert table_movement_units.record_scope("交易金额以USD结算") == "region"
-    assert table_movement_units.record_scope("本行ATM取款") == "none"
-    assert table_movement_units.record_scope("本行ATM存款2万元") == "region"
-    assert table_movement_units.record_scope("支付宝ABCDEFGH订单") == "none"
-    assert table_movement_units.record_scope("金额以 U S D 计") == "region"
-
-
-def test_a_foreign_currency_remark_conflicts_with_a_heading_in_ten_thousands():
-    raw = csv_bytes(records(["本表币种：港币", "", "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
-    amounts, held = read(raw)
-    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
-
-
 def test_a_labelled_date_is_no_record_row():
-    """制表日期：… in the time column does not make a footer line a record row."""
+    """制表日期：… in the time column does not make a footer line a record row: as main."""
     rows = records([""] * 4)
-    rows.append(["制表日期：2026-07-09", "", "", "", "", "", "", "", "本表金额以万元计"])
-    amounts, held = read(csv_bytes(rows))
-    assert read(csv_bytes(rows), reading=False) == (amounts, held)
+    rows.append(["制表日期：2026-07-09", "", "", "", "", "", "", "", "账户余额不足以扣款"])
+    assert read(csv_bytes(rows)) == read(csv_bytes(rows), reading=False)
 
 
 def _carried(client, make_case, raw):
@@ -471,12 +418,6 @@ ASTRA_CASES = [
     ("named_scope", "本行出具的各笔流水金额以万元列示", "表尾", "10000"),
     ("ordinary_control", "账户余额足以支付本期费用", "备注", "1"),
 ]
-# Scenarios the review expects booked: the only ones a narrow release or a verified scale may book.
-ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"],
-                "bound": ["20000.00", "30000.00"], "row_only": ["20000.00", "3.00"],
-                "scope_control": ["1200.00", "3.00"]}
-
-
 def astra_table(note, place, suffix=".csv"):
     rows = [ASTRA_HEADER.copy(),
             ["2026-07-01 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", "2", "CNY", "", "", ""],
@@ -506,16 +447,16 @@ def astra_table(note, place, suffix=".csv"):
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize("key,note,place,factor", ASTRA_CASES, ids=[case[0] for case in ASTRA_CASES])
-def test_astra_scenarios_book_no_amount_at_a_wrong_magnitude(key, note, place, factor, suffix):
-    plan = table_import.parse(astra_table(note, place, suffix), suffix=suffix)
-    booked = {row["trade_time"].day + 1: row["amount"] for row in plan["rows"]}
-    grouped = place in {"格式交易行", "仅金额分组", "仅时间带偏移"}
-    origin = {2: Decimal("1200") if grouped else Decimal("2"), 3: Decimal("3")}
-    truth = ({n: origin[n] * Decimal(factor) for n in origin} if factor
-             else {2: Decimal("20000"), 3: Decimal("3")})
-    for number, amount in booked.items():
-        assert amount == truth[number], (key, number, amount, truth[number])
-    assert sorted(f"{amount:.2f}" for amount in booked.values()) == sorted(ASTRA_BOOKED.get(key, [])), (key, booked)
+def test_astra_scenarios_read_as_main(key, note, place, factor, suffix):
+    """Every scenario of the first Astra review reads as main, but the pure narratives, released."""
+    from app import unit_suspicion
+    raw = astra_table(note, place, suffix)
+    current = table_import.parse(raw, suffix=suffix)
+    if note and unit_suspicion.release(note) and place == "备注":
+        assert len(current["rows"]) == 2
+    else:
+        former = table_import.parse(raw, suffix=suffix, _unit_statement=False)
+        assert [str(r["amount"]) for r in current["rows"]] == [str(r["amount"]) for r in former["rows"]]
 
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
@@ -542,46 +483,7 @@ def test_astra_former_session_books_nothing_wrong(client, database, make_case, c
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
 
 
-def test_a_former_session_the_reading_cannot_read_is_previewed_again(client, database, make_case, monkeypatch):
-    """The reading collects further statements (金額單位, 萬元), so it can make an original unreadable
-    (本文件 in a workbook of two sheets): a session prepared before it is asked for a new preview."""
-    book = Workbook()
-    first = book.active
-    first.title = "明细一"
-    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "备注"]
-    first.append(head)
-    first.append(["2026-07-01 10:00:00", "SYN-0001", "0000-SYN-PEER", "出", 1.03, "CNY", "本文件金額以萬元列示"])
-    first.append(["2026-07-02 10:00:00", "SYN-0001", "0000-SYN-PEER", "入", 2.03, "CNY", ""])
-    second = book.create_sheet("明细二")
-    second.append(head)
-    second.append(["2026-07-03 10:00:00", "SYN-0001", "0000-SYN-PEER", "出", 3.03, "CNY", ""])
-    stream = io.BytesIO()
-    book.save(stream)
-    book.close()
-    raw = stream.getvalue()
-    with pytest.raises(table_import.TableImportError):
-        table_import.parse(raw, suffix=".xlsx")
-    cid = make_case("Synthetic former session, unreadable now")
-    with monkeypatch.context() as former:
-        former.setattr(unit_statement_reading, "active", lambda: False)
-        view = preview(client, cid, raw, "two-sheets.xlsx")
-    _former(database, view)
-    from app import import_preview_cache
-    import_preview_cache.discard(view["import_id"])  # as after a restart: the commit parses the original again
-    job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", unit_statement_reading.REPREVIEW, True), job
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
-
-
-@pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "交易金额（千牛订单）", "金额（十月）"])
-def test_a_bracket_holding_a_name_is_no_collected_caption_but_a_suspect_cell(caption):
-    """Not collected as a caption; but a scale character after a bracket beside an amount word is a suspect
-    cell under the conservative ruling (T1 with M), so the region is held rather than read."""
-    assert table_movement_units._statement(caption) is None
+@pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "所有交易金额（人民币万元）", "金额(万元)"])
+def test_a_bracketed_caption_reads_as_main(caption):
     raw = csv_bytes(records(["", caption, "", ""]))
-    assert read(raw)[0] == [] and read(raw, reading=False)[0] == AMOUNTS
-
-
-@pytest.mark.parametrize("caption", ["所有交易金额（人民币万元）", "金额(万元)", "金额（分）"])
-def test_a_bracketed_scale_caption_is_collected(caption):
-    assert table_movement_units._statement(caption) is not None
+    assert read(raw) == read(raw, reading=False)

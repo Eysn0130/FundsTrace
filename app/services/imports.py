@@ -3076,11 +3076,11 @@ def _run(import_id):
                         # 26da7f0).
                         # The amount-sign reading only reinterprets rows a
                         # parse read; it never makes a source unreadable.
-                        # Nor do the balance and long-number readings. The
-                        # unit-statement reading can (it collects further statements).
+                        # Nor do the balance, long-number and unit-statement
+                        # readings (the last only releases unit claims).
                         concerned = [name for name in pending if name not in {
                                      table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
-                                     long_number_reading.RECEIPT_KEY} and (
+                                     long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY} and (
                                      name != table_structure_reading.RECEIPT_KEY
                                      or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                         if not concerned:

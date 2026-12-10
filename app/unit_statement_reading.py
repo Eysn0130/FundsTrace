@@ -2,13 +2,10 @@
 
 Before this reading every cue a unit check found in a record row's cell (a
 remark such as 账户余额不足以扣款, which names a balance and later 以) made the
-whole table region's units unknown. Since this reading (maintainer ruling of 2026-12-10; the advisor's
-conservative ruling on ebf339e) collecting unit statements and releasing
-record-row cues share one feature test (unit_suspicion). A suspect cell of a
-valid record row is released only as a pure narrative with no number, unit
-or currency at all (WA); every other suspect cell, and any suspect
-cell of a line with no transaction or before the header, keeps the region's
-former rule: converted where verified, otherwise held.
+whole table region's units unknown. Since this reading (maintainer ruling of 2026-12-10; the advisor's ruling
+on 7195f64: a pure narrowing) such a cell of a valid record row is released
+when it is a pure narrative (unit_suspicion.release); every other cell, row
+and place reads exactly as the former reading.
 
 A prepared session records the version of this reading in its readings
 (services.imports._READING_GATES under ``RECEIPT_KEY``; ``SESSION_KEY`` is
