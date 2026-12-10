@@ -133,14 +133,20 @@ def test_balance_conflict_remains_visible_after_older_interpretation_and_package
             view = preview(client, cid, payload)
         job = complete(client, cid, view)
         assert job["stage"] == "done", job
-        if kind == "contract":
-            assert job["result"]["table_summary"]["unresolved"] == 1
-            record = source_records(client, cid, view["import_id"])[0]
-            assert record["flow_id"] is None and record["disposition"] == "unresolved"
-            assert record["details"]["validation_basis"] == table_import.FINANCIAL_CONFLICT_BASIS
+        [record] = source_records(client, cid, view["import_id"])
+        if (kind == "contract") == contract_first:
+            # The first reading is booked. D4 step 6 (F11): the contract books the
+            # written debit of 10 and only marks its own-balance break (100 → 95).
+            assert job["result"]["ok"] == 1 and record["disposition"] == "imported"
+            if kind == "contract":
+                assert record["details"]["balance_basis"] == "same_entry_breakpoint"
         else:
+            # The other reading of the same physical row stays visible instead of
+            # booking it twice.
+            assert job["result"]["ok"] == 0 and job["result"]["table_summary"]["unresolved"] == 1
+            assert record["flow_id"] is None and record["reason_code"] == "conflicting_field"
+        if kind != "contract":
             old_id, old_receipt = view["import_id"], job["result"]
-            assert job["result"]["ok"] == 1
     expected = facts(database, cid)
     assert len(expected) == 1 and expected[0]["amount"] == Decimal("10.00")
     assert coverage(client, cid)["unresolved_records"] == 1

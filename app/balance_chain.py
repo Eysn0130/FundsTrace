@@ -1,0 +1,610 @@
+"""Balance chain: a running balance read as the post-transaction book balance.
+
+Maintainer ruling D4 (2026-12-04). An ordinary balance column is the
+post-transaction book balance of its row wherever ``previous balance ± this
+row's amount = this row's balance`` closes. Only headings of the ordinary
+balance vocabulary feed the chain (余额, 账户余额, 交易余额, 交易后余额, 账面余额,
+联机余额, 当前余额, 结存余额, Balance, Ledger Balance ...); an available or any
+other balance (可用, 可支取, 可使用, 可提现, Avl, Usable ...) never does, even when
+mapped by hand. Each closed segment stands on its own (D4: each side of a
+break): its posting order is the physical order (forward) or the reverse, as a
+link closing only one way inside that segment shows. A segment whose links
+all close both ways proves nothing; inside an oriented segment a row whose own
+links close both ways is still placed by its neighbours (the only other
+reading needs hidden rows netting to twice the amount). The amounts at a break
+still count; only the breakpoint is recorded. Row order orders records only
+inside one closed segment, never across a break or across segments by clock.
+
+The chain reads deposit-type ledgers (a balance rises with a credit). A
+liability ledger (credit card, 贷记卡) runs the other way: a record the
+amount-sign reading marks ``source_book_kind=liability`` (F53) only breaks its
+stream at import and at analysis; that reading itself reads such a book's
+chain with the movement reversed.
+
+Stable API, version 2 (other rules call it; extend, do not change it):
+
+``eligible_heading(heading) -> bool``
+    Whether a balance column may feed the chain (the vocabulary above).
+``clock(stamp, utc=False) -> (domain, stamp, day_only) | None``
+    The one date-only test for import and analysis alike: a wall-clock
+    midnight without an offset may be a date only (time_precision.of).
+``Entry(balance, movements=(), clock=None)``
+    One physical row of one ledger stream (one member, one raw own account
+    and currency, physical order). ``movements`` holds the signed changes the
+    row may stand for (``+`` credit, ``-`` debit): one value when the row states
+    amount and direction, ``(+a, -a)`` when the direction is open, the cent
+    values an over-precise amount may be, ``(0,)`` for a zero row. A data row
+    that did not become a transaction keeps its place: with a readable account
+    and amount it enters its own account's stream as ``(+a, -a)`` (compared,
+    never adopted); otherwise it is ``Entry(None, ())``. A record of the
+    amount-sign reading's reversal class (``reversal_break``: a reversal, the
+    row it reverses, a possibly reversed row, a row of a pair) and a cancelled
+    row are ``Entry(None, ())`` in their own stream, at import and at
+    analysis, whatever the carrier. A link touching an entry with no movements never closes: such a
+    row only breaks the chain and is never a starting point.
+``streams(rows) -> {key: [(item, entry)]}``
+    Split one member's rows, given in physical order as ``(key, item,
+    entry)``, into own-account streams in one pass. A ``None`` key (unreadable
+    account or currency) breaks every stream of the member at its place.
+``analyse(entries) -> Chain``
+    Pure; no I/O. Per physical index: ``order`` ("forward", "reverse" or None:
+    the orientation of the row's own segment), ``segment`` (closed segment
+    number or None), ``rank`` (1-based posting position there), ``movement``
+    (the movement the chain proves for the row, or None; never for a segment's
+    first-posted row). One exact link that closes one way only proves its later
+    row, as it proves posting order (coordinator ruling 2026-12-04): one exact
+    link, hidden-row coincidence accepted. A filtered export misleads it only
+    when the rows it hides net, to the cent, to twice the amount the other way;
+    a written, consistent direction is never overturned (D4 step 6), so the
+    chain decides only rows nothing else decides. ``breaks`` lists each index
+    ``i`` whose link to ``i - 1`` closes in neither direction, or where a
+    definite clock would run backwards in every reading the run allows; it
+    does not depend on which orientation a segment takes. ``proved(i)``: the
+    row lies in a closed segment. ``closes(i)``: the row's movement is proved
+    and both its physical neighbours lie in its segment.
+``ledger_evidence(case_id, flow_ids) -> {flow_id: evidence}``
+    Analysis reading of stored flows from their complete active source
+    members, cached for the case's current analysis revision only. Every
+    stream flow gets ``chain_break``; proved ones also ``balance_kind``
+    "post_book", ``basis`` BASIS and, when every occurrence agrees,
+    ``posting_order`` with segment-scoped ``order_scopes`` (``order_basis``
+    BASIS). ``event_resolution.ledger_metadata`` merges it under declared
+    fields; consumers read that, not this, directly.
+``pending_facts(account, currency, amount, balance) -> str`` and
+``pending_entry(facts, disposition=None) -> (key, Entry)``
+    What a row that did not become a transaction shows the chain (its own
+    account as ``account_key`` of the raw number, currency, amount, balance;
+    an unreadable value is None), stored at import in the record's
+    ``PENDING_FIELD`` detail, the same in both import passes, and read back
+    the same way at analysis. Streams are keyed by ``(account_key, currency)``;
+    ``account_key`` uses its own constant, not POLICY.
+``reversal_break(details) -> bool``
+    Whether a record is of the amount-sign reading's reversal class
+    (``table_amount_sign.reversal_marks``: role reversal, reversed or
+    possibly_reversed, or a pair partner, proven or not); such a record breaks
+    its stream in place and is never settled. The one place reversals are
+    recognised and paired is that reading (S0, F69).
+``statement(...)`` and ``read_statement(value)``
+    A registered description's balance meaning (``STATEMENT_FIELD``, policy
+    STATEMENT_POLICY), extracted once at import and stored with its record:
+    account (as ``account_key``), issuer, currency, period and meaning
+    (post_book, other or unspecified), with the extractor version and the
+    decisive phrase (no digits). ``ledger_evidence`` applies it from
+    these stored facts only (originals are never reopened, nothing is
+    withheld for want of a reading): a statement naming another balance
+    ("other") that covers any record of a closed segment (raw account,
+    currency, period by the record's written local time, a date-only record
+    covering its whole day, and, where the record names one, issuer) withdraws that
+    whole segment's balance kind and order, since all its balances are of one
+    kind; no other segment, account, currency or record is touched.
+
+Typical calls. Direction step 3 (D4): offer ``(+a, -a)`` for each undecided
+row and the written movement elsewhere; a proved ``movement[i]`` gives the
+direction, None leaves the row to the decision channel (steps 4–5). Numeric
+direction codes (F6): offer ``(+a, -a)`` for every coded row and adopt a code's
+meaning for the whole file only when all its proved rows agree. A repaired row
+(F23): offer the repaired movement and require ``closes(i)``. A duplicate print
+(D3): two equal rows break between them; drop one and read the ``movement`` of
+the row after the one kept (a segment's first row has none, so ``closes`` on
+the kept row is not the test when it starts the segment). An over-precise
+amount (F13): offer both cent values and adopt ``movement[i]``.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, time
+from decimal import Decimal
+import hashlib
+import json
+import re
+import threading
+
+POLICY = "balance-chain-v1"
+BASIS = "balance_chain"
+SOURCE_ROW_KINDS = ("table_record", "archive_record")
+DATA_DISPOSITIONS = ("imported", "duplicate", "unresolved", "review", "non_monetary", "cancelled")
+# The dispositions whose linked flow carries the row's own money.
+COUNTED_DISPOSITIONS = frozenset(("imported", "duplicate"))
+PENDING_FIELD = "balance_chain_row"
+# The amount-sign reading's reversal class (S0, table_amount_sign, F69): a
+# record whose details name one of these roles or a pair partner breaks the
+# chain in place and is never settled by it.
+REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
+# cancellation_role: records imported before the reading carry only that; the
+# reading still names their role, with no partner row.
+REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
+# table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
+BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
+ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
+_ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
+                       "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
+                       "balance", "ledgerbalance", "bookbalance", "closingbalance", "runningbalance",
+                       "currentbalance", "accountbalance"))
+_UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
+_CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
+
+
+def eligible_heading(heading):
+    """Whether a balance column may feed the chain: the ordinary vocabulary only."""
+    text = "".join(str(heading or "").split()).casefold()
+    while (stripped := _UNIT_TAIL.sub("", text)) != text:
+        text = stripped
+    return text in _ORDINARY
+
+
+def clock(stamp, utc=False):
+    if stamp is None:
+        return None
+    return ("utc" if utc else "wall", stamp, not utc and stamp.time() == time.min)
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    """One physical row: its written balance and the signed movements it may be."""
+    balance: Decimal | None
+    movements: tuple[Decimal, ...] = ()
+    clock: tuple[str, datetime, bool] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Chain:
+    """What the balances prove about one stream, by physical index (see module)."""
+    order: tuple[str | None, ...]
+    segment: tuple[int | None, ...]
+    rank: tuple[int | None, ...]
+    movement: tuple[Decimal | None, ...]
+    breaks: tuple[int, ...]
+
+    def proved(self, index):
+        return self.segment[index] is not None
+
+    def closes(self, index):
+        if self.movement[index] is None:
+            return False
+        neighbours = [other for other in (index - 1, index + 1) if 0 <= other < len(self.segment)]
+        return all(self.segment[other] == self.segment[index] for other in neighbours)
+
+
+def _clock_allows(earlier, later):
+    if earlier is None or later is None:
+        return True
+    if earlier[0] != later[0]:
+        return False
+    if earlier[2] or later[2]:
+        return earlier[1].date() <= later[1].date()
+    return earlier[1] <= later[1]
+
+
+def _closes(earlier, later):
+    """The movement of ``later`` posted right after ``earlier``, or None."""
+    if earlier.balance is None or later.balance is None or not earlier.movements or not later.movements:
+        return None
+    change = later.balance - earlier.balance
+    if change not in later.movements or not _clock_allows(earlier.clock, later.clock):
+        return None
+    return change
+
+
+def _clock_pieces(entries, posting):
+    """Split a posting sequence where a definite clock would run backwards."""
+    pieces, current, latest_time, latest_date, domain = [], [], None, None, None
+    for index in posting:
+        stamp = entries[index].clock
+        if stamp is not None and current and (
+                domain is not None and stamp[0] != domain
+                or latest_date is not None and stamp[1].date() < latest_date
+                or not stamp[2] and latest_time is not None and stamp[1] < latest_time):
+            pieces.append(current)
+            current, latest_time, latest_date, domain = [], None, None, None
+        current.append(index)
+        if stamp is not None:
+            domain = stamp[0]
+            latest_date = max(latest_date, stamp[1].date()) if latest_date else stamp[1].date()
+            if not stamp[2]:
+                latest_time = max(latest_time, stamp[1]) if latest_time else stamp[1]
+    pieces.append(current)
+    return pieces
+
+
+def analyse(entries):
+    """Prove balance kind, posting order and movements, segment by segment."""
+    entries = list(entries)
+    count = len(entries)
+    forward = [None] + [_closes(entries[i - 1], entries[i]) for i in range(1, count)]
+    reverse = [None] + [_closes(entries[i], entries[i - 1]) for i in range(1, count)]
+    order, segment, rank, movement = ([None] * count for _ in range(4))
+    breaks = {i for i in range(1, count) if forward[i] is None and reverse[i] is None}
+    number, start = 0, 0
+    for end in range(1, count + 1):
+        if end < count and end not in breaks:
+            continue
+        links = range(start + 1, end)
+        one_way = {"forward": {i for i in links if forward[i] is not None and reverse[i] is None},
+                   "reverse": {i for i in links if reverse[i] is not None and forward[i] is None}}
+        pieces = {"forward": _clock_pieces(entries, list(range(start, end))),
+                  "reverse": _clock_pieces(entries, list(range(end - 1, start - 1, -1)))}
+        splits = {way: {max(piece[0], previous[-1]) for previous, piece in zip(parts, parts[1:])}
+                  for way, parts in pieces.items()}
+        if bool(one_way["forward"]) == bool(one_way["reverse"]):
+            # No orientation: a clock break holds only where every reading has it.
+            breaks |= splits["forward"] & splits["reverse"]
+        else:
+            way = "forward" if one_way["forward"] else "reverse"
+            breaks |= splits[way]
+            for piece in pieces[way]:
+                piece_links = {max(a, b) for a, b in zip(piece, piece[1:])}
+                if len(piece) < 2 or not piece_links & one_way[way]:
+                    continue
+                for position, member in enumerate(piece, 1):
+                    order[member], segment[member], rank[member] = way, number, position
+                for earlier, later in zip(piece, piece[1:]):
+                    link = max(earlier, later)
+                    movement[later] = forward[link] if way == "forward" else reverse[link]
+                number += 1
+        start = end
+    return Chain(tuple(order), tuple(segment), tuple(rank), tuple(movement), tuple(sorted(breaks)))
+
+
+def streams(rows):
+    """Split a member's rows, in physical order, into own-account streams in one pass."""
+    result, barrier, seen = {}, 0, {}
+    for key, item, entry in rows:
+        if key is None:
+            barrier += 1
+            continue
+        stream = result.setdefault(key, [])
+        if stream and seen.get(key) != barrier:
+            stream.append((None, Entry(None, ())))
+        seen[key] = barrier
+        stream.append((item, entry))
+    return result
+
+
+def _scope(*parts):
+    return hashlib.sha256(json.dumps([POLICY, *parts], ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _balance_heading(mapping_json):
+    try:
+        mapping = json.loads(mapping_json or "{}")
+    except ValueError:
+        return None
+    return mapping.get("balance") if isinstance(mapping, dict) else None
+
+
+STATEMENT_FIELD = "balance_statement"
+STATEMENT_POLICY = "balance-statement-v3"
+_STATEMENT_KEYS = frozenset(("policy", "account", "issuer", "currency", "start", "end", "meaning", "extractor",
+                             "phrase"))
+_DIGITS = re.compile(r"\d")
+
+
+def statement(account, issuer, currency, start, end, meaning, extractor, phrase):
+    """A description's balance meaning, stored with its record at import: the
+    reading's extractor version and the decisive phrase (digits removed)."""
+    return json.dumps({"policy": STATEMENT_POLICY, "account": account_key(account), "issuer": issuer, "currency": currency,
+                       "start": start.isoformat(sep=" "), "end": end.isoformat(sep=" "), "meaning": meaning,
+                       "extractor": extractor, "phrase": _DIGITS.sub("", phrase or "")[:64]},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def read_statement(value):
+    """Validated statement facts, or None."""
+    try:
+        data = json.loads(value)
+        if (not isinstance(data, dict) or set(data) != _STATEMENT_KEYS or data["policy"] != STATEMENT_POLICY
+                or data["meaning"] not in ("post_book", "other", "unspecified")
+                or not all(isinstance(data[key], str) and data[key] for key in ("account", "issuer", "currency", "extractor"))
+                or not isinstance(data["phrase"], str) or _DIGITS.search(data["phrase"])):
+            return None
+        data["start"], data["end"] = datetime.fromisoformat(data["start"]), datetime.fromisoformat(data["end"])
+        return data if data["start"] <= data["end"] else None
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def _statements(case_id):
+    """Active descriptions' stored statements that name another balance."""
+    from . import db
+    return [data for row in db.q_raw(f"""select json_extract_string(r.details_json,'$.{STATEMENT_FIELD}') statement_json
+            from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            where r.case_id=? and r.disposition='auxiliary'
+              and json_extract_string(json_extract_string(r.details_json,'$.{STATEMENT_FIELD}'),'$.meaning')='other'""",
+            [case_id]) if (data := read_statement(row["statement_json"])) is not None]
+
+
+def _withheld_segments(case_id, segments, statements):
+    """Segments some statement covers: one of its records in that statement's
+    raw account, currency, period and (when the record names one) issuer.
+
+    Every balance of a closed segment is of one kind (each differs from the
+    last by exactly the amount), so one covered record withholds the whole
+    segment, and nothing beyond it: no other segment, account or currency.
+    """
+    from bisect import bisect_left, bisect_right
+    from datetime import timedelta
+    from . import db
+    candidates = {}
+    for scope, (account, currency, spans) in segments.items():
+        starts = [start for start, _, _ in spans]
+        for data in statements:
+            if data["account"] != account or data["currency"] != currency:
+                continue
+            # A span starts at most a day before it ends: look back one day.
+            low = bisect_left(starts, data["start"] - timedelta(days=1))
+            covered = [flow_id for start, end, flow_id in spans[low:bisect_right(starts, data["end"])]
+                       if end >= data["start"]]
+            if covered:
+                candidates.setdefault(scope, []).append((data, covered))
+    if not candidates:
+        return set()
+    ids = sorted({flow_id for items in candidates.values() for _, covered in items for flow_id in covered})
+    issuers = {}
+    for row in db.q_raw("""select s.flow_id,json_extract_string(e.details_json,'$.bank') issuer
+            from resolved_endpoints s
+            join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id and e.kind='account'
+            where s.case_id=? and s.role='self' and s.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+        issuers.setdefault(row["flow_id"], set()).add(_issuer(row["issuer"]))
+    return {scope for scope, items in candidates.items()
+            if any(not issuers.get(flow_id) or "" in issuers[flow_id] or _issuer(data["issuer"]) in issuers[flow_id]
+                   for data, covered in items for flow_id in covered)}
+
+
+def _issuer(value):
+    import unicodedata
+    return unicodedata.normalize("NFKC", value or "").strip().casefold()
+
+
+def account_key(account):
+    """A stream's own account as stored and compared: a digest of the raw
+    number (never an fte_ id), so record notes never copy the number itself."""
+    return hashlib.sha256(json.dumps([ACCOUNT_KEY_POLICY, account], ensure_ascii=False).encode()).hexdigest() if account else None
+
+
+def pending_facts(account, currency, amount, balance):
+    """The stored facts of a pending row, shared by import and analysis."""
+    return json.dumps({"account": account_key(account), "currency": currency,
+                       "amount": None if amount is None else format(abs(amount), "f"),
+                       "balance": None if balance is None else format(balance, "f")},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def pending_entry(facts, disposition=None):
+    """(key, Entry) of a pending row from its stored facts; key None breaks every stream."""
+    try:
+        value = json.loads(facts) if facts else {}
+        balance = Decimal(value["balance"]) if value.get("balance") is not None else None
+        amount = Decimal(value["amount"]) if value.get("amount") is not None else None
+    except (ValueError, TypeError, ArithmeticError, KeyError):
+        return None, Entry(None, ())
+    if not value.get("account") or not value.get("currency"):
+        return None, Entry(None, ())
+    movements = (Decimal(0),) if disposition == "non_monetary" and amount == 0 else (
+        () if amount is None or amount == 0 else (amount, -amount))
+    return (value["account"], value["currency"]), Entry(balance, movements)
+
+
+def _member(case_id, source_id, member_path):
+    """Chain facts of one retained member: ({flow_id: (scopes, ranks)}, breaks)."""
+    from . import db
+    # The record notes are read in their own projection, before any join and
+    # only where they can hold a chain field: a member's notes never pass
+    # through the joins (a 200,000-row member stays within the read budget).
+    marked = " or ".join(f"details_json like '%{field}%'" for field in REVERSAL_DETAILS)
+    rows = db.q_raw(f"""with r as (
+            select case_id,source_id,source_row,record_no,disposition,
+                case when details_json like '%{PENDING_FIELD}%'
+                     then json_extract_string(details_json,'$.{PENDING_FIELD}') end pending,
+                {", ".join(f"case when details_json like '%{field}%' then json_extract_string(details_json,'$.{field}') end {field}"
+                           for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))}
+            from import_records
+            where case_id=? and source_id=? and member_path=?
+              and (disposition in (select unnest(?::varchar[])) or {marked}))
+        select r.source_row,r.record_no,r.disposition,f.id flow_id,f.amount,f.balance,f.currency,
+            f.payer_account,f.payee_account,f.self_account,f.trade_time,f.trade_time_utc,s.mapping_json,
+            r.pending,{",".join(f"r.{field}" for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))}
+        from r
+        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+        left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        where s.row_kind in (select unnest(?::varchar[])) and op.active is distinct from false
+        order by r.source_row,r.record_no""",
+        [case_id, source_id, member_path, list(DATA_DISPOSITIONS), list(SOURCE_ROW_KINDS)])
+    if not rows or (heading := _balance_heading(rows[0]["mapping_json"])) is not None and not eligible_heading(heading):
+        return {}, set(), {}
+
+    def placed():
+        for row in rows:
+            if row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK or reversal_break(
+                    {field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
+                # A cancelled pair, a reversal candidate or the row it reverses
+                # breaks its own stream in place (its stored account key when it
+                # has no flow), never the member's other streams.
+                own = row["self_account"] if row["flow_id"] is not None else None
+                key = ((account_key(own), row["currency"]) if own and row["currency"]
+                       else None if row["flow_id"] is not None else pending_entry(row["pending"])[0])
+                yield key, None, Entry(None, ())
+                continue
+            if row["flow_id"] is None or row["disposition"] not in COUNTED_DISPOSITIONS:
+                # An observation with no money of its own (a waiting row kept
+                # as a source line without amount) is read as at import: by
+                # its stored facts, both ways (review of 2668a06, low).
+                key, entry = pending_entry(row["pending"], row["disposition"])
+                yield key, None, entry
+                continue
+            own, amount = row["self_account"], row["amount"]
+            incoming = row["payee_account"] == own and row["payer_account"] != own
+            outgoing = row["payer_account"] == own and row["payee_account"] != own
+            movements = () if amount is None else (amount,) if incoming else (-amount,) if outgoing else ()
+            key = (account_key(own), row["currency"]) if own and row["currency"] else None
+            yield key, row, Entry(row["balance"], movements,
+                                  clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None))
+
+    found, breaks, timelines = defaultdict(list), set(), {}
+    for key, stream in streams(placed()).items():
+        chain = analyse(entry for _, entry in stream)
+        for index, (row, _) in enumerate(stream):
+            if row is None:
+                continue
+            if index in chain.breaks:
+                breaks.add(str(row["flow_id"]))
+            if chain.segment[index] is not None:
+                scope = _scope(source_id, member_path, *key, chain.order[index], chain.segment[index])
+                found[str(row["flow_id"])].append((scope, chain.rank[index]))
+                if (span := _wall_span(row)) is not None:
+                    timelines.setdefault(scope, (key, []))[1].append((*span, row["flow_id"]))
+            else:
+                found.setdefault(str(row["flow_id"]), [])
+    segments = {}
+    for scope, ((account, currency), points) in timelines.items():
+        points.sort()
+        segments[scope] = (account, currency, tuple(points))
+    return {flow_id: tuple(sorted(set(items))) for flow_id, items in found.items()}, breaks, segments
+
+
+def reversal_break(details):
+    """Whether the amount-sign reading (table_amount_sign.reversal_marks) puts
+    a record in the reversal class: a reversal, the row it reverses, a row
+    possibly reversed, or one row of a pair, proven or not (F69)."""
+    from .table_amount_sign import reversal_marks
+    if not details:
+        return False
+    # A plain dict of the marks: an import's details may be a pooled mapping.
+    marks = {field: details[field] for field in REVERSAL_DETAILS if field in details}
+    if not marks:
+        return False
+    role, partner, _ = reversal_marks(marks)
+    return role in REVERSAL_ROLES or partner is not None
+
+
+def _wall_span(row):
+    """The wall-clock span a record covers for a statement's period: the
+    source's own written time (a zoned record's local time, not its UTC
+    instant); a date-only record covers its whole day."""
+    stamp = row["trade_time"]
+    if stamp is None:
+        return None
+    stamp = stamp.replace(tzinfo=None)
+    if row["trade_time_utc"] is None and stamp.time() == time.min:
+        return stamp, datetime.combine(stamp.date(), time.max)
+    return stamp, stamp
+
+
+def _cached(case_id, revision, part, compute):
+    """One case's chain facts, kept for its current analysis revision only."""
+    from . import db
+    if revision is None or getattr(db._transaction_state, "depth", 0):
+        return compute()
+    # The database is part of the key: case ids and revisions restart in
+    # another database (a new data directory, a restored one), so a fact of
+    # one never answers for another. The entry keeps its connection, so the
+    # connection's identity cannot be reused while the entry lives.
+    connection = db._con
+    database = (str(db.DB_PATH), id(connection))
+    key = (database, case_id, revision, part)
+    with _CACHE_LOCK:
+        if key in _CACHE and _CACHE[key][0] is connection:
+            _CACHE.move_to_end(key)
+            return _CACHE[key][1]
+    value = compute()
+    with _CACHE_LOCK:
+        for stale in [item for item in _CACHE if item[:2] == (database, case_id) and item[2] != revision]:
+            del _CACHE[stale]
+        _CACHE[key] = (connection, value)
+        while len(_CACHE) > _CACHE_LIMIT:
+            _CACHE.popitem(last=False)
+    return value
+
+
+def _cached_member(case_id, revision, source_id, member_path):
+    return _cached(case_id, revision, (source_id, member_path), lambda: _member(case_id, source_id, member_path))
+
+
+def _case_members(case_id, revision):
+    """{flow_id: {(source_id, member_path)}} for the case, cached like members."""
+    from . import db
+    if revision is None or getattr(db._transaction_state, "depth", 0):
+        return None
+
+    def compute():
+        index = defaultdict(set)
+        for row in db.q_raw("""select distinct fs.flow_id,fs.source_id,r.member_path from flow_sources fs
+                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+                where fs.case_id=?""", [case_id]):
+            index[str(row["flow_id"])].add((row["source_id"], row["member_path"]))
+        return index
+    return _cached(case_id, revision, None, compute)
+
+
+def ledger_evidence(case_id, flow_ids):
+    """Chain evidence of stored flows, read from their complete source members.
+
+    A stream is one retained member's own-account, single-currency rows in
+    physical order; every active record there takes part (pending ones as
+    breakpoints), whatever subset the caller asked about. Results are cached
+    per member and case analysis revision outside write transactions.
+    """
+    from . import db
+
+    ids = sorted({int(value) for value in flow_ids})
+    if not ids:
+        return {}
+    state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    revision = state[0]["revision"] if state else None
+    wanted = {str(value) for value in ids}
+    index = _case_members(case_id, revision)
+    if index is None:
+        members = {(row["source_id"], row["member_path"]) for row in db.q_raw("""select distinct fs.source_id,r.member_path
+            from flow_sources fs
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    else:
+        members = {member for flow_id in wanted for member in index.get(flow_id, ())}
+    places, breaks, segments = {}, set(), {}
+    for source_id, member_path in sorted(members):
+        found, broken, timelines = _cached_member(case_id, revision, source_id, member_path)
+        for flow_id in wanted & found.keys():
+            pairs, sources = places.get(flow_id, ((), ()))
+            places[flow_id] = ((*pairs, *found[flow_id]), (*sources, source_id))
+            segments.update((scope, timelines[scope]) for scope, _ in found[flow_id] if scope in timelines)
+        breaks |= broken & wanted
+    withheld = (_withheld_segments(case_id, segments, statements)
+                if segments and (statements := _cached(case_id, revision, "statements", lambda: _statements(case_id)))
+                else set())
+    result = {}
+    for flow_id, (pairs, sources) in places.items():
+        kept = [(scope, rank) for scope, rank in pairs if scope not in withheld]
+        scopes, ranks = tuple(sorted({scope for scope, _ in kept})), {rank for _, rank in kept}
+        base = {"policy": POLICY, "source_ids": sorted(set(sources)), "chain_break": flow_id in breaks}
+        if not scopes:
+            result[flow_id] = {**base, "balance_kind": "unknown", "posting_order": "", "order_scopes": []}
+        elif len(ranks) == 1:
+            result[flow_id] = {**base, "balance_kind": "post_book", "basis": BASIS, "posting_order": str(next(iter(ranks))),
+                               "order_scopes": list(scopes), "order_basis": BASIS}
+        else:
+            result[flow_id] = {**base, "balance_kind": "post_book", "basis": BASIS, "posting_order": "", "order_scopes": []}
+    return result

@@ -676,12 +676,20 @@ def _declared_intake_table(payload, path, header, encoding, delimiter):
 
 
 def _original_description(payload, path, lines):
+    from . import balance_chain
+    from .services import trial_trace_decision
+
     part = import_attachments.plan(payload, path)
     record = part["records"][0]
     record.update(disposition="auxiliary", reason_code="auxiliary_table")
     record["details"] = {"source_role": "description", "source_row": "1", "sheet": "",
                          "financial_effect": "not_a_flow", "reason": "原文声明作用域的说明资料",
                          INTAKE_ROLE_DETAIL: "description"}
+    # The balance meaning it states travels with the record (and the package),
+    # so readers never reopen the original (balance chain veto).
+    if statement := trial_trace_decision.balance_statement(payload):
+        record["details"][balance_chain.STATEMENT_FIELD] = statement
+        part[trial_trace_decision.MEANING_PLAN_KEY] = trial_trace_decision.MEANING_EXTRACTOR
     part["members"][0].update(role="auxiliary", encoding="utf-8-sig")
     part["documents"][0].update(role="description", sheet="", source_rows=len(lines), intake_role="description")
     return part
@@ -2271,7 +2279,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, **options):
+def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2289,11 +2297,12 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     """
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
-    with table_import.table_structure_reading.reading(enabled):
+    with table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
         plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
+        plan[table_import.long_number_reading.PLAN_FLAG] = bool(long_numbers)
     return plan
 
 
@@ -2380,6 +2389,15 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if affected := part.get(table_import.table_structure_reading.AFFECTED):
             reading = table_import.table_structure_reading.AFFECTED
             plan[reading] = sorted({*plan.get(reading, ()), *affected})
+        from .services import trial_trace_decision
+        if meaning := part.get(trial_trace_decision.MEANING_PLAN_KEY):
+            plan[trial_trace_decision.MEANING_PLAN_KEY] = meaning
+        # A member read through the long-number reading marks the whole source (F12).
+        if part.get(table_import.long_number_reading.AFFECTED):
+            plan[table_import.long_number_reading.AFFECTED] = True
+        if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
+            counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
+            plan[counted] = plan.get(counted, 0) + questions
         if part.get("profile") in table_import.TRIAL_TABLE_PROFILES:
             family = prefix
             plan["profile"] = TRIAL_MEMBER_PROFILE
@@ -2616,6 +2634,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _amount_sign=amount_sign, _strict_pairing=strict_pairing,
                                             # Read like the same table alone (F25 reads the member's name).
                                             _structure_reading=table_import.table_structure_reading.active(),
+                                            _long_numbers=table_import.long_number_reading.active(),
                                             _source_name=path.rsplit("/", 1)[-1]))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
@@ -2669,6 +2688,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise
+                        if part.pop(table_import.BALANCE_AFFECTED, None):
+                            plan[table_import.BALANCE_AFFECTED] = True
                         if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
                             # Present: the reading read a member; True: it changed one.
                             plan[table_import.table_amount_sign.AFFECTED] = (

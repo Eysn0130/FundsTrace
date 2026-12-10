@@ -64,6 +64,108 @@ def intake_description(payload):
     return _note(payload) is not None
 
 
+# Stored with each statement and, as the source's "balance_meaning" reading,
+# in importer.SOURCE_READINGS (provenance readings / readings_json, carried by
+# the package's readings layer), so an upgrade re-read can tell descriptions
+# read by another extractor; a case restored from a package keeps its stored
+# statements (documented limit).
+MEANING_READING = "balance_meaning"
+MEANING_EXTRACTOR = "balance-meaning-v3"
+MEANING_PLAN_KEY = "_balance_meaning_reading"
+_CLAUSES = re.compile(r"[，,。；;、（）()]")
+_COPULA = re.compile(r"是|为|指|系")
+# A denied predicate (不是可用余额) runs to the clause end or a contrast (而是).
+_PREDICATE_NEGATION = re.compile(r"不是|并非|而非|不为")
+# A denied object (不含授信, 无透支的账面余额) also stops at an attributive 的.
+_OBJECT_NEGATION = re.compile(r"不含|不包括|不包含|没有|无")
+_CONTRAST = re.compile(r"而是|而为|而系")
+_HEDGED = re.compile(r"可能|或者|或是|未说明|不确定|不清楚|不明")
+# Kind nouns only: a moment (交易后, 入账后, 记账后, 过账后) names no kind.
+_BOOK_KINDS = re.compile(r"账面余额|记账余额|账面|book|ledger", re.I)
+_OTHER_KINDS = re.compile(r"可用|可支取|可使用|可提现|可动用|可取|授信|额度|透支|冻结|available", re.I)
+
+
+def _denied(clause):
+    """Spans of a clause a negation covers."""
+    spans = []
+    for match in _PREDICATE_NEGATION.finditer(clause):
+        contrast = _CONTRAST.search(clause, match.end())
+        spans.append((match.start(), contrast.start() if contrast else len(clause)))
+    for match in _OBJECT_NEGATION.finditer(clause):
+        contrast = _CONTRAST.search(clause, match.end())
+        stops = [position for position in (clause.find("的", match.end()), contrast.start() if contrast else -1)
+                 if position >= 0]
+        spans.append((match.start(), min(stops) if stops else len(clause)))
+    return spans
+
+
+def _kinds(clause):
+    """(book, other) kind nouns the clause affirms. A prefix 非 denies only the
+    word right after it (非账面的可用余额 affirms 可用)."""
+    spans = _denied(clause)
+
+    def affirmed(match):
+        before = clause[:match.start()]
+        return (not any(start <= match.start() < end for start, end in spans)
+                and not (before.endswith("非") and not before.endswith(("并非", "而非"))))
+    return ([match.group() for match in _BOOK_KINDS.finditer(clause) if affirmed(match)],
+            [match.group() for match in _OTHER_KINDS.finditer(clause) if affirmed(match)])
+
+
+def _line_meaning(line):
+    """One “余额” line: the kind its main predicate (the first clause after
+    “余额” with 是, 为, 指 or 系) affirms. Both kinds affirmed there: offered as
+    alternatives (或) it stays open, combined (加, 含 ...) it is another balance."""
+    if _POST_BOOK.fullmatch(line):
+        return "post_book", "账面余额"
+    if _HEDGED.search(line):
+        return "unspecified", ""
+    rest = line.split("“余额”", 1)[-1]
+    main = next((clause for clause in _CLAUSES.split(rest) if _COPULA.search(clause)), None)
+    if main is None:
+        return "unspecified", ""
+    book, other = _kinds(main)
+    if book and other:
+        return ("unspecified", "") if "或" in main else ("other", other[0])
+    if other:
+        return "other", other[0]
+    if book:
+        return "post_book", book[0]
+    return "unspecified", ""
+
+
+def balance_meaning(note):
+    """What a description says its “余额” column means, and the phrase that says
+    it: (post_book | other | unspecified, phrase), version MEANING_EXTRACTOR.
+
+    Read by kind nouns (账面/记账余额 against 可用, 授信, 额度, 透支, 冻结 ...),
+    never by moments (交易后 ...), in each line's main predicate; negations
+    (不是, 并非, 而非, 不含, 不包括, 无, 没有) end at 而是/而为/而系, an object
+    negation also at 的. Hedged (可能, 或者, 未说明 ...) or silent text is
+    unspecified. Only other withdraws a balance chain.
+    """
+    found = {}
+    for line in (note["lines"][number - 1] for number in _balance_lines(note)):
+        meaning, phrase = _line_meaning(line)
+        if meaning != "unspecified":
+            found.setdefault(meaning, phrase)
+    for meaning in ("post_book", "other"):
+        if meaning in found:
+            return meaning, found[meaning]
+    return "unspecified", ""
+
+
+def balance_statement(payload):
+    """The veto facts a registered description carries, extracted once at import."""
+    from .. import balance_chain
+    note = _note(payload)
+    if note is None:
+        return None
+    meaning, phrase = balance_meaning(note)
+    return balance_chain.statement(note["account"], note["issuer"], note["currency"], note["start"], note["end"],
+                                   meaning, MEANING_EXTRACTOR, phrase)
+
+
 def _issuer_key(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
@@ -110,6 +212,16 @@ def _case_notes(case_id, books):
     for book in books:
         directory = str(PurePosixPath(book["member_path"]).parent)
         by_source.setdefault((book["source_id"], directory), []).append(book)
+    found, complete = _scan_notes(case_id)
+    result = []
+    for item, note in found:
+        matching = by_source.get((item["source_id"], str(PurePosixPath(item["member_path"]).parent)), ())
+        result.append((item, matching[0] if len(matching) == 1 else None, note))
+    return result, complete
+
+
+def _scan_notes(case_id):
+    """Every registered description of the case, whatever carried it."""
     candidates = db.q_raw("""select m.source_id,m.member_path,m.sha256 member_sha256,m.size_bytes,
                s.sha256 source_sha256,s.size_bytes source_size_bytes,u.suffix
         from import_members m
@@ -132,10 +244,7 @@ def _case_notes(case_id, books):
             with closing(_open_source(case_id, first)) as original:
                 for item in (first, *group):
                     if note := _note(_read_leaf(original, item, _NOTE_BYTES)):
-                        key = (item["source_id"], str(PurePosixPath(item["member_path"]).parent))
-                        matching = by_source.get(key, ())
-                        book = matching[0] if len(matching) == 1 else None
-                        result.append((item, book, note))
+                        result.append((item, note))
         except cases.ServiceError as error:
             if error.code not in _SOURCE_ERRORS:
                 raise

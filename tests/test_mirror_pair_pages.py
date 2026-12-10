@@ -22,10 +22,12 @@ def synthetic_group(database, make_case, seed):
     rng = random.Random(seed)
     cid = make_case(f"Synthetic pair pages {seed}")
     rows = []
-    for side, count in (("SYN-A", rng.randint(2, 12)), ("SYN-B", rng.randint(2, 12))):
+    # The payee's records lie 5 days after the payer's: past the three-day rule, within the
+    # 10-day window (F35), so every record waits in a group.
+    for side, count, days in (("SYN-A", rng.randint(2, 12), 0), ("SYN-B", rng.randint(2, 12), 5)):
         for n in range(count):
-            kind = rng.random()
-            stamp = START.replace(hour=0) if kind < 0.2 else START + timedelta(minutes=rng.choice((15, 20, 30, 45, 600)),
+            kind, start = rng.random(), START + timedelta(days=days)
+            stamp = start.replace(hour=0) if kind < 0.2 else start + timedelta(minutes=rng.choice((15, 20, 30, 45, 600)),
                                                                                     seconds=rng.randrange(0, 600, 150))
             rows.append((side, stamp, stamp - timedelta(hours=8) if 0.2 <= kind < 0.35 else None, n))
     for flow_id, (own, stamp, utc, n) in enumerate(rows, 1):
@@ -33,8 +35,8 @@ def synthetic_group(database, make_case, seed):
                 amount,balance,currency,summary,trade_no) values (?,?,?,?,'SYN-A','SYN-B',?,100,?,'CNY',?,?)""",
                    [flow_id, cid, stamp, utc, own, 1000 + flow_id, rng.choice(("转账", "订单号 PAY0001", "订单号 PAY0002")),
                     f"{own}-{n}"])
-    # Coverage on 2 and 4 January keeps 3 January inside both ledgers.
-    for flow_id, own, day in ((900, "SYN-A", 2), (901, "SYN-B", 2), (902, "SYN-A", 4), (903, "SYN-B", 4)):
+    # Coverage on 2 and 4 January (7 and 9 for the payee) keeps the records' days inside both ledgers.
+    for flow_id, own, day in ((900, "SYN-A", 2), (901, "SYN-B", 7), (902, "SYN-A", 4), (903, "SYN-B", 9)):
         database.x("""insert into flows(id,case_id,trade_time,payer_account,payee_account,self_account,amount,currency,trade_no)
                 values (?,?,?,'SYN-A','SYN-B',?,?,'CNY',?)""", [flow_id, cid, datetime(2026, 1, day, 12), own, flow_id, f"x{flow_id}"])
     with database.transaction():

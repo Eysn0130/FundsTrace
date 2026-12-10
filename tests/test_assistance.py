@@ -88,7 +88,11 @@ def test_pair_assistance_shows_time_gap_as_lead_and_keeps_confirmed_witnesses(cl
     assert result.status_code == 200 and result.json()["selection"]["status"] == "review_only"
     if late:
         assert peer["id"] not in view["review"]["pair"]["candidate_ids"]
-        assert packet["facts"]["rule_status"] != "confirmed" and packet["facts"]["needs_model"]
+        # Ruling of 2026-12-04 23:47Z on S2b: the peer 3 seconds later is the anchor's only record of the
+        # same ends and money within 120 seconds, so the two-ledger rule folds it and the review reads that
+        # one conclusion: no model is needed (main asked one). With a competitor it still would.
+        assert packet["facts"]["rule_status"] != "confirmed" and not packet["facts"]["needs_model"]
+        assert packet["facts"]["two_ledger_rule"]["rule"] == "120s"
     else:
         assert packet["facts"]["rule_status"] == "confirmed" and not packet["facts"]["needs_model"]
         assert {item["locator"]["source_row"] for item in packet["records"] if item["id"].startswith("W")} == {2, 4}

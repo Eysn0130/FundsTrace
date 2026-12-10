@@ -47,28 +47,46 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
             "folded_pairs": observations - count, "amount_totals": [{"currency": "CNY", "amount": amount}]}
         assert result["funds"]["confirmed_event_count"] == 0
 
+    def rule_counts(result, count, observations, amount):
+        """The selection counted by the two-ledger rule: the ledger summary has nothing left to fold."""
+        funds = result["funds"]
+        assert (funds["observation_count"], funds["count"]["upper"], funds["totals"][0]["upper"]) == (
+            observations, count, amount)
+        assert "ledger_summary" not in result and funds["confirmed_event_count"] == 0
+
+    # One selected ledger action counts as itself, the pair it belongs to not yet selected.
     track(client, case, [{"id": in_id}])
     ordinary_counts(graph(client, case), 1, 1, "18.73")
+    # F34 (S2b): each ledger states its own card beside its own account, so b's receipt from card_a and a's
+    # payment to card_b, both 18.73 at 09:56:01 and both written SYN-PAIR, meet on the relation a -> b. Each is
+    # the other's only record there within 120 seconds (the near payment goes to card_third): the two-ledger
+    # rule folds them, the same serial in its basis. Two originals, one counted, one edge.
     track(client, case, [{"id": out_id}])
     paired = graph(client, case)
-    ordinary_counts(paired, 1, 2, "18.73")
-    assert paired["transaction_count"] == len(paired["edges"]) == 2
-    assert {str(i) for edge in paired["edges"] for i in edge["ids"]} == {in_id, out_id}
-    one_edge = next(edge for edge in paired["edges"] if str(edge["ids"][0]) == out_id)
+    rule_counts(paired, 1, 2, "18.73")
+    assert paired["transaction_count"] == len(paired["edges"]) == 1
+    [one_edge] = paired["edges"]
+    assert {str(i) for i in one_edge["ids"]} == {in_id, out_id}
     filtered = client.post("/api/graph/view", json={"case_id": case, "scope": "visible",
         "visible_accounts": [one_edge["source"], one_edge["target"]],
         "visible_edges": [{"source": one_edge["source"], "target": one_edge["target"]}]}).raise_for_status().json()
-    ordinary_counts(filtered, 1, 1, "18.73")
+    rule_counts(filtered, 1, 2, "18.73")
+    # The near payment is another action: 3 originals, 2 counted, 18.73 + 18.73.
     track(client, case, [{"id": near_id}])
-    ordinary_counts(graph(client, case), 2, 3, "37.46")
-    ordinary_counts(projection(client, case, start="2037-02-01T09:56:01", end="2037-02-01T09:56:01"), 1, 2, "18.73")
+    rule_counts(graph(client, case), 2, 3, "37.46")
+    rule_counts(projection(client, case, start="2037-02-01T09:56:01", end="2037-02-01T09:56:01"), 1, 2, "18.73")
+    # Both originals stay listed: the fold counts, it never removes a record.
+    listed = {str(item["id"]) for item in client.get(f"{base}/flows", params={"granularity": "observations",
+                                                                           "page_size": 100}).json()["items"]}
+    assert {in_id, out_id, near_id} <= listed
 
     for anchor, peer in ((out_id, in_id), (in_id, out_id)):
         card = client.get(f"/api/context/{anchor}", params={"case_id": case, "review": "true"}).raise_for_status().json()
         answer = client.post(f"{base}/review-model-trial", json={"kind": "pair", "anchor_id": anchor,
             "review_token": card["review"]["token"], "canvas_id": "0"}).raise_for_status().json()
+        # The rule folded the pair: the native answer is that rule (ruling of 2026-12-04 on S2b).
         assert (answer["state"], answer["reason"], answer["first_calls"], answer["recheck_calls"]) == (
-            "rule", "ledger_observations_linked", 0, 0)
+            "rule", "two_ledger_rule_same", 0, 0)
         assert answer["receipt"]["status"] == "pending"
         packet = answer["packet"]
         assert len(packet["candidates"]) == 8 and packet["candidates"][0]["id"] == "F" + peer
@@ -76,14 +94,14 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
         assert packet["facts"]["candidate_total_exact"] and packet["facts"]["more_candidates"]
         assert packet["facts"]["ledger_correspondence"]["witness_rows"] == [[17, 19], [16, 14]]
 
-    before_close = graph(client, case)["ledger_summary"]
+    before_close = graph(client, case)["funds"]
     with database._lock:
         database._con.close()
         database._con = None
         database.con()
-    assert graph(client, case)["ledger_summary"] == before_close
+    assert graph(client, case)["funds"] == before_close
     monkeypatch.setattr(client.app.state, "desktop_model_trial", None)
-    assert "ledger_summary" not in graph(client, case)
+    assert "ledger_summary" not in graph(client, case) and graph(client, case)["funds"]["count"]["upper"] == 2
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,))
     client.delete(f"{base}/sources/{source}/operation",
                   params={"expected_batch_id": saved["result"]["batch_id"]}).raise_for_status()

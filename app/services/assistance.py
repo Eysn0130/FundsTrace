@@ -416,9 +416,14 @@ def _pair(case_id, review, anchor_id, *, product=False):
                     and all(anchor.get(k) not in ("", None) and anchor[k] == value[k] for k in comparable)
                     and {anchor.get("self_account"), value.get("self_account")} == ends and len(ends) == 2):
                 ids.append(other)
+    # A pair the two-ledger rules folded and no competing record contests is that rule's conclusion here
+    # (trace_review.pair_review reads mirror_pairs.rule_conclusions).
+    rule = pair.get("two_ledger_rule")
     facts = {"anchor_ref": f"F{anchor_id}", "rule_status": pair["status"], "rule_reason": pair["reason"],
              "more_candidates": pair["more"] or len(ids) > _LIMIT,
-             "needs_model": pair["status"] != "confirmed"}
+             "needs_model": pair["status"] != "confirmed" and not rule}
+    if rule:
+        facts["two_ledger_rule"] = rule
     subjects = [anchor_id, *ids[:_LIMIT]]
     separate = _other_book_postings(case_id, rows, subjects) if product and pair["status"] == "confirmed" else []
     origins = None

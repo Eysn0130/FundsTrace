@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-from app import table_import
+from app import table_amount_sign, table_import
 from app.services import imports, upgrade_reread
 from test_api_v1 import poll
 from test_import_auto_resume import interrupted_commit
@@ -79,7 +79,15 @@ def upgrade_amounts(monkeypatch, readings):
         value = real(row, candidates, name, issues)
         return readings.get((name, value), value)
 
+    # Balances are read by the balance reading's own function since T3 (F11).
+    real_balance = table_import._balance_field
+
+    def read_balance(row, candidates, name, notes, issues=None):
+        value = real_balance(row, candidates, name, notes, issues)
+        return readings.get((name, value), value)
+
     monkeypatch.setattr(table_import, "_amount_field", read)
+    monkeypatch.setattr(table_import, "_balance_field", read_balance)
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
 
 
@@ -305,14 +313,19 @@ def test_a_source_whose_reading_label_alone_differs_is_relabelled_in_place(clien
 
 
 def test_every_recorded_reading_is_one_a_profile_records_now():
-    """A reading added to importer.SOURCE_READINGS says which profiles record it (current_readings)."""
+    """A reading added to importer.SOURCE_READINGS says which profiles record it (current_readings),
+    or is one a source records only when its rows needed it (the T3 balance, balance meaning and
+    long-number readings, and a family table's decoding: ``_data_readings``), never both."""
     from app import importer, table_archive, table_import
     recorded = {}
     for profile in {*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES}:
         for name, version in upgrade_reread.current_readings(profile, amount_sign=True).items():
             recorded.setdefault(name, set()).add(version)
-    assert recorded.keys() == importer.SOURCE_READINGS.keys()
+    data = upgrade_reread._data_readings()
+    assert not recorded.keys() & data.keys()
+    assert recorded.keys() | data.keys() == importer.SOURCE_READINGS.keys()
     assert all(versions <= importer.SOURCE_READINGS[name] for name, versions in recorded.items())
+    assert all(any(current(version) for version in importer.SOURCE_READINGS[name]) for name, current in data.items())
 
 
 def test_a_source_the_new_reading_maps_differently_waits_for_review(client, database, make_case, monkeypatch):
@@ -1723,7 +1736,7 @@ def test_the_amount_sign_reading_reads_a_former_source_again_once(client, databa
     database.x("update case_rereads set generation=2 where case_id=?", [cid])
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
     current = upgrade_reread.current_readings(source["parser_version"])
-    assert current["amount_sign"] == "amount-sign-reading-v2"
+    assert current["amount_sign"] == table_amount_sign.READING
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert counted(client, cid) == (3, "150.00")
     # Read differently, the original is registered anew (the revision); the active registration records it.
@@ -1749,7 +1762,7 @@ def test_under_the_amount_sign_reading_a_label_alone_is_relabelled_in_place(clie
     cid = signed_case
     [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
     current = upgrade_reread.current_readings(source["parser_version"])
-    assert json.loads(source["readings_json"]) == current and current["amount_sign"] == "amount-sign-reading-v2"
+    assert json.loads(source["readings_json"]) == current and current["amount_sign"] == table_amount_sign.READING
     [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
     request = json.loads(session["request_json"])
     request.pop(imports.GENERATION_KEY)

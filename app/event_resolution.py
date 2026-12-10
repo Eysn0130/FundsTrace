@@ -62,6 +62,8 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None):
             result[DETAIL_FIELD] = _json({"policy": POLICY, **values})
     if not accepted:
         return result
+    # The explicit declaration only; ledger_metadata adds what a closed balance
+    # chain proves for ordinary running balances, without rewriting this field.
     balance_kind = "post_book" if sum(header in POST_BALANCE_HEADERS for header in headers) == 1 else "unknown"
     order = ""
     if (headers.count("记账顺序号") == 1 and type(posting_scope) is int
@@ -247,7 +249,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     """
-    from . import mirror_pairs, same_side_pairs
+    from . import account_keys, mirror_pairs, same_side_pairs
+    # Spellings of one account number are one account (F15) for every reader below.
+    account_keys.refresh(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger
@@ -734,18 +738,52 @@ def decorate_edges(case_id, edges):
 
 
 def ledger_metadata(case_id, flow_ids):
+    """Explicit ledger fields, completed by what the balance chain proves.
+
+    A declared balance kind or posting order stays as declared, and retained
+    declarations that disagree stay a conflict. Where a source declares none,
+    a closed balance chain (balance_chain) supplies the post-transaction book
+    balance and a posting order comparable only within its closed segment,
+    unless a registered description of that ledger names another balance.
+    Every chained flow carries ``chain_break`` for its link to its predecessor.
+    """
+    from . import balance_chain
+
+    if not flow_ids:
+        return {}
+    result = _explicit_metadata(case_id, flow_ids)
+    evidence = balance_chain.ledger_evidence(case_id, flow_ids)
+    for flow_id, chain in evidence.items():
+        declared = result.get(flow_id)
+        if declared is None or declared.get("undeclared"):
+            # No source declares anything here: the chain's reading replaces
+            # the placeholder, with no conflict left over.
+            result[flow_id] = {**chain, "source_ids": sorted({*(declared or {}).get("source_ids", ()), *chain["source_ids"]})}
+            continue
+        declared["chain_break"] = chain["chain_break"]
+        if declared.get("conflict"):
+            continue
+        if chain["balance_kind"] == "post_book" and declared["balance_kind"] != "post_book":
+            declared.update(balance_kind="post_book", basis=balance_chain.BASIS)
+        if not declared["posting_order"] and chain["posting_order"]:
+            declared.update(posting_order=chain["posting_order"], order_scopes=chain["order_scopes"],
+                            order_basis=balance_chain.BASIS)
+        declared["source_ids"] = sorted({*declared["source_ids"], *chain["source_ids"]})
+    return result
+
+
+def _explicit_metadata(case_id, flow_ids):
     """Return explicit fields only when every retained declaration agrees.
 
     A sequence is local to its source, member, header region, currency and own
     ledger. The opaque scopes only authorize comparison; their lexical order
     has no meaning. Replays preserve common scopes without adding authority.
+    A flow none of whose sources declares anything is marked ``undeclared``.
     """
-    if not flow_ids:
-        return {}
     if len(flow_ids) > 4096:
         result = {}
         for offset in range(0, len(flow_ids), 4096):
-            result.update(ledger_metadata(case_id, flow_ids[offset:offset + 4096]))
+            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
     query = f"""select fs.flow_id,fs.source_id,r.member_path,
@@ -776,5 +814,6 @@ def ledger_metadata(case_id, flow_ids):
                 "order_scopes": sorted({scope for _, _, scope in declarations if scope})}
         else:
             result[flow_id] = {"policy": LEDGER_POLICY, "balance_kind": "unknown", "posting_order": "",
-                               "source_ids": [], "order_scopes": [], "conflict": True}
+                               "source_ids": [], "order_scopes": [], "conflict": True,
+                               **({"undeclared": True} if all(value is None for _, value, _ in declarations) else {})}
     return result

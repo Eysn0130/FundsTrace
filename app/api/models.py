@@ -395,6 +395,8 @@ class TableSummary(ContractModel):
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
+                                            description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
@@ -1292,6 +1294,9 @@ class FlowSourceList(ContractModel):
     case_id: Identifier
     flow_id: Identifier
     items: list[FlowSource]
+    # Why this record's masked, scientific-notation or differently spelled
+    # number is read on the account it is (F15/F12), one sentence each.
+    account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int
     page_size: int
@@ -1686,14 +1691,23 @@ class ImportRowAccountPairLead(ContractModel):
     registration_context: ImportRowAccountRegistrationContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ImportRowTwoLedgerRule(ContractModel):
+    """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
+    rule: Literal["120s", "same_day", "three_day"]
+    same_serial: bool
+    statement: str
+
+
 class ImportRowComparison(ContractModel):
     case_id: Identifier
     source_id: str
     member_path: ReadyMember
     scope: Literal["selected_source_rows"]
-    status: Literal["excluded", "pending"]
+    status: Literal["excluded", "pending", "same_by_rule"]
     reason: Literal["same_ledger_same_direction", "different_ledger", "different_direction", "source_role_unproved",
-                    "different_amount_currency", "other_ledger_correspondence", "source_account_text_pending"]
+                    "different_amount_currency", "other_ledger_correspondence", "source_account_text_pending",
+                    "two_ledger_rule"]
+    two_ledger_rule: ImportRowTwoLedgerRule | None = Field(default=None, exclude_if=lambda value: value is None)
     rows: list[ImportRowComparisonPosition]
     event_attribution: Literal["unknown"]
     selected_reference_column: PhysicalPosition | None = Field(default=None, exclude_if=lambda value: value is None)

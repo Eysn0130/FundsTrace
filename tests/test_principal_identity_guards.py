@@ -69,6 +69,19 @@ def assert_missing_source_evidence(result, network=False):
     assert ("opening_balance_unknown" if network else "ledger_coverage_unknown") in result["reasons"]
 
 
+def assert_chain_book_model(result, network=False):
+    """The ordinary 交易余额 of movements() closes (100.00 - 100.00 = 0.00).
+
+    Balance chain (D4): the identity then supports the recorded book model from
+    source evidence alone. Coverage and availability stay unknown.
+    """
+    assert result["status"] == "ok", result
+    assert "account_ledger_identity_unknown" not in result["reasons"]
+    conditions = result["accounts"][0]["conditions"] if network else result["conditions"]
+    assert conditions["opening_balance"] == "0.00" and conditions["coverage"] == "unknown"
+    assert [(t["min"], t["max"], t["fifo"]) for t in result["targets"]] == [("100.00", "100.00", "100.00")]
+
+
 @pytest.mark.parametrize("network", [False, True])
 def test_one_card_multiple_ledgers_cannot_be_declared_one_complete_account(client, database, make_case, network):
     case_id = make_case("Synthetic ambiguous card ledger")
@@ -100,7 +113,7 @@ def test_explicit_account_and_subaccount_remain_separate_usable_ledgers(client, 
     assert own["kind"] == kind and own["status"] == "resolved"
     if kind == "subaccount":
         assert own["parent_entity_id"] and own["parent_entity_id"] != key
-    assert_missing_source_evidence(result, network)
+    assert_chain_book_model(result, network)
     assert_usable_model(client, case_id, network=network)
 
 
@@ -109,7 +122,7 @@ def test_another_card_target_does_not_erase_an_explicit_account(client, make_cas
     accepted(client, case_id, [("flows.csv", table("transaction", movements("SYN-A"))),
                               ("accounts.csv", table("account", [account(number="SYN-A")]))])
     _, before = analyze(client, case_id)
-    assert_missing_source_evidence(before)
+    assert_chain_book_model(before)
     assert_usable_model(client, case_id)
     accepted(client, case_id, [("contradiction.csv", table("account", [account(number="SYN-OTHER")]))])
     key, after = analyze(client, case_id)
@@ -117,7 +130,7 @@ def test_another_card_target_does_not_erase_an_explicit_account(client, make_cas
     # Explicit A remains A: no rewrite to the competing declaration is allowed.
     assert own["kind"] == "account" and own["account_number"] == "SYN-A"
     # A second card target alone does not contradict the separately stated A.
-    assert_missing_source_evidence(after)
+    assert_chain_book_model(after)
     assert_usable_model(client, case_id)
 
 
@@ -198,7 +211,7 @@ def test_different_names_do_not_erase_resolved_account_identity(client, make_cas
     key, result = analyze(client, case_id)
     own = next(item for item in entities(client, case_id)["entities"] if item["entity_id"] == key)
     assert own["kind"] == "account" and own["status"] == "name_conflict"
-    assert_missing_source_evidence(result)
+    assert_chain_book_model(result)
     assert_usable_model(client, case_id)
 
 

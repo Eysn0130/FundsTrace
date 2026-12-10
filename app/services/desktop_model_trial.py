@@ -1019,6 +1019,9 @@ def run(prepare: Callable[[SimpleNamespace | None], dict], endpoints: ModelEndpo
         if trace_result := _trace_result(initial, positions):
             return result(*trace_result, current(), admitted=trace_result[0] == "rule")
 
+    if domain == "pair" and initial["facts"].get("two_ledger_rule"):
+        # The two-ledger rules folded this pair: that conclusion, not a pending source question.
+        return result("rule", "two_ledger_rule_same", current())
     if domain == "pair" and initial["facts"]["rule_status"] == "confirmed":
         if initial["facts"].get("product_review") and not initial["facts"].get("pair_receipt"):
             return result("pending", "candidate_scope_incomplete", current())

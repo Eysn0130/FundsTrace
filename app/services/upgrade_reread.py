@@ -44,13 +44,20 @@ from .cases import ServiceError
 #      97af85f): a placeholder in the mapped transaction number column (- — /
 #      \ N/A No. 无 空 null) states no number, in the duplicate decision, the
 #      overlap guard and the same-side analysis alike.
-REREAD_GENERATION = 4
+#   5  the T3 and S2b readings (merged after S1): table structure reading
+#      table-structure-reading-v2 (F75: totals, joined rows, repeated
+#      headers), amount-sign reading amount-sign-reading-v3 (the shared
+#      balance chain), the balance reading balance-reading-v1, the balance
+#      meaning balance-meaning-v3, the long-number reading
+#      xlsx-long-number-reading-v1 (F12) and the table decoding a family table
+#      records (F74). Sources recorded before them are read again here.
+REREAD_GENERATION = 5
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {4: "9b9e93017392199bcc9b515d41d6b503"}
+READINGS_PINNED = {5: "ee23700ad72818b7046778522da4061a"}
 
 
 def readings_digest():
@@ -103,6 +110,39 @@ def current_readings(parser_version, *, amount_sign=None):
         # sign_reading); an archive records it when it read such a member.
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
     return readings
+
+
+def _data_readings():
+    """Readings a source records only when its rows needed them, so a profile cannot state them
+    (``current_readings``): {name: whether a recorded version is the one this program writes}.
+    A recorded one is current when it names that version; its absence is current too."""
+    from app import long_number_reading, table_import, table_structure_reading
+    from . import trial_trace_decision
+    from app import importer
+    decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
+    return {table_import.BALANCE_READING_RECEIPT_KEY: lambda value: value == table_import.BALANCE_READING,
+            trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
+            long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
+            table_structure_reading.DECODING_KEY: lambda value: value in decoding}
+
+
+def read_otherwise(recorded, parser_version):
+    """Whether a source with these recorded readings is read otherwise now (read again).
+
+    Every reading the profile records (``current_readings``) must be recorded
+    at its current version; a reading recorded only when the rows needed it
+    (``_data_readings``: balance, balance meaning, long numbers, the table
+    decoding of a family table) must name the version this program writes.
+    Anything else recorded is a reading this program no longer records.
+    """
+    if recorded is None:
+        return True
+    current = current_readings(parser_version)
+    if any(recorded.get(name) != version for name, version in current.items()):
+        return True
+    data = _data_readings()
+    return any(name not in current and not (name in data and data[name](version))
+               for name, version in recorded.items())
 
 
 def _recorded_readings(text):
@@ -200,7 +240,7 @@ def _candidates(case_id):
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
         older = request.get(imports.GENERATION_KEY, 0) < REREAD_GENERATION
-        recorded = _recorded_readings(row["source_readings"]) != current_readings(row["source_parser"])
+        recorded = read_otherwise(_recorded_readings(row["source_readings"]), row["source_parser"])
         if ("mode" not in request or not (older or recorded) or imports._table_profile(row) in imports._PDF_PROFILES
                 or row["source_state"] != "retained"):
             continue
@@ -644,6 +684,22 @@ def _carry_over(case_id):
                 from reread_records m join import_sources i on i.case_id=? and i.source_id=m.new_source
                 where m.same_pair and d.case_id=? and d.source_id=m.old_source and d.source_row=m.old_row
                   and d.flow_id=m.old_id""", [case_id, case_id])
+        # A member whose pair facts changed goes back to the user: it names no
+        # original row, so the ledger pairs (mirror_pairs._rebound, T3) do not
+        # find it again through the re-read row of the same bytes and position.
+        cleared = db.q_raw("""select count(*) n from mirror_decision_members d join reread_records m
+                on not m.same_pair and d.source_id=m.old_source and d.source_row=m.old_row and d.flow_id=m.old_id
+                where d.case_id=?""", [case_id])[0]["n"]
+        if cleared:
+            db.x("""update mirror_decision_members d set source_id=''
+                    from reread_records m
+                    where not m.same_pair and d.case_id=? and d.source_id=m.old_source and d.source_row=m.old_row
+                      and d.flow_id=m.old_id""", [case_id])
+            # The pairs were derived at the write, while the member still named
+            # its row: derive them again so the verdict is the user's to give.
+            from app import analysis_snapshot, mirror_pairs
+            if mirror_pairs.rebuild(case_id):
+                analysis_snapshot.invalidate(case_id, refresh_source_index=False)
     if db.q_raw("select 1 from same_side_decision_members where case_id=? limit 1", [case_id]):
         db.x("""update same_side_decision_members d set flow_id=p.new_id from reread_pairs p
                 where d.case_id=? and d.flow_id=p.old_id and p.old_id<>p.new_id and d.source_sha256=p.original

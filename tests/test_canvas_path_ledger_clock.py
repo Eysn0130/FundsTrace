@@ -131,11 +131,11 @@ def compared(check):
                  for field in ("_time", "_time_precision", "_time_source", "_entry_id")) + (check["order"],)
 
 
-def judged_pair(client, make_case, payee_first, onward, paid="2026-06-02 10:00:00", credited="2026-06-02 10:05:00"):
+def judged_pair(client, make_case, payee_first, onward, paid="2026-06-02 10:00:00", credited="2026-06-07 10:05:00"):
     """A pays B 41.07 at ``paid``; B's ledger credits it at ``credited`` and pays C at ``onward``.
 
-    The two records of A paying B are minutes apart: no rule folds them and the
-    user judges them one transfer.
+    The two records of A paying B are 5 days apart (past the three-day rule,
+    F35): no rule folds them and the user judges them one transfer.
     """
     case = make_case("Synthetic canvas judged pair")
     payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", paid, "SYN-A1", "58.93")]))
@@ -162,7 +162,7 @@ def test_a_pair_judged_the_same_transfer_is_timed_at_the_payee_credit(client, ma
     # Undecided: A's record of 10:00 is a separate observation and keeps its own time, marked as A's ledger.
     assert checks(before) == [[("SYN-B", "2026-06-02 10:00:00", "counterparty_ledger",
                                 "2026-06-02 10:01:00", "own_ledger", "credit_first")]]
-    # One transfer now: B's ledger credits it at 10:05, four minutes after B paid C.
+    # One transfer now: B's ledger credits it 5 days after B paid C.
     after = strict(client, case, "SYN-A", "SYN-C")
     assert after["paths"] == [] and left_out(after) == (0, 1)
     # A window ending before B's credit still holds the transfer through A's record, and B's own
@@ -177,22 +177,22 @@ def test_a_pair_judged_the_same_transfer_is_timed_at_the_payee_credit(client, ma
     [path] = analysed["paths"]["paths"]
     [check] = path["hop_checks"]
     assert (path["temporal_status"], check["credit_time"], check["credit_time_source"], check["credit_entry_id"]) == (
-        "reversed", "2026-06-02 10:05:00", "own_ledger", rows["SYN-B1"]["id"])
+        "reversed", "2026-06-07 10:05:00", "own_ledger", rows["SYN-B1"]["id"])
     assert analysed["fast_flows"]["pairs"] == []
 
 
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_a_judged_pair_credited_before_the_onward_payment_is_one_strict_step(client, make_case, payee_first):
-    case, rows, before = judged_pair(client, make_case, payee_first, "2026-06-02 10:06:00")
+    case, rows, before = judged_pair(client, make_case, payee_first, "2026-06-07 10:06:00")
     # Undecided: each record of A paying B is its own candidate, timed by the ledger that wrote it.
     assert sorted(checks(before)) == [
-        [("SYN-B", "2026-06-02 10:00:00", "counterparty_ledger", "2026-06-02 10:06:00", "own_ledger", "credit_first")],
-        [("SYN-B", "2026-06-02 10:05:00", "own_ledger", "2026-06-02 10:06:00", "own_ledger", "credit_first")]]
-    # Judged one transfer: one step, timed at B's own credit of 10:05, not A's payment at 10:00.
+        [("SYN-B", "2026-06-02 10:00:00", "counterparty_ledger", "2026-06-07 10:06:00", "own_ledger", "credit_first")],
+        [("SYN-B", "2026-06-07 10:05:00", "own_ledger", "2026-06-07 10:06:00", "own_ledger", "credit_first")]]
+    # Judged one transfer: one step, timed at B's own credit of 10:05, not A's payment 5 days before.
     after = strict(client, case, "SYN-A", "SYN-C")
     [path] = after["paths"]
-    expected = ("2026-06-02 10:05:00", "time", "own_ledger", rows["SYN-B1"]["id"],
-                "2026-06-02 10:06:00", "time", "own_ledger", rows["SYN-B0"]["id"], "credit_first")
+    expected = ("2026-06-07 10:05:00", "time", "own_ledger", rows["SYN-B1"]["id"],
+                "2026-06-07 10:06:00", "time", "own_ledger", rows["SYN-B0"]["id"], "credit_first")
     assert [compared(check) for check in path["hop_checks"]] == [expected]
     # The step table shows the transfer at A's payment time: the hop check names B's own credit.
     assert step_times(path)[0] == ("2026-06-02 10:00:00", "time", "2026-06-02 10:00:00", "time")
@@ -202,7 +202,7 @@ def test_a_judged_pair_credited_before_the_onward_payment_is_one_strict_step(cli
     assert [compared(check) for check in path["hop_checks"]] == [expected]
     [pair] = analysed["fast_flows"]["pairs"]
     assert (pair["in_flow"]["time"], pair["in_flow"]["time_source"], pair["max_delay_min"]) == (
-        "2026-06-02 10:05:00", "own_ledger", 1.0)
+        "2026-06-07 10:05:00", "own_ledger", 1.0)
 
 
 @pytest.mark.parametrize("reverse_import", [False, True])
@@ -260,22 +260,23 @@ def shown_times(result):
 @pytest.mark.parametrize("payee_first", [False, True])
 @pytest.mark.parametrize("mode", ["chronological", "topological"])
 def test_displayed_times_come_from_records_the_canvas_and_window_hold(client, make_case, payee_first, mode):
-    # A paid B at 09:58, B's ledger credited it at 10:01 (judged the same transfer), and B paid C at 10:06.
-    case, rows, _ = judged_pair(client, make_case, payee_first, "2026-06-02 10:06:00",
-                                paid="2026-06-02 09:58:00", credited="2026-06-02 10:01:00")
+    # A paid B at 09:58, B's ledger credited it 5 days later at 10:01 (judged the same transfer), and B paid
+    # C at 10:06 that day.
+    case, rows, _ = judged_pair(client, make_case, payee_first, "2026-06-07 10:06:00",
+                                paid="2026-06-02 09:58:00", credited="2026-06-07 10:01:00")
     a1, b1 = (rows[name]["id"] for name in ("SYN-A1", "SYN-B1"))
     # Both records held: the transfer shows A's payment record.
     [path] = strict(client, case, "SYN-A", "SYN-C", mode)["paths"]
     assert step_times(path)[0] == ("2026-06-02 09:58:00", "time", "2026-06-02 09:58:00", "time")
     # A window from 10:00 holds only B's record: it shows B's credit, which the evidence lists.
-    window = {"start": "2026-06-02 10:00:00", "end": "2026-06-02 10:10:00"}
+    window = {"start": "2026-06-07 10:00:00", "end": "2026-06-07 10:10:00"}
     windowed = strict(client, case, "SYN-A", "SYN-C", mode, **window)
     [path] = windowed["paths"]
-    assert step_times(path)[0] == ("2026-06-02 10:01:00", "time", "2026-06-02 10:01:00", "time")
+    assert step_times(path)[0] == ("2026-06-07 10:01:00", "time", "2026-06-07 10:01:00", "time")
     transfer = path["steps"][0]["flow_ids"][0]
-    assert shown_times(windowed)[transfer] == ("2026-06-02 10:01:00", b1, [b1])
+    assert shown_times(windowed)[transfer] == ("2026-06-07 10:01:00", b1, [b1])
     timeline = client.post("/api/canvas/investigation/time", json={"case_id": case, **window}).json()
-    assert {flow["trade_time"] for flow in timeline["flows"] if flow["id"] == transfer} == {"2026-06-02 10:01:00"}
+    assert {flow["trade_time"] for flow in timeline["flows"] if flow["id"] == transfer} == {"2026-06-07 10:01:00"}
     if mode == "chronological":
         [check] = path["hop_checks"]
         assert (check["credit_entry_id"], check["credit_entry_in_scope"], check["debit_entry_in_scope"]) == (b1, True, True)
@@ -283,15 +284,15 @@ def test_displayed_times_come_from_records_the_canvas_and_window_hold(client, ma
     # With A's record off the canvas, B's credit is again the only record held.
     untrack(client, case, rows, "SYN-A1")
     [path] = strict(client, case, "SYN-A", "SYN-C", mode)["paths"]
-    assert step_times(path)[0] == ("2026-06-02 10:01:00", "time", "2026-06-02 10:01:00", "time")
-    assert shown_times(strict(client, case, "SYN-A", "SYN-C", mode))[b1] == ("2026-06-02 10:01:00", b1, [b1])
+    assert step_times(path)[0] == ("2026-06-07 10:01:00", "time", "2026-06-07 10:01:00", "time")
+    assert shown_times(strict(client, case, "SYN-A", "SYN-C", mode))[b1] == ("2026-06-07 10:01:00", b1, [b1])
     assert a1 not in {flow_id for flow in windowed["flows"] for flow_id in flow["original_ids"]}
 
 
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_a_transit_record_off_the_canvas_returns_with_its_evidence(client, make_case, payee_first):
-    case, rows, _ = judged_pair(client, make_case, payee_first, "2026-06-02 10:06:00",
-                                paid="2026-06-02 09:58:00", credited="2026-06-02 10:01:00")
+    case, rows, _ = judged_pair(client, make_case, payee_first, "2026-06-07 10:06:00",
+                                paid="2026-06-02 09:58:00", credited="2026-06-07 10:01:00")
     a1, b1, b0 = (rows[name]["id"] for name in ("SYN-A1", "SYN-B1", "SYN-B0"))
     # Only A's payment record and B's onward payment are on the canvas.
     untrack(client, case, rows, "SYN-B1")
@@ -299,11 +300,11 @@ def test_a_transit_record_off_the_canvas_returns_with_its_evidence(client, make_
     [path] = result["paths"]
     [check] = path["hop_checks"]
     # B's own credit of 10:01 still times the step, and its record comes back with the check.
-    assert compared(check) == ("2026-06-02 10:01:00", "time", "own_ledger", b1,
-                               "2026-06-02 10:06:00", "time", "own_ledger", b0, "credit_first")
+    assert compared(check) == ("2026-06-07 10:01:00", "time", "own_ledger", b1,
+                               "2026-06-07 10:06:00", "time", "own_ledger", b0, "credit_first")
     assert (check["credit_entry_in_scope"], check["debit_entry_in_scope"]) == (False, True)
     evidence = check["credit_entry_provenance"]
-    assert (evidence["flow_id"], evidence["trade_time"]) == (b1, "2026-06-02 10:01:00")
+    assert (evidence["flow_id"], evidence["trade_time"]) == (b1, "2026-06-07 10:01:00")
     assert [(source["member_path"], source["source_row"]) for source in evidence["sources"]] == [("payee.csv", "2")]
     assert {flow_id for flow in result["flows"] for flow_id in flow["original_ids"]} == {a1, b0}
     # The step shows the record the canvas holds: A's payment.
@@ -351,7 +352,7 @@ ZA, ZB, ZC = "SYN-A-0001", "SYN-B-0002", "SYN-C-0003"
 
 @pytest.mark.parametrize(("credit", "excluded", "status"), [
     ("2026-01-02 11:10:00", (1, 0), "unknown"),     # B's credit names no zone: no common clock
-    ("2026-01-02T11:10:00Z", (0, 1), "reversed"),   # B paid C at 09:05Z, 125 minutes before it was credited
+    ("2026-01-07T11:10:00Z", (0, 1), "reversed"),   # B paid C at 09:05Z, 5 days before it was credited (F35: no rule fold)
 ])
 def test_a_judged_pair_with_a_zoned_payment_is_ordered_on_the_payee_clock(client, make_case, credit, excluded, status):
     cid = make_case("Synthetic zoned judged pair")
