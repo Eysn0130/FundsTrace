@@ -1,0 +1,70 @@
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+
+// The Agent panel runs upstream DeepSeek Harness as upstream ships it (web profile). FundsTrace changes only what
+// embedding needs and what the maintainer kept on 2026-12-10:
+//  - its own panel replaces upstream's stock sidebar (ui-sidebar); the Host is embedded, so it never opens a browser;
+//  - nothing is sent to third parties without the user acting: desktop product telemetry, product analytics and the
+//    installed-plugin inventory report stay off (session logs keep their setting, default off);
+//  - the built-in browser tab and upstream's optional 自动审查 preset are on, as in upstream's desktop app.
+const version = '0.2.3-alpha.4';
+// SHA-256 of the parsed, ordered web entry tree in the official npm release (the runtime was not swapped).
+const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
+export const syntheticProvider = 'fundstrace-synthetic';
+export const localProvider = 'fundstrace-local';
+
+export const disabledRows = Object.freeze(['ui-sidebar', 'desktop-product-telemetry', 'product-analytics', 'plugin-package-inventory-deepseek']);
+const enabledRows = ['ui-sidebar-browser'];
+const AUTO_REVIEW = "- insert:\n    - id: auto-review\n      name: '@deepseek-ai/dsh-experimental-auto-review'\n";
+
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+async function codec(runtimeDir) {
+  const fromRuntime = createRequire(path.join(path.resolve(runtimeDir), 'package.json'));
+  const pkg = JSON.parse(readFileSync(fromRuntime.resolve('@deepseek-ai/dsh/package.json'), 'utf8'));
+  if (pkg.version !== version) throw Error('Unexpected Harness package version');
+  return import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
+}
+
+/** Build FundsTrace's overlay (applied after upstream's bundles and the user's own layer) from --dump-default-config. */
+export async function createHarnessPolicy({runtimeDir, dump}) {
+  const {parseEntryYaml, stringifyEntryYaml} = await codec(runtimeDir);
+  const rows = parseEntryYaml(dump);
+  if (fingerprint(rows) !== defaultFingerprint) throw Error('Unrecognized Harness web bundle composition');
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const row = id => { const found = byId.get(id); if (!found) throw Error('Missing Harness capability ' + id); return found; };
+  const patches = [
+    ...disabledRows.map(id => ({id, name: row(id).name, disabled: true})),
+    // Explicit, so an upstream default change cannot silently alter what users get.
+    ...enabledRows.map(id => ({id, name: row(id).name, disabled: false})),
+  ];
+  const runtime = row('web-runtime');
+  patches.push({id: runtime.id, name: runtime.name, config: {...runtime.config, openBrowser: false, printUrl: false}});
+  return stringifyEntryYaml(patches).trimEnd() + '\n' + AUTO_REVIEW;
+}
+
+/**
+ * Check the effective --dump-config before starting a Host: the kept-off rows are off, the browser tab is on and
+ * FundsTrace's own entries (authentication, embedding, local model) come last, exactly as Main appended them.
+ * Everything else is the user's to change, as in upstream.
+ */
+export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = []}) {
+  const {parseEntryYaml} = await codec(runtimeDir);
+  const rows = parseEntryYaml(dump);
+  if (!Array.isArray(rows) || rows.length < extraEntries.length) throw Error('Invalid effective web entry list');
+  if (extraEntries.length) {
+    const trailing = rows.slice(rows.length - extraEntries.length);
+    const expected = extraEntries.map(entry => path.isAbsolute(entry.name) ? {...entry, name: pathToFileURL(entry.name).href} : entry);
+    if (!isDeepStrictEqual(trailing, expected)) throw Error('Unexpected additional Harness plugins');
+  }
+  const flat = [];
+  const walk = list => { for (const row of list) { flat.push(row); if (row.group === true && Array.isArray(row.config)) walk(row.config); } };
+  walk(rows);
+  const byId = new Map(flat.map(row => [row.id, row]));
+  for (const id of disabledRows) if (byId.get(id)?.disabled !== true) throw Error('A kept-off capability is on: ' + id);
+  for (const id of enabledRows) if (byId.get(id)?.disabled === true) throw Error('The browser tab is off');
+  return true;
+}

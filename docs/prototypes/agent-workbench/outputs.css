@@ -1,0 +1,67 @@
+/* 本案文件: the rail entry, its menu (the shared popover menu look) and the page that hosts upstream's document area.
+   Colours only from appearance.css; file-type glyphs are upstream's. */
+#appRail > .op-rail, #appRail .cf-pin {position:relative}
+.op-rail .op-dot {position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface-rail)}
+.op-rail .op-dot[hidden] {display:none}
+.op-rail-sep {width:20px;height:1px;flex:0 0 1px;margin:4px 0;background:var(--border-strong)}
+.op-rail .app-rail-glyph {display:grid;place-items:center}
+.op-rail .app-rail-glyph svg {width:20px;height:20px}
+#appRail > .cf-pin .app-rail-glyph > svg {opacity:1}
+#appRail > .cf-pin.cf-dragging {opacity:.6;cursor:grabbing}
+/* The entry stays pressed while its menu (or a pinned kind's list) is open. */
+#appRail > :is(.op-rail,.cf-pin)[aria-expanded=true] {--rail-solid-opacity:1;background:var(--rail-hover);color:var(--text-primary)}
+
+.outputs-page {position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text-primary);font-size:13px;line-height:20px}
+.outputs-page[hidden], .outputs-page [hidden] {display:none!important}
+.op-body {flex:1;min-height:0;display:flex}
+.op-frame {flex:1;width:100%;border:0;background:var(--surface)}
+.op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
+.op-gone p {margin:0}
+
+.cf-menu {position:fixed;inset:auto;margin:0;width:260px;max-height:calc(100vh - 24px);padding:6px;border:1px solid var(--border);border-radius:var(--menu-radius);
+  background:var(--surface-raised);color:var(--text-primary);box-shadow:var(--menu-shadow);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  z-index:var(--layer-toolbar-menu);font-size:13px;line-height:20px}
+.cf-menu.cf-files {width:300px}
+.cf-menu:popover-open {animation:toolbar-menu-enter var(--menu-motion)}
+.cf-row {display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 8px;border-radius:var(--control-radius);cursor:pointer;outline:none}
+.cf-row[aria-level="2"] {padding-left:28px}
+.cf-row:is(:hover,:focus-visible,[data-listing]) {background:var(--selection-surface)}
+.cf-row:focus-visible {box-shadow:inset 0 0 0 1px var(--focus-ring)}
+.cf-row[aria-expanded]::before {content:"";flex:none;width:5px;height:5px;margin:0 3px 0 2px;border:solid var(--muted);border-width:0 1.3px 1.3px 0;transform:rotate(-45deg);transition:transform .12s ease}
+.cf-row[aria-expanded=true]::before {transform:rotate(45deg)}
+.cf-glyph {display:grid;place-items:center;flex:none;width:16px;height:16px;color:var(--muted)}
+.cf-glyph svg {width:16px;height:16px}
+.cf-label {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-when {flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.cf-count {flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.cf-unread {flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.cf-pin-toggle {flex:none;display:grid;place-items:center;width:22px;height:22px;margin:-3px -4px -3px 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;opacity:0}
+.cf-pin-toggle::before {content:"";width:14px;height:14px;background:currentColor;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.cf-pin-toggle[aria-pressed=true] {opacity:1;color:var(--accent)}
+.cf-pin-toggle[aria-pressed=true]::before {
+  -webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E");
+  mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M9 3h6l-1 6 4 4H6l4-4z'/%3E%3Cpath d='M12 13v8' stroke-linecap='round'/%3E%3C/svg%3E")}
+.cf-pin-toggle[aria-disabled=true] {cursor:default;color:var(--text-subtle)}
+.cf-row:is(:hover,:focus-within,:focus-visible) .cf-pin-toggle {opacity:1}
+.cf-pin-toggle:hover:not([aria-disabled=true]) {background:color-mix(in srgb,var(--text-primary) 8%,transparent);color:var(--text-primary)}
+.cf-more {flex:none;width:22px;height:22px;margin:-3px -4px -3px 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;opacity:0;display:grid;place-items:center}
+.cf-more::before {content:"···";font-size:14px;line-height:1;letter-spacing:-1px;transform:translateY(-3px)}
+.cf-row:is(:hover,:focus-visible) .cf-more {opacity:1}
+.cf-more:hover {background:color-mix(in srgb,var(--text-primary) 8%,transparent);color:var(--text-primary)}
+.cf-rename {flex:1;min-width:0;height:24px;margin:-2px 0;padding:0 6px;border:1px solid var(--focus-ring);border-radius:6px;background:var(--surface);color:var(--text-primary);font:inherit}
+.cf-menu.cf-actions {width:180px}
+.cf-actions .cf-row {width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:start}
+.cf-actions .cf-row:is(:hover,:focus-visible) {background:var(--selection-surface)}
+.cf-actions .cf-row[aria-disabled=true] {color:var(--text-subtle);cursor:default;background:transparent}
+.cf-actions .cf-danger:not([aria-disabled=true]) {color:var(--state-danger)}
+.cf-sep {height:1px;margin:6px 4px;background:var(--border)}
+.cf-empty {margin:4px 8px 8px;color:var(--muted);font-size:12px;line-height:18px}
+
+@media (prefers-reduced-motion: reduce) { .cf-menu, .cf-row::before, .op-rail * {transition:none!important;animation:none!important} }
+@media (forced-colors: active) {
+  .op-rail .op-dot, .cf-unread {background:Highlight;box-shadow:none}
+  .cf-row:is(:hover,:focus-visible,[data-listing]) {outline:1px solid Highlight}
+  .cf-pin-toggle::before {background:CanvasText}
+}

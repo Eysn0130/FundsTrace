@@ -1,0 +1,25 @@
+/* Pinned DSH menu geometry. Selection inherits the workbench appearance. */
+#commandOverlay {
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 8px;
+  --dsw-radius-md: 12px;
+  --dsw-radius-lg: 16px;
+  --dsw-menu-surface-fill: #303136a3;
+  --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
+  --dsw-alias-label-primary: #f9fafb;
+  --dsw-alias-label-tertiary: #adb2b8;
+  --dsw-alias-menu-icon: #ebeef2;
+  --dsw-alias-interactive-bg-hover: var(--selection-surface);
+  --dsw-specific-menu: #303136a3;
+  --dsw-alias-scrollbar-bg-l2: #545557;
+  --dsw-alias-scrollbar-hover-l2: #65676b;
+  --dsw-alias-border-l1: #ffffff0f;
+  --dsw-alias-bg-skeleton: #ffffff14;
+  --dsw-elevation-prominent: 0 0 0 .5px #ffffff29, 0 3px 8px 0 #0000000a, 0 0 20px 0 #0000000d;
+  font-family: var(--font-family-ui);
+}
+
+#commandOverlay [role=option][aria-selected=true]{
+ --dsw-alias-label-primary:var(--text-primary);--dsw-alias-menu-icon:var(--accent-link);
+ --dsw-alias-label-tertiary:var(--text-subtle);color:var(--text-primary)
+}

@@ -11,6 +11,20 @@ const vm = require('node:vm');
 const { launchConfig, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
 const { startBackend, verifyHealth } = require('../backend.cjs');
 
+test('the staged Harness Node distribution rejects files outside its two-file inventory', async t => {
+  const {verifyNode} = require('../harness/verify-runtime.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-node-inventory-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.writeFileSync(path.join(dir, 'bin/node'), 'fixture');
+  fs.writeFileSync(path.join(dir, 'LICENSE'), 'fixture');
+  for (const extra of ['extra.log', 'bin/extra.log']) {
+    fs.writeFileSync(path.join(dir, extra), 'fixture');
+    await assert.rejects(verifyNode(dir, 'darwin', 'arm64'), /Unexpected file in DSH Node distribution/);
+    fs.unlinkSync(path.join(dir, extra));
+  }
+});
+
 const origin = 'http://127.0.0.1:54321';
 
 test('initial window and minimum sizes fit a small logical work area without double DPI scaling', () => {
@@ -467,6 +481,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     localSession.webRequest = {
       onBeforeRequest: handler => { localSession.request = handler; state[prefix ? `${prefix}Request` : 'request'] = handler; },
       onBeforeSendHeaders: handler => { localSession.headers = handler; state[prefix ? `${prefix}Headers` : 'headers'] = handler; },
+      onCompleted: () => {}, onErrorOccurred: () => {},
     };
     return localSession;
   };
@@ -1216,7 +1231,8 @@ test('only successful appearance commits broadcast pure snapshots to owned windo
     assert.deepEqual(current.messages.at(-1).value,{...saved,theme:'light'});
   }
   const system={...saved,theme:'system'};
-  assert.equal(request('set','fund_appearance',JSON.stringify(system)),true);
+  assert.deepEqual(JSON.parse(request('change-appearance','fund_appearance',{theme:'system'})),system);
+  assert.deepEqual(JSON.parse(second.businessView.messages.at(-1).value.value),system);
   harness.nativeTheme.shouldUseDarkColors=true;harness.nativeTheme.emit('updated');
   assert.equal(win.overlay.color,'#333333');assert.equal(second.messages.at(-1).value.theme,'dark');
   assert.equal(JSON.parse(values.get('fund_appearance')).theme,'system');
