@@ -22,14 +22,14 @@
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
     // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
     board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
-    files: {name: '文件夹', page: 'files', icon: 'folder'},
+    files: {name: '全部文件', page: 'files', icon: 'folder'},
   };
   // 「···」 (design 第五版修订二): four groups, every item always shown. File kinds list the case's files on hover;
   // tools open directly (白板 lists its boards and starts a new one).
+  // The user (12-10 04:21Z) keeps only 办公 and the tools here: PDF, images, code and the rest are opened from 全部文件,
+  // where upstream shows each in its own viewer.
   const GROUPS = [
     {name: '办公', kinds: ['word', 'excel', 'ppt']},
-    {name: 'PDF 与图片', kinds: ['pdf', 'image']},
-    {name: '代码与网页', kinds: ['python', 'code', 'web', 'text']},
     {name: '工具', kinds: ['browser', 'terminal', 'board', 'files']},
   ];
   const kindOf = (type, id) => /\.canvas$/i.test(id) ? 'board'
