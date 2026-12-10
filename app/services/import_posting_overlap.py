@@ -2032,15 +2032,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
                 continue
-            # Two members of one upload stating the same real transaction
-            # number, apart only in their text (摘要, 说明): read as two uploads
-            # read them, the earlier member counts and the later row is held
-            # (coordinator ruling 2026-12-09 on the T3 merge, item 1). Rows
-            # without a stated number keep the alignment (DA-DZ: two payments).
+            # A row stating the same real transaction number as an earlier
+            # member of this upload or a registered row, apart only in its
+            # text (摘要, 说明), may be the same payment: held, never counted
+            # again, in every carrier (rulings of 2026-12-09/10 on the T3
+            # merge; review of ec995dc, medium 1). Without such a number,
+            # two members meet under the guard below, as two uploads do.
             stated = stated_trade_no(item)
-            if stated and any(peer_member != member and stated_trade_no(peer) == stated
-                              and _text_only_difference(item, peer)
-                              for peer, peer_member, _, _ in ordered[:place]):
+            if stated and (any(peer_member != member and stated_trade_no(peer) == stated
+                               and _text_only_difference(item, peer) for peer, peer_member, _, _ in ordered[:place])
+                           or any(stated_trade_no(entry[1]) == stated and _text_only_difference(item, entry[1])
+                                  for entry in history.get(key, ()))):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
         source_notes = {}
@@ -2514,8 +2516,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
                         or (pos, peer["_source_row"]) in decided_here
                         # Records the archive alignment reads (D3, B1), as a
-                        # standalone table's rows are read (M2, review of df74368).
-                        or container and pos in aligned_here and peer["_source_row"] in aligned_here
+                        # standalone table's rows are read (M2, review of df74368):
+                        # rows of one member only. Two members meet as two
+                        # uploads do, under the guard on alternate column
+                        # readings (review of ec995dc, medium 1).
+                        or container and member == peer_member
+                        and pos in aligned_here and peer["_source_row"] in aligned_here
                         or (relation is None and not compare_originals and not unreadable_member
                             and not _alternate(original, other))
                         or _distinct(item, original, peer, other)):

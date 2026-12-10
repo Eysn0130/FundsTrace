@@ -258,6 +258,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       finally { throw error; }
     }
     await doSearch(1);
+    window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'failed' }));
@@ -7264,7 +7265,7 @@ function switchTab(name) {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   $('#tab-search').style.display = name === 'search' ? 'flex' : 'none';
   $('#tab-batches').style.display = name === 'batches' ? 'flex' : 'none';
-  if (name === 'batches') loadBatches().catch(() => {});
+  if (name === 'batches') return loadBatches().catch(() => {});
 }
 
 /* One export task owns its captured case/canvas, even while the dialog is hidden. */
@@ -8292,3 +8293,5 @@ function bindUI() {
   bindContextUI();
 
 }
+
+if (window.FundsAgentWorkbench) void import('/__agent/loader.js');

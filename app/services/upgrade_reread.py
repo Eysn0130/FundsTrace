@@ -687,14 +687,34 @@ def _carry_over(case_id):
         # A member whose pair facts changed goes back to the user: it names no
         # original row, so the ledger pairs (mirror_pairs._rebound, T3) do not
         # find it again through the re-read row of the same bytes and position.
-        cleared = db.q_raw("""select count(*) n from mirror_decision_members d join reread_records m
+        cleared = db.q_raw("""select distinct d.decision_id,d.flow_id,d.source_id,d.source_row
+                from mirror_decision_members d join reread_records m
                 on not m.same_pair and d.source_id=m.old_source and d.source_row=m.old_row and d.flow_id=m.old_id
-                where d.case_id=?""", [case_id])[0]["n"]
+                where d.case_id=?""", [case_id])
         if cleared:
-            db.x("""update mirror_decision_members d set source_id=''
-                    from reread_records m
-                    where not m.same_pair and d.case_id=? and d.source_id=m.old_source and d.source_row=m.old_row
-                      and d.flow_id=m.old_id""", [case_id])
+            # One member per decision, record and row may name no row: an
+            # original registered twice gave the same record two members of
+            # one row (review of ec995dc, high 1), and an earlier re-read may
+            # have cleared one already. The others are deleted, never
+            # cleared onto the same key.
+            blank = {(row["decision_id"], row["flow_id"], row["source_row"]) for row in db.q_raw(
+                "select decision_id,flow_id,source_row from mirror_decision_members where case_id=? and source_id=''",
+                [case_id])}
+            keep, drop = {}, []
+            for row in sorted(cleared, key=lambda row: row["source_id"]):
+                key = (row["decision_id"], row["flow_id"], row["source_row"])
+                if key in blank or key in keep:
+                    drop.append(row)
+                else:
+                    keep[key] = row
+            for row in drop:
+                db.x("""delete from mirror_decision_members where case_id=? and decision_id=? and flow_id=?
+                        and source_id=? and source_row=?""",
+                     [case_id, row["decision_id"], row["flow_id"], row["source_id"], row["source_row"]])
+            for row in keep.values():
+                db.x("""update mirror_decision_members set source_id='' where case_id=? and decision_id=? and flow_id=?
+                        and source_id=? and source_row=?""",
+                     [case_id, row["decision_id"], row["flow_id"], row["source_id"], row["source_row"]])
             # The pairs were derived at the write, while the member still named
             # its row: derive them again so the verdict is the user's to give.
             from app import analysis_snapshot, mirror_pairs

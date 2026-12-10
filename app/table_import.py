@@ -4720,6 +4720,28 @@ def _chain_direction(row, candidates, direction):
                                          "source_name": "", "chain_direction": True}]}
 
 
+class _KeptCells:
+    """Only the cells a later balance reading reads (``_value``), by index.
+
+    The balance chain reads a row's balance after the whole member is parsed;
+    keeping these few cells, not the parsed row, releases every other cell
+    before the next record is interpreted.
+    """
+    __slots__ = ("_cells", "_length")
+
+    def __init__(self, row, items):
+        indices = {index for item in items if "source_component" not in item
+                   for index in (item["index"], *(item.get("owner_name_anchor_indices") or ()))}
+        self._cells = {index: row[index] for index in indices if index < len(row)}
+        self._length = len(row)
+
+    def __len__(self):
+        return self._length
+
+    def __getitem__(self, index):
+        return self._cells.get(index, "")
+
+
 def _chain_balance(row, items, headers):
     """The written balance the chain may read, or None (an available balance never)."""
     from . import balance_chain
@@ -9828,7 +9850,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details[balance_chain.PENDING_FIELD] = facts
                 if chain_amounts is None and (disposition in {"accepted", "unresolved", "non_monetary"} or reversal):
                     # References only: balances are read if some row needs the chain.
-                    chain_rows[(sheet["path"], index)] = (row, row_candidates.get("balance", ()), headers,
+                    balance_items = row_candidates.get("balance", ())
+                    chain_rows[(sheet["path"], index)] = (_KeptCells(row, balance_items), balance_items, headers,
                                                           parsed_details.get(balance_chain.PENDING_FIELD))
                 # An Excel amount format showing another currency (€, US$, $)
                 # contradicts a CNY reading no cell writes out: the default, a

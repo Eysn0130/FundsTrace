@@ -168,7 +168,11 @@ def test_a_respelled_time_beside_a_repeated_remark_reads_alike_in_every_carrier(
     case_id = make_case(f"Synthetic respelled remark {carrier}")
     _load(client, case_id, carrier, [("SYN-T.csv", _respelled_remark("T", "SYN-a")),
                                      ("SYN-S.csv", _respelled_remark(" ", "SYN-a"))])
-    assert (_paid(client, case_id), database_held(client, case_id)) == ((1, "100.00", []), 0)
+    # One payment in every carrier. Two members of one archive or directory meet as two archive
+    # uploads do (review of ec995dc, medium 1): the later member's row is held under the guard on
+    # alternate column readings, where two tables record it as a duplicate (F62).
+    assert (_paid(client, case_id), database_held(client, case_id)) == (
+        (1, "100.00", []), 0 if carrier == "table" else 1)
 
 
 # Review of df74368, L1: the same respelling beside a column with no heading. Its text is compared:
@@ -399,8 +403,9 @@ def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client
 # summary, so the stored summaries of DA and DZ differ as they do in an archive member; across two
 # uploads the guard on alternate column readings holds the later row, in a table as in two archives
 # (1 payment and 1 held row; coordinator ruling 2026-12-09: rather held than swallowed, no rule that a
-# repeated heading's column is not a fact). Within one archive or directory the alignment reads both
-# rows: two payments, no dot. Whatever the carrier, a row said pending has a dot.
+# repeated heading's column is not a fact). Two members of one archive or directory meet as two
+# uploads do (review of ec995dc, medium 1): the later row is held there too (formerly the alignment
+# read both rows, two payments). Whatever the carrier, a row said pending has a dot.
 # (1866aa1: the table counted DB again, 2 payments, no dot; it read the member as having no unnamed cell.)
 REPEATED_HEAD = [*PAYMENT_HEAD, "备注", "备注"]
 DA = _table([REPEATED_HEAD, [*PAYMENT_ROW, "合成", "SYN-a"]], "csv")
@@ -435,8 +440,9 @@ def _said_pending_has_a_dot(client, case_id):
     # Across two uploads (two tables or two archives) the guard holds the later row (hotfix #162: an
     # extra column read into the summary must never book the same rows twice; #165 reading v7 makes the
     # table read the second 备注 into the summary too); within one upload the alignment decides.
-    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (1, "100.00", []), "zip-each": (1, "100.00", []),
-                                                "*": (2, "200.00", [])}),
+    # Review of ec995dc, medium 1: two members of one archive or directory meet as two uploads do,
+    # so one container holds the later row too (formerly 2 payments, no dot).
+    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"*": (1, "100.00", [])}),
 ], ids=["da-db", "db-da", "da-dz"])
 def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):
     from app import db
@@ -447,15 +453,16 @@ def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, ma
     if files[1][1] is not DZ:
         # M1 of the review of 97af85f, a known limitation (F62): the same text read twice is one
         # payment in every carrier, but how the second row is recorded follows the carrier. The
-        # number join (by_numbers) answers only when the later row comes in an ordinary table, or in
-        # the same container as the first; between two archives the guard on alternate column
-        # readings holds it for review. The amount is the same either way.
+        # number join (by_numbers) answers only when the later row comes in an ordinary table;
+        # between two archives, or two members of one archive or directory (review of ec995dc,
+        # medium 1: members meet as uploads do), the guard on alternate column readings holds it for
+        # review. The amount is the same either way.
         records = db.q_raw("""select r.disposition, r.reason_code from import_records r
             join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
             where r.case_id=? order by o.batch_id, r.record_no""", [case_id])
         assert [(row["disposition"], row["reason_code"]) for row in records] == [
             ("imported", "transaction_valid"),
-            ("unresolved", "conflicting_field") if carrier == "zip-each" else ("duplicate", "transaction_valid")]
+            ("duplicate", "transaction_valid") if carrier == "table" else ("unresolved", "conflicting_field")]
 
 
 def test_a_repeated_heading_export_after_a_package_reads_as_in_the_case(client, make_case):

@@ -1,0 +1,254 @@
+// Live Harness sessions for the confirmed panel. One official Harness client per
+// case and canvas renders the conversation; this module keeps the FundsTrace
+// chrome (sidebar, composer, avatar) in step with its public services.
+const dock = () => window.parent.agentPreviewDock;
+
+export function liveAvailable() {
+  return window.parent !== window && Boolean(dock()?.harness);
+}
+
+export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate}) {
+  const host = document.querySelector('#transcripts');
+  const frame = document.createElement('iframe');
+  frame.title = '循迹会话 · DeepSeek Harness';
+  frame.className = 'harness-live';
+  host.append(frame);
+  let embed = null, workspaceId = null, active = null, visible = true, state = null, epoch = 0, creating = 0;
+  // The upstream composer inside the frame is the input; the panel keeps only the case/canvas row on top of it.
+  let composerTop = null, composerMenu = false, composerHoles = [];
+  // Cut the parts of the case/canvas row that an upstream menu covers, so the row stays put and the menu shows whole.
+  const cutRow = () => {
+    const row = document.querySelector('footer .scope');
+    if (!row) return;
+    const at = frame.getBoundingClientRect(), box = row.getBoundingClientRect();
+    const cuts = composerHoles.map(([l, t, r, b]) => [l + at.left - box.left, t + at.top - box.top, r + at.left - box.left, b + at.top - box.top])
+      .filter(([l, t, r, b]) => r > 0 && b > 0 && l < box.width && t < box.height);
+    row.style.clipPath = cuts.length ? `path(evenodd, "M0 0H${box.width}V${box.height}H0Z${cuts.map(([l, t, r, b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('')}")` : '';
+  };
+  const syncComposer = () => {
+    const on = composerTop != null && frame.style.visibility !== 'hidden';
+    if (!on) window.FundsAgentUsage?.(null);
+    document.documentElement.toggleAttribute('data-upstream-composer', on);
+    document.documentElement.toggleAttribute('data-upstream-menu', on && composerMenu);
+    if (on) document.querySelector('footer')?.style.setProperty('--upstream-top', composerTop + 'px');
+    if (!on) composerHoles = [];
+    cutRow();
+  };
+  window.FundsLiveReference = path => Boolean(embed?.reference(path));
+  window.FundsComposerTop = (sender, top, menu = false, usage = null, holes = []) => {
+    if (sender !== frame.contentWindow) return;
+    composerTop = top; composerMenu = menu; composerHoles = Array.isArray(holes) ? holes.filter(hole => Array.isArray(hole) && hole.length === 4 && hole.every(Number.isFinite)) : [];
+    syncComposer(); window.FundsAgentUsage?.(usage);
+  };
+  const known = new Map();
+  let seen = new Set();
+  // Another canvas's panel may claim a Session; re-read ownership when it does.
+  window.addEventListener('storage', event => { if (event.key === mapKey && state) apply(state); });
+  // Canvas ownership is FundsTrace metadata; Sessions without a mark belong to the first canvas.
+  const mapKey = 'fundstrace.agent.canvas.' + dock().caseOf(window);
+  const canvas = String(dock().canvasOf(window));
+  const owners = () => { try { return JSON.parse(localStorage.getItem(mapKey)) || {}; } catch { return {}; } };
+  const claim = id => { const map = owners(); map[id] = canvas; localStorage.setItem(mapKey, JSON.stringify(map)); };
+
+  function rowFor(session) {
+    const id = session.harnessId;
+    const live = id && state?.current === id ? state.state : null;
+    const listed = id ? state?.sessions.find(item => item.id === id) : null;
+    const running = Boolean(live ? live.running : listed?.running);
+    const error = live?.error || null;
+    return {epoch, turn: session.turns || 0, running, available: Boolean(embed) && !running,
+      phase: !embed ? 'lost' : running ? 'stream' : error ? 'failed' : session.finished ? 'done' : 'ready',
+      queued: [], ending: null, version: ++session.rowVersion};
+  }
+  function apply(next) {
+    state = next;
+    dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
+      .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
+    // A Session upstream navigated to from this canvas (a branch, for instance) joins this canvas when it is new
+    // since the last snapshot; while the panel itself is switching or creating, the panel's choice stands.
+    const shown = !creating && active?.harnessId && next.current && active.harnessId !== next.current ? next.current : null;
+    if (shown && owners()[shown] == null && !seen.has(shown)) claim(shown);
+    seen = new Set(next.sessions.map(item => item.id));
+    const map = owners();
+    const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas && !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
+    for (const item of mine) {
+      let session = [...sessions.values()].find(s => s.harnessId === item.id);
+      if (!session) {
+        // A Session this panel is creating is claimed when its id returns.
+        if (creating) continue;
+        const label = item.title || (item.blank ? '新会话' : item.displayTitle) || '新会话';
+        session = createSession(label, label.slice(0, 4), 'live', item.id);
+        session.harnessId = item.id;
+      }
+      known.set(item.id, session);
+      session.harness = item;
+      session.rowVersion ??= 0;
+      if (!session.manuallyNamed || item.title) {
+        session.name = item.title || (item.blank ? '新会话' : item.displayTitle) || session.name;
+        session.short = session.name.slice(0, 4);
+      }
+      session.touched = item.updatedAt || session.touched;
+      session.pinned = item.pinned;
+      session.archived = item.archived;
+      const wasRunning = session.botRow?.running;
+      const row = rowFor(session);
+      if (wasRunning && !row.running) {
+        session.finished = true;
+        session.turns = (session.turns || 0) + 1;
+        if (session !== active) { session.unread = true; }
+        row.phase = row.phase === 'failed' ? 'failed' : 'done';
+      }
+      const changed = session.botRow?.phase !== row.phase;
+      session.botRow = row;
+      session.botOnline = true;
+      if (session === active && changed) avatar.state(row.phase, false, session.botBase);
+    }
+    for (const [id, session] of known) {
+      if (!mine.some(item => item.id === id) && sessions.get(session.id) === session && session !== active) { sessions.delete(session.id); known.delete(id); }
+    }
+    onSessions?.();
+    const target = shown && [...sessions.values()].find(s => s.harnessId === shown);
+    if (target && target !== active) activate?.(target);
+    invalidate();
+  }
+  const ready = (async () => {
+    const path = await dock().harness(window);
+    frame.src = path;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Harness 会话未能启动')), 30000);
+      const check = () => {
+        const found = frame.contentWindow?.FundsHarnessEmbed;
+        if (found) { clearTimeout(timer); resolve(found); return true; }
+        return false;
+      };
+      frame.addEventListener('load', () => {
+        if (check()) return;
+        frame.contentWindow.addEventListener('fundstrace-embed-ready', check, {once: true});
+      });
+    }).then(found => { embed = found; });
+    epoch++;
+    workspaceId = await embed.workspace();
+    embed.subscribe(apply);
+    dock().appearanceFor?.(embed);
+    return embed;
+  })();
+  ready.catch(() => { avatar.state('lost', true); invalidate(); });
+  // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
+  // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
+  window.FundsLivePreviewSession = async () => {
+    await ready;
+    const mine = (state?.sessions || []).filter(item => item.workspaceId === workspaceId && !item.archived)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return mine[0]?.id || embed.start(workspaceId);
+  };
+
+  async function sessionFor(session) {
+    await ready;
+    if (session.harnessId) return session.harnessId;
+    session.creating ??= (async () => {
+      creating++;
+      try {
+        // Reuse this canvas's unsent blank Session before asking Harness for one, so reloads do not pile up blanks.
+        const held = id => [...sessions.values()].some(other => other !== session && other.harnessId === id);
+        const map = owners();
+        const spare = state?.sessions.find(item => item.workspaceId === workspaceId && item.blank && !item.title && !item.archived
+          && (map[item.id] ?? canvas) === canvas && !held(item.id));
+        const id = spare ? spare.id : await embed.start(workspaceId);
+        // Harness hands back its existing blank Session; an empty panel session already holding it gives way.
+        for (const other of sessions.values()) {
+          if (other !== session && other.harnessId === id && !other.turns && other !== active) { sessions.delete(other.id); known.delete(id); }
+        }
+        claim(id);
+        session.harnessId = id;
+        if (session.manuallyNamed) await embed.rename(session.harnessId, session.name).catch(() => {});
+      } finally { creating--; session.creating = null; }
+      if (session === active) { frame.style.visibility = ''; syncComposer(); embed.open(session.harnessId); }
+      return session.harnessId;
+    })();
+    return session.creating;
+  }
+  return {
+    frame, ready,
+    get embed() { return embed; },
+    async blank() {
+      await ready;
+      return embed.start(workspaceId);
+    },
+    select(session) {
+      active = session;
+      avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
+      // A panel session without a Harness Session yet shows the panel's own empty state.
+      frame.style.visibility = session.harnessId ? '' : 'hidden';
+      syncComposer();
+      if (session.harnessId) void ready.then(() => embed.open(session.harnessId));
+      // A new panel session gets its Harness Session at once, so even the first message uses the upstream composer.
+      else void sessionFor(session).catch(() => {});
+    },
+    show(next) { visible = next; },
+    online() { return Boolean(embed); },
+    async snapshot(session, until) {
+      if (!until) return rowFor(session);
+      for (let i = 0; i < 100; i++) {
+        const row = rowFor(session);
+        if (until(row)) return row;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw Error('会话状态未变化');
+    },
+    async perform(session, action, intent = '', {text = '', claim = null} = {}) {
+      if (!embed) return null;
+      if (action === 'stop' ? session.stopPending : session.submitting) return null;
+      if (action === 'stop') session.stopPending = true; else session.submitting = true;
+      invalidate();
+      try {
+        const id = await sessionFor(session);
+        if (session === active) embed.open(id);
+        session.finished = false;
+        if (action === 'stop') return {ok: await embed.stop(id)};
+        if (claim === 'goal' || claim === 'plan' || claim === 'feedback') {
+          const line = ('/' + claim + ' ' + text).trim();
+          return {ok: await embed.command(id, line)};
+        }
+        if (action === 'compact') return {ok: await embed.command(id, '/compact')};
+        if (['run', 'queue', 'steer'].includes(action)) {
+          if (text.startsWith('/')) return {ok: await embed.command(id, text)};
+          return {ok: await embed.send(id, text, action === 'steer' ? 'steer' : 'queue')};
+        }
+        return null;
+      } catch (error) {
+        session.liveError = error.message;
+        return null;
+      } finally {
+        if (action === 'stop') session.stopPending = false; else session.submitting = false;
+        invalidate();
+      }
+    },
+    async rename(session, title) {
+      await ready;
+      // A blank panel session takes its title when Harness creates it.
+      return session.harnessId ? embed.rename(session.harnessId, title) : title;
+    },
+    async archive(session, archived, stopActivity) {
+      await ready;
+      if (!session.harnessId) return;
+      return archived ? embed.archive(session.harnessId, stopActivity) : embed.unarchive(session.harnessId);
+    },
+    // Upstream fork: the copy opens in the main view and the panel follows it into this canvas.
+    async fork(session) {
+      await ready;
+      if (!session.harnessId) return;
+      const id = await embed.fork(session.harnessId);
+      claim(id);
+      embed.open(id);
+    },
+    async pin(session, pinned) {
+      await ready;
+      const id = await sessionFor(session);
+      return pinned ? embed.pin(id) : embed.unpin(id);
+    },
+    async models(session) { await ready; return embed.models(await sessionFor(session)); },
+    async selectModel(session, selection) { await ready; return embed.selectModel(await sessionFor(session), selection); },
+    async permissions(session) { await ready; return embed.permissions(session.harnessId); },
+    async setPermission(session, preset) { await ready; return embed.setPermission(await sessionFor(session), preset); },
+  };
+}

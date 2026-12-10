@@ -1,12 +1,13 @@
 'use strict';
 
-const { app, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
+const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -17,11 +18,14 @@ const sourceCopies = require('./source-copies.cjs');
 const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
+const synthetic = process.argv.includes('--synthetic');
+const agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
-if (trialRoot) {
-  const profile = path.join(trialRoot, 'profile');
-  const storage = path.join(trialRoot, 'session');
+const isolatedRoot = trialRoot || (agentWorkbench ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
+if (isolatedRoot) {
+  const profile = path.join(isolatedRoot, 'profile');
+  const storage = path.join(isolatedRoot, 'session');
   mkdirSync(profile);
   mkdirSync(storage);
   app.setPath('userData', profile);
@@ -29,10 +33,10 @@ if (trialRoot) {
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
 app.setAppUserModelId('com.eysn.fundstrace');
-const synthetic = process.argv.includes('--synthetic');
-let backend, preparation, temporaryRoot = trialRoot, quitting = false, shutdownComplete = false, fatalShown = false;
+let agentGateway;
+let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService;
+let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -56,11 +60,13 @@ else {
     void (async () => {
       try {
         await preparation?.catch(() => {});
+        await agentGateway?.dispose();
         await sourceCopyService?.dispose();
         // Aborts transfers and records resumable progress before the process exits.
         await modelService?.dispose();
+        const harnessStopped = await harnessSettings?.dispose();
         const graceful = await backend?.stop();
-        if (installUpdate && graceful !== true) {
+        if (installUpdate && (graceful !== true || harnessStopped === false)) {
           installUpdate = false;
           dialog.showErrorBox('FundsTrace 更新', '数据服务未能正常退出，本次未启动安装。请重新打开应用，确认导入和导出已完成后重试更新。');
         }
@@ -92,7 +98,7 @@ else {
         removeItem: key => transientPreferences.delete(key),
       } : preferenceStore(app.getPath('userData'));
       const savedWindow = readWindowState(preferences.getItem('fund_window_state'));
-      let origin, token;
+      let origin, token, backendOrigin;
       let startup;
       const savedAppearance = () => appearance.readAppearance(preferences.getItem('fund_appearance')) || appearance.DEFAULT;
       const resolvedAppearance = () => appearance.resolveAppearance(savedAppearance(), nativeTheme?.shouldUseDarkColors ?? true);
@@ -110,13 +116,37 @@ else {
       const localSession = session.fromPartition(`funds-trace-${randomUUID()}`, { cache: false });
       localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       localSession.setPermissionCheckHandler(() => false);
+      // FundsTrace's credentials and headers reach only FundsTrace's own service, and a web page (the built-in browser
+      // tab is an iframe in this same session) never reaches the app through its origin: requests are judged by the
+      // origin that started them, and an outside redirect back to the app is refused by request id. Everything else
+      // loads as in upstream's browser.
+      const tainted = new Set();
+      const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
+      const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
+        resourceType: details.resourceType, tainted: tainted.has(details.id), browser: agentWorkbench });
       localSession.webRequest.onBeforeRequest((details, callback) => {
-        callback({ cancel: !requestAllowed(details.url, origin, details.webContentsId, owned) });
+        let allow = false;
+        try {
+          if (!owned.has(details.webContentsId)) allow = false;
+          else if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) allow = true;
+          else {
+            if (new URL(details.url).origin !== origin) tainted.add(details.id);
+            allow = decide(details).allow;
+          }
+        } catch { allow = false; }
+        callback({ cancel: !allow });
       });
+      const forget = details => tainted.delete(details.id);
+      localSession.webRequest.onCompleted(forget);
+      localSession.webRequest.onErrorOccurred(forget);
       localSession.webRequest.onBeforeSendHeaders((details, callback) => {
         const headers = { ...details.requestHeaders };
-        for (const key of Object.keys(headers)) if (key.toLowerCase() === HEADER.toLowerCase()) delete headers[key];
-        if (requestAllowed(details.url, origin, details.webContentsId, owned)) headers[HEADER] = token;
+        for (const key of Object.keys(headers)) if ([HEADER.toLowerCase(), 'x-ft-owned-view', 'x-ft-harness'].includes(key.toLowerCase())) delete headers[key];
+        // FundsTrace's own headers only on the app's own requests (never on requests a web page started).
+        const admitted = owned.has(details.webContentsId) && decide(details).headers;
+        if (agentGateway && owned.has(details.webContentsId) && (admitted || (agentGateway.allowsSocket(details.webContentsId, details.url) && fromApp(details)))) {
+          Object.assign(headers, agentGateway.headersFor(details.webContentsId));
+        } else if (admitted) headers[HEADER] = token;
         callback({ requestHeaders: headers });
       });
       localSession.on('will-download', (event, item, webContents) => {
@@ -137,7 +167,8 @@ else {
         ...(process.platform === 'darwin' ? [{ label: 'FundsTrace', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
         { label: '文件', submenu: [{ label: '资金图谱', click: () => void navigateWorkspace(menuWindow(win), 'home') }, { label: '案件与导入', click: () => void navigateWorkspace(menuWindow(win), 'cases') }, { type: 'separator' }, { role: 'quit' }] },
         { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-        { label: '显示', submenu: [{ label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
+        { label: '显示', submenu: [...(agentWorkbench ? [{ label: '案件助手', accelerator: 'CmdOrCtrl+Alt+A',
+          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
           { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => windowContents(menuWindow(win))?.setZoomLevel(0) },
           { label: '放大', accelerator: 'CmdOrCtrl+Plus', click: () => zoom(menuWindow(win), .5) },
           { label: '缩小', accelerator: 'CmdOrCtrl+-', click: () => zoom(menuWindow(win), -.5) },
@@ -172,7 +203,7 @@ else {
         host.contents.focus();
         Menu.buildFromTemplate(menuTemplate(win)).popup({ window: win, x: 8, y: TITLEBAR_HEIGHT });
       }
-      function createWindow(remember = false) {
+      function createWindow(remember = false, { chromeVisible = true } = {}) {
         const owner = [...windows][0];
         const savedBounds = remember ? savedWindow?.bounds : null;
         const display = savedBounds ? screen.getDisplayMatching(savedBounds)
@@ -180,14 +211,20 @@ else {
         const initialBounds = windowBounds(display.workArea, savedBounds);
         const host = createWindowShell({
           windowOptions: { title: modelTrial ? '循迹 FundsTrace · 隔离试用' : '循迹 FundsTrace', backgroundColor: '#10171f', icon: appIcon, ...initialBounds, show: false },
-          webPreferences: { preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
-          onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(),
+          webPreferences: { ...(agentWorkbench ? { additionalArguments: ['--fundstrace-agent-preview'] } : {}), preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
+          onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(), chromeVisible,
         });
         const { win, contents } = host;
         const captionContents = win.webContents;
         shells.set(win, host);
         contents.on('did-finish-load', () => sendBusinessAppearance(contents));
         const contentsId = contents.id;
+        if (agentWorkbench) {
+          contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+            if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
+          });
+          contents.once('destroyed', () => agentGateway?.forget(contentsId));
+        }
         windows.add(win); owned.add(contentsId);
         let displayId = display.id, fitting = false;
         let normalBounds = savedBounds || Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, initialBounds[key]]));
@@ -264,14 +301,25 @@ else {
           windows.delete(win); owned.delete(contentsId); shells.delete(win);
         });
         contents.on('will-attach-webview', event => event.preventDefault());
+        // WebRTC never sends UDP around the request rules (no direct peer or STUN traffic to local addresses).
+        contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');
         contents.on('will-navigate', (event, url) => {
+          // A web page in the browser tab never moves the app window, not even to an app page or a download.
+          // Judged by the starting frame's origin: a web page, or an opaque child of one, never moves the app.
+          let initiator;
+          try { initiator = event.initiator; } catch { initiator = null; }
+          let foreignLoaded = false;
+          try { foreignLoaded = contents.mainFrame.framesInSubtree.some(frame => foreignFrame(frame.origin, origin)); } catch { foreignLoaded = true; }
+          // A starting frame that is already gone counts as foreign only while a web page is loaded.
+          if ((initiator === null && foreignLoaded) || (initiator && foreignFrame(initiator.origin, origin))) { event.preventDefault(); return; }
           if (pageAllowed(url, origin)) return;
           event.preventDefault();
           // Older retained pages also use attachment links. Preserve only
           // their explicit export routes without navigating to an API document.
           if (popupKind(url, origin) === 'download') contents.downloadURL(url);
         });
-        contents.on('will-redirect', (event, url) => { if (!pageAllowed(url, origin)) event.preventDefault(); });
+        // Only the app window's own document is held to app pages; the browser tab's redirects are judged per request.
+        contents.on('will-redirect', (event, url) => { if (event.isMainFrame !== false && !pageAllowed(url, origin)) event.preventDefault(); });
         // Windows has no hidden native menu strip: keep accelerators in the
         // business renderer while the caption remains at an independent 100%.
         let altMenuPending = false;
@@ -312,6 +360,13 @@ else {
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
+          // Outside web addresses (links, the browser tab's 在系统浏览器中打开) open in the system browser, as upstream's.
+          if (agentWorkbench && /^https?:\/\//i.test(url) && !sameOrigin(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+          // An app page or download is opened only by the app itself: the opener cannot be told apart, so not while a
+          // web page is loaded (the app's own links go through the page-open request below instead).
+          let foreign = false;
+          try { foreign = (contents.mainFrame?.framesInSubtree || []).some(frame => foreignFrame(frame.origin, origin)); } catch { foreign = true; }
+          if (foreign) return { action: 'deny' };
           const kind = popupKind(url, origin);
           if (kind === 'download') { contents.downloadURL(url); return { action: 'deny' }; }
           if (kind !== 'page') return { action: 'deny' };
@@ -333,29 +388,73 @@ else {
         { label: '显示', enabled: false, submenu: [] },
         { label: '帮助', enabled: false, submenu: [] },
       ]) : null);
-      const primary = createWindow(true);
+      const primary = createWindow(true, { chromeVisible: false });
       const primaryContents = windowContents(primary);
-      startup = createStartup(primary, { contentInset: TITLEBAR_HEIGHT, focusContents: primaryContents, appearance: resolvedAppearance(),
+      startup = createStartup(primary, { contentInset: 0, focusContents: primaryContents, appearance: resolvedAppearance(),
         onFailure: () => void fail('循迹启动页面无法显示，请关闭后重新打开应用。') });
       await Promise.all([shells.get(primary).loaded, startup.loaded]);
       if (quitting || primary.isDestroyed()) return;
       // maximize() also shows a hidden window; wait for both local surfaces first.
       if (savedWindow?.maximized) primary.maximize();
       primary.show();
+      // A slow start (an upgraded case library can take minutes) must stay closable and movable.
+      const controlsTimer = setTimeout(() => shells.get(primary)?.revealControls(), 3000);
+      controlsTimer.unref?.();
       preparation = (async () => {
-        const dataDir = trialRoot ? path.join(trialRoot, 'data') : synthetic
+        const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial });
-        backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。') });
+        backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
+          onStarting: () => startup.stage('database') });
+        startup.stage('backend');
       })();
       await preparation;
       if (!backend || quitting || primary.isDestroyed()) return;
       ({ origin, token } = await backend.ready);
       if (quitting || primary.isDestroyed()) return;
+      startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
+      if (agentWorkbench) {
+        const { createGateway } = await import('./harness/workbench/gateway.mjs');
+        const { prepareHosts, homeFor } = await import('./harness/workbench/host.mjs');
+        const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
+        // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
+        let workbenchSettingsService;
+        const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
+        await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
+        const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
+          settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+          nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
+          localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
+          fixture:process.argv.includes('--agent-workbench-acceptance') ? {
+            model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
+            entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
+            overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
+          } : undefined});
+        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
+        // Main's own requests keep going to the data service; the windows load through the gateway.
+        backendOrigin = origin;
+        workbenchStartHost = startHost;
+        const { workbenchSettings, SETTINGS_IDENTITY } = await import('./harness/workbench/settings.mjs');
+        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
+          settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
+        origin = agentGateway.origin;
+        ipcMain.handle('fundstrace:agent-tools', event => {
+          if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
+          return agentGateway.openTools(event.sender.id).catch(error => { console.error('[agent-workbench] tools failed:', error?.message); throw Error('工具未能启动'); });
+        });
+        ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
+          if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
+          return agentGateway.open(event.sender.id, caseId).catch(error => { console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动'); });
+        });
+        ipcMain.on('fundstrace:agent-revoke', event => {
+          if (updates.allowed(event, origin, owned)) agentGateway.close(event.sender.id);
+          event.returnValue = null;
+        });
+      }
       ipcMain.handle(sourceCopies.CHANNEL, (event, action, payload) => {
         if (!updates.allowed(event, origin, owned) || quitting) throw new Error('文件操作不可用');
         if (action === 'prepare') return sourceCopyService.prepare(event, payload);
@@ -366,7 +465,7 @@ else {
       ipcMain.on(CHANNEL, (event, operation, key, value) => {
         const result = preferenceRequest(preferences, event, origin, owned, operation, key, value);
         event.returnValue = result;
-        if (result === true && key === 'fund_appearance' && ['set', 'remove'].includes(operation)) applyAppearance();
+        if (key === 'fund_appearance' && (operation === 'change-appearance' ? typeof result === 'string' : result === true)) applyAppearance();
       });
       const updatesEnabled = app.isPackaged && process.platform === 'win32' && !synthetic;
       updateService = updates.updateController({
@@ -427,10 +526,86 @@ else {
         const owner = [...windows].find(win => shells.get(win)?.contents === event.sender) || null;
         return modelService.action(action, owner);
       });
+      const harnessChannel = 'funds-trace:harness-settings';
+      const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
+      let harnessPaths;
+      async function runtimePaths() {
+        if (app.isPackaged) return {
+          runtimeDir:path.join(process.resourcesPath, 'harness-runtime'),
+          executable:path.join(process.resourcesPath, 'harness-node', 'bin', nodeBinary),
+        };
+        if (process.env.FUNDS_TRACE_HARNESS_RUNTIME && process.env.FUNDS_TRACE_HARNESS_NODE) {
+          const { verifyRuntime, verifyNode } = require('./harness/verify-runtime.cjs');
+          const runtimeDir = process.env.FUNDS_TRACE_HARNESS_RUNTIME;
+          const nodeDir = path.resolve(path.dirname(process.env.FUNDS_TRACE_HARNESS_NODE), '..');
+          await verifyRuntime(runtimeDir, process.platform, process.arch);
+          await verifyNode(nodeDir, process.platform, process.arch);
+          return {runtimeDir, executable:path.join(nodeDir, 'bin', nodeBinary)};
+        }
+        const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
+        return require('./harness/stage-runtime.cjs').stageRuntime(stage);
+      }
+      notifyHarnessChangeSoon = () => notifyHarnessChange();
+      function notifyHarnessChange() {
+        for (const host of shells.values()) {
+          const contents = host.contents;
+          if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
+        }
+      }
+      // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
+      // while a web page is loaded (popups are refused then).
+      ipcMain.handle('funds-trace:open-page', (event, url) => {
+        if (quitting || !updates.allowed(event, origin, owned) || typeof url !== 'string' || url.length > 2048) return false;
+        const contents = event.sender, kind = popupKind(url, origin);
+        if (kind === 'download') { contents.downloadURL(url); return true; }
+        if (kind !== 'page') return false;
+        void navigate(createWindow(), url);
+        return true;
+      });
+      ipcMain.handle(harnessChannel, async (event, action, value) => {
+        const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
+        if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
+        try {
+          const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
+          const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
+          if (!isCurrent()) throw Error('设置不可用');
+          // With the Agent workbench, settings run on the workbench's own Harness (one version for the whole product).
+          if (!harnessSettings) {
+            harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
+            const paths = await harnessPaths;
+            if (!isCurrent()) throw Error('设置不可用');
+            harnessSettings ??= managedSettings({...paths,
+              profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
+          }
+          if(action==='history'){
+            // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            if(!ops.includes(value?.op))throw Error('DSH_INVALID');
+            const caseAccess=async()=>{
+              const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
+              if(!response.ok||!isCurrent())throw Error('DSH_UNAVAILABLE');
+              const rows=await response.json();
+              return {scopes:rows.filter(c=>c.scoped_canvas_id==null&&c.created_at).map(c=>({id:String(c.id),created:c.created_at})),
+                allowLink:rows.every(c=>c.scoped_canvas_id==null)};
+            };
+            const access=await caseAccess();
+            const result=await harnessSettings.request('history',{action:value,...access},isCurrent);
+            if(!isCurrent()||JSON.stringify(access)!==JSON.stringify(await caseAccess()))throw Error('DSH_CONFLICT');
+            return result;
+          }
+          const result = await harnessSettings.request(action, value, isCurrent);
+          if (!isCurrent()) throw Error('设置不可用');
+          return result;
+        } catch (error) {
+          const publicCodes = ['DSH_INVALID', 'DSH_CONFIRMATION_REQUIRED', 'DSH_UNAVAILABLE', 'DSH_CONFLICT',
+            'DSH_CREDENTIAL_WRITE_FAILED', 'DSH_CREDENTIAL_CLEANUP_FAILED', 'DSH_CREDENTIAL_REQUIRED', 'DSH_REJECTED', 'DSH_TIMEOUT', 'DSH_DISCONNECTED'];
+          throw Error(publicCodes.includes(error?.code) ? error.code : 'DSH_UNAVAILABLE');
+        }
+      });
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {
         await Promise.all([
-          primaryContents.loadURL(`${origin}/`).then(() => workbench.navigated()),
+          primaryContents.loadURL(`${origin}/`).then(() => { startup.stage('data'); return workbench.navigated(); }),
           workbench.ready.then(ready => { if (!ready) throw new Error('Workbench initialization failed'); }),
         ]);
       }
@@ -442,8 +617,12 @@ else {
         throw error;
       }
       if (quitting || primary.isDestroyed()) return;
+      // Buttons must not appear midway through the reveal.
+      clearTimeout(controlsTimer);
       startup.finish();
-      if (!await startup.finished || quitting || primary.isDestroyed()) return;
+      const finishedStartup = await startup.finished;
+      if (!finishedStartup || quitting || primary.isDestroyed()) return;
+      shells.get(primary)?.setChromeVisible(true);
       menuReady = true;
       if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(primary)));
       // Background model download is considered only once the workbench is shown.

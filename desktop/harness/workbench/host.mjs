@@ -1,0 +1,189 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { once } from 'node:events';
+import { createHash, randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { cp, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
+import { verifyStage, verifyNode } from '../runtime/verify.cjs';
+
+const run = promisify(execFile);
+const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
+
+/** A Host's home folder under root for an identity (a case incarnation, or the settings Host). */
+export function homeFor(root, identity) {
+  return path.join(root,'agent-case-'+createHash('sha256').update(identity).digest('hex'));
+}
+
+async function availablePort() {
+  const socket=net.createServer();
+  await new Promise((resolve,reject)=>{socket.on('error',reject);socket.listen(0,'127.0.0.1',resolve);});
+  const port=socket.address().port;
+  await new Promise(resolve=>socket.close(resolve));
+  return port;
+}
+
+// All paths and optional fixture entries come from the development launcher in Main.
+// Hosts run as upstream's do (no extra confinement): the Agent panel follows the user's own settings.
+// settingsProfile() returns the settings Host's profile folder (upstream's user layer: plugins, providers, permission
+// and every other setting); each case Host starts from a copy of it. settingsRoot keeps the settings Host's home.
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot}) {
+  runtimeDir=await realpath(runtimeDir);
+  const node=await verifyNode(nodePath);
+  const {cliPath}=await verifyStage(runtimeDir);
+  const {stdout}=await run(node,['--version']);
+  if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');
+  const extraEntries=[
+    {id:'fundstrace-peer',name:path.join(adapterRoot,'workbench/auth.mjs')},
+    {id:'fundstrace-embed',name:path.join(adapterRoot,'client','embed','index.js')},
+    // 白板: .canvas files open as JSON Canvas boards in upstream's document tabs.
+    {id:'fundstrace-canvas',name:path.join(adapterRoot,'client','canvas','index.js')},
+    ...(fixture?.entries || []),
+  ];
+  // The default foreground model is the local 2+1 review model; users may add API providers in settings.
+  let route, overlay=fixture?.overlay || '';
+  if (!fixture && localModel) {
+    if (!Number.isInteger(localModel.port) || localModel.port<1024 || localModel.port>65535 || !/^[A-Za-z0-9._-]+$/.test(localModel.model)) throw Error('Invalid local model');
+    route={provider:localProvider, model:localModel.model};
+    extraEntries.push({id:'fundstrace-local-model', name:'@deepseek-ai/dsh-llm-pi-ai/provider', config:{
+      // The loopback llama server needs no key; pi-ai still requires a non-empty one.
+      provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
+      baseURL:'http://127.0.0.1:'+localModel.port+'/v1',
+      models:[{id:localModel.model, name:'循迹助手', contextWindow:32768}],
+    }});
+    overlay='- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+localModel.model+'\n';
+  }
+  // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
+  const homes=new Map();
+  // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
+  // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
+  const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
+    const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
+    // Reopen history only for this window and the same case incarnation.
+    const root=role==='settings'&&settingsRoot ? settingsRoot : temporaryRoot;
+    if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
+    const home=homeFor(await realpath(root),identity);
+    await mkdir(home,{mode:0o700,recursive:true});
+    // The settings Host's home is never purged (it holds settings and credentials). A case home goes once its case is
+    // closed and nothing runs in it; a window's tools home goes the same way once its Host has stopped.
+    const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
+    homes.set(home,record); record.running++;
+    let released=false;
+    const release=()=>{ if(!released){released=true;record.running--;} };
+    // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
+    try {
+    const work=path.join(home,'workspace'),agents=path.join(home,'agents');
+    await Promise.all([work,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
+    // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
+    await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
+    // The Host writes inside these folders: before trusting them again, each must still be a real folder at its own
+    // place, and Main never follows a link planted inside them.
+    for (const folder of [work,path.join(home,'dsh'),agents]) {
+      const info=await lstat(folder);
+      if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
+    }
+    // Non-blocking: a pipe planted under this name cannot stall the start; only a regular file is written.
+    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
+    try {
+      if (!(await rules.stat()).isFile()) throw Error('Case working folder was replaced');
+      await rules.truncate(0); await rules.writeFile(workspaceRules(work));
+    } finally { await rules.close(); }
+    // Upstream's own environment, with the case's Harness home (sessions and workspaces stay per case). Main's tokens
+    // are never in it: the peer secret goes over stdin only.
+    const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
+    const env={...inherited,HOME:homedir(),DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
+      PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
+    // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
+    // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
+    if (role!=='settings' && settingsProfile) {
+      const source=await settingsProfile();
+      if (!source) throw Error('Settings unavailable');
+      const sourceDsh=path.dirname(path.dirname(source)), sourceHome=path.dirname(sourceDsh);
+      const target=path.join(home,'dsh','profiles','web'), incoming=target+'.incoming';
+      await mkdir(path.dirname(target),{mode:0o700,recursive:true});
+      await rm(incoming,{recursive:true,force:true});
+      await cp(source,incoming,{recursive:true,verbatimSymlinks:true});
+      await rm(target,{recursive:true,force:true});
+      await rename(incoming,target);
+      const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
+      // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
+      for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
+        await rm(path.join(home,'dsh',name),{force:true});
+        await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
+      }
+      // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
+      if (role!=='tools') await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
+    }
+    if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
+    if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
+    const command=node, args=[cliPath,'--profile','web'];
+    const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
+    // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
+    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);return performance.now();};
+    let phase=performance.now();
+    const base=await run(command,[...args,'--dump-default-config'],options);
+    phase=mark('defaultDump',phase);
+    const patch=path.join(home,'workbench.yml');
+    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
+    const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
+    // The local model is the default only until the user picks another in settings (their choice is in the profile).
+    const profilePatch=await readFile(path.join(home,'dsh','profiles','web','cordis.patch.yml'),'utf8').catch(()=>'');
+    const defaultModel=fixture || !/^- id: agent-default-model$/m.test(profilePatch) ? overlay : '';
+    await writeFile(patch,yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n',{mode:0o600});
+    args.push('--patch',patch);
+    phase=performance.now();
+    const merged=await run(command,[...args,'--dump-config'],options);
+    phase=mark('mergedDump',phase);
+    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
+    phase=mark('policyCheck',phase);
+    const port=await availablePort(), peer=randomBytes(32).toString('hex');
+    signal.throwIfAborted();
+    const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
+      {cwd:work,env,stdio:['pipe','ignore','ignore','ipc']});
+    child.stdin.on('error',()=>{});child.stdin.end(peer);
+    const exited=new Promise(resolve=>{child.once('error',resolve);child.once('exit',resolve);});
+    const stop=async()=>{
+      if (child.exitCode===null && child.signalCode===null) child.kill();
+      const timeout=setTimeout(()=>child.kill('SIGKILL'),2000);
+      try{await exited;}finally{clearTimeout(timeout);}
+    };
+    try {
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
+      // The settings bridge shares this pipe: wait for the policy readback itself, ignoring its messages.
+      const ready=new Promise((resolve,reject)=>{
+        const onMessage=message=>{
+          if(message?.type==='fundstrace-policy-failed') console.error('[agent-workbench] '+role+' Host policy readback failed:', String(message.message).slice(0,300));
+          if(message?.type==='fundstrace-policy-ready'){child.off('message',onMessage);resolve([message]);}
+        };
+        child.on('message',onMessage);
+        deadline.addEventListener('abort',()=>{child.off('message',onMessage);reject(deadline.reason);},{once:true});
+      });
+      const first=await Promise.race([ready,exited.then(()=>[])]);
+      if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
+      mark('hostReady',phase);
+      console.log('[agent-workbench] '+role+' Host started', JSON.stringify(timings));
+      return {timings,port,peer,work,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+    } catch(error) {try{await stop();}finally{release();}throw error;}
+    } catch(error) { release(); throw error; }
+  };
+  startHost.purge=async liveKeys=>{
+    for (const [home,record] of homes) {
+      if (record.keep || liveKeys.has(record.caseKey) || record.running) continue;
+      homes.delete(home);
+      await rm(home,{recursive:true,force:true});
+    }
+  };
+  return startHost;
+}
+
+/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace. */
+export function workspaceRules(work){
+  return ['# 循迹 FundsTrace 工作目录规则','',
+    '- 本案的工作目录是：`'+work+'`。本案文件放在这里，使用相对于工作目录的路径，例如 `notes.md`、`报告/分析.md`；不要使用 `/workspace` 等自拟的根目录。',
+    '- 用中文回复用户。',''].join('\n');
+}

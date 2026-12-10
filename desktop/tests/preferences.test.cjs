@@ -74,12 +74,13 @@ test('storage rejects arbitrary payloads and recovers from invalid state without
   assert.equal(store.getItem('token'), null);
   assert.equal(store.getItem('fund_edge_type'), null);
   assert.equal(store.getItem('fund_show_ids'), null);
-  for (const [key, value] of [['token', 'synthetic'], ['../file', 'x'], ['__proto__', '{}'], ['fund_case', '0'], ['fund_case', '-1'], ['fund_edge_type', 'loop'], ['fund_edge_labels', '["money","unknown"]'], ['fund_edge_labels', '["money","money"]'], ['fund_edge_labels', '[]'], ['fund_show_ids', 'true'], ['fund_minimap_expanded', 'true'], ['fund_minimap_expanded', '2'], ['fund_minimap_theme', 'graphite']]) {
+  for (const [key, value] of [['token', 'synthetic'], ['../file', 'x'], ['__proto__', '{}'], ['fund_case', '0'], ['fund_case', '-1'], ['fund_edge_type', 'loop'], ['fund_edge_labels', '["money","unknown"]'], ['fund_edge_labels', '["money","money"]'], ['fund_edge_labels', '[]'], ['fund_show_ids', 'true'], ['fund_minimap_expanded', 'true'], ['fund_minimap_expanded', '2'], ['fund_case_file_pins', '["excel","excel"]'], ['fund_case_file_pins', '["word","excel","ppt","pdf","image"]'], ['fund_case_file_pins', '["shell"]'], ['fund_case_file_pins', '{}'], ['fund_minimap_theme', 'graphite']]) {
     assert.equal(validPreference(key, value), false);
     assert.equal(store.setItem(key, value), false);
   }
   assert.equal(store.removeItem('token'), false);
   assert.equal(store.setItem('fund_case', '2'), true);
+  assert.equal(store.setItem('fund_case_file_pins', '["excel","terminal"]'), true);
   const saved = JSON.parse(fs.readFileSync(file));
   assert.equal(saved.fund_case, '2');
   assert.equal(Object.hasOwn(saved, 'token'), false);
@@ -118,14 +119,16 @@ test('sandbox preload exposes only the narrow preferences API', () => {
     window: { addEventListener() {} },
     require(name) {
       assert.equal(name, 'electron');
-      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
+      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });
-  assert.deepEqual(Object.keys(exposed), ['getItem', 'setItem', 'removeItem', 'subscribe']);
+  assert.deepEqual(Object.keys(exposed).sort(), ['changeAppearance','compareAndSetShortcuts','getItem','removeItem','setItem','subscribe']);
   assert.equal(Object.isFrozen(exposed), true);
   assert.equal(exposed.getItem('fund_case'), '2'); exposed.setItem('fund_case', 3); exposed.removeItem('fund_edge_label');
-  assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label']]);
+  exposed.changeAppearance({ theme: 'light' });
+  assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label'],
+    [CHANNEL, 'change-appearance', 'fund_appearance', { theme: 'light' }]]);
 });
 
 test('source-copy preload forwards only IDs, action and opaque tickets, never renderer paths', async () => {
@@ -154,4 +157,20 @@ test('business appearance subscriptions buffer committed values without exposing
   const remove=api.subscribe(value=>values.push(JSON.parse(JSON.stringify(value))));
   assert.deepEqual(values,[{key:'fund_appearance',value:raw}]);
   remove();notify({}, {key:'fund_appearance',value:raw});assert.equal(values.length,1);
+});
+
+test('appearance field changes merge for owned windows and reject invalid patches before storing', t => {
+  const directory = temporary(t), store = preferenceStore(directory);
+  const origin = 'http://127.0.0.1:38717', owned = new Set([42, 43]);
+  function edit(id, fields) {
+    const frame = { url: origin + '/' }, sender = { id, isDestroyed: () => false, mainFrame: frame };
+    return preferenceRequest(store, { sender, senderFrame: frame }, origin, owned, 'change-appearance', 'fund_appearance', fields);
+  }
+  assert.equal(JSON.parse(edit(42, { theme: 'light' })).theme, 'light');
+  const expected = { version: 1, theme: 'light', accent: 'teal', translucency: false };
+  assert.deepEqual(JSON.parse(edit(43, { accent: 'teal' })), expected);
+  assert.equal(edit(41, { theme: 'system' }), null);
+  for (const invalid of [{}, [], { version: 1 }, { accent: 'blue', arbitrary: 1 }, { theme: 'auto' },
+    { translucency: 'yes' }, { theme: 1n }]) assert.equal(edit(42, invalid), null);
+  assert.deepEqual(JSON.parse(preferenceStore(directory).getItem('fund_appearance')), expected);
 });

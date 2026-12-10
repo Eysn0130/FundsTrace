@@ -159,11 +159,11 @@ def test_placeholder_spellings_never_prove_two_rows_apart_under_the_old_guard(cl
     assert _paid(client, restored) == _paid(client, case_id)
 
 
-# Coordinator ruling 2026-12-09 on the T3 merge, item 1: two exports of one payment that state the
-# same real transaction number and differ only in their text (the second has a 交易说明 column read
-# into the summary) read alike whether they come in two uploads, one archive or one directory: the
-# first counts, the later rows are held (conflicting_field), never a second payment. Without a real
-# number (blank or a placeholder) the rows of one container keep the alignment (DA-DZ: two payments).
+# Coordinator rulings 2026-12-09/10 on the T3 merge: two exports of one payment that differ only in
+# their text (a 交易说明 column read into the summary, or another summary) read alike whether they come
+# in two uploads, two archives, one archive or one directory: the first counts, the later rows are
+# held (conflicting_field), never a second payment, with or without a real transaction number. Only
+# rows of one file are two payments by D3.
 TEXT_HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种", "交易流水号", "摘要"]
 
 
@@ -173,21 +173,77 @@ def _texts(numbers, extra=False):
     return _table([[*TEXT_HEAD, *(["交易说明"] if extra else [])], *rows], "csv")
 
 
-@pytest.mark.parametrize("carrier", ["table", "zip-one", "directory"])
-@pytest.mark.parametrize("numbers,expected,held", [
-    (("SYN-000001", "SYN-000002", "SYN-000003"), (3, "60.00", []), 3),
-    (("", "", ""), (6, "120.00", []), 0),
-    (("-", "-", "-"), (6, "120.00", []), 0),
-], ids=["real", "blank", "placeholder"])
-def test_one_upload_of_two_text_variants_reads_like_two_uploads(client, make_case, carrier, numbers, expected, held):
-    files = [("SYN-A.csv", _texts(numbers)), ("SYN-B.csv", _texts(numbers, extra=True))]
-    case_id = make_case(f"Synthetic text variants {carrier} {numbers!r}")
+@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one", "directory"])
+@pytest.mark.parametrize("numbers,extra", [
+    (("SYN-000001", "SYN-000002", "SYN-000003"), True),
+    (("SYN-000001", "SYN-000002", "SYN-000003"), False),
+    (("", "", ""), True),
+    (("-", "-", "-"), True),
+    (("", "", ""), False),
+], ids=["real-extra-column", "real-summary-only", "blank", "placeholder", "blank-summary-only"])
+def test_one_upload_of_two_text_variants_reads_like_two_uploads(client, make_case, carrier, numbers, extra):
+    # Review of ec995dc, medium 1: whatever the carrier and whether a real number is written, the
+    # later file's rows apart only in text are held: 3 payments and 3 rows held (as main read them
+    # without a number; with one, main had counted 6 across two tables whose summaries alone differ).
+    later = _texts(numbers, extra=True) if extra else _table(
+        [TEXT_HEAD, *([f"2026-03-01 1{index}:00:00", "SYN-PAY-A", "SYN-PAY-B", f"{index + 1}0.00", "CNY", number, "退款"]
+                      for index, number in enumerate(numbers))], "csv")
+    files = [("SYN-A.csv", _texts(numbers)), ("SYN-B.csv", later)]
+    case_id = make_case(f"Synthetic text variants {carrier} {numbers!r} {extra}")
     _carry(client, case_id, carrier, files)
-    if carrier == "table" and not held:
-        # Two uploads of number-less rows: the guard on alternate readings holds them (F62).
-        expected, held = (3, "60.00", []), 3
+    # Rows with no real number and only another summary (no column read otherwise): two payments in
+    # every carrier, as across two uploads (nothing suggests one row).
+    expected, held = ((6, "120.00", []), 0) if not extra and not numbers[0] else ((3, "60.00", []), 3)
     assert _paid(client, case_id) == expected
     assert _records(case_id).count(("unresolved", "conflicting_field")) == held
     _, restored = export_import(client, case_id)
     assert _paid(client, restored) == expected
     assert _records(restored) == _records(case_id)
+
+
+# Review of ec995dc, high 2 (main #178): a row an earlier structure reading registered as other money
+# is held under the reading-history reason; an archive or directory's held row carries the archive
+# basis, so the case restores from its own package (formerly 400 "自动表格历史冲突标记无效").
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_a_reading_history_hold_restores_from_its_own_package(client, database, make_case, monkeypatch, carrier):
+    import io
+    import json
+    import zipfile
+    from decimal import Decimal
+    from app import table_import
+    from test_table_structure_reading import committed, lines, records
+    from test_total_line_and_grouped_rows import HEAD as SPENT_HEAD, SPENT
+    payload = lines(SPENT_HEAD, *SPENT)
+    case = make_case(f"Synthetic reading history {carrier}")
+
+    def upload():
+        base = f"/api/v1/cases/{case}/imports"
+        if carrier == "directory":
+            response = client.post(base + "/directory/preview", files=[("files", ("spent.csv", payload))])
+        elif carrier == "zip":
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as target:
+                target.writestr("spent.csv", payload)
+            response = client.post(base + "/preview", files={"file": ("spent.zip", stream.getvalue())})
+        else:
+            response = client.post(base + "/preview", files={"file": ("spent.csv", payload)})
+        assert response.status_code == 200, response.text
+        view = response.json()
+        committed(client, case, view)
+        return records(client, case, view)
+
+    with monkeypatch.context() as former:
+        # The earlier reading read 2.81 as 2.80 and recorded table-structure-reading-v1.
+        real = table_import._amount_field
+
+        def read(row, candidates, name, issues):
+            value = real(row, candidates, name, issues)
+            return Decimal("2.80") if name == "amount" and value == Decimal("2.81") else value
+        former.setattr(table_import, "_amount_field", read)
+        upload()
+    database.x("update import_sources set readings_json=? where case_id=?",
+               [json.dumps({"table_structure": "table-structure-reading-v1"}), case])
+    again = upload()
+    assert [(record["source_row"], record["disposition"]) for record in again] == [(2, "duplicate"), (3, "unresolved")]
+    _, restored = export_import(client, case)
+    assert client.get(f"/api/v1/cases/{restored}/stats").json()["flows"] == 2

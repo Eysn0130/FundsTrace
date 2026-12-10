@@ -1,0 +1,39 @@
+
+:host{color-scheme:dark;font:var(--font-size-body)/var(--line-height-body) var(--font-family-ui);--muted:#abb6c3;--txt:#eff2f6;--rim:#38424d;--ice:#b4cde7}
+*{box-sizing:border-box}:host{color:var(--txt)}
+button,input{font:inherit}button{color:inherit;background:transparent;border:0;cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:3px}button:disabled{cursor:default;color:#818a96}
+.topbtn{position:relative;display:grid;justify-items:center;gap:1px;border-radius:12px;padding:4px 14px}.topbtn .art{width:52px}.pencil,.thumbedit{display:grid;place-content:center;border:1px solid #58626e;background:#252d38;border-radius:50%}.pencil{opacity:0;position:absolute;right:7px;top:0;width:23px;height:23px}
+.topbtn:hover .pencil,.topbtn:focus-visible .pencil{opacity:1}.pencil svg,.thumbedit svg,.icon svg{width:17px;height:17px}
+dialog{padding:0;border:1px solid var(--border-strong);border-radius:24px;color:var(--text-primary);width:min(620px,calc(100% - 28px));background:var(--surface-raised);box-shadow:0 18px 80px #0005;max-height:calc(100dvh - 30px);overflow:auto}
+dialog::backdrop{background:#0a0d1299}.panel{padding:20px 24px 23px}.toolbar{display:flex;align-items:center;gap:8px;min-height:36px}.toolbar h1{font-size:17px;font-weight:550;letter-spacing:.02em;margin:0}.spacer{flex:1}.icon{display:grid;place-items:center;width:33px;height:33px;border-radius:9px}.icon:hover{background:var(--surface-control-hover)}.status{font-size:var(--font-size-meta);color:var(--text-subtle)}
+.hero{display:grid;justify-items:center;gap:4px;padding:15px 0 20px}.hero .art{width:132px;max-width:37vw}.hero h2{font-size:var(--font-size-page-title);line-height:var(--line-height-page-title);font-weight:550;letter-spacing:.02em;margin:0}.heroedit{padding:3px 0 14px}.heroedit .art{width:116px}.heroedit h2{font-size:16px;line-height:1.5}
+.art{display:block;aspect-ratio:1;flex:none;overflow:visible}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.tile{position:relative;min-width:0;background:#282e36;border:1px solid transparent;border-radius:13px}.tile.active{border:1.5px solid var(--accent);background:var(--selection-surface)}.pick,.manage{width:100%;min-height:97px;display:grid;align-content:center;justify-items:center;gap:1px;border-radius:12px}.pick .art,.manage .art{width:55px}.caption{font-size:var(--font-size-meta);color:#d9e1e7}.thumbedit{color:var(--txt);position:absolute;right:4px;top:4px;width:23px;height:23px}.thumbedit svg{width:13px}.catalog{display:grid;place-content:center;gap:7px;background:#232932;border:1px dashed #47515e;border-radius:13px;color:var(--muted);font-size:var(--font-size-meta)}.catalog b{font-size:27px;font-weight:300;line-height:1}
+.audit{width:100%;margin:16px 0 0;font-size:var(--font-size-meta);color:var(--text-subtle);text-align:center}.sections{display:flex;gap:2px;flex-wrap:wrap;justify-content:center;padding-bottom:11px}.sections button{font-size:var(--font-size-body);border-radius:8px;padding:5px 10px;color:var(--text-subtle)}.sections button[aria-pressed=true]{background:var(--selection-surface);color:var(--text-primary)}
+.choices{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}.option{display:grid;justify-items:center;align-content:center;gap:1px;min-height:61px;border:1px solid transparent;border-radius:10px;background:#282e36;color:#ccd6e0;font-size:11px}.option .art{width:34px}.option[aria-checked=true]{border-color:var(--accent);background:var(--selection-surface);color:var(--text-primary)}.palette{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:8px 9px;border:1px solid #414954;border-radius:24px;margin-top:16px;background:#181e25}.sw{width:26px;height:26px;padding:3px;display:grid;place-items:stretch;border-radius:50%;border:1px solid transparent}.sw span{border-radius:50%}.sw[aria-checked=true]{border-color:var(--accent)}
+.editorfoot{display:flex;justify-content:space-between;align-items:center;color:var(--text-subtle);font-size:var(--font-size-meta)}.editorfoot output:not(:empty){margin:9px 3px 0}
+.motionsymbol{font:18px system-ui;color:#b6cbe0}.msg{display:block;color:var(--text-subtle);font-size:var(--font-size-meta);min-height:18px}.managearea{margin-top:16px}.manage{min-height:80px;background:#2a3039;border-radius:10px;border:1px solid transparent}.manage .art{width:42px}.manage[aria-pressed=true]{border-color:var(--accent);background:var(--selection-surface)}.manage[aria-pressed=true] .caption::before{content:'✓  '}.eyes,.eye{transform-box:fill-box;transform-origin:center}.topbtn .art .bot-motion{transition:transform .14s}
+@media(max-width:520px){.panel{padding:12px 13px 16px}.hero{padding-top:5px}.grid{gap:6px}.choices{grid-template-columns:repeat(4,minmax(0,1fr))}.pick{min-height:81px}.sections button{padding:5px 7px}.palette{gap:1px;padding:6px 3px}.sw{width:23px;height:23px}.toolbar h1{font-size:16px}.heroedit .art{width:86px}}
+
+.choices.movecards{grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}.movecards .option{min-height:64px;gap:1px}.movecards .art{width:50px;overflow:visible}.movecards button:hover{background:var(--selection-surface);color:var(--text-primary)}
+#hero .art{touch-action:manipulation;cursor:pointer}.heroedit{padding-bottom:6px}#hero h2{pointer-events:none}.option .art{pointer-events:none}.heroedit .art{width:110px}@media(max-width:470px){.movecards .art{width:41px}.heroedit .art{width:83px}}
+
+/* Fit the selected artwork into the existing floating header at native size. */
+.topbtn{height:100%;padding:0 10px;align-content:center;color:var(--text-primary,var(--txt))}
+.topbtn .art{width:clamp(32px,calc(var(--bot-height) - 19px),62px)}
+.topbtn > span:last-child{font-size:12.5px;line-height:17px}
+.topbtn .pencil{right:0;top:1px}
+.palette{flex-wrap:wrap;justify-content:center}
+@media(max-width:340px){
+ .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .choices.movecards{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .palette{display:grid;grid-template-columns:repeat(6,1fr);justify-items:center}
+}
+
+@media(max-width:300px){
+ .toolbar{gap:4px}
+ .toolbar h1{font-size:14px;white-space:nowrap}
+ .toolbar .icon{width:25px;flex:none}
+ .toolbar .status{font-size:10px;white-space:nowrap}
+}
+
+.tile.active .caption,.manage[aria-pressed=true] .caption{color:var(--text-primary)}

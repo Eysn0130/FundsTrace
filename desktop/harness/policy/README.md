@@ -1,0 +1,41 @@
+# Agent 面板的 Harness 组成
+
+适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 的 `web` profile。维护者 2026-12-10 决定：前台 Agent 面板按上游 DeepSeek Harness 原样运行，不另加我们自己的禁用、确认或隐形拦截。受管启动用运行包自带的 YAML 解析器读 `--dump-default-config`，校验官方组成的 SHA-256（证明运行包没被替换），再生成下面这层很薄的覆盖。
+
+## 与上游的差别（只有这些）
+
+| 项 | 做法 | 原因 |
+| --- | --- | --- |
+| 上游自带侧栏 `ui-sidebar` | 关，由 FundsTrace 的面板（embed）替代 | 嵌入集成 |
+| `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
+| 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
+| 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |
+| 内置浏览器标签 `ui-sidebar-browser` | 显式开 | 与上游桌面版一致 |
+| 自动审查 `dsh-experimental-auto-review` | 用它自带的补丁开启 | 用户要求权限菜单四项与上游一致 |
+| 新会话默认权限 | 设置档首次启动时写为完全权限（seed v2），之后以用户选择为准 | 用户要求 |
+| 「工作区内修改」 | 显示为「案件内修改」，功能不变 | 用户要求（案件即项目） |
+| 白板插件 `fundstrace-canvas`（`client/canvas`） | 多插一个客户端插件：经上游公开的 `documentPreviews.register` 和 `sidebar.right.tab.document` 槽位，让 `.canvas`（JSON Canvas）在上游文档标签里以白板打开；React 取上游模块表 | 用户要求 0.2.1 带白板；上游没有这个文件类型 |
+| 网关多两条路由 `outputs/save`、`outputs/read`（及 `outputs/create`） | 只对案件目录里已有的 `.canvas` 整份替换或读取，保存带基线哈希，别处改过就不覆盖；新建只建带编号的空白板 | 白板的保存；不是上游接口 |
+| 工具角色的 Host（`role:'tools'`） | 每个窗口一个，承载「···」里的浏览器、终端；工作区不属于任何案件，换案件不关；只复制设置，不复制凭据和 agents；Host 停止后其 home 与关闭的案件一样清理 | 用户要求浏览器、终端不受案件限制 |
+
+其余能力全部按上游默认，包括 Agent 命令行、上网、插件与插件市场、创造模式、账号登录、远程连接、MCP、子智能体选模型、Office（LibreOffice 随运行包）、文件访问和联网。
+
+## 各案件怎样拿到用户设置
+
+设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。例外是工具角色：浏览器和终端挂在窗口自己的工具 Host 上，不属于任何案件，看不到案件的会话。
+
+## 保留的底线
+
+1. 不经用户操作就外发的上报默认关（见上表）。
+2. 后台 2+1 复核用的 Harness（`app/services/official_review_host.py`）照旧本机隔离、只放本机模型端口，与本目录无关。
+3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源（含 ws:、localhost 写法）发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。这条防的是网页和外发请求；前台 Agent 与用户同权限、无沙箱，本机文件和进程本来就在它的能力范围内。
+4. 案件之间互相隔离：会话、工作区、数据接口按案件分开；完全权限下的文件访问不另加路径拦截，与上游一致。
+5. 全产品一个 Harness 版本：目前只在 Agent 工作台模式内成立（设置 Host 与案件 Host 共用 0.2.3-alpha.4 运行包，回执 `runtime/reviewed.json`）；安装版的设置运行时仍是 0.2.2-rc.5（`managed-runtime.mjs`），在打包统一（第⑦步）时收敛；后台 2+1 用 `official_review_host.py` 里另行固定的版本。
+
+## 读回与检查
+
+- 读回（`readback.mjs`，Host 启动后执行）：上报服务和上游侧栏未挂载；聊天、设置、工作区和浏览器标签都在；本机模型提供商在；权限菜单四项、默认候选三项。
+- 离线组成检查：`node desktop/harness/policy/check.mjs <stage>`（沿用旧名，检查的是组成，不再是断网）。
+- 回归：`desktop/harness/tests/settings.mjs`（默认值、重启保留、案件读回默认权限、令牌不在进程里）、`workbench.mjs`（完全权限真能写到案件外、令牌不在任何进程的参数与环境里）、`browser.mjs`（上游浏览流程、网页碰不到应用、请求头不外流、外链走系统浏览器）、`tests/test_official_review_isolation.py`（后台 2+1 断网）。
+
+开发版 `--agent-workbench` 的 profile 每次启动新建，重启后设置不保留属预期；安装版的设置 home 在 userData 下。

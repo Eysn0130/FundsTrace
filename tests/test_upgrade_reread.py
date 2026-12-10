@@ -997,6 +997,33 @@ def test_an_original_registered_twice_keeps_a_verdict_on_both_sides_record_by_re
     assert all(row["active"] and row["present"] for row in after)
 
 
+# Review of ec995dc, high 1: the same, but the upgrade changes the pair's facts (100.00 -> 100.10, the
+# balances following). The verdict goes back to the user; the payer's record kept two members of one
+# row (one per registration), and clearing both onto the same key failed the whole re-read.
+def test_an_original_registered_twice_whose_pair_facts_change_sends_the_verdict_back(
+        client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic two-ledger case registered twice, facts changed")
+    payer = tuple(reversed(out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00"))))
+    load(client, cid, *payer)
+    load(client, cid, payer[0], "payer-again.csv")
+    load(client, cid, *reversed(into("payee.csv", ("2026-01-01 09:30:00", "2.00", "502.00"),
+                                     ("2026-01-03 15:00:00", "100.00", "602.00"))))
+    flows = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    upgrade_amounts(monkeypatch, {("amount", Decimal("100.00")): Decimal("100.10"),
+                                  ("balance", Decimal("899.00")): Decimal("898.90"),
+                                  ("balance", Decimal("602.00")): Decimal("602.10")})
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current", current
+    assert current["summary"]["verdicts_to_confirm"] == 2
+    assert pending(client, cid) == 1
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert pending(client, cid) == 0
+
+
 def review(client, cid, source_id):
     """Preview an original left for review; the submission confirms it as previewed."""
     preview = client.post(f"/api/v1/cases/{cid}/reread/sources/{source_id}/preview")

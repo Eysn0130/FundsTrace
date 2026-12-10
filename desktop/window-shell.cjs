@@ -7,16 +7,26 @@ const { HEADER } = require('./host-policy.cjs');
 const appearance = require('./appearance.cjs');
 
 const HEIGHT = 44;
+const TRANSPARENT_OVERLAY = Object.freeze({ color: '#00000000', symbolColor: '#00000000', height: HEIGHT });
 const shellFile = path.join(__dirname, 'titlebar/index.html');
 const shellUrl = pathToFileURL(shellFile).href;
 const assetUrls = new Set(['titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'assets/icon.png']
   .map(name => pathToFileURL(path.join(__dirname, name)).href));
 
+// Hidden chrome is transparent; `controls` keeps the native window buttons
+// drawn over the startup curtain so a slow start can still be closed or moved.
+function overlayFor(colors, visible, controls = false) {
+  if (visible) return { color: colors.caption, symbolColor: colors.foreground, height: HEIGHT };
+  return controls ? { ...TRANSPARENT_OVERLAY, symbolColor: colors.foreground } : { ...TRANSPARENT_OVERLAY };
+}
+
 // The root document owns only local caption chrome. The caller owns navigation,
 // authentication and application behavior in the separate business WebContents.
-function createWindowShell({ windowOptions, webPreferences, onFailure, appearance: initialAppearance = appearance.DEFAULT },
+function createWindowShell({ windowOptions, webPreferences, onFailure, appearance: initialAppearance = appearance.DEFAULT, chromeVisible: initialChromeVisible = true },
   { BrowserWindow, WebContentsView, session, platform = process.platform } = require('electron')) {
   let snapshot = appearance.resolveAppearance(initialAppearance);
+  let chromeVisible = initialChromeVisible !== false;
+  let controlsVisible = chromeVisible;
   const palette = appearance.colors(snapshot);
   const local = session.fromPartition(`funds-trace-titlebar-${randomUUID()}`, { cache: false });
   const win = new BrowserWindow({
@@ -24,7 +34,7 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
     backgroundColor: palette.background,
     frame: true,
     titleBarStyle: 'hidden',
-    titleBarOverlay: platform === 'darwin' ? true : { color: palette.caption, symbolColor: palette.foreground, height: HEIGHT },
+    titleBarOverlay: platform === 'darwin' ? true : overlayFor(palette, chromeVisible),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'titlebar/preload.cjs'), session: local,
@@ -37,6 +47,7 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
     },
   });
   if (platform !== 'darwin') win.setMenu(null);
+  else if (!chromeVisible) win.setWindowButtonVisibility?.(false);
   const root = win.webContents;
   // Native window getters are invalid by the time Electron emits `closed`.
   const contentView = win.contentView;
@@ -78,8 +89,24 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
     const colors = appearance.colors(snapshot);
     win.setBackgroundColor?.(colors.background);
     businessView.setBackgroundColor(colors.background);
-    if (platform !== 'darwin') win.setTitleBarOverlay?.({ color: colors.caption, symbolColor: colors.foreground, height: HEIGHT });
+    if (platform !== 'darwin') win.setTitleBarOverlay?.(overlayFor(colors, chromeVisible, controlsVisible));
     sendAppearance();
+    return true;
+  }
+  function setChromeVisible(visible) {
+    if (disposed || win.isDestroyed() || typeof visible !== 'boolean') return false;
+    chromeVisible = visible;
+    controlsVisible = visible;
+    if (platform === 'darwin') win.setWindowButtonVisibility?.(visible);
+    else win.setTitleBarOverlay?.(overlayFor(appearance.colors(snapshot), visible));
+    return true;
+  }
+  // Show only the native window buttons while the caption stays hidden.
+  function revealControls() {
+    if (disposed || win.isDestroyed() || chromeVisible || controlsVisible) return false;
+    controlsVisible = true;
+    if (platform === 'darwin') win.setWindowButtonVisibility?.(true);
+    else win.setTitleBarOverlay?.(overlayFor(appearance.colors(snapshot), false, true));
     return true;
   }
   function fit() {
@@ -113,7 +140,7 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
   contentView.addChildView(businessView);
   fit();
   const loaded = root.loadFile(shellFile).catch(error => { reportFailure(); throw error; });
-  return { win, contents, loaded, setAppearance };
+  return { win, contents, loaded, setAppearance, setChromeVisible, revealControls };
 }
 
 module.exports = { createWindowShell, HEIGHT };
