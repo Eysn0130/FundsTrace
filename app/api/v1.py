@@ -26,6 +26,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
+from .models import DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -562,6 +563,22 @@ def review_assistance(case_id: CaseId, body: ReviewAssistanceRequest, response: 
     if body.ledger_binding is not None:
         raise cases.ServiceError(422, "trial_trace_binding_only", "账簿查询证明仅供当前隔离追踪核证")
     return assistance.review_assistance(case_id, body)
+
+
+@router.get("/cases/{case_id}/decisions/status", response_model=DecisionStatus, operation_id="v1_decision_status")
+def decision_status(case_id: CaseId, request: Request, response: Response):
+    """Background 2+1 decisions of one case: whether models can answer, what is
+    still being decided and the analysis revision to reload the graph on."""
+    from app import analysis_snapshot, db
+    from app.services.decisions import queue
+
+    response.headers["Cache-Control"] = "no-store"
+    with db._lock:
+        revision = analysis_snapshot.revision(cases.require_case(case_id))
+    runtime = getattr(request.app.state, "model_runtime", None)
+    models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
+    return {"analysis_revision": revision, "models": {"state": models["state"], "reason": models["reason"]},
+            **queue.for_app(request.app).state(case_id)}
 
 
 @router.get("/model-trial/status", response_model=ModelTrialStatus, operation_id="v1_model_trial_status")

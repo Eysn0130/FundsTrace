@@ -657,6 +657,17 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- 2+1 attempt receipts (decisions.registry): one terminal outcome per item and
+-- binding, so the same question is not sent to the models twice. Codes,
+-- booleans, counts and digests only, never packaged. The queue itself is
+-- runtime state and has no table.
+create table if not exists model_attempts (
+    case_id integer not null, domain varchar not null, position varchar not null,
+    binding_sha256 varchar not null, outcome varchar not null, reason varchar,
+    gate_passed boolean, counts_json varchar not null, material_sha256 varchar,
+    runtime_revision varchar, recorded_at timestamp not null,
+    primary key (case_id, domain, position, binding_sha256)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.

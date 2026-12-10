@@ -1515,6 +1515,28 @@ class ModelTrialStatus(ContractModel):
     configured: bool
 
 
+class DecisionModels(ContractModel):
+    """The local models behind background 2+1 decisions. `reason` explains why
+    they are unavailable; the decisions then stay with rules and the user."""
+    state: Literal["ready", "unavailable"]
+    reason: Literal["runtime_absent", "models_missing", "insufficient_memory", "runtime_failed"] | None = None
+
+
+class DecisionPosition(ContractModel):
+    domain: Literal["import", "pair", "trace"]
+    position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+
+
+class DecisionStatus(ContractModel):
+    """Polled while background decisions run. A changed analysis revision means
+    the case's graph should be reloaded; `pending` lists the original positions
+    still being decided (queued or running), in order."""
+    analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    models: DecisionModels
+    busy: bool
+    pending: list[DecisionPosition]
+
+
 class ImportTrialColumnCheck(ContractModel):
     column_ref: AssistRef
     finding: Literal["supported", "refuted", "unknown"]

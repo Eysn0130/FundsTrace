@@ -31,10 +31,11 @@ async function availablePort() {
 // Hosts run as upstream's do (no extra confinement): the Agent panel follows the user's own settings.
 // settingsProfile() returns the settings Host's profile folder (upstream's user layer: plugins, providers, permission
 // and every other setting); each case Host starts from a copy of it. settingsRoot keeps the settings Host's home.
-export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot}) {
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick'}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
-  const {cliPath}=await verifyStage(runtimeDir);
+  // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
+  const {cliPath}=await verifyStage(runtimeDir,{mode:verify});
   const {stdout}=await run(node,['--version']);
   if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');
   const extraEntries=[

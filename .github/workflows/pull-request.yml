@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
@@ -64,6 +64,12 @@ jobs:
       shard_10: ${{ steps.complete.outputs.shard_10 }}
       shard_11: ${{ steps.complete.outputs.shard_11 }}
       shard_12: ${{ steps.complete.outputs.shard_12 }}
+      shard_13: ${{ steps.complete.outputs.shard_13 }}
+      shard_14: ${{ steps.complete.outputs.shard_14 }}
+      shard_15: ${{ steps.complete.outputs.shard_15 }}
+      shard_16: ${{ steps.complete.outputs.shard_16 }}
+      shard_17: ${{ steps.complete.outputs.shard_17 }}
+      shard_18: ${{ steps.complete.outputs.shard_18 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
