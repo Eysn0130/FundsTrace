@@ -872,8 +872,9 @@ class RepreviewRequest(ContractModel):
     reference_policy: Literal["transaction-reference-v1"] | None = None
     ready_revision: ReadyEvidenceRevision | None = None
     column_edits: list[ImportSourceColumnEdit] | None = Field(default=None, max_length=256)
-    # Repreview only: a commit uses what the preview froze.
-    column_decision: ColumnDecisionChoice | None = None
+    # Repreview only: a commit uses what the preview froze. One batch, one
+    # preview revision: any choice that does not hold refuses the whole batch.
+    column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -923,7 +924,7 @@ class ImportModelMapping(ContractModel):
     column: int
     basis: Literal["model_verified", "manual_override"]
     model_suggested: bool
-    decided_by: Literal["two_plus_one"]
+    decided_by: Literal["two_plus_one", "user_memory"]
     proof_kind: str
 
 
@@ -1940,7 +1941,10 @@ class ColumnUseDecision(ContractModel):
                    "counter_name"]
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    basis: Literal["model_header_choice"]
+    # remembered_confirmation: the column the user confirmed under the same
+    # whole heading row on this machine, offered again without a model.
+    basis: Literal["model_header_choice", "remembered_confirmation"]
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
     first: list[ColumnUseFirst]
@@ -1957,6 +1961,19 @@ class ColumnUseDecision(ContractModel):
 class ColumnUseDecisions(ContractModel):
     revision: str
     decisions: list[ColumnUseDecision]
+
+
+class ColumnMemoryEntry(ContractModel):
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    column: int
+    heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    confirmed_at: str
+
+
+class ColumnMemory(ContractModel):
+    """Column uses the user confirmed on this machine, by whole heading row (digests only)."""
+    entries: list[ColumnMemoryEntry]
 
 
 class ColumnUseAskRequest(ContractModel):

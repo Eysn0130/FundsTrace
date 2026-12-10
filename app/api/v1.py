@@ -26,7 +26,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -565,6 +565,26 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, response: Respons
 
     response.headers["Cache-Control"] = "no-store"
     return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision)}
+
+
+@router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")
+def column_memory(response: Response):
+    """Column uses the user confirmed on this machine, offered again under the same heading row."""
+    from app.services import import_column_decision
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"entries": import_column_decision.memory()}
+
+
+@router.delete("/import-column-memory/{header_sha256}/{field}", status_code=204,
+               operation_id="v1_forget_column_memory")
+def forget_column_memory(header_sha256: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+                         field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]):
+    from app.services import import_column_decision
+
+    if not import_column_decision.forget(header_sha256, field):
+        raise cases.ServiceError(404, "column_memory_missing", "没有这条确认记录")
+    return Response(status_code=204)
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions", response_model=ColumnUseAsked,

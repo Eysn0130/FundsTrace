@@ -50,10 +50,9 @@ def test_an_unproved_choice_enters_only_when_the_user_confirms_it(client, make_c
     case = make_case()
     view, decision = ready(client, case, rule)
     assert view["table_summary"]["accepted"] == 0
-    refused = repreview(client, case, view, column_decision={"receipt_id": decision["position"]})
+    refused = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
-    second = repreview(client, case, view, column_decision={"receipt_id": decision["position"],
-                                                             "confirmed_by_user": True}).raise_for_status().json()
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
     # The user's confirmation is a manual choice that a model suggested.
     assert direction_evidence(second) == [(3, "manual_override")]
     assert second["automatic"] is False and second["table_summary"]["accepted"] == 3
@@ -78,7 +77,7 @@ def test_a_proved_choice_enters_as_model_verified(client, make_case, models):
     case = make_case()
     view, decision = ready(client, case, rule)
     prove(decision)
-    second = repreview(client, case, view, column_decision={"receipt_id": decision["position"]}).raise_for_status().json()
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"]}]).raise_for_status().json()
     assert direction_evidence(second) == [(3, "model_verified")]
     assert second["automatic"] is False
     # An echo of the same mapping keeps the frozen choice and its basis.
@@ -98,8 +97,7 @@ def test_the_user_remapping_supersedes_the_frozen_choice(client, make_case, mode
     _, rule = models
     case = make_case()
     view, decision = ready(client, case, rule)
-    second = repreview(client, case, view, column_decision={"receipt_id": decision["position"],
-                                                             "confirmed_by_user": True}).raise_for_status().json()
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
     mapping = {field: column for field, column in second["mapping"].items() if field != "direction"}
     third = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
                         json={"mode": second["mode"], "mapping": mapping,
@@ -121,15 +119,15 @@ def test_a_stale_or_foreign_choice_is_refused(client, make_case, models):
     response = client.post(f"/api/v1/cases/{other}/imports/{other_view['import_id']}/preview",
                            json={"mode": other_view["mode"], "mapping": other_view["mapping"],
                                  "ready_revision": (other_view.get("ready_evidence") or {}).get("revision"),
-                                 "column_decision": choice})
+                                 "column_decisions": [choice]})
     assert response.status_code in {409, 422}
-    second = repreview(client, case, view, column_decision=choice).raise_for_status().json()
+    second = repreview(client, case, view, column_decisions=[choice]).raise_for_status().json()
     # The old preview's revision is gone.
-    assert repreview(client, case, view, column_decision=choice).status_code in {404, 409}
+    assert repreview(client, case, view, column_decisions=[choice]).status_code in {404, 409}
     # A commit never takes a choice itself.
     commit = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
                          json={"mode": second["mode"], "mapping": second["mapping"], "mark_accounts": [],
-                               "ready_revision": second["ready_evidence"]["revision"], "column_decision": choice})
+                               "ready_revision": second["ready_evidence"]["revision"], "column_decisions": [choice]})
     assert commit.status_code == 422
     # Without the current revision the frozen choice is not committed.
     commit = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
@@ -146,8 +144,7 @@ def test_a_choice_that_meets_a_rule_column_is_refused(client, make_case, models,
     changed = {**json.loads(row["decision_json"]), "column": 4}
     db.x("update import_column_decisions set decision_json=? where position=?",
          [json.dumps(changed), decision["position"]])
-    response = repreview(client, case, view, column_decision={"receipt_id": decision["position"],
-                                                               "confirmed_by_user": True})
+    response = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}])
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
     request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                   [view["import_id"]])[0]["request_json"])
@@ -197,8 +194,7 @@ def frozen_commit(client, case, rule, monkeypatch):
     from app.services import imports
 
     view, decision = ready(client, case, rule)
-    second = repreview(client, case, view, column_decision={"receipt_id": decision["position"],
-                                                             "confirmed_by_user": True}).raise_for_status().json()
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
     assert import_queue.settle(client.app, 10)
     with monkeypatch.context() as patch:
         patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
@@ -249,3 +245,78 @@ def test_a_redo_after_a_program_update_waits_with_nothing_written(client, make_c
     assert job["stage"] == "error"
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
     assert len(seen) == asked
+
+
+def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
+    from test_decisions_import_queue import COUNTER_ACCOUNT
+
+    _, rule = models
+    case = make_case()
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
+    view = preview(client, case, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    decisions = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
+    assert {"direction", "counter_account"} <= decisions.keys()
+    batch = [{"receipt_id": decisions[field]["position"], "confirmed_by_user": True}
+             for field in ("direction", "counter_account")]
+    # One choice that does not hold refuses the whole batch, with nothing frozen.
+    refused = repreview(client, case, view, column_decisions=[*batch, {"receipt_id": "0" * 12 + ":0:1:self_name",
+                                                                      "confirmed_by_user": True}])
+    assert refused.status_code == 422
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])
+    assert "_column_decision_v1" not in request
+    second = repreview(client, case, view, column_decisions=batch).raise_for_status().json()
+    used = {(item["field"], int(item["column_index"]), item["basis"])
+            for item in second["table_summary"]["mapping_evidence"]}
+    assert {("direction", 3, "manual_override"), ("counter_account", 5, "manual_override")} <= used
+    job = complete(client, case, second, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert sorted(item["field"] for item in job["result"]["model_mapping"]) == ["counter_account", "direction"]
+
+
+def test_a_confirmed_column_is_offered_again_under_the_same_heading_row(client, make_case, models):
+    seen, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"],
+                                                               "confirmed_by_user": True}]).raise_for_status().json()
+    assert complete(client, case, second, ready=True)["stage"] == "done"
+    [remembered] = client.get("/api/v1/import-column-memory").raise_for_status().json()["entries"]
+    assert (remembered["field"], remembered["column"]) == ("direction", 3)
+    assert remembered["header_sha256"] == decision["header_sha256"]
+    # The same heading row in another case: offered from memory, the models are not asked about it.
+    other = make_case("Synthetic same heading")
+    asked = sum(DIRECTION in text for _, text in seen)
+    rule["answer"] = by_field({DIRECTION: ("C5", 0.9)})
+    later = preview(client, other, OPEN_DIRECTION.replace("100.25".encode(), "7.00".encode()))
+    assert import_queue.settle(client.app, 10)
+    assert sum(DIRECTION in text for _, text in seen) == asked
+    [offered] = [item for item in staged(client, other, later).json()["decisions"] if item["field"] == "direction"]
+    assert (offered["basis"], offered["column"], offered["first"]) == ("remembered_confirmation", 3, [])
+    # Still one click: confirmed, it is the user's own decision again.
+    confirmed = repreview(client, other, later, column_decisions=[{"receipt_id": offered["position"],
+                                                                    "confirmed_by_user": True}]).raise_for_status().json()
+    job = complete(client, other, confirmed, ready=True)
+    [used] = job["result"]["model_mapping"]
+    assert (used["decided_by"], used["model_suggested"], used["basis"]) == ("user_memory", False, "manual_override")
+    # Forgotten, the next preview asks the models again.
+    url = f"/api/v1/import-column-memory/{remembered['header_sha256']}/direction"
+    assert client.delete(url).status_code == 204 and client.delete(url).status_code == 404
+    third = make_case("Synthetic forgotten heading")
+    preview(client, third, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert sum(DIRECTION in text for _, text in seen) == asked + 2
+
+
+def test_a_different_heading_row_is_not_remembered(client, make_case, models):
+    seen, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"],
+                                                      "confirmed_by_user": True}]).raise_for_status()
+    other = make_case("Synthetic other heading")
+    asked = sum(DIRECTION in text for _, text in seen)
+    preview(client, other, OPEN_DIRECTION.replace("对方".encode(), "对方名".encode()))
+    assert import_queue.settle(client.app, 10)
+    assert sum(DIRECTION in text for _, text in seen) == asked + 2

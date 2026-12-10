@@ -136,6 +136,16 @@ def _columns(cells, header, unique):
     return columns, sample
 
 
+def _header_digest(headings):
+    """The whole heading row, every cell in its place, as one digest."""
+    row = [[column, "" if heading is None else str(heading)] for column, heading in sorted(headings.items())]
+    return sha256(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _heading_digest(heading):
+    return sha256(heading.strip().encode()).hexdigest()
+
+
 def _session_state(case_id, import_id):
     rows = db.q_raw("""select case_id, stage, source_state, sha256, request_json from import_sessions
                        where import_id=?""", [import_id])
@@ -202,9 +212,10 @@ def plan(case_id, import_id, preview):
                  "region_last_row": last if later or member in extent else None, "preview_revision": revision,
                  "sample_rows": sample}
         headings = {column.column: column.heading for column in columns}
+        decided = set(unique.get((member, header), {}))
         for field in fields:
             position = f"{revision[:12]}:{members.index(member)}:{header}:{field}"
-            asks.append((position, (member, header, field), columns, scope, headings))
+            asks.append((position, (member, header, field), columns, {**scope, "decided": decided}, headings))
     return asks, skipped
 
 
@@ -248,7 +259,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
             # The whole original heading, without surrounding blanks (the models see at most its first 40 characters).
-            "heading_sha256": sha256(headings[column].strip().encode()).hexdigest(),
+            "heading_sha256": _heading_digest(headings[column]),
+            "header_sha256": _header_digest(headings),
             "basis": "model_header_choice",
             "proof": {"kind": "none"}, "admission": "confirm_required",
             "first": [{"model": tag, "choice": decision.first[tag].choice,
@@ -260,19 +272,51 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "runtime_revision": runtime_revision(runtime()),
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS},
         }
-        with db.transaction() as con:
-            con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
-                        [import_id, revision])
-            con.execute("""insert into import_column_decisions(case_id, import_id, preview_revision, position,
-                    decision_json, recorded_at) values (?,?,?,?,?,?)
-                on conflict (import_id, position) do update set preview_revision=excluded.preview_revision,
-                    decision_json=excluded.decision_json, recorded_at=excluded.recorded_at""",
-                        [int(case_id), import_id, revision, position,
-                         json.dumps(staged, sort_keys=True, separators=(",", ":")),
-                         datetime.now(timezone.utc).replace(tzinfo=None)])
+        _stage(case_id, import_id, revision, position, staged)
         return None
 
     return Pending(int(case_id), DOMAIN, position, evidence, answer, adopt)
+
+
+def _stage(case_id, import_id, revision, position, staged):
+    with db.transaction() as con:
+        con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
+                    [import_id, revision])
+        con.execute("""insert into import_column_decisions(case_id, import_id, preview_revision, position,
+                decision_json, recorded_at) values (?,?,?,?,?,?)
+            on conflict (import_id, position) do update set preview_revision=excluded.preview_revision,
+                decision_json=excluded.decision_json, recorded_at=excluded.recorded_at""",
+                    [int(case_id), import_id, revision, position,
+                     json.dumps(staged, sort_keys=True, separators=(",", ":")),
+                     datetime.now(timezone.utc).replace(tzinfo=None)])
+
+
+REMEMBERED = "remembered_confirmation"
+
+
+def _remembered(case_id, import_id, revision, position, field, scope, headings):
+    """Stage the column the user confirmed under this same heading row, without a model. False when none fits."""
+    header = _header_digest(headings)
+    rows = db.q_raw("""select column_number, heading_sha256, confirmed_at from import_column_memory
+                       where header_sha256=? and field=?""", [header, field])
+    if not rows:
+        return False
+    column = rows[0]["column_number"]
+    # The same heading row, but a column a rule now decides is the rule's.
+    if (column not in headings or column in scope["decided"]
+            or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
+        return False
+    if _current(case_id, import_id, revision) is None:
+        return True
+    _stage(case_id, import_id, revision, position, {
+        "kind": "column_use_decision", "version": 1,
+        "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
+                                              "region_last_row", "preview_revision")},
+        "field": field, "column": column, "heading_sha256": rows[0]["heading_sha256"], "header_sha256": header,
+        "basis": REMEMBERED, "proof": {"kind": "none"}, "admission": "confirm_required",
+        "first": [], "review": None, "material_sha256": header, "material_counts": {},
+        "runtime_revision": None, "gate": {}})
+    return True
 
 
 def enqueue(app, case_id, import_id, preview):
@@ -283,6 +327,8 @@ def enqueue(app, case_id, import_id, preview):
     runtime = queue._runtime
     policy = (preview.get("table_summary") or {}).get("profile") or ""
     analysis = analysis_snapshot.revision(int(case_id))
+    # A column the user confirmed under the same heading row is offered again, asking no model.
+    asks = [ask for ask in asks if not _remembered(case_id, import_id, revision, ask[0], ask[1][2], ask[3], ask[4])]
     items = {key: _item(case_id, import_id, revision, policy, analysis, position, key[2], columns, scope,
                         headings, runtime)
              for position, key, columns, scope, headings in asks}

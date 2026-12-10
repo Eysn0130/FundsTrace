@@ -669,6 +669,16 @@ create table if not exists import_column_decisions (
     position varchar not null, decision_json varchar not null, recorded_at timestamp not null,
     primary key (import_id, position)
 );
+-- Column uses the user confirmed, keyed by the digest of the whole heading row
+-- (every cell in order) and the field. A later preview with the same heading
+-- row offers the same column for confirmation again, with no model call.
+-- Digests and column numbers only, on this machine, outside every case and
+-- case package. Deleting a row forgets it.
+create table if not exists import_column_memory (
+    header_sha256 varchar not null, field varchar not null, column_number integer not null,
+    heading_sha256 varchar not null, confirmed_at timestamp not null,
+    primary key (header_sha256, field)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.

@@ -2490,7 +2490,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             if not supported or surface != "v1" or not revision or apply_physical_layout:
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
-        column_choice = getattr(body, "column_decision", None)
+        column_choice = getattr(body, "column_decisions", None)
         if (apply_physical_layout or column_edits is not None or body.mode != session["mode"]
                 or body.mapping != json.loads(session["mapping_json"] or "{}")):
             # The user decides this mapping now; a frozen model choice no longer applies.
@@ -3758,7 +3758,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         session = _session(case_id, import_id, surface, bind=True)
         if getattr(body, "column_edits", None) is not None:
             raise ServiceError(409, "preview_changed", "原列用途修改后请先重新预览")
-        if getattr(body, "column_decision", None) is not None:
+        if getattr(body, "column_decisions", None) is not None:
             raise ServiceError(422, "column_decision_invalid", "模型映射须在预览中确认")
         revision = getattr(body, "ready_revision", None)
         manifest = None
