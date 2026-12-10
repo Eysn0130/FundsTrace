@@ -13,12 +13,6 @@ from ..desktop_model_trial import Choice, normalized_confidence
 
 FIRST = ("d1-2b", "d3-nano")
 REASONS = frozenset({"first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate"})
-# The review's own reasons: it named neither grounded first choice, it abstained,
-# its reply was not one of the options, or two votes met on a combination that
-# has not been measured yet (recorded only, never adopted).
-REVIEW_REASONS = frozenset({"review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured"})
-
-
 class Gate(NamedTuple):
     passed: bool
     choice: str | None

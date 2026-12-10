@@ -13,6 +13,7 @@ settled work. A new preview, a commit, a manual mapping or a deleted case makes
 it unreadable here.
 """
 from bisect import bisect_right
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -231,7 +232,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
                                       measured=REVIEW_MEASURED)
         if decision.review_gate is not None and decision.review_gate.passed:
-            from dataclasses import replace
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
 

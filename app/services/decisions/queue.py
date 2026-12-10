@@ -284,7 +284,8 @@ class DecisionQueue:
                         outcome=outcome, reason=reason,
                         gate_passed=None if decision is None else (decision.review_gate or decision.gate).passed,
                         counts=None if decision is None else {
-                            **decision.counts, **({"review_asked": 1} if decision.review_gate is not None else {})},
+                            **decision.counts, **({"review_asked": 1} if decision.review_gate is not None
+                                                  and decision.review_gate.reason != "review_isolation_unavailable" else {})},
                         material_sha256=None if decision is None else decision.material_sha256,
                         runtime_revision=revision)
 

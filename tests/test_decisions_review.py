@@ -72,7 +72,7 @@ def test_the_review_reads_the_same_material_without_the_first_answers_or_tools()
     assert schema["properties"]["choice"]["enum"] == ["C3", "C5", "NONE"]
 
 
-@pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3", ProviderError("official review unavailable")])
+@pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3"])
 def test_an_invalid_review_reply_names_nothing(reply):
     assert review.choice(Provider({}, reply), "材料", "问", {"C3": "a", "NONE": "b"}) is None
 
@@ -151,16 +151,37 @@ def test_without_the_review_host_the_split_stays_with_the_first_answers(client, 
     assert provider.prompts == []
 
 
-def test_a_host_that_fails_during_review_keeps_the_first_answers_receipt(client, make_case, runtime):
+def test_a_host_that_fails_during_review_keeps_the_question_open(client, make_case, runtime):
     provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("NONE", 0.9)}, ProviderError("official review unavailable"))
     runtime(provider)
     case = make_case()
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    outcome, reason, _, asked = direction_attempt(case)
-    assert (outcome, reason, asked) == ("failed", "review_invalid", 1)
+    # Not an invalid reply and not settled on the first answers: asked again on the user's next trigger.
+    assert direction_attempt(case) == ("failed", "review_isolation_unavailable", False, None)
     row = db.q_raw("select material_sha256 from model_attempts where case_id=? and position like '%:direction'", [case])
     assert row[0]["material_sha256"]
+
+
+def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case, runtime):
+    from app.services.model_runtime import Unavailable
+
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, Unavailable("insufficient_memory"))
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("not_enabled", "model_not_enabled")
+
+
+def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_case, runtime):
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"},
+                       host=Host("review_isolation_unavailable"))
+    runtime(provider)  # status says ready when the question is bound
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("failed", "review_isolation_unavailable") and provider.prompts == []
 
 
 def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, runtime, monkeypatch):
@@ -175,3 +196,14 @@ def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, r
                             params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
     assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "C3"}
     assert decision["admission"] == "confirm_required"
+
+
+def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, monkeypatch):
+    monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
+    # Column 4 is the own account by rule; d1-2b names it with confidence and the review agrees.
+    provider = Answers({"d1-2b": ("C4", 0.9), "d3-nano": ("C3", 0.6)}, {"choice": "C4"})
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("undecided", "column_already_decided")

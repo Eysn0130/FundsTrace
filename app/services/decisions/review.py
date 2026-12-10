@@ -11,7 +11,10 @@ The review runs in the official host. Until that host is available on this
 machine nothing is asked, and the item's binding says so (`binding`), so that
 the same question is asked again once it is.
 """
+from dataclasses import replace
+
 from ..desktop_model_trial import ProviderError
+from ..model_runtime import Unavailable
 from . import gates
 
 
@@ -41,9 +44,17 @@ def binding(runtime, *, measured=False):
     return f"{REVIEW_VERSION}:{'adopt' if measured else 'record'}"
 
 
+UNAVAILABLE = "review_isolation_unavailable"
+
+
+class _Unserved(Exception):
+    """The host did not answer (as opposed to answering outside the options)."""
+
+
 def choice(provider, text, question, options):
     """The review's own option code, or None for a reply that names no option.
-    A host failure is None as well: the first answers keep their receipt."""
+    A runtime that cannot serve (`Unavailable`) is raised to the queue; any
+    other host failure raises `_Unserved`."""
     codes = list(options)
     prompt = (text + "\n\n" + question + "\n选项：\n"
               + "\n".join(f"{code}：{label}" for code, label in options.items())
@@ -52,8 +63,10 @@ def choice(provider, text, question, options):
               "required": ["choice"], "additionalProperties": False}
     try:
         answer = provider.review_counterparty(prompt, {}, None, None, None, answer_schema=schema)
-    except (ProviderError, ValueError):
-        return None
+    except Unavailable:
+        raise
+    except ProviderError:
+        raise _Unserved() from None
     value = answer.get("choice") if isinstance(answer, dict) else None
     return value if value in codes else None
 
@@ -65,12 +78,18 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     material: a two-of-three result is then recorded (`review_vote_unmeasured`)
     and never adopted.
     """
-    from dataclasses import replace
-
-    if decision.gate.passed or not ready(provider) or not gates.reviewable(
-            decision.first, decision.gate, threshold=threshold, abstain=abstain):
+    if decision.gate.passed or not gates.reviewable(decision.first, decision.gate, threshold=threshold,
+                                                    abstain=abstain):
         return decision
-    named = choice(provider, asked_text, question, options)
+    # The binding expected a review: a host that cannot serve now leaves the
+    # item open (failed), never settled on the first answers alone.
+    unserved = replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
+    if not ready(provider):
+        return unserved
+    try:
+        named = choice(provider, asked_text, question, options)
+    except _Unserved:
+        return unserved
     vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
     if vote.passed and not measured:
         vote = gates.Gate(False, None, "review_vote_unmeasured")
