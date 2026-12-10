@@ -32,6 +32,8 @@ def reviewer(monkeypatch):
     monkeypatch.setattr(review, "ready", lambda provider: True)
     monkeypatch.setattr(review, "choice", choice)
     monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"direction": MEASURED})
+    # The plumbing is the same for every field; the synthetic original's open field is the direction.
+    monkeypatch.setattr(import_agreement, "NEVER_BY_VOTES", frozenset())
     return said
 
 
@@ -194,8 +196,12 @@ def test_a_field_opens_only_with_a_clean_measurement_of_the_current_material(mon
                   {k: v for k, v in MEASURED.items() if k != "questions"}):
         monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"direction": entry})
         assert not import_agreement.opened("direction") and import_agreement.switch() == "none"
-    monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"self_card": MEASURED, "direction": MEASURED})
-    assert not import_agreement.opened("self_card") and import_agreement.switch() == "direction"
+    monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {field: MEASURED for field in (
+        "self_card", "direction", "self_account", "counter_name")})
+    # A wrong direction or own account makes the whole source wrong: only a program proof opens them.
+    assert [import_agreement.opened(field) for field in ("self_card", "direction", "self_account", "counter_name")] == [
+        False, False, False, True]
+    assert import_agreement.switch() == "counter_name"
 
 
 def test_no_field_is_opened_in_this_build():

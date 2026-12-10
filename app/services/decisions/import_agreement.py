@@ -33,10 +33,17 @@ PROOF_KIND = "three_vote_agreement"
 AUTO_FIELDS: dict[str, dict] = {}
 
 
+# One wrong column here makes the whole source wrong (every row's side, or its
+# owner): these open only on a program proof, never on three votes
+# (coordinator, 2026-12-10).
+NEVER_BY_VOTES = frozenset({"direction", "self_account"})
+
+
 def _opened(field):
     entry = AUTO_FIELDS.get(field)
-    return (entry is not None and field in table_import.MODEL_COLUMN_FIELDS and entry.get("wrong") == 0
-            and isinstance(entry.get("questions"), int) and entry["questions"] > 0
+    return (entry is not None and field in table_import.MODEL_COLUMN_FIELDS and field not in NEVER_BY_VOTES
+            and type(entry.get("wrong")) is int and entry["wrong"] == 0
+            and type(entry.get("questions")) is int and entry["questions"] > 0
             and entry.get("material") == import_columns.MATERIAL_VERSION)
 # Why a staged choice stays a suggestion (`agreement.reason` of the staged decision).
 REASONS = frozenset({"field_not_measured", "review_disagree", "review_abstained", "review_invalid",
