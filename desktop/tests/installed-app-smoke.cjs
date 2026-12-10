@@ -156,7 +156,6 @@ async function nativeStartupBounds(config, primary, target) {
       scale:Number(getComputedStyle(document.querySelector('#startup-surface')).getPropertyValue('--brand-scale'))})`, target);
     (result.clientMeasurements ||= []).push(value);
     result.clientChromeInsetDip = assertNativeClientGeometry(native, value, result.clientChromeInsetDip);
-    await titlebarProbe.checkBody(target, native);
     return value;
   };
   result.step = 'defaultCapture';
@@ -991,7 +990,7 @@ async function restorePresentationPreferences(snapshot) {
     report.titlebar.startup = await titlebarProbe.finishStartup();
     report.titlebar.readyBody = await titlebarProbe.checkBody(page);
     const waiting = report.startup.nativeWindows.clientMeasurements.at(-1), ready = report.titlebar.readyBody.body;
-    assert.ok(Math.abs(waiting.width-ready.width)<=2 && Math.abs(waiting.height-ready.height)<=2,
+    assert.ok(Math.abs(waiting.width-ready.width)<=2 && Math.abs((waiting.height-CAPTION_HEIGHT)-ready.height)<=2,
       'TITLEBAR_STARTUP_BUSINESS_VIEWPORT_DIFFERENT');
   });
   if (config.productionUpdate) {

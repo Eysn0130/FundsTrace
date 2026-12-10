@@ -58,6 +58,8 @@ function harness({ platform = 'win32', loadError, throwDestroyedContentView = fa
       windows.push(this);
     }
     setMenu(value) { this.menu = value; }
+    setTitleBarOverlay(value) { this.overlay = value; }
+    setWindowButtonVisibility(value) { this.windowButtonVisibility = value; }
     getContentBounds() { return this.bounds; }
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; this.webContents.destroyed = true; this.emit('closed'); }
@@ -132,6 +134,35 @@ test('native caption controls stay enabled while caller business preferences can
     for (const key of ['nodeIntegration', 'nodeIntegrationInWorker', 'nodeIntegrationInSubFrames', 'allowRunningInsecureContent', 'webviewTag', 'navigateOnDragDrop']) assert.equal(rootPreferences[key], false, key);
     assert.equal(rootPreferences.zoomFactor, 1);
     shell.win.destroy();
+  }
+});
+
+test('startup chrome can start hidden and restore cleanly without leaking opaque overlay colors on theme updates', async () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const fake = harness({ platform });
+    const shell = create(fake, { chromeVisible: false });
+    await shell.loaded;
+    if (platform === 'darwin') {
+      assert.equal(shell.win.options.titleBarOverlay, true);
+      assert.equal(shell.win.windowButtonVisibility, false);
+    } else {
+      assert.deepEqual(shell.win.options.titleBarOverlay, { color: '#00000000', symbolColor: '#00000000', height: 44 });
+    }
+    const light = { version: 1, theme: 'light', accent: 'teal', translucency: false };
+    assert.equal(shell.setAppearance(light), true);
+    if (platform !== 'darwin') assert.deepEqual(shell.win.overlay, { color: '#00000000', symbolColor: '#00000000', height: 44 });
+    assert.equal(shell.revealControls(), true);
+    if (platform === 'darwin') assert.equal(shell.win.windowButtonVisibility, true);
+    else assert.deepEqual(shell.win.overlay, { color: '#00000000', symbolColor: '#292825', height: 44 });
+    assert.equal(shell.setAppearance({ ...light, accent: 'violet' }), true);
+    if (platform !== 'darwin') assert.equal(shell.win.overlay.color, '#00000000');
+    assert.equal(shell.revealControls(), false);
+    assert.equal(shell.setChromeVisible('yes'), false);
+    assert.equal(shell.setChromeVisible(true), true);
+    if (platform === 'darwin') assert.equal(shell.win.windowButtonVisibility, true);
+    else assert.deepEqual(shell.win.overlay, { color: '#f4f3ef', symbolColor: '#292825', height: 44 });
+    shell.win.destroy();
+    assert.equal(shell.setChromeVisible(false), false);
   }
 });
 

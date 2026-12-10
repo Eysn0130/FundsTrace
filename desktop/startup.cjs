@@ -7,6 +7,8 @@ const { HEADER, pageAllowed } = require('./host-policy.cjs');
 const appearance = require('./appearance.cjs');
 
 const CHANNEL = 'funds-trace:startup';
+// Real startup milestones, in order; the curtain never shows invented progress.
+const STAGES = Object.freeze(['backend', 'database', 'workbench', 'data']);
 const WORKBENCH_CHANNEL = 'funds-trace:workbench';
 const startupFile = path.join(__dirname, 'startup/index.html');
 const startupUrl = pathToFileURL(startupFile).href;
@@ -65,6 +67,7 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     clearTimer(finishTimer);
     ipcMain.removeListener(CHANNEL, onComplete);
     contents.removeListener('did-finish-load', sendAppearance);
+    contents.removeListener('did-finish-load', sendStage);
     win.removeListener('resize', fit);
     win.removeListener('closed', onClosed);
     contentView.removeListener('bounds-changed', fit);
@@ -89,7 +92,18 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
   contentView.addChildView(view);
   fit();
   const loaded = contents.loadFile(startupFile);
+  let stageIndex = -1;
+  const sendStage = () => {
+    if (stageIndex >= 0 && !disposed && !finishing && !contents.isDestroyed() && contents.getURL() === startupUrl) contents.send(CHANNEL, STAGES[stageIndex]);
+  };
+  contents.on('did-finish-load', sendStage);
   return { loaded, finished, dispose,
+    // Stages only move forward; a repeated or earlier stage is ignored.
+    stage(name) {
+      const index = STAGES.indexOf(name);
+      if (disposed || finishing || index <= stageIndex) return false;
+      stageIndex = index; sendStage(); return true;
+    },
     setAppearance(value) {
       const next = appearance.readAppearance(JSON.stringify(value));
       if (disposed || !next || next.theme === 'system') return false;
@@ -136,4 +150,4 @@ function waitForWorkbench(win, origin, { ipcMain, contents = win.webContents, se
   } };
 }
 
-module.exports = { createStartup, waitForWorkbench, CHANNEL, WORKBENCH_CHANNEL };
+module.exports = { STAGES, createStartup, waitForWorkbench, CHANNEL, WORKBENCH_CHANNEL };
