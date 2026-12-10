@@ -350,3 +350,23 @@ def test_parse_time_stays_within_ten_percent_of_main():
         table_import.parse(raw, suffix=".csv", _unit_statement=reading)
         timings.setdefault(reading, []).append(time.perf_counter() - start)
     assert min(timings[None]) <= min(timings[False]) * 1.10, timings
+
+
+# Real-case review of 5c208c9: a narrative joined by a slash to a chain of plain parameters.
+CHAIN = "abcdefgh=123456789012345678@abcdefghij=12345678abc9de12f3@abcdefghij=12345678901"
+
+
+@pytest.mark.parametrize("place", RECORD)
+@pytest.mark.parametrize("text", ["余额以实际为准/" + CHAIN, "账户余额不足以扣款/" + CHAIN, "可用余额以银行系统记录为准 " + CHAIN])
+def test_a_narrative_with_a_plain_parameter_chain_is_released(text, place):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", place)
+
+
+@pytest.mark.parametrize("text", ["金额按1/10000.00", "amount=1000", "scale=1000@x", "/1000", "ref=1000",
+                                  "余额以实际为准/amount=123456789@ref=123456", "余额以实际为准/ref=1000@sid=123456789",
+                                  "余额以实际为准/ref=123456.78", "余额以实际为准/x=1234567"])
+def test_a_measure_or_short_parameter_is_never_set_aside(text):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)

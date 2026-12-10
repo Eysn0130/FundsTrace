@@ -66,9 +66,35 @@ def _code(token):
     return bool(re.search(r"[0-9]", token) and re.fullmatch(r"[0-9a-z\-_@.#]+", token))
 
 
+# A chain of plain parameters joined by @, & or ; (ref=…@sid=…): each key letters only and naming
+# no measure, each value digits (six or more) or letters and digits, with no decimal point; the chain
+# may follow a narrative after a slash (…为准/abcdefgh=123456789012@…).
+_CHAIN = re.compile(r"(?:(?<=/)|(?<![0-9a-z]))(?P<chain>[a-z]+=[0-9a-z]+(?:[@&;][a-z]+=[0-9a-z]+)*)(?![0-9a-z.=])")
+_CHAIN_MEASURE = ("amount", "amt", "unit", "uom", "scale", "factor", "rate", "ratio", "mult", "price", "fee",
+                  "balance", "sum", "value", "cent", "yuan")
+
+
+def _plain_chain(chain):
+    for segment in re.split(r"[@&;]", chain):
+        key, value = segment.split("=", 1)
+        if key == "x" or any(part in key for part in _CHAIN_MEASURE) or _CODE_WORDS.fullmatch(key):
+            return False
+        if not re.search(r"[0-9]", value) or re.fullmatch(r"[0-9]+", value) and len(value) < 6:
+            return False
+    return True
+
+
+def _strip_chains(value):
+    def chain(match):
+        return " " if _plain_chain(match["chain"]) else match.group()
+    value = _CHAIN.sub(chain, value)
+    # The slash that joined a stripped chain to the narrative goes with it.
+    return re.sub(r"/(?=\s|$)", " ", value)
+
+
 def set_aside(text):
-    """The cell without addresses and operator-free letter-and-digit codes."""
-    value = _ADDRESSES.sub(" ", normalize(text))
+    """The cell without addresses, plain parameter chains and operator-free letter-and-digit codes."""
+    value = _strip_chains(_ADDRESSES.sub(" ", normalize(text)))
     return _CODE.sub(lambda m: " " if _code(m.group()) else m.group(), value)
 
 
