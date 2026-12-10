@@ -18,13 +18,26 @@ from datetime import datetime, timezone
 import re
 
 from ... import db, table_import
+from . import import_columns
 
 
 AGREED = "model_agreed"
 PROOF_KIND = "three_vote_agreement"
-# field -> the held-out measurement that opened it: {"set", "questions", "wrong"}.
-# Empty: no field has been measured on independent held-out material yet.
+# field -> the held-out measurement that opened it: {"set", "questions", "wrong",
+# "material"}. "material" is the material version it was measured with: a
+# change of material (and so of question) closes the field until measured
+# again. Empty: no field has been measured on independent held-out material
+# yet. Before the first field opens, an adopted column whose region still has
+# rows the field leaves undecided after the parse must fall back to a
+# suggestion (not built yet; required at least for direction).
 AUTO_FIELDS: dict[str, dict] = {}
+
+
+def _opened(field):
+    entry = AUTO_FIELDS.get(field)
+    return (entry is not None and field in table_import.MODEL_COLUMN_FIELDS and entry.get("wrong") == 0
+            and isinstance(entry.get("questions"), int) and entry["questions"] > 0
+            and entry.get("material") == import_columns.MATERIAL_VERSION)
 # Why a staged choice stays a suggestion (`agreement.reason` of the staged decision).
 REASONS = frozenset({"field_not_measured", "review_disagree", "review_abstained", "review_invalid",
                      "combined_column", "column_shape", "withdrawn_before"})
@@ -38,7 +51,7 @@ _ONLY_DIGITS = re.compile(r"^[\d\s*xX-]{8,}$")
 
 def switch():
     """The opened fields, for the review binding: a change asks the settled items again."""
-    return ",".join(sorted(AUTO_FIELDS)) or "none"
+    return ",".join(sorted(field for field in AUTO_FIELDS if _opened(field))) or "none"
 
 
 def shape_refusal(field, heading, values):
@@ -83,7 +96,7 @@ def withdraw(header_sha256, field, column):
 def refusal(field, agreement, heading, values, header_sha256, column):
     """Why a staged choice is not adopted without the user, or None.
     `agreement` is the unanimity gate's (passed, reason)."""
-    if field not in AUTO_FIELDS:
+    if not _opened(field):
         return "field_not_measured"
     passed, reason = agreement
     if not passed:
@@ -102,8 +115,13 @@ def current(staged):
     preview revision, so the shape check made at staging still holds."""
     if staged.get("proof", {}).get("kind") != PROOF_KIND or staged.get("admission") != "auto":
         return staged
-    if staged["field"] in AUTO_FIELDS and not withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):
+    if _opened(staged["field"]) and not withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):
         return staged
-    reason = "field_not_measured" if staged["field"] not in AUTO_FIELDS else "withdrawn_before"
+    reason = "field_not_measured" if not _opened(staged["field"]) else "withdrawn_before"
     return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required",
             "agreement": {"admitted": False, "reason": reason}}
+
+
+def opened(field):
+    """Whether three agreeing votes may adopt `field` now."""
+    return _opened(field)

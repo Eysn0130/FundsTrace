@@ -7,14 +7,14 @@ import pytest
 
 from app import db
 from app.services import import_column_decision, imports
-from app.services.decisions import gates, import_agreement, import_queue, review
+from app.services.decisions import gates, import_agreement, import_columns, import_queue, review
 from app.services.desktop_model_trial import Choice
 from test_decisions_import_queue import DIRECTION, attempts, by_field, models, staged  # noqa: F401
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
 from test_import_column_decision import OPEN_DIRECTION, direction_evidence, repreview
 
-MEASURED = {"set": "synthetic", "questions": 1, "wrong": 0}
+MEASURED = {"set": "synthetic", "questions": 1, "wrong": 0, "material": import_columns.MATERIAL_VERSION}
 
 
 @pytest.fixture
@@ -174,3 +174,29 @@ def test_a_program_update_never_replays_an_agreed_choice():
     entry = {"member_path": "table.csv", "header_row": 1, "field": "direction", "column": 3}
     agreed_request = {import_column_decision.KEY: {"decisions": [{**entry, "basis": "model_agreed"}]}}
     assert not imports._fresh_upload_reproduces(session, {"mode": "B", **agreed_request})
+
+
+def test_remapping_an_agreed_column_withdraws_it_for_the_same_heading_row(client, make_case, models, reviewer):
+    case = make_case()
+    view, decision = agreed(client, case, models[1])
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"]}]).raise_for_status().json()
+    mapping = {field: column for field, column in second["mapping"].items() if field != "direction"}
+    client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                json={"mode": second["mode"], "mapping": mapping,
+                      "ready_revision": second["ready_evidence"]["revision"]}).raise_for_status()
+    other = make_case("Synthetic again")
+    _view, again = agreed(client, other, models[1])
+    assert again["admission"] == "confirm_required" and again["agreement"]["reason"] == "withdrawn_before"
+
+
+def test_a_field_opens_only_with_a_clean_measurement_of_the_current_material(monkeypatch):
+    for entry in ({**MEASURED, "wrong": 1}, {**MEASURED, "questions": 0}, {**MEASURED, "material": "old"},
+                  {k: v for k, v in MEASURED.items() if k != "questions"}):
+        monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"direction": entry})
+        assert not import_agreement.opened("direction") and import_agreement.switch() == "none"
+    monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"self_card": MEASURED, "direction": MEASURED})
+    assert not import_agreement.opened("self_card") and import_agreement.switch() == "direction"
+
+
+def test_no_field_is_opened_in_this_build():
+    assert not any(import_agreement.opened(field) for field in import_columns.FIELDS)

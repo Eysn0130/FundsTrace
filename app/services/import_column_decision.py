@@ -75,8 +75,12 @@ def supersede(request):
     decisions = list(current.get("decisions", ()))
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
-        # A confirmation the user went back on is not offered again.
+        # A confirmation the user went back on is not offered again, and a
+        # column the models agreed on is from now on only suggested (the user
+        # remapping is how a wrong adoption is corrected).
         for entry in decisions:
+            if entry["basis"] == AGREED:
+                import_agreement.withdraw(entry["decision"].get("header_sha256"), entry["field"], entry["column"])
             if header := entry["decision"].get("header_sha256"):
                 db.x("delete from import_column_memory where header_sha256=? and field=? and column_number=?",
                      [header, entry["field"], entry["column"]])
@@ -113,6 +117,8 @@ def admit(case_id, import_id, session, request, choices, revision):
     columns = [(item["member_path"], item["header_row"], item["column"]) for item in decisions]
     if len(set(columns)) != len(columns):
         raise ServiceError(422, "column_decision_invalid", "同一原列不能确认为两种用途")
+    # A suggestion the user withdrew and then confirmed is the user's own choice.
+    rejected = [item for item in rejected if item["receipt_id"] not in {entry["receipt_id"] for entry in entries}]
     rejected += [{"receipt_id": receipt, "decision": staged} for receipt, staged in withdrawn
                  if receipt not in {item["receipt_id"] for item in rejected}]
     _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])

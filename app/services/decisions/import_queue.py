@@ -297,7 +297,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=REVIEW_MEASURED, agree=field in import_agreement.AUTO_FIELDS)
+                                      measured=REVIEW_MEASURED, agree=import_agreement.opened(field))
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
