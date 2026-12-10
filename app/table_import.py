@@ -38,6 +38,7 @@ from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
 from . import long_number_reading
+from . import unit_statement_reading
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -4317,6 +4318,7 @@ def source_readings(plan):
     """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
     readings = dict(table_structure_reading.readings_of(plan))
     readings.update(long_number_reading.readings_of(plan))
+    readings.update(unit_statement_reading.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
     if table_amount_sign.AFFECTED in plan:
@@ -8269,7 +8271,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -8278,8 +8280,9 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
+    # ``_unit_statement`` None keeps the enclosing unit-statement reading (an archive member).
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
-          long_number_reading.recording() as long_numbers):
+          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
     if isinstance(plan, dict):
         # A table selected into a profile that keeps its own reading (a
@@ -8291,6 +8294,8 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
             plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
+        plan[unit_statement_reading.PLAN_FLAG] = (unit_statement_reading.active() if _unit_statement is None
+                                                  else bool(_unit_statement))
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
     return plan

@@ -32,6 +32,7 @@ from app import diagnostics, import_preview_cache, import_progress, pdf_import, 
 from app import table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
+from app import unit_statement_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -122,6 +123,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
@@ -410,7 +412,15 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
-           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, long_numbers=True):
+           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, long_numbers=True,
+           unit_statement=True):
+    if not unit_statement:
+        # The former unit-statement reading, for the reading gate's comparison;
+        # every parse inside the block (members included) reads by it.
+        options = {name: value for name, value in locals().items()
+                   if name not in ("source", "mode", "mapping", "unit_statement")}
+        with unit_statement_reading.reading(False):
+            return _parse(source, mode, mapping, **options)
     if not cell_reading:
         # The historical cell reading, for the reading gate's comparison.
         with table_import.historical_cell_reading():
@@ -2308,6 +2318,7 @@ def _reading_options(session, request):
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
+            "unit_statement": _session_reading(request, unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.VERSION,
             **_member_reading_options(request)}
 
 
@@ -2830,6 +2841,7 @@ _READING_GATES = {
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
+    unit_statement_reading.RECEIPT_KEY: (unit_statement_reading.VERSION, unit_statement_reading.REPREVIEW),
 }
 # The record details each reading's comparison includes: what a record shows
 # as its outcome (review of 26da7f0). Explanations such as currency_basis or
@@ -2863,6 +2875,8 @@ def _reading_off(name, request):
         return {"amount_sign": False}
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
+    if name == unit_statement_reading.RECEIPT_KEY:
+        return {"unit_statement": False}
     return {"structure_reading": False}
 
 
@@ -2876,13 +2890,15 @@ def _readings_off(names, request):
 
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
-                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL}
+                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
+                  unit_statement_reading.RECEIPT_KEY: unit_statement_reading.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
 _LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
                         table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
                         table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY,
-                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY}
+                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY,
+                        unit_statement_reading.RECEIPT_KEY: unit_statement_reading.SESSION_KEY}
 
 
 def _current_readings():
@@ -3032,9 +3048,11 @@ def _run(import_id):
                         # 26da7f0).
                         # The amount-sign reading only reinterprets rows a
                         # parse read; it never makes a source unreadable,
-                        # nor does the long-number reading.
+                        # nor does the long-number or the unit-statement
+                        # reading (it only drops unit claims).
                         concerned = [name for name in pending if name not in (
-                                         table_amount_sign.RECEIPT_KEY, long_number_reading.RECEIPT_KEY) and (
+                                         table_amount_sign.RECEIPT_KEY, long_number_reading.RECEIPT_KEY,
+                                         unit_statement_reading.RECEIPT_KEY) and (
                                      name != table_structure_reading.RECEIPT_KEY
                                      or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                         if not concerned:

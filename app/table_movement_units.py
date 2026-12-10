@@ -1,11 +1,12 @@
 """Bind documentary unit assignments to the monetary columns in their source region."""
+import datetime
 import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations
+from . import table_import as source, table_sign_declarations, unit_statement_reading
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -43,60 +44,60 @@ _TERMINAL_ACTIVITY = re.compile(
 _MONETARY_MODIFIER = re.compile(r"额|币|元|分|角|厘|单位|计|按|以|倍|乘|除|万|千|表|段|笔|行|之前|之后")
 MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.01"))}
 
-# Ruling R1 (2026-12-10): inside a record row, a cue governs its whole region
-# only when one clause of the cell is phrased as a unit declaration. A unit
-# term is a money unit, a minor unit, a currency name or an ISO code; a bare
-# scale (千, 万) only with 计 or 为单位 after it.
-_UNIT_TERM = ("(?:(?:人民币)?(?:分|角|厘|元|十元|百元|千元|万元|百万元|千万元|亿元)|美分|欧分|cents?|"
-              + "|".join(sorted({re.escape(name.casefold()) for name in source._CURRENCY}
-                                | {code.casefold() for code in source._ISO_CURRENCIES}, key=len, reverse=True))
-              + ")")
-_UNIT_SUFFIX = "(?:计|为单位|列示|表示|记载|计量|计价|记账|填列)"
-_DECLARED_SCOPE = "(?:本表区|本表|本文件|全表|整表|以下|以上|下列|上述|下表|上表|表中|表内|本页|所有|全部)?"
-_DECLARED_SUBJECT = ("(?:(?:交易|发生|收入|支出|存入|支取|入账|出账)?金额|数额|数字|数据|数值|发生额|交易发生额|余额|"
-                     "收入|支出|存入|手续费|amount|balance)?(?:的|各|均)?")
-_DECLARATION = re.compile(
-    # 单位万元, 金额单位：万元, 计量单位千元, 单位(分), 本表金额单位为万元
-    rf"{_DECLARED_SCOPE}{_DECLARED_SUBJECT}(?:计量|计价|金额|币种)?单位(?:为|是|:|=)?[(\[]?{_UNIT_TERM}[)\]]?|"
-    # 以下金额以分计, 本表以分计, 本表金额为美元, 以分为单位, 金额以千为单位
-    rf"{_DECLARED_SCOPE}{_DECLARED_SUBJECT}(?:均|统一|全部|一律|都)?(?:以|按|为|是|用)"
-    rf"(?:{_UNIT_TERM}{_UNIT_SUFFIX}?|(?:十|百|千|万|百万|千万|亿){_UNIT_SUFFIX})|"
-    # 本表金额已乘100, 金额放大100倍
-    rf"{_DECLARED_SCOPE}{_DECLARED_SUBJECT}(?:均|统一|全部|一律|都)?(?:已经?)?"
-    r"(?:(?:乘以?|乘上|×|\*)(?:10|100|1000|10000)|(?:扩大|放大)了?(?:10|100|1000|10000)倍)|"
-    # A bare measure caption: 面额, 计量单位, cents.
-    r"面额|计量|计价|计量单位|计价单位|币种单位|currency|denomination|cents?|美分|欧分")
-_DECLARATION_LABEL = re.compile(r"^(?:注|备注|说明|附注|提示)[0-9]*:")
-# A remark that is no declaration but assigns a scale to something (此笔按万元
-# 列示) still cannot be read for its own row; quantities (2万元) are not this.
-_ROW_SCALE = re.compile(
-    rf"(?:以|按|为|是|单位[:=为是]?|计量|计价)[(\[]?"
-    # A one-character unit must end its word: 以分计, never 以分期, 按分行, 为元旦.
-    rf"(?!(?:分|角|厘|元)(?!{_UNIT_SUFFIX})[一-鿿]){_UNIT_TERM}|"
-    rf"(?:以|按)(?:十|百|千|万|百万|千万|亿){_UNIT_SUFFIX}|"
-    r"(?:乘以?|乘上|×|\*)(?:10|100|1000|10000)(?![0-9])|(?:扩大|放大)了?(?:10|100|1000|10000)倍|"
-    r"面额|计量|计价|currency|denominat|scaled?")
+# Ruling R1 (2026-12-10; unit_statement_reading): a cue in a valid record
+# row governs its whole region unless it is shown to be something less. It
+# states no unit at all when it assigns none (_UNIT_ASSIGNMENT), and only its
+# own row's when it names only its own record (_OWN_RECORD) and does not
+# write 单位 with a scale. The default stays the region: wording outside these
+# patterns (单位:万, 金额单位：万元（下同）, 本报表金额单位为万元) is never read
+# at another magnitude.
+_ISO_WORDS = "|".join(sorted((code.casefold() for code in source._ISO_CURRENCIES), key=len, reverse=True))
+_CURRENCY_WORDS = "|".join(sorted((re.escape(name.casefold()) for name in source._CURRENCY if not name.isascii()),
+                                  key=len, reverse=True))
+# A unit or scale word. A one-character unit (分, 元) or a bare scale (千, 万)
+# must end its word, so 分期, 分行, 元旦, 万科 are not one.
+_UNIT_WORD = (rf"(?:{_CURRENCY_WORDS}|美分|欧分|(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan)(?![a-z])|"
+              rf"(?:十|百|千|万|百万|千万|亿)(?=$|[^\u4e00-\u9fff]|[元计为列位表记整]|{_CURRENCY_WORDS})|"
+              r"(?:分|角|厘|元)(?=$|[^\u4e00-\u9fff]|计|为单位|列示|表示|记载|计量|计价|记账|填列|人民币|整))")
+_UNIT_ASSIGNMENT = re.compile(
+    # 单位 with a scale after it, through marks, quotes, 均/统一/为, a number or a currency.
+    rf"单位(?:[^\u4e00-\u9fff]|均|统一|全部|一律|都|为|是|系|按|以|用|人民币){{0,12}}{_UNIT_WORD}|"
+    rf"(?:以|按|为|是|用)(?:[^\u4e00-\u9fff0-9]|人民币){{0,4}}{_UNIT_WORD}|"
+    r"(?:乘以?|乘上|×|\*|除以?|/)\s*(?:10|100|1000|10000)(?![0-9])|(?:扩大|放大|缩小)了?(?:10|100|1000|10000)倍|"
+    rf"面额|计量|计价|(?<![a-z])(?:cents?|unit|units|scaled?|denominat[a-z]*)(?![a-z])|"
+    rf"(?<![a-z])in\s*(?:thousands?|millions?|{_ISO_WORDS})(?![a-z])")
+_UNIT_CAPTION = re.compile(rf"单位(?:[^\u4e00-\u9fff]|均|统一|全部|一律|都|为|是|系|按|以|用|人民币){{0,12}}{_UNIT_WORD}")
+_OWN_RECORD = re.compile(r"此笔|该笔|这笔|本笔|本行|此行|该行")
+_AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*\)?(?:元)?")
+_TIME_LIKE = re.compile(r"(?:19|20)[0-9]{2}\D{0,2}[01]?[0-9]\D{0,2}[0-3]?[0-9]")
 
 
 def _plain(text):
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().casefold()
 
 
-def unit_declaration(text):
-    """Whether a cell states a unit declaration: one clause phrased as one, not merely a cue."""
-    if not isinstance(text, str):
-        return False
-    for clause in re.split(r"[,;。、!?]|\.(?![0-9])", _plain(text)):
-        clause = _DECLARATION_LABEL.sub("", clause)
-        if clause.startswith("(") and clause.endswith(")"):
-            clause = clause[1:-1]
-        if clause and _DECLARATION.fullmatch(clause):
+def record_scope(text):
+    """How far a cue in a valid record row reaches (R1): "none", "row" or "region"."""
+    value = _plain(text)
+    if not _UNIT_ASSIGNMENT.search(value):
+        return "none"
+    if _OWN_RECORD.search(value) and not _UNIT_CAPTION.search(value):
+        return "row"
+    return "region"
+
+
+def _record_row(row, columns):
+    """Whether a physical row is itself a transaction record: an amount or a time in its region's columns."""
+    for index in columns:
+        value = source._raw(row[index]) if index < len(row) else None
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float, Decimal, datetime.date)):
+            return True
+        text = unicodedata.normalize("NFKC", str(value)).strip()
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_LIKE.search(text):
             return True
     return False
-
-
-def _row_scale(text):
-    return bool(_ROW_SCALE.search(_plain(text)))
 
 
 def _statement(text):
@@ -205,6 +206,9 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items()
                 if field.endswith("_unit") for item in items}
     scalar_columns = {first + 1: unit_columns(initial)}
+    def record_columns(mapping):
+        return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ())}
+    record_scopes = {first + 1: record_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -213,6 +217,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             boundaries.append(pos)
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
+            record_scopes[pos] = record_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     for pos, col, (scope, subject, unit), value in claims:
@@ -226,15 +231,17 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 # factor and competing unit fields are checked together by
                 # _financial_candidates; it declares nothing about other rows.
                 continue
-        # R1: a field of a record row (not a lone line between tables) that is
-        # not phrased as a declaration names no region's unit. It withholds
-        # its own row when it still assigns a scale, and nothing otherwise.
-        if (pos > region and scope not in {"本行", "本笔", "另表", "本文件"}
-                and sum(bool(source._text(cell)) for cell in rows[pos - 1]) > 1
-                and not unit_declaration(value)):
-            if _row_scale(value):
+        # R1 (unit_statement_reading): a cell of a valid record row that
+        # assigns no unit states none; one that names only its own record
+        # withholds that row. Every other cue keeps the region's rule.
+        if (unit_statement_reading.active() and pos > region and scope not in {"本行", "本笔", "另表", "本文件"}
+                and _record_row(rows[pos - 1], record_scopes[region])):
+            reach = record_scope(value)
+            if reach == "none":
+                continue
+            if reach == "row":
                 by_region[region, pos].append((pos, col, "", "", "", bool(signed_contract)))
-            continue
+                continue
         # A business field can carry a competing statement, but its
         # position alone does not make it an applicable scale ruling.
         headings = rows[region - 1]

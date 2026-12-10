@@ -165,7 +165,9 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     # the long-number reading every workbook source records (F12; ruling of 2026-12-04 22:43Z, low 1).
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
                 "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v2",
-                "xlsx_long_numbers": "xlsx-long-number-reading-v1"}
+                "xlsx_long_numbers": "xlsx-long-number-reading-v1",
+                # Every table source read by the unit-statement reading (R1) records it.
+                "unit_statement": "unit-statement-reading-v1"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
     assert client.get(records).json()["readings"] == expected
