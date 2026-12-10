@@ -534,4 +534,3 @@ def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
     assert (count, dots) == (4, 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert group["facts"].get("serial_conflict")
-
