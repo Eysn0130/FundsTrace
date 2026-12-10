@@ -71,6 +71,12 @@ def gap_books(payer_note, payee_note, payer_serial="SYN-P-001", payee_serial="SY
     ("订单号 PAY-204100；本次支付为第1期（共2期）", "订单号 PAY-204100；本次支付为第2期（共2期）", "SYN-P101", "SYN-R102"),
     # Item 5, across days: the original serial the receipt names is the payment's; this time's is not.
     ("", "原付款行交易流水号 SYN-P-0100；本次付款行交易流水号 SYN-P-9999", "SYN-P-0100", "SYN-R-9898"),
+    # 原 a few characters before the label (advisor review of c017792).
+    ("", "原交易付款行流水号 SYN-P-0100", "SYN-P-0100", "SYN-R-9898"),
+    ("", "退款(原)付款行流水号 SYN-P-0100", "SYN-P-0100", "SYN-R-9898"),
+    # Ordinals in Chinese digits, or written N期.
+    ("订单号 PAY-204100；本次支付为第一期（共二期）", "订单号 PAY-204100；本次支付为第二期（共二期）", "SYN-P101", "SYN-R102"),
+    ("订单号 PAY-204100 分1期", "订单号 PAY-204100 分2期", "SYN-P101", "SYN-R102"),
 ])
 def test_a_number_read_short_or_beside_another_is_no_evidence_for_two_days(client, make_case, payer_note, payee_note,
                                                                          payer_serial, payee_serial):
@@ -83,6 +89,12 @@ def test_a_number_read_short_or_beside_another_is_no_evidence_for_two_days(clien
 
 @pytest.mark.parametrize("payer_note,payee_note", [
     ("订单号 PAY-2026-0001", "订单号 PAY-2026-0001"),
+    # A number read through its joiner is whole: the very same on both sides is one number.
+    ("订单号 PAY-2026/0001", "订单号 PAY-2026/0001"),
+    ("订单号 4200001234567890|合成商户", "订单号 4200001234567890|合成商户"),
+    ("订单号 PAY-20260001/合成商户", "订单号 PAY-20260001/合成商户"),
+    # Two numbers of one shape, the very same on both sides.
+    ("支付订单号 20410302000001 商户订单号 20410302999999", "支付订单号 20410302000001 商户订单号 20410302999999"),
     ("订单号 PAY-204100；本次支付为第1期（共2期）", "订单号 PAY-204100；本次支付为第1期（共2期）"),
 ])
 def test_one_whole_number_on_both_sides_still_folds_two_days(client, make_case, payer_note, payee_note):
@@ -257,3 +269,34 @@ def test_without_other_records_between_the_balance_proves_the_step(client, make_
         register(client, cid, item)
     found = trace_step(client, cid, serial, direction)
     assert found["status"] == "proven" and found["proof"]["score"] == 100
+
+
+@pytest.mark.parametrize("other,direction", [
+    (row("2041-03-04 10:00:00", B, A, "贷", 100, "", "SYN-B100"), "target"),
+    (row("2041-03-01 20:00:00", B, A, "借", 100, "", "SYN-B100"), "target"),
+    (row("2041-03-04 10:00:00", B, A, "贷", 100, "", "SYN-B100"), "source"),
+    (row("2041-03-01 20:00:00", B, A, "借", 100, "", "SYN-B100"), "source"),
+])
+def test_another_ledgers_equal_amount_outside_the_interval_leaves_a_match_unproven(client, make_case, other, direction):
+    """Advisor review of c017792: 甲's ledger has no balances; 乙's ledger writes a transfer of 100.00 with 甲
+    after the debit (before the next inflow) or before the inflow: in 甲's ledger it would be a second equal
+    amount or a reverse competitor, so the match is not unique."""
+    cid = make_case(f"SYN equal elsewhere {direction} {other[0]}")
+    register(client, cid, book("a.csv", [row("2041-02-20 08:00:00", A, Z, "借", 1), row("09:00:00", A, B, "贷", 100, "", "SYN-A100"),
+                                         row("11:00:00", A, B, "借", 100, "", "SYN-A999"),
+                                         row("2041-03-06 09:00:00", A, Z, "贷", 7)]))
+    register(client, cid, book("b.csv", [row("2041-02-20 08:00:00", B, Z, "借", 3), other]))
+    found = trace_step(client, cid, "SYN-A100" if direction == "target" else "SYN-A999", direction)
+    assert found["status"] == "pending" and not found.get("proof")
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+def test_without_another_ledgers_equal_amount_the_match_holds(client, make_case, direction):
+    """Control: 乙's ledger writes only a transfer of 3.00 with a third party: the 95 match stands."""
+    cid = make_case(f"SYN equal nowhere {direction}")
+    register(client, cid, book("a.csv", [row("2041-02-20 08:00:00", A, Z, "借", 1), row("09:00:00", A, B, "贷", 100, "", "SYN-A100"),
+                                         row("11:00:00", A, B, "借", 100, "", "SYN-A999"),
+                                         row("2041-03-06 09:00:00", A, Z, "贷", 7)]))
+    register(client, cid, book("b.csv", [row("2041-02-20 08:00:00", B, Z, "借", 3)]))
+    found = trace_step(client, cid, "SYN-A100" if direction == "target" else "SYN-A999", direction)
+    assert found["status"] == "proven" and found["proof"]["score"] == 95

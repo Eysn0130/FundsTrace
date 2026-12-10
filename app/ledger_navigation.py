@@ -447,7 +447,17 @@ def proven(case_id, account, anchor, direction):
         # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
         # the step is then not proven (second external review of 2026-12-10, item 1).
         ends = [transaction_time.clock(row) for row in chosen]
-        if _other_ledgers_between(case_id, account, anchor, min([at, *ends]), max([at, *ends])):
+        # A record of another ledger that may be the anchor's or a chosen record's own counterpart, not folded
+        # with it, may as well be another transfer: it counts too (the pair waits with its dot).
+        shown = [int(row["id"]) for row in [anchor, *chosen]]
+        if _other_ledgers_between(case_id, account, anchor, min([at, *ends]), max([at, *ends]), shown):
+            return pending("order_unknown", window)
+        # Nor may another ledger hold a record of the anchor's amount anywhere the account's own ledger would
+        # have to show one for the match to stay unique (its reverse bound to the window's far end, within the
+        # days the own ledger covers): there it would make several equal amounts or a reverse competitor
+        # (advisor review of c017792).
+        if _other_ledgers_between(case_id, account, anchor, far if before else near, near if before else far,
+                                  shown, amount=anchor["amount"]):
             return pending("order_unknown", window)
         if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
             return pending("reverse_ambiguous", window)
@@ -490,16 +500,30 @@ def _other_basis_between(case_id, account, zoned, low, high):
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
 
 
-def _other_ledgers_between(case_id, account, anchor, low, high):
+def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=None):
     """Whether another ledger of the case records a transfer of the account in the anchor's currency, folded
     with none of the account's own records, that could stand between ``low`` and ``high`` (the anchor's
     clocks): on any day from ``low``'s to ``high``'s, so a record stating only its date or a few seconds off
     the account's own clock counts; a record of the other clock basis a day further either way; one with no
-    time at all always."""
+    time at all always. With ``amount``, only records of that amount count, and a missing bound is the first
+    (last) day of the account's own ledger; records of the account with no own account count as its own.
+    The step's own records (``shown``: the anchor and the chosen) are not counted."""
     zoned = anchor.get("trade_time_utc") is not None
     clock = transaction_time.sql_clock("f")
+    if low is None or high is None:
+        first, last = db.q_raw("""select min(cast(trade_time as date)) first_day,max(cast(trade_time as date)) last_day
+            from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
+              and (payer_account=? or payee_account=?) and trade_time is not null""",
+            [case_id, account, account, account])[0].values()
+        if first is None:
+            return False
+        low = low or datetime.combine(first, time.min)
+        high = high or datetime.combine(last, time.min)
     low_day, high_day = low.date(), high.date()
-    return bool(db.q_raw(f"""with own as (select id from effective_flows where case_id=? and self_account=?),
+    if low_day > high_day:
+        return False
+    return bool(db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
+            or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
         joined as (
             select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
             where m.case_id=? and o.flow_id in (select id from own)
@@ -508,11 +532,12 @@ def _other_ledgers_between(case_id, account, anchor, low, high):
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
         select 1 from effective_flows f where f.case_id=? and coalesce(f.self_account,'')<>''
         and f.self_account<>? and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
-        and f.currency=? and f.id not in (select flow_id from joined)
+        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
         and (f.trade_time is null
              or f.trade_time_utc is {'not null' if zoned else 'null'} and cast({clock} as date) between cast(? as date) and cast(? as date)
              or f.trade_time_utc is {'null' if zoned else 'not null'} and cast({clock} as date) between cast(? as date) and cast(? as date))
-        limit 1""", [case_id, account, case_id, case_id, case_id, account, account, account, anchor.get("currency") or "",
+        limit 1""", [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
+                     anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []),
                      low_day.isoformat(), high_day.isoformat(),
                      (low_day - timedelta(days=1)).isoformat(), (high_day + timedelta(days=1)).isoformat()]))
 

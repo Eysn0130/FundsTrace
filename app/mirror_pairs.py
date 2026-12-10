@@ -118,7 +118,7 @@ def _reversals(case_id):
 def _span(row, dated):
     """The instants a record may stand at: its whole day when it states only its date, else its second."""
     if row["id"] in dated:
-        start = datetime.combine(_clock(row).date(), time.min)
+        start = datetime.combine(_stamp(row).date(), time.min)
         return start, start + DAY - timedelta(seconds=1)
     return _stamp(row), _stamp(row)
 
@@ -328,10 +328,11 @@ def _coverage(case_id, accounts):
 
 def _number_verdict(numbers, left, right):
     """What the two records' numbers of one scope (or shape) say about one transfer (advisor ruling of
-    2026-12-10 on the second external review): "same" when each record reads exactly one whole number of
-    every scope both state and these agree; "differ" when one such scope disagrees, or either record reads
-    several numbers of it or one only in part (unclear: no evidence for a pair, and never folded); None when
-    no scope is stated by both. An ordinal (第N) alone is never evidence for a pair, only against one.
+    2026-12-10 on the second external review, and its review of c017792): "same" when, in every scope
+    both state, the two records read the very same whole numbers (one each, as a rule); "differ" when one
+    such scope disagrees, including one record reading several numbers of it and the other not the same
+    several (unclear: no evidence for a pair, and these two never fold with each other); None when no scope
+    is stated by both. An ordinal (第N, N期) alone is never evidence for a pair, only against one.
 
     ``numbers`` maps a record to {scope: {number}}: declared references by
     their scope, or free-text order numbers by their shape."""
@@ -341,7 +342,8 @@ def _number_verdict(numbers, left, right):
     common = [scope for scope in ours if scope in theirs]
     if not common:
         return None
-    if any(len(ours[scope]) != 1 or len(theirs[scope]) != 1 or ours[scope] != theirs[scope] for scope in common):
+    # Several numbers of one scope agree only when both records write the very same ones.
+    if any(ours[scope] != theirs[scope] for scope in common):
         return "differ"
     return "same" if any(scope != _ORDINAL for scope in common) else None
 
@@ -358,7 +360,11 @@ def _numbers_contradict(numbers, left, right):
 _ORDER_LABEL = ("支付订单号|支付订单|商户订单号|商户订单|商家订单号|商家订单|交易订单号|交易订单|平台订单号|平台订单"
                 "|订单编号|订单号码|订单号|订单|(?<![0-9A-Z])ORDER(?:[ _-]?(?:NO|ID|NUMBER))?(?![A-Z])")
 # The number follows its label directly, with only spaces, colons or # between.
-_ORDER_NUMBER = re.compile(rf"(?:{_ORDER_LABEL})\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+# A number runs on through `-`, `_`, `.` and the joiners `/`, `\`, `|`, `+`, `&`, `@`, `~`, `*` followed by a
+# letter or digit (PAY-2026/0001 is one number, never PAY-2026: second external review of 2026-12-10,
+# item 3; advisor review of c017792); a joiner followed by anything else ends it.
+_NUMBER = r"([0-9A-Z]+(?:[-_./\\|+&@~*][0-9A-Z]+)*)"
+_ORDER_NUMBER = re.compile(rf"(?:{_ORDER_LABEL})\.?[\s:#]*{_NUMBER}")
 _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account", "payer_card", "payee_card",
                      "self_card", "self_source_card", "payer_display_account", "payee_display_account",
                      "self_display_account", "payer_account", "payee_account")
@@ -366,20 +372,38 @@ _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account
 
 # A summary naming the other bank's serial of the same transfer: the payer bank's (on a receipt) or the
 # payee bank's (on a payment). Read only right after the label, as the order labels are.
-# A serial named as the original transaction's (原付款行流水号, on a return or a reissue) is not this
-# transfer's: not read (second external review of 2026-12-10, item 5).
-_NAMED_SERIAL = re.compile(r"(?<!原)(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
-# A number that runs on past what the pattern reads (PAY-2026/0001 read as PAY-2026) is read only in part.
-_RUNS_ON = frozenset("/\\|+&@~*")
-# An ordinal of the transfer (第1期, 第2笔): two records naming one order but different ordinals are two
-# payments of it (item 4). Never evidence for a pair.
+# A serial named as the original transaction's (原付款行流水号, 原交易付款行流水号, on a return or a
+# reissue) is not this transfer's: not read when 原 stands between the label and the previous separator
+# (second external review of 2026-12-10, item 5; advisor review of c017792).
+_NAMED_SERIAL = re.compile(rf"(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*{_NUMBER}")
+_CLAUSE_BREAKS = re.compile(r"[;,，。、\n]")
+# An ordinal of the transfer (第1期, 第二笔, 3期; not 共2期): two records naming one order but different
+# ordinals are two payments of it (item 4). Never evidence for a pair.
 _ORDINAL = ("ordinal",)
-_ORDINAL_NUMBER = re.compile(r"第\s*([0-9]+)")
+_CHINESE_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_ORDINAL_NUMBER = re.compile(r"第\s*([0-9]+|[零〇一二两三四五六七八九十百]+)|(?<![共0-9])([0-9]+)\s*期")
 
 
-def _read(pattern, text):
-    """The pattern's matches in text, each with whether its number runs on past the match."""
-    return [(match, match.end() < len(text) and text[match.end()] in _RUNS_ON) for match in pattern.finditer(text)]
+def _count(text):
+    """A number in Arabic or Chinese digits (up to 999) as an int, or None."""
+    if text.isdigit():
+        return int(text)
+    total, digit = 0, None
+    for char in text:
+        if char in _CHINESE_DIGITS:
+            digit = _CHINESE_DIGITS[char]
+        elif char in "十百":
+            total += (1 if digit is None else digit) * (10 if char == "十" else 100)
+            digit = None
+        else:
+            return None
+    return total + (digit or 0)
+
+
+def _original(text, start):
+    """Whether 原 stands between the clause's start and ``start``: the number named there is the original's."""
+    clause = max((match.end() for match in _CLAUSE_BREAKS.finditer(text, 0, start)), default=0)
+    return "原" in text[clause:start]
 
 
 def _fold_text(value):
@@ -416,15 +440,14 @@ def _order_numbers(rows):
     for row in rows:
         excluded = endpoints[(row["payer_account"], row["payee_account"])] | {_fold_text(row.get("trade_no"))}
         shapes = defaultdict(set)
-        for match, partial in _read(_ORDER_NUMBER, _fold_text(row.get("summary"))):
+        for match in _ORDER_NUMBER.finditer(_fold_text(row.get("summary"))):
             token = match[1]
             digit = next((index for index, char in enumerate(token) if char.isdigit()), None)
             if digit is None or token in excluded:
                 continue
             prefix = token[:digit]
             if any(char.isalpha() for char in prefix) or token.isdigit() and len(token) >= 8 and not _is_date(token):
-                # A number read in part is no number: it stands for itself alone (unclear, _number_verdict).
-                shapes[(prefix, len(token))].add(f"{token}\u2026{row['id']}" if partial else token)
+                shapes[(prefix, len(token))].add(token)
         if shapes:
             found[row["id"]] = shapes
     # The other bank's serial a summary names (external review of 2026-12-10, item 6): a receipt naming
@@ -444,10 +467,11 @@ def _order_numbers(rows):
         paying = row["self_account"] == row["payer_account"]
         side = "收款" if paying else "付款"
         key = (row["payer_account"], row["payee_account"], side)
-        # Every serial of the other side the summary names, as written: one names a record; several, or
-        # one read in part, name none (unclear), counted before any is matched to a record (item 5).
-        tokens = {f"{match[2]}\u2026{row['id']}" if partial else _evident_serial(match[2])
-                  for match, partial in _read(_NAMED_SERIAL, _fold_text(row.get("summary"))) if match[1] == side}
+        # Every serial of the other side the summary names, as written: one names a record; several name
+        # none (unclear), counted before any is matched to a record (item 5).
+        text = _fold_text(row.get("summary"))
+        tokens = {_evident_serial(match[2]) for match in _NAMED_SERIAL.finditer(text)
+                  if match[1] == side and not _original(text, match.start())}
         tokens = {token for token in tokens if token is not None and any(map(str.isdigit, token))}
         if tokens & own[key]:
             named[key].add(row["id"])
@@ -459,8 +483,9 @@ def _order_numbers(rows):
             found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
     # The ordinals of a record that names a number (item 4).
     for row in rows:
-        if row["id"] in found and (ordinals := set(_ORDINAL_NUMBER.findall(_fold_text(row.get("summary"))))):
-            found[row["id"]][_ORDINAL] = {",".join(sorted(ordinals, key=int))}
+        if row["id"] in found and (ordinals := {_count(first or second) for first, second
+                                                in _ORDINAL_NUMBER.findall(_fold_text(row.get("summary")))} - {None}):
+            found[row["id"]][_ORDINAL] = {",".join(map(str, sorted(ordinals)))}
     return found
 
 
