@@ -19,8 +19,7 @@ from typing import Any, NamedTuple
 class Finding(NamedTuple):
     # One sentence and a few numbers, within the tool's limit (cut and marked otherwise).
     text: str
-    # The figures the program judges by (for example same_rows, differ_rows, first_differ_row);
-    # a figure that does not exist (no differing row) is left out, never None or a stand-in value.
+    # The figures the program judges by (for example same_rows, differ_rows, first_differ_row).
     numbers: Mapping[str, int | str]
     # The original places cited: ((member_path, physical_row, column), ...); columns from 1.
     cited: tuple
