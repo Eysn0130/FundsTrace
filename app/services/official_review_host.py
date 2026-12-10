@@ -317,8 +317,10 @@ class ReviewHost:
                 harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
                 gate_port=gate_port, deadline=monotonic() + seconds)
-        except isolation.Unavailable:
-            raise ReviewEnded(UNAVAILABLE) from None
+        except isolation.Unavailable as stopped:
+            # The receipt of a review that never ran is not written; the facts say why, without paths or values.
+            self.facts = {**stopped.facts, "stopped": stopped.reason}
+            raise ReviewEnded("review_interrupted" if stopped.reason == "cancelled" else UNAVAILABLE) from None
         finally:
             with self._guard:
                 self._running = None

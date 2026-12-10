@@ -168,7 +168,15 @@ WIN64_SIZES = {
 
 
 class Unavailable(Exception):
-    """The container could not be set up or failed its own check. Carries no path or value."""
+    """The container could not be set up, failed its own check or was cancelled.
+
+    `reason` is a fixed code and `facts` what was found before it stopped; neither carries a path or value.
+    """
+
+    def __init__(self, reason, facts=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.facts = dict(facts or {})
 
 
 _API = None
@@ -676,14 +684,18 @@ class _PipeRelay:
                 upstream.sendall(pending.getbuffer())
         except OSError:
             pass
-        try:
-            # The client closed or stopped sending. Let the gate finish its reply.
-            if not done.is_set():
-                upstream.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-        done.wait(30)
-        upstream.close()
+        if self.stop.is_set():
+            # The review is over: nothing waits for the rest of a reply.
+            upstream.close()
+        else:
+            try:
+                # The client stopped sending. Let the gate finish its reply.
+                if not done.is_set():
+                    upstream.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            done.wait(30)
+            upstream.close()
         worker.join(5)
         # Closing without DisconnectNamedPipe leaves buffered reply bytes readable by the client.
         _api().k32.FlushFileBuffers(handle)
@@ -795,23 +807,36 @@ class Container:
         review's own directory, the only place the container may write; `readable`
         are the installation paths it may read. `extra` adds environment entries;
         `FUNDS_TRACE_REVIEW_GATE` is set here to the relay's port inside the container.
+        Any failure before the Harness ends raises `Unavailable` with its reason and the facts found so far.
         """
+        facts = {"isolation": "windows-appcontainer", "capabilities": 0, "links": 0, "granted": 0}
+        try:
+            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
+        except Unavailable as stopped:
+            raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
+        except (OSError, TypeError, ValueError, KeyError):
+            raise Unavailable("container_start", facts) from None
+
+    def _cancelled_now(self):
+        with self._guard:
+            return self._cancelled
+
+    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline):
         w = _api()
         sid, expected = container_sid(self.name)
-        facts = {"isolation": "windows-appcontainer", "container_sid": expected, "capabilities": 0,
-                 "links": 0, "granted": 0}
+        facts["container_sid"] = expected
         try:
             for path in readable:
-                if os.path.isdir(path):
-                    facts["links"] += links_in(path)
+                facts["links"] += links_in(path) if os.path.isdir(path) else 0
                 facts["granted"] += grant(path, sid)
             grant(folder, sid, write=True)
         except OSError:
-            raise Unavailable("container access") from None
+            raise Unavailable("container_access") from None
         if facts["links"]:
-            raise Unavailable("links in the review files")
+            raise Unavailable("links_in_review_files")
         canaries = pipe = job = None
         processes = []
+        main = None
         try:
             canaries = _Canaries()
             pipe = _PipeRelay(gate_port, expected)
@@ -820,56 +845,78 @@ class Container:
                 if self._cancelled:
                     raise Unavailable("cancelled")
                 self._running = job
-            base = environment(folder, extra)
+            base = environment(folder, {key: value for key, value in extra.items()
+                                        if key != "FUNDS_TRACE_REVIEW_KEY"})
             side = _Process(relay, folder, _environment_block({
                 **base, "FUNDS_TRACE_REVIEW_PIPE": pipe.name,
                 "FUNDS_TRACE_REVIEW_PROBES": json.dumps([*canaries.targets, canaries.outside])}), sid, expected, job,
                 prefixes=("READY", "CHECK", "ERROR"))
             processes.append(side)
+            if self._cancelled_now():
+                raise Unavailable("cancelled")
             limit = min(deadline, time.monotonic() + _READY_SECONDS)
             try:
                 port = json.loads(side.line("READY", limit) or "null")["port"]
                 check = json.loads(side.line("CHECK", limit) or "null")
                 outcomes = [probe["outcome"] for probe in check["probes"]]
                 answer, resolved = check["pipe"], check["dns"]
+                if not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved)):
+                    raise TypeError
             except (TypeError, KeyError, ValueError):
-                raise Unavailable("container relay") from None
+                raise Unavailable("container_relay") from None
             facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
                          pipe_check=answer[:16])
             if (type(port) is not int or not 1 <= port <= 65535 or len(outcomes) != len(canaries.targets) + 1
-                    or resolved == "resolved"
-                    or "connected" in outcomes or facts["canary_hits"] != 0
-                    or not isinstance(answer, str) or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
-                raise Unavailable("container check")
-            main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port)}),
+                    or resolved not in ("refused", "timeout")
+                    or any(outcome not in ("refused", "timeout") for outcome in outcomes)
+                    or facts["canary_hits"] != 0
+                    or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
+                raise Unavailable("container_check")
+            main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
+                                                                 "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),
                             sid, expected, job, payload)
             processes.append(main)
+            if self._cancelled_now():
+                raise Unavailable("cancelled")
             code = main.wait(max(0, deadline - time.monotonic()))
-            facts.update(timed_out=code is None, pipe_clients=pipe.relayed, pipe_dropped=pipe.dropped,
-                         canary_hits=canaries.hits - canaries.control)
-        except OSError:
-            raise Unavailable("container start") from None
+            facts.update(timed_out=code is None, pipe_clients=pipe.relayed, pipe_dropped=pipe.dropped)
         finally:
             with self._guard:
                 self._running = None
-            if job is not None:
-                w.k32.TerminateJobObject(job, _EXIT_TERMINATED)
-            for process in processes:
-                process.wait(5)
-                process.close()
-            if job is not None:
-                w.k32.CloseHandle(job)
-            if pipe is not None:
-                pipe.close()
-            if canaries is not None:
-                canaries.close()
+            for step in (lambda: job is not None and w.k32.TerminateJobObject(job, _EXIT_TERMINATED),
+                         *[(lambda process=process: (process.wait(5), process.close())) for process in processes],
+                         lambda: pipe is not None and pipe.close(),
+                         # Counted once every contained process is gone and before the listeners close.
+                         lambda: canaries is not None and facts.update(canary_hits=canaries.hits - canaries.control),
+                         lambda: canaries is not None and canaries.close(),
+                         lambda: job is not None and w.k32.CloseHandle(job)):
+                try:
+                    step()
+                except (OSError, ValueError):
+                    pass
         if facts["canary_hits"] != 0:
-            raise Unavailable("container check")
+            raise Unavailable("container_check")
+        if self._cancelled_now():
+            raise Unavailable("cancelled")
         stderr = bytes(main.output["stderr"])
         for line in stderr.splitlines():
             if line.startswith(b"fundstrace-realpath: "):
-                try:
-                    facts["realpath"] = json.loads(line.split(b" ", 1)[1])
-                except ValueError:
-                    pass
+                facts["realpath"] = _realpath_counts(line.split(b" ", 1)[1])
         return Result(code, bytes(main.output["stdout"]), stderr, facts)
+
+
+def _realpath_counts(raw):
+    """The support module's count line, reduced to small non-negative counts. Anything else is dropped."""
+    try:
+        value = json.loads(raw[:2048])
+    except ValueError:
+        return None
+    if type(value) is not dict:
+        return None
+    counts = {key: value.get(key) for key in ("calls", "native", "answered")}
+    passed = value.get("passed_on")
+    if (any(type(count) is not int or count < 0 for count in counts.values()) or type(passed) is not dict
+            or len(passed) > 8 or any(not isinstance(code, str) or len(code) > 16 or type(count) is not int
+                                      or count < 0 for code, count in passed.items())):
+        return None
+    return {**counts, "passed_on": passed}

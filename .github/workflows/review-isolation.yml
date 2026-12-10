@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - app/services/official_review_*.py
+      - app/services/review_isolation_win.py
       - app/services/desktop_model_trial.py
       - requirements-dev.lock
       - desktop/review-runtime/**
@@ -102,7 +103,7 @@ jobs:
           "FUNDS_TRACE_REVIEW_FILES=$subset" >> $env:GITHUB_ENV
           "FUNDS_TRACE_REVIEW_INSTALLATION=$stage" >> $env:GITHUB_ENV
       - name: Review contract inside the Windows container
-        run: python -m pytest tests/test_official_review_runtime.py -q -x -rA
+        run: python -m pytest tests/test_official_review_runtime.py -q -x -rA --durations=0
       - name: The same contract as a disposable standard user
         run: |
           ./scripts/test-review-isolation-standard-user.ps1 -Installation $env:FUNDS_TRACE_REVIEW_INSTALLATION -Node $env:FUNDS_TRACE_REVIEW_NODE -ReportDirectory (Join-Path $env:RUNNER_TEMP 'standard-user-review')
