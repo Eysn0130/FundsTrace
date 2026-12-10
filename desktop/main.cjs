@@ -422,6 +422,7 @@ else {
         // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
         // antivirus), the panel is unavailable and everything else carries on.
         try {
+          const paths = await runtimePaths();
           const { createGateway } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'gateway.mjs')).href);
           const { prepareHosts, homeFor } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'host.mjs')).href);
           const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
@@ -429,7 +430,6 @@ else {
           let workbenchSettingsService;
           const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
           await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
-          const paths = await runtimePaths();
           const startHost = await prepareHosts({runtimeDir:paths.runtimeDir,
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             nodePath:paths.executable, temporaryRoot:temporaryRoot || await agentRunRoot(),
