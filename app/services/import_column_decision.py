@@ -90,7 +90,14 @@ def admit(case_id, import_id, session, request, choices, revision):
     current = request.get(KEY) or {}
     rejected = list(current.get("rejected", ()))
     entries, withdrawn = [], []
+    applied = {item["receipt_id"]: item for item in current.get("decisions", ())}
     for choice in choices:
+        if choice.rejected_by_user and choice.receipt_id in applied:
+            # An agreed column already read into this session (the preview's revision has moved on since).
+            if choice.confirmed_by_user or applied[choice.receipt_id]["basis"] != AGREED:
+                raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+            withdrawn.append((choice.receipt_id, applied[choice.receipt_id]["decision"]))
+            continue
         staged = _staged(case_id, import_id, session, choice, revision)
         if choice.rejected_by_user:
             withdrawn.append((choice.receipt_id, staged))
