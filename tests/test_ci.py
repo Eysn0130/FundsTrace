@@ -18,13 +18,14 @@ from scripts import ci, test as regression
 GROUPS = ("python", "react", "desktop")
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = "0" * 64
+TOTAL = 2 * ci.PYTHON_SHARDS  # Two tests on every shard.
 
 
 def flags(*groups):
     return {group: "true" if group in groups else "false" for group in GROUPS}
 
 
-def shard_outputs(total=24, digest=DIGEST):
+def shard_outputs(total=TOTAL, digest=DIGEST):
     counts = [total // ci.PYTHON_SHARDS + (shard < total % ci.PYTHON_SHARDS)
               for shard in range(ci.PYTHON_SHARDS)]
     return {f"shard_{shard}": f"{digest} {shard} {count} {total}" for shard, count in enumerate(counts, 1)}
@@ -238,16 +239,16 @@ class GateTests(unittest.TestCase):
             "success only": lambda outputs: outputs.update(shard_2="success"),
             "empty": lambda outputs: outputs.update(shard_2=""),
             "not text": lambda outputs: outputs.update(shard_2=None),
-            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 2 24"),
-            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 25"),
-            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 3 24"),
-            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} {ci.PYTHON_SHARDS} 1 24"}),
+            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 2 {TOTAL}"),
+            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {TOTAL + 1}"),
+            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 3 {TOTAL}"),
+            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} {ci.PYTHON_SHARDS} 1 {TOTAL}"}),
             # Two legs ran shard 1, with equal counts and sums; shard 3 never ran.
             "a shard run twice": lambda outputs: outputs.update(shard_3=outputs["shard_1"]),
-            "shard counts swapped": lambda outputs: outputs.update(shard_1=f"{DIGEST} 1 1 24", **{
-                last: f"{DIGEST} {ci.PYTHON_SHARDS} 3 24"}),
-            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 2 24"),
-            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 24 extra"),
+            "shard counts swapped": lambda outputs: outputs.update(shard_1=f"{DIGEST} 1 1 {TOTAL}", **{
+                last: f"{DIGEST} {ci.PYTHON_SHARDS} 3 {TOTAL}"}),
+            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 2 {TOTAL}"),
+            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {TOTAL} extra"),
         }
         for name, change in broken.items():
             needs = needs_for("python")
