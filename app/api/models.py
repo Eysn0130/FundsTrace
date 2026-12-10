@@ -775,6 +775,10 @@ class ImportPreview(ContractModel):
     table_summary: TableSummary | None = None
     automatic: bool = False
     layout_model_assisted: bool = False
+    # Cells of this preview sent to the background 2+1 (asked, or offered from
+    # the user's earlier confirmation); left out when 0, as when the models
+    # cannot answer now.
+    column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None
@@ -1961,6 +1965,8 @@ class ColumnUseDecision(ContractModel):
 class ColumnUseDecisions(ContractModel):
     revision: str
     decisions: list[ColumnUseDecision]
+    # Planned questions of this revision with no answer yet.
+    pending: int = 0
 
 
 class ColumnMemoryEntry(ContractModel):

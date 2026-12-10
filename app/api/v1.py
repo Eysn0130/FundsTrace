@@ -341,6 +341,7 @@ def _ask_columns(request, value):
     if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
         from app.services.decisions import import_queue
 
+        value["column_questions"] = import_queue.questions(request.app, value["case_id"], value["import_id"], value)
         import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
     return value
 
@@ -564,7 +565,8 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, response: Respons
     from app.services.decisions import import_queue
 
     response.headers["Cache-Control"] = "no-store"
-    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision)}
+    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision),
+            "pending": import_queue.pending(case_id, import_id, revision)}
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")

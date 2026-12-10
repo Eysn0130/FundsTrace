@@ -3964,6 +3964,10 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
                 if import_column_decision.KEY in stored:
                     request[import_column_decision.KEY] = stored[import_column_decision.KEY]
+                if revision is not None:
+                    from .decisions.import_queue import COMMITTED_REVISION
+                    # The preview's 2+1 questions keep being answered and shown after the import.
+                    request[COMMITTED_REVISION] = revision
                 if layout:
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:

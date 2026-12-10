@@ -320,3 +320,44 @@ def test_a_different_heading_row_is_not_remembered(client, make_case, models):
     preview(client, other, OPEN_DIRECTION.replace("对方".encode(), "对方名".encode()))
     assert import_queue.settle(client.app, 10)
     assert sum(DIRECTION in text for _, text in seen) == asked + 2
+
+
+def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
+    import threading
+
+    _, rule = models
+    case = make_case()
+    gate = threading.Event()
+    answer = by_field({DIRECTION: ("C3", 0.9)})
+
+    def late(role, text):
+        gate.wait(10)
+        return answer(role, text)
+
+    rule["answer"] = late
+    view = preview(client, case, OPEN_DIRECTION)
+    # Direction, counterparty account and name are open in the one region.
+    assert view["column_questions"] == 3
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    params = {"revision": view["ready_evidence"]["revision"]}
+    for _ in range(1000):
+        waiting = client.get(url, params=params).raise_for_status().json()
+        if waiting["pending"] == 3:
+            break
+    assert waiting["pending"] == 3 and waiting["decisions"] == []
+    # The rules' result is imported without waiting for the models.
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done"
+    gate.set()
+    assert import_queue.settle(client.app, 10)
+    after = client.get(url, params=params).raise_for_status().json()
+    assert after["pending"] == 0
+    assert [(item["field"], item["status"]) for item in after["decisions"]] == [("direction", "suggested")]
+
+
+def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, models, monkeypatch):
+    runtime = client.app.state.model_runtime
+    monkeypatch.setattr(runtime, "status", lambda: {"state": "unavailable", "reason": "insufficient_memory",
+                                                     "review": {"state": "unavailable", "reason": None}})
+    view = preview(client, make_case(), OPEN_DIRECTION)
+    assert "column_questions" not in view

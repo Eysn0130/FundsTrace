@@ -7,10 +7,13 @@ under it. For each field the rules left open in that region, one item goes to
 the shared queue with `import_columns` material, unchanged.
 
 A gated answer is staged as a "column use decision" (v0) bound to the preview
-revision. Until the import's write entry exists it carries no proof and needs
-the user's confirmation; it is never a mapping by itself and never counts as
-settled work. A new preview, a commit, a manual mapping or a deleted case makes
-it unreadable here.
+revision. It carries no proof and needs the user's confirmation, given through
+the write entry (`import_column_decision`); it is never a mapping by itself and
+never counts as settled work. A column the user confirmed under the same whole
+heading row is staged again without a model (`import_column_memory`). A commit
+of that preview revision keeps its questions answered and readable (a late
+answer is offered); a new preview, a manual mapping, a failed import or a
+deleted case makes them unreadable here.
 """
 from bisect import bisect_right
 from dataclasses import replace
@@ -163,23 +166,44 @@ def _current(case_id, import_id, revision):
         return None
 
 
-def plan(case_id, import_id, preview):
-    """The asks for one ready preview and the positions left out past the question limit."""
-    from .. import import_ready_evidence, imports
+# Set by a commit on the request it freezes: the preview revision it imported.
+# The questions of that preview keep being answered and read after the import
+# (a late answer is offered, not applied).
+COMMITTED_REVISION = "_column_preview_revision_v1"
+_LIVE_STAGES = frozenset({"ready", "parsing", "importing", "done"})
 
+
+def _bound_revision(session):
+    """The revision whose questions stay readable for this session, or None."""
+    from .. import import_ready_evidence
+
+    if session is None:
+        return None
+    request = json.loads(session["request_json"] or "{}")
+    if session["stage"] == "ready":
+        return (request.get(import_ready_evidence._KEY) or {}).get("revision")
+    return request.get(COMMITTED_REVISION) if session["stage"] in _LIVE_STAGES else None
+
+
+def _live(case_id, import_id, revision):
+    """Whether answers for this preview revision are still taken and shown."""
+    return revision is not None and _bound_revision(_session_state(case_id, import_id)) == revision
+
+
+def _layout(case_id, import_id, preview):
+    """The preview's askable regions and their open fields, from the preview and its ready manifest only."""
     summary = preview.get("table_summary") or {}
     ready = preview.get("ready_evidence") or {}
     revision = ready.get("revision")
     if not revision or not summary:
-        return [], []
+        return None
     current = _current(case_id, import_id, revision)
     if current is None:
-        return [], []
+        return None
     session, manifest = current
     request = json.loads(session["request_json"] or "{}")
     if request.get("_table_overrides"):
-        return [], []
-    profile = imports._table_profile(session)
+        return None
     members = [member["member_path"] for member in summary.get("members", ())]
     regions = {(entry["scope"]["member_path"], entry["scope"]["header_row"]): entry
                for entry in manifest["regions"]
@@ -187,17 +211,29 @@ def plan(case_id, import_id, preview):
                if entry["scope"]["header_rows"] == [entry["scope"]["header_row"]]
                and not entry["document"].get("tier_parent_rows")
                and entry["scope"]["member_path"] in members}
-    # The member's last original row, where the preview recorded it.
-    extent = {item["scope"]["member_path"]: item["scope"]["source_rows"] for item in manifest.get("layout_members", ())}
     unique = _unique_fields(summary)
     # Reasons are placed among all of the file's regions, asked or not.
     every = [(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]]
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
+    open_cells = [(key, fields) for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
+                  if (fields := _open_fields(unique.get(key, {}), reasons[key]))]
+    return session, manifest, revision, members, regions, unique, open_cells
+
+
+def plan(case_id, import_id, preview):
+    """The asks for one ready preview and the positions left out past the question limit."""
+    from .. import import_ready_evidence, imports
+
+    layout = _layout(case_id, import_id, preview)
+    if layout is None:
+        return [], []
+    session, manifest, revision, members, regions, unique, open_cells = layout
+    profile = imports._table_profile(session)
+    # The member's last original row, where the preview recorded it.
+    extent = {item["scope"]["member_path"]: item["scope"]["source_rows"] for item in manifest.get("layout_members", ())}
     asks, skipped = [], []
-    for (member, header), entry in sorted(regions.items(), key=lambda item: (members.index(item[0][0]), item[0][1])):
-        fields = _open_fields(unique.get((member, header), {}), reasons[(member, header)])
-        if not fields:
-            continue
+    for (member, header), fields in open_cells:
+        entry = regions[(member, header)]
         if len(asks) + len(fields) > MAX_ITEMS:
             # Past the limit nothing is read; each open field keeps a receipt with its reason.
             skipped += [f"{revision[:12]}:{members.index(member)}:{header}:{field}" for field in fields]
@@ -230,7 +266,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
     def evidence():
         if isinstance(asked, str):
             return asked
-        if _current(case_id, import_id, revision) is None:
+        if not _live(case_id, import_id, revision):
             return "stale"
         # The material digest covers the open columns as well.
         return Evidence(binding, asked.sha256)
@@ -249,8 +285,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
             return refused
-        current = _current(case_id, import_id, revision)
-        if current is None:
+        if not _live(case_id, import_id, revision):
             return "stale"
         column = decision.payload["column"]
         staged = {
@@ -306,7 +341,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
     if (column not in headings or column in scope["decided"]
             or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
         return False
-    if _current(case_id, import_id, revision) is None:
+    if not _live(case_id, import_id, revision):
         return True
     _stage(case_id, import_id, revision, position, {
         "kind": "column_use_decision", "version": 1,
@@ -382,7 +417,7 @@ def _require(case_id, import_id, revision):
     from .. import imports
 
     imports._session(case_id, import_id)  # 404 for another case's or a missing import
-    if _current(case_id, import_id, revision) is None:
+    if not _live(case_id, import_id, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
 
 
@@ -396,6 +431,42 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
     if item is None:
         raise ServiceError(404, "column_question_unavailable", "该映射格当前没有待问的原列用途，请重新预览")
     return for_app(app).submit(item, front=True)
+
+
+def pending(case_id, import_id, revision):
+    """Planned questions of this preview with no receipt yet."""
+    with _plans_lock:
+        owner, bound, items = _plans.get(import_id, (None, None, {}))
+    if (owner, bound) != (int(case_id), revision) or not items:
+        return 0
+    positions = [item.position for item in items.values()]
+    answered = {row["position"] for row in db.q_raw(
+        f"""select distinct position from model_attempts where case_id=? and domain=?
+            and position in ({",".join("?" * len(positions))})""", [int(case_id), DOMAIN, *positions])}
+    return sum(position not in answered for position in positions)
+
+
+def questions(app, case_id, import_id, preview):
+    """How many cells of this preview go to the background (asked, or offered from memory);
+    0 when the models cannot answer now. From the preview alone: no original is read."""
+    from .. import decisions
+
+    runtime = getattr(app.state, "model_runtime", None)
+    if not decisions.runtime_present(app.state) or not preview.get("ready_evidence"):
+        return 0
+    try:
+        if (runtime.status() or {}).get("state") != "ready":
+            return 0
+        layout = _layout(case_id, import_id, preview)
+    except Exception:
+        return 0
+    if layout is None:
+        return 0
+    count = 0
+    for _key, fields in layout[-1]:
+        if count + len(fields) <= MAX_ITEMS:
+            count += len(fields)
+    return count
 
 
 def staged(case_id, import_id, revision):
@@ -412,18 +483,14 @@ def staged(case_id, import_id, revision):
 
 
 def _prune(case_id):
-    """Drop staged decisions whose import is no longer a ready preview of the same revision."""
-    from .. import import_ready_evidence
-
+    """Drop staged decisions and plans whose import no longer reads that preview revision
+    (a new preview, a deleted session, a failed import)."""
     with _plans_lock:
         for import_id, (owner, bound, _items) in list(_plans.items()):
-            if owner == int(case_id) and _current(case_id, import_id, bound) is None:
+            if owner == int(case_id) and not _live(case_id, import_id, bound):
                 del _plans[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
-        session = _session_state(case_id, row["import_id"])
-        manifest = (json.loads(session["request_json"] or "{}").get(import_ready_evidence._KEY)
-                    if session and session["stage"] == "ready" else None)
-        if not manifest or manifest.get("revision") != row["preview_revision"]:
+        if not _live(case_id, row["import_id"], row["preview_revision"]):
             db.x("delete from import_column_decisions where import_id=? and preview_revision=?",
                  [row["import_id"], row["preview_revision"]])
