@@ -187,15 +187,18 @@ test('reachability restores a previously scrolled command row, not just zero',as
 test('the React import entry reads one enabled, multi-file input inside the dialog with every promised format',async()=>{
   const fixture=await toolsFixture(),input={id:'synthetic-file',type:'file',multiple:true,disabled:false,
     accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z'};
-  let inside=true;
-  const dialog={contains:node=>inside&&node===input,querySelector:()=>input};
+  let wired=true;const listeners=new Set();
+  Object.assign(input,{addEventListener:(type,fn)=>listeners.add(fn),removeEventListener:(type,fn)=>listeners.delete(fn)});
+  const choose={textContent:' 选择文件 ',click:()=>{if(wired)for(const fn of [...listeners])fn({preventDefault(){}});}};
+  const dialog={querySelector:()=>input,querySelectorAll:()=>[choose]};
   fixture.nodes.set(input.id,input);
   const query=fixture.document.querySelector;
   fixture.document.querySelector=selector=>selector==='dialog[open].ft-import-dialog'?dialog:query(selector);
   assert.deepEqual(JSON.parse(JSON.stringify(fixture.readImport())),
-    {associated:true,type:'file',formats:true,multiple:true,enabled:true});
-  inside=false;assert.equal(fixture.readImport().associated,false);
-  inside=true;fixture.nodes.set(input.id,{});assert.equal(fixture.readImport().associated,false);
+    {associated:true,drives:true,type:'file',formats:true,multiple:true,enabled:true});
+  assert.equal(listeners.size,0);
+  wired=false;assert.equal(fixture.readImport().drives,false);wired=true;
+  fixture.nodes.set(input.id,{});assert.equal(fixture.readImport().associated,false);
   fixture.nodes.set(input.id,input);input.accept='.csv,.xlsx';assert.equal(fixture.readImport().formats,false);
   input.accept='.csv,.tsv,.txt,.xlsx,.xls,.zip,.rar';input.multiple=false;assert.equal(fixture.readImport().multiple,false);
   input.disabled=true;assert.equal(fixture.readImport().enabled,false);
@@ -365,16 +368,21 @@ async function importEntryContractFixture(sourceText) {
   const start=source.indexOf("  await check('reactEmptyCaseImportEntry'"),end=source.indexOf("  await check('workspaceGraphLinkOpened'",start);
   const readerStart=source.indexOf('function readImportEntry() {'),readerEnd=source.indexOf('function argumentsOf() {',readerStart);
   assert.ok(start>=0&&end>start&&readerStart>=0&&readerEnd>readerStart);
+  const listeners=new Set();
   const input={id:'synthetic-file',type:'file',multiple:true,disabled:false,
-    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z'};
+    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z',
+    addEventListener:(type,fn,options)=>{assert.equal(type,'click');assert.equal(options.capture,true);listeners.add(fn);},
+    removeEventListener:(type,fn)=>{listeners.delete(fn);}};
   const choose=childDocument.querySelector('#action'),events=[];
   choose.style={...choose.style};choose.textContent='选择文件';
+  // The product wires 选择文件 to the input (ImportDialog: fileInput.current?.click()).
+  choose.click=()=>{if(!fixture.unwired)for(const fn of [...listeners])fn({preventDefault(){}});};
   const close={textContent:'',getAttribute:name=>name==='aria-label'?'关闭对话框':null};
-  const dialog={contains:node=>node===input&&!fixture.inputOutside,querySelector:selector=>{
-    assert.equal(selector,'input[type="file"][aria-label="选择流水文件"]');return input;}};
+  const dialog={querySelector:selector=>{assert.equal(selector,'input[type="file"][aria-label="选择流水文件"]');return input;},
+    querySelectorAll:selector=>{assert.equal(selector,'button');return [close,choose];}};
   let open=false;
   const originalQuery=childDocument.querySelector;
-  childDocument.querySelector=selector=>selector==='dialog[open].ft-import-dialog input[type="file"][aria-label="选择流水文件"]'?(open?input:null)
+  childDocument.querySelector=selector=>selector==='dialog[open].ft-import-dialog input[type="file"][aria-label="选择流水文件"]:not([disabled])'?(open&&!input.disabled?input:null)
     :selector==='dialog[open].ft-import-dialog'?(open?dialog:null)
     :selector==='dialog[open] button[aria-label="关闭对话框"]'?(open?close:null)
     :selector==='dialog[open]'?(open?dialog:null):originalQuery(selector);
@@ -395,7 +403,7 @@ async function importEntryContractFixture(sourceText) {
     return vm.runInContext(expression,context);
   };
   vm.runInContext(source.slice(readerStart,readerEnd),context);
-  return Object.assign(fixture,{input,choose,events,isOpen:()=>open,
+  return Object.assign(fixture,{input,choose,events,listeners,isOpen:()=>open,
     run:()=>vm.runInContext(`(async()=>{${source.slice(start,end)}})()`,context)});
 }
 
@@ -405,6 +413,7 @@ for(const newline of ['LF','CRLF'])test(`the exact native empty-case import bloc
   await fixture.run();
   assert.deepEqual(fixture.events,['check','open','wait-input','visible-button','read-entry','close','wait-closed']);
   assert.equal(fixture.isOpen(),false);
+  assert.equal(fixture.listeners.size,0,'the probe leaves no listener behind');
 });
 
 for(const [name,change] of [
@@ -413,7 +422,7 @@ for(const [name,change] of [
   ['missing RAR',value=>{value.input.accept='.csv,.tsv,.txt,.xlsx,.xls,.zip';}],
   ['missing CSV',value=>{value.input.accept='.tsv,.txt,.xlsx,.xls,.zip,.rar';}],
   ['single file only',value=>{value.input.multiple=false;}],
-  ['input outside the dialog',value=>{value.inputOutside=true;}],
+  ['选择文件 not driving the input',value=>{value.unwired=true;}],
   ['another element under its id',value=>{value.otherInput=true;}],
   ['disabled input',value=>{value.input.disabled=true;}],
   ['non-file input',value=>{value.input.type='text';}],

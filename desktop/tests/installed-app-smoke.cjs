@@ -443,7 +443,16 @@ function readWorkspaceGraphDiagnostic(expectedName) {
 function readImportEntry() {
   const dialog=document.querySelector('dialog[open].ft-import-dialog'),input=dialog?.querySelector('input[type="file"][aria-label="选择流水文件"]');
   const accept=(input?.accept||'').split(',');
-  return {associated:!!input&&!!input.id&&document.getElementById(input.id)===input&&dialog.contains(input),type:input?.type||null,
+  // The visible 选择文件 drives this very input: its click reaches the input (the picker itself is prevented, so no
+  // system dialog opens and nothing is chosen).
+  let drives=false;
+  const choose=dialog?[...dialog.querySelectorAll('button')].find(button=>button.textContent.trim()==='选择文件'):null;
+  if(input&&choose){
+    const seen=event=>{drives=true;event.preventDefault();};
+    input.addEventListener('click',seen,{capture:true});
+    try{choose.click();}finally{input.removeEventListener('click',seen,{capture:true});}
+  }
+  return {associated:!!input&&!!input.id&&document.getElementById(input.id)===input,drives,type:input?.type||null,
     formats:['.csv','.tsv','.txt','.xlsx','.xls','.zip','.rar'].every(format=>accept.includes(format)),multiple:input?.multiple===true,
     enabled:input?.disabled===false};
 }
@@ -1148,10 +1157,10 @@ async function restorePresentationPreferences(snapshot) {
   ],{frame:true});
   await check('reactEmptyCaseImportEntry', async () => {
     await clickElement(`document.querySelector('.empty-state .button.primary')`,page,{frame:true});
-    await readyCases(`!!document.querySelector('dialog[open].ft-import-dialog input[type="file"][aria-label="选择流水文件"]')`);
+    await readyCases(`!!document.querySelector('dialog[open].ft-import-dialog input[type="file"][aria-label="选择流水文件"]:not([disabled])')`);
     assert.equal(await evaluate(visibleControl(`[...document.querySelectorAll('dialog[open] button')].find(item => item.textContent.trim() === '选择文件')`,{frame:true})), true);
     assert.deepEqual(await evaluateCases(`(${readImportEntry.toString()})()`),
-      {associated:true,type:'file',formats:true,multiple:true,enabled:true});
+      {associated:true,drives:true,type:'file',formats:true,multiple:true,enabled:true});
     await clickElement(`document.querySelector('dialog[open] button[aria-label="关闭对话框"]')`,page,{frame:true});
     await readyCases(`!document.querySelector('dialog[open]')`);
   });

@@ -1161,12 +1161,30 @@ finally:
     # The installed-app helper names its own failed check and failure kind in its report; carry those fixed enums
     # (never messages or paths) so the log says which check failed instead of only UNCLASSIFIED.
     if ($Stage -ceq 'installedApplicationStarted' -and $AppReportPath -and (Test-Path -LiteralPath $AppReportPath)) {
+        # Strict mode: a property the helper did not write is read as absent, never as an error.
+        $HelperField = {
+            param($Object, [string[]]$Path)
+            $Value = $Object
+            foreach ($Name in $Path) {
+                if ($null -eq $Value) { return $null }
+                $Property = $Value.PSObject.Properties[$Name]
+                if ($null -eq $Property) { return $null }
+                $Value = $Property.Value
+            }
+            if ($null -eq $Value) { return $null }
+            return [string]$Value
+        }
         try {
             $Helper = Get-Content -LiteralPath $AppReportPath -Raw | ConvertFrom-Json
-            if ([string]$Helper.failedCheck -cmatch '^[A-Za-z0-9_]{1,80}$') { $Report.helperFailedCheck = [string]$Helper.failedCheck }
-            if ([string]$Helper.failure.kind -cmatch '^[A-Za-z0-9_]{1,40}$') { $Report.helperFailureKind = [string]$Helper.failure.kind }
-            if ([string]$Helper.failureDetail.step -cmatch '^[a-z0-9-]{1,40}$') { $Report.helperFailedStep = [string]$Helper.journeyFailure.step }
-        } catch { $Report.helperFailedCheck = 'unreadable-helper-report' }
+            $Value = & $HelperField $Helper @('failedCheck')
+            if ($Value -cmatch '^[A-Za-z0-9_]{1,80}$') { $Report.helperFailedCheck = $Value }
+            $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if ($Value -cmatch '^[a-z0-9-]{1,40}$') { $Report.helperFailedStep = $Value }
+            $Value = & $HelperField $Helper @('failure', 'kind')
+            if ($Value -cmatch '^[A-Za-z0-9_]{1,40}$') { $Report.helperFailureKind = $Value }
+        } catch {
+            if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
+        }
     }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
