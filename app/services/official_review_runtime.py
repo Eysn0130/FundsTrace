@@ -42,6 +42,13 @@ PROFILE_FILES = {
     "package.json": "547727d08919678c2b42adec0e3d7a591d0243797a90b6085a636e9ca252c10a",
     "cordis.patch.yml": "dfd0b6379546a26f90a26e899fbd62411d3b4e466ea84ff5c2baed404b87824f",
 }
+# FundsTrace's own files beside the profile folder. They run inside the Windows
+# review container, outside the Harness packages: the way out to the gate and the
+# path answer the container token is refused.
+SUPPORT_FILES = {
+    "relay.mjs": "9cf02b678a7b9fc0e63a7dca3009996ededb474475a0fbaa9effe7c7bc8c4307",
+    "realpath.mjs": "3dbbae2fb8f60ccdd18a0bc16b608fde7c2a8206d6c3d0d6f606f7c39d4dd0cb",
+}
 # Every package a review run loads, and the packages whose manifests lead the
 # Harness from its command-line package to those.
 PACKAGES = (
@@ -164,11 +171,18 @@ def verify(root, node, profile):
 
 
 def verify_profile(profile):
-    """The registered profile files carry their digests. Only these two are copied into a review."""
+    """The registered profile files carry their digests. Only these are copied into a review.
+
+    On Windows the two support files beside the profile folder are checked as well."""
+    profile = Path(profile)
+    checks = [(profile, PROFILE_FILES)]
+    if target().startswith("win32"):
+        checks.append((profile.parent, SUPPORT_FILES))
     try:
-        for file, digest in PROFILE_FILES.items():
-            if _is_link(os.lstat(Path(profile) / file)) or _digest(Path(profile) / file) != digest:
-                raise ProviderError("official review installation invalid")
+        for folder, files in checks:
+            for file, digest in files.items():
+                if _is_link(os.lstat(folder / file)) or _digest(folder / file) != digest:
+                    raise ProviderError("official review installation invalid")
     except OSError:
         raise ProviderError("official review installation invalid") from None
 
