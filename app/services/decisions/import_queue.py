@@ -21,7 +21,7 @@ import threading
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import import_columns, registry
+from . import import_columns, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -49,6 +49,8 @@ _NEEDS = {"direction": frozenset({"missing_direction", "invalid_direction"}),
           "self_name": frozenset({"missing_identity"})}
 _BUCKETS = ((0.95, "ge_0_95"), (0.90, "0_90_0_95"), (import_columns.THRESHOLD, "0_75_0_90"))
 THRESHOLD_BASIS = "bank_bill_template_split_holdout"
+# Review votes are recorded, not adopted, until measured on held-out material.
+REVIEW_MEASURED = False
 
 QUESTION_LIMIT = "question_limit"
 registry.register_reasons(import_columns.REASONS | {QUESTION_LIMIT})
@@ -210,7 +212,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.MATERIAL_VERSION,
                "question_version": import_columns.MATERIAL_VERSION,
-               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
+               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
+               "review": review.binding(runtime(), measured=REVIEW_MEASURED)}
 
     def evidence():
         if isinstance(asked, str):
@@ -220,8 +223,17 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         # The material digest covers the open columns as well.
         return Evidence(binding, asked.sha256)
 
-    def answer(provider, _evidence):
-        return import_columns.answer(provider, asked)
+    def answer(provider, evidence):
+        decision = import_columns.answer(provider, asked)
+        if evidence.binding["review"] == "none":
+            return decision
+        decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
+                                      threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
+                                      measured=REVIEW_MEASURED)
+        if decision.review_gate is not None and decision.review_gate.passed:
+            from dataclasses import replace
+            decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
+        return decision
 
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
@@ -242,7 +254,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "first": [{"model": tag, "choice": decision.first[tag].choice,
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
-            "review": None,
+            "review": None if decision.review is None else {"model": review.RECHECK, "choice": decision.review},
             "material_sha256": decision.material_sha256,
             "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])},
             "runtime_revision": runtime_revision(runtime()),

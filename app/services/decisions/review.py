@@ -1,0 +1,77 @@
+"""The first round of review (the "+1" of 2+1), shared by the three domains.
+
+Asked only where the two first answers differ and at least one is a grounded
+choice. The review model reads the same question and the same material as the
+first answers, without their answers and without tools, and names one option.
+Its choice forms two votes of three only with a first choice that is grounded
+on its own (gates.review_vote). The second round, which shows the review the
+first answers' claims and may read the source through tools, is not built yet.
+
+The review runs in the official host. Until that host is available on this
+machine nothing is asked, and the item's binding says so (`binding`), so that
+the same question is asked again once it is.
+"""
+from ..desktop_model_trial import ProviderError
+from . import gates
+
+
+REVIEW_VERSION = "review-round1-v1"
+RECHECK = "qwen35-4b"
+
+
+def ready(provider):
+    """Whether the review host can serve a review now."""
+    host = getattr(provider, "host", None)
+    try:
+        return host is not None and host.available() is None
+    except Exception:
+        return False
+
+
+def binding(runtime, *, measured=False):
+    """The binding key for the review round: "none" while the host is not ready,
+    else its version and whether votes may be adopted. A settled answer under
+    one key does not stop the question under another."""
+    try:
+        review = runtime.status().get("review") or {}
+    except Exception:
+        review = {}
+    if review.get("state") != "ready":
+        return "none"
+    return f"{REVIEW_VERSION}:{'adopt' if measured else 'record'}"
+
+
+def choice(provider, text, question, options):
+    """The review's own option code, or None for a reply that names no option.
+    A host failure is None as well: the first answers keep their receipt."""
+    codes = list(options)
+    prompt = (text + "\n\n" + question + "\n选项：\n"
+              + "\n".join(f"{code}：{label}" for code, label in options.items())
+              + "\n只回答一个选项代号。")
+    schema = {"type": "object", "properties": {"choice": {"type": "string", "enum": codes}},
+              "required": ["choice"], "additionalProperties": False}
+    try:
+        answer = provider.review_counterparty(prompt, {}, None, None, None, answer_schema=schema)
+    except (ProviderError, ValueError):
+        return None
+    value = answer.get("choice") if isinstance(answer, dict) else None
+    return value if value in codes else None
+
+
+def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False):
+    """The decision with the first round of review added where it applies.
+
+    `measured` is False until the domain has measured review votes on held-out
+    material: a two-of-three result is then recorded (`review_vote_unmeasured`)
+    and never adopted.
+    """
+    from dataclasses import replace
+
+    if decision.gate.passed or not ready(provider) or not gates.reviewable(
+            decision.first, decision.gate, threshold=threshold, abstain=abstain):
+        return decision
+    named = choice(provider, asked_text, question, options)
+    vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
+    if vote.passed and not measured:
+        vote = gates.Gate(False, None, "review_vote_unmeasured")
+    return replace(decision, review=named, review_gate=vote)
