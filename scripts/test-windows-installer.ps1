@@ -286,8 +286,25 @@ function Invoke-Nsis([string]$Label, [string]$FileName, [string]$RawArguments) {
     # NSIS installs, upgrades and uninstalls now unpack the Harness runtime's ~42k files: allow 15 minutes and
     # print the measured duration (no paths or data) so the limit can be set from evidence.
     $Watch = [Diagnostics.Stopwatch]::StartNew()
-    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 900) }
-    finally { Write-Host ("NSIS {0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds) }
+    # TEMPORARY DIAGNOSTIC: every 20 s print the processes started since this step began (image name, ids, CPU s)
+    # and how many files the installation directory holds. No paths or data.
+    $Before = @(Get-Process | ForEach-Object Id)
+    $Probe = Start-ThreadJob -ArgumentList $Label, $Before, $InstallRoot -ScriptBlock {
+        param($Label, $Before, $Root)
+        $Clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            Start-Sleep -Seconds 20
+            $Count = try { @([IO.Directory]::EnumerateFiles($Root, '*', 'AllDirectories')).Count } catch { -1 }
+            $New = @(Get-CimInstance Win32_Process | Where-Object { $Before -notcontains $_.ProcessId } |
+                ForEach-Object { "{0}#{1}<{2}:{3:N0}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, (($_.KernelModeTime + $_.UserModeTime) / 1e7) })
+            [Console]::Error.WriteLine(("NSIS {0} +{1:N0}s files={2} new=[{3}]" -f $Label, $Clock.Elapsed.TotalSeconds, $Count, ($New -join ' ')))
+        }
+    }
+    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 600) }
+    finally {
+        Stop-Job $Probe; Remove-Job $Probe -Force
+        Write-Host ("NSIS {0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
+    }
 }
 function Invoke-Uninstall {
     $Uninstaller = Join-Path $InstallRoot 'Uninstall FundsTrace.exe'
