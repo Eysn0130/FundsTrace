@@ -102,10 +102,12 @@ def test_a_competing_candidate_within_three_days_leaves_the_records_for_judgment
 
 
 def test_a_candidate_beyond_three_days_does_not_compete(client, make_case):
-    """The receipt a day after the payment is its only one within 3 days (the other is 6 days after it):
-    folded; the far receipt then stands alone, counted, without a dot."""
+    """The receipt a day after the payment is its only one within 3 days (the other is 6 days after it).
+    Through v19 folded. From v20 a cross-day pair needs a number each side writes once on the relation, and
+    both receipts write order PAY-0001: the number names neither, so the three wait (advisor's closing
+    review of ad1c6e3). Without summaries the pair has no number at all and waits too."""
     cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00", "2026-01-08 10:00:00"])
-    assert _state(client, cid) == (2, 1, [])
+    assert _state(client, cid) == (3, 0, [(1, 2)])
 
 
 def test_differing_order_numbers_never_fold_by_the_three_day_rule(client, make_case):
@@ -157,14 +159,16 @@ def test_twenty_pairs_of_distinct_amounts_fold_without_a_review(client, make_cas
 def test_a_large_group_folds_its_unique_pairs_first(client, make_case):
     """F36: forty transfers of one amount every five days, each booked by the payee a day later (its only
     candidate within 3 days), and one more receipt the day before the twentieth: 39 pairs fold by rule,
-    the twentieth payment and its two possible receipts wait (81 records, 42 counted)."""
+    the twentieth payment and its two possible receipts wait (81 records, 42 counted). From v20 every record
+    writes the same order PAY-0001, which names no one transfer, so no cross-day pair is proven: all 81
+    count and wait (advisor's closing review of ad1c6e3)."""
     from datetime import date, timedelta
     start = date(2026, 1, 1)
     payer = [f"{start + timedelta(days=5 * n)} 10:00:00" for n in range(40)]
     payee = [f"{start + timedelta(days=5 * n + 1)} 09:00:00" for n in range(40)]
     payee.append(f"{start + timedelta(days=5 * 20 - 1)} 09:00:00")
     cid = _case(client, make_case, payer, sorted(payee))
-    assert _state(client, cid) == (42, 39, [(1, 2)])
+    assert _state(client, cid) == (81, 0, [(40, 41)])
 
 
 def test_a_competitor_imported_later_reopens_a_three_day_fold(client, make_case):
