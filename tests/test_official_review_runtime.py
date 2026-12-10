@@ -23,6 +23,7 @@ import pytest
 
 from app.services import desktop_model_trial as models, official_review_host as host
 from app.services import official_review_runtime as runtime, official_review_wire as wire
+from app.services import review_isolation_win as isolation
 from app.services.official_review_gateway import OfficialReviewProvider
 import test_official_review_mcp as gate
 
@@ -30,8 +31,18 @@ import test_official_review_mcp as gate
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "desktop/review-runtime/profile"
 FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
-installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "darwin",
+installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
                                reason="needs the reviewed Harness installation on a supported host")
+windows = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "win32",
+                             reason="needs the reviewed Harness installation on Windows")
+# Time for a review to reach the model before it is ended. Starting the container takes longer.
+WAIT = 10 if sys.platform == "darwin" else 20
+
+
+@pytest.fixture(autouse=True)
+def windows_review_switched_on(monkeypatch):
+    """The Windows container ships switched off. These checks are its evidence, so they switch it on."""
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
 ONE_PAGE = gate.ONE_PAGE
 ROWS = ["timer", "llm", "session-projection", "session", "session-data-persisted", "system-prompt", "tools",
         "tool-registry-native", "agent", "agent-loop", "agent-default-model", "llm-pi-ai", "mcp-fundstrace",
@@ -155,30 +166,82 @@ def test_host_accepts_only_the_exact_review_subset(subset, tmp_path):
     (copy / "node_modules/added.js").write_text("synthetic")
     assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
     (copy / "node_modules/added.js").unlink()
-    os.symlink(copy / runtime.INVENTORY, copy / "node_modules/link")
-    assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
-    (copy / "node_modules/link").unlink()
+    try:
+        os.symlink(copy / runtime.INVENTORY, copy / "node_modules/link")
+    except OSError:
+        # A standard Windows account may not create links; then none can be planted either.
+        pass
+    else:
+        assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
+        (copy / "node_modules/link").unlink()
     package = copy / "node_modules/commander/package.json"
     package.write_bytes(package.read_bytes() + b" ")
     assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
 
 
-@installed
-def test_harness_composes_exactly_the_registered_rows(subset, tmp_path):
+@contextmanager
+def _closed_gate():
+    """A gate that answers every request 405, as the review gate answers a GET."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _refuse(self):
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _refuse
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _composition(subset, tmp_path):
+    """The rows the Harness composes from the review profile, run as a review runs it."""
     home = tmp_path / "home"
     shutil.copytree(PROFILE, home / "profiles" / runtime.PROFILE)
     cli = runtime.verify(subset, NODE, PROFILE)
+    arguments = [str(cli), "--profile", runtime.PROFILE, "--dump-config"]
+    env = {"DSH_HOME": str(home), "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_KEY": "k" * 48,
+           "FUNDS_TRACE_REVIEW_MS": "1000"}
+    if sys.platform == "win32":
+        support = tmp_path / "support"
+        support.mkdir()
+        for name in runtime.SUPPORT_FILES:
+            shutil.copyfile(PROFILE.parent / name, support / name)
+        start = [NODE, *host._NODE_FLAGS, (support / "realpath.mjs").as_uri()]
+        with _closed_gate() as port:
+            try:
+                done = isolation.Container().run(
+                    relay=[*start, str(support / "relay.mjs")], harness=[*start, *arguments], payload=b"",
+                    folder=str(tmp_path), readable=[str(Path(subset).absolute()), str(Path(NODE).absolute())],
+                    extra={**env, "HOME": str(tmp_path)}, gate_port=port, deadline=time.monotonic() + 60)
+            except isolation.Unavailable as stopped:
+                pytest.fail(f"{stopped.reason} {stopped.facts}")
+        return done.returncode, done.stdout
     sandbox = tmp_path / "review.sb"
     sandbox.write_text(host._SANDBOX)
     done = subprocess.run(
         ["/usr/bin/sandbox-exec", "-f", str(sandbox), "-D", f"FUNDS_TRACE_REVIEW_DIR={tmp_path}",
-         "-D", "FUNDS_TRACE_REVIEW_GATE=localhost:9", NODE, str(cli), "--profile", runtime.PROFILE, "--dump-config"], cwd=tmp_path, capture_output=True, timeout=60,
-        env={"HOME": str(tmp_path), "DSH_HOME": str(home), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
-             "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_GATE": "9", "FUNDS_TRACE_REVIEW_KEY": "k" * 48,
-             "FUNDS_TRACE_REVIEW_MS": "1000"})
+         "-D", "FUNDS_TRACE_REVIEW_GATE=localhost:9", NODE, *arguments], cwd=tmp_path, capture_output=True,
+        timeout=60, env={**env, "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+                         "FUNDS_TRACE_REVIEW_GATE": "9"})
+    return done.returncode, done.stdout
 
-    assert done.returncode == 0
-    assert [line[6:] for line in done.stdout.decode().splitlines() if line.startswith("- id: ")] == ROWS
+
+@installed
+def test_harness_composes_exactly_the_registered_rows(subset, tmp_path):
+    code, output = _composition(subset, tmp_path)
+
+    assert code == 0
+    assert [line[6:] for line in output.decode().splitlines() if line.startswith("- id: ")] == ROWS
 
 
 @installed
@@ -187,8 +250,11 @@ def test_real_harness_decides_directly(subset):
 
     assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", [])
     assert done.receipt["runtime_revision"] == runtime.UPSTREAM
-    assert done.receipt["isolation"] == {"isolation": "macos-sandbox", "profile": runtime.PROFILE,
-                                         "harness": runtime.VERSION}
+    if sys.platform == "darwin":
+        assert done.receipt["isolation"] == {"isolation": "macos-sandbox", "profile": runtime.PROFILE,
+                                             "harness": runtime.VERSION}
+    else:
+        assert done.receipt["isolation"]["isolation"] == "windows-appcontainer"
     assert done.receipt["mcp_versions"] == gate.LANDING
     assert done.receipt["mcp_methods"] == {"server/discover": 1, "initialize": 1, "notifications/initialized": 1,
                                            "tools/list": 1}
@@ -253,12 +319,12 @@ def test_real_model_client_keeps_its_answer_allowance_over_two_reads_at_the_limi
 @installed
 def test_real_harness_is_ended_at_the_deadline(subset):
     def soon(provider, _host):
-        provider.deadline = time.monotonic() + 10
+        provider.deadline = time.monotonic() + WAIT
 
     done = _review(subset, None, before=soon)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
-    assert 9 < done.seconds < 20
+    assert WAIT - 1 < done.seconds < WAIT + 10
     # The Harness was running and waiting for the model when its time ended.
     assert len(done.seen) == 1
 
@@ -266,12 +332,13 @@ def test_real_harness_is_ended_at_the_deadline(subset):
 @installed
 def test_cancel_ends_a_running_review_and_refuses_the_next(subset):
     def later(_provider, review_host):
-        Thread(target=lambda: (time.sleep(10), review_host.cancel()), daemon=True).start()
+        Thread(target=lambda: (time.sleep(WAIT), review_host.cancel()), daemon=True).start()
 
     done = _review(subset, None, before=later)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
-    assert 9 < done.seconds < 20 and len(done.seen) == 1
+    if not (WAIT - 1 < done.seconds < WAIT + 10 and len(done.seen) == 1):
+        pytest.fail(f"cancel took {done.seconds:.1f}s; host facts " + json.dumps(done.host.facts))
     assert done.host.available() == host.UNAVAILABLE
     with pytest.raises(models.ProviderError):
         done.host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
@@ -295,3 +362,127 @@ def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
     assert marker in gate._witness_text("P1")
     assert seen["text"] == []
     assert not [name for name in seen["names"] if "/sessions/" in name or name.endswith(".jsonl")]
+
+
+def test_windows_layouts_match_the_sdk_sizes():
+    import ctypes
+
+    from app.services import review_isolation_win as isolation
+
+    assert {kind.__name__: ctypes.sizeof(kind) for kind in isolation.WIN64_SIZES} == {
+        kind.__name__: size for kind, size in isolation.WIN64_SIZES.items()}
+
+
+def test_support_files_in_the_repository_are_the_registered_ones():
+    assert sorted(path.name for path in PROFILE.parent.iterdir() if path.is_file()) == sorted(runtime.SUPPORT_FILES)
+    for name, digest in runtime.SUPPORT_FILES.items():
+        assert sha256((PROFILE.parent / name).read_bytes()).hexdigest() == digest
+
+
+def test_windows_review_ships_switched_off():
+    # Read from the source: the fixture above switches the loaded module on.
+    assert re.findall(r"^WINDOWS_REVIEW = (\w+)$", Path(host.__file__).read_text(), re.M) == ["False"]
+
+
+@windows
+def test_windows_review_is_refused_while_switched_off(subset, monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", False)
+    review_host = host.ReviewHost(subset, NODE, PROFILE)
+
+    assert review_host.available() == host.UNAVAILABLE
+    with pytest.raises(models.ProviderError):
+        review_host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
+                        before_request=None)
+
+
+@windows
+def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe(subset):
+    done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)])
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1"]), done.host.facts
+    facts = done.receipt["isolation"]
+    assert facts["isolation"] == "windows-appcontainer" and facts["capabilities"] == 0
+    assert facts["container_sid"].startswith("S-1-15-2-")
+    # No listener of this process was reached from inside, and each address was tried.
+    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 3 and "connected" not in facts["probes"]
+    assert facts["dns"] != "resolved"
+    assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
+    assert facts["links"] == 0 and facts["timed_out"] is False
+    # Inside the container the native path answer is refused; the support module answered instead.
+    assert facts["realpath"]["calls"] > 0 and facts["realpath"]["passed_on"] == {}
+
+
+@windows
+def test_pipe_drops_a_client_outside_the_container():
+    from app.services import review_isolation_win as isolation
+
+    _sid, expected = isolation.container_sid()
+    relay = isolation._PipeRelay(1, expected)
+    try:
+        with open(relay.name, "r+b", buffering=0) as client:
+            client.write(b"GET /mcp HTTP/1.0\r\n\r\n")
+            try:
+                answer = client.read(1)
+            except OSError:
+                answer = b""
+        deadline = time.monotonic() + 5
+        while relay.dropped == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert answer == b""
+        assert (relay.relayed, relay.dropped) == (0, 1)
+    finally:
+        relay.close()
+
+
+def _is_administrator():
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+@windows
+def test_self_check_stops_a_container_that_was_let_out_to_loopback(subset):
+    """The positive control of the self-check: exempt this container from the loopback block.
+
+    Only an administrator can grant the exemption, as tools that open loopback for all apps do.
+    """
+    if not _is_administrator():
+        pytest.skip("granting a loopback exemption needs an administrator")
+    tool = Path(os.environ["SystemRoot"]) / "System32" / "CheckNetIsolation.exe"
+    subprocess.run([str(tool), "LoopbackExempt", "-a", f"-n={isolation.CONTAINER}"], check=True, capture_output=True)
+    try:
+        done = _review(subset, [gate.says(gate.ANSWER)])
+    finally:
+        subprocess.run([str(tool), "LoopbackExempt", "-d", f"-n={isolation.CONTAINER}"], check=True,
+                       capture_output=True)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "review_isolation_unavailable")
+    # The model never saw the prompt, and the host says why it stopped.
+    assert list(done.seen) == []
+    facts = done.host.facts
+    assert facts["stopped"] == "container_check", facts
+    # The self-check reached a listener of this process: that is what stopped the review.
+    assert "connected" in facts["probes"] and facts["canary_hits"] >= 1, facts
+
+
+@windows
+def test_the_hosts_own_control_connections_are_not_counted_as_the_containers():
+    canaries = isolation._Canaries()
+    try:
+        assert canaries.control == len(canaries.targets) and canaries.hits - canaries.control == 0
+    finally:
+        canaries.close()
+
+
+def test_count_line_of_the_support_module_is_taken_only_in_its_shape():
+    assert isolation._realpath_counts(b'{"calls":3,"native":0,"answered":3,"passed_on":{"ENOENT":1}}') == {
+        "calls": 3, "native": 0, "answered": 3, "passed_on": {"ENOENT": 1}}
+    for raw in (b"[]", b'{"calls":-1,"native":0,"answered":0,"passed_on":{}}', b"x" * 3000,
+                b'{"calls":1,"native":0,"answered":1,"passed_on":{"' + b"A" * 40 + b'":1}}'):
+        assert isolation._realpath_counts(raw) is None
+
+
+def test_runtime_factory_finds_the_profile_beside_the_review_subset(tmp_path):
+    review_host = host.create_review_host({"runtime": str(tmp_path / "review-runtime" / "files"), "node": "node"})
+
+    assert review_host._profile == tmp_path / "review-runtime" / "profile"
+    assert review_host.available() == host.UNAVAILABLE
