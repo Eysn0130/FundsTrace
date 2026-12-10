@@ -5,40 +5,52 @@ const { startupTarget, assertLayout, assertWaitingObservation, assertHandoffObse
   assertNativeWindowBounds, expectedStartupBounds, assertNativeClientGeometry, frameSummary, VIEWPORTS, DEVICE_SCALES } = require('./installed-startup-journey.cjs');
 
 function layout(width = 1440, height = 880, dpr = 1) {
-  const unscaledHeight = 388, scale = Math.min(1, (width - 48) / 360, (height - 48) / unscaledHeight);
-  const group = { x:(width - 360 * scale) / 2, y:(height - unscaledHeight * scale) / 2,
-    width:360 * scale, height:unscaledHeight * scale };
+  const unscaledHeight = 351, scale = Math.min(1, (width - 48) / 380, (height - 48) / unscaledHeight);
+  const group = { x:(width - 380 * scale) / 2, y:(height - unscaledHeight * scale) / 2,
+    width:380 * scale, height:unscaledHeight * scale };
   const box = (w, h, y) => ({ x:width / 2 - w * scale / 2, y:group.y + y * scale,
     width:w * scale, height:h * scale });
   return { phase:'waiting', motion:'full', viewport:{ width, height, dpr }, overflow:{ width, height },
-    surface:{ x:0, y:0, width, height }, brand:group, intrinsic:{ width:360, height:unscaledHeight }, scale,
-    fonts:{ cn:46, en:21 }, loadingSlot:28,
+    surface:{ x:0, y:0, width, height }, brand:group, intrinsic:{ width:380, height:unscaledHeight }, scale,
+    fonts:{ cn:44, en:17.5 }, loadingSlot:54,
     resources:{ iconLoaded:true, stylesheetLoaded:true, rendererInitialized:true },
-    boxes:{ mark:box(176, 176, 0), caption:box(240, 128, 196), 'cn-name':box(106, 54, 196),
-      wordmark:box(120, 28, 259), subtitle:box(240, 18, 305), wait:box(100, 28, 360),
-      'wait-track':box(33, 2, 360), 'wait-label':box(100, 15, 373) } };
+    boxes:{ mark:box(132, 132, 0), caption:box(240, 111, 156), 'cn-name':box(106, 49, 156),
+      wordmark:box(128, 24, 213), subtitle:box(240, 18, 249), wait:box(320, 54, 297),
+      'wait-track':box(320, 32, 297), 'wait-telemetry':box(180, 18, 333) } };
 }
 
-function sample(time, phase, exitOpacity, backdropOpacity = .6, overrides = {}) {
+function sample(time, phase, exitOpacity, backdropOpacity = 1, overrides = {}) {
   const { brand, boxes } = layout();
-  return { time, phase, exitOpacity, backdropOpacity, motion:'full', brandOpacity:1,
-    captionOpacity:1, waitOpacity:.75, brandPresent:true, brandVisible:true,
+  return { time, phase, exitOpacity, backdropOpacity, progress:.5, contentOpacity:1, veilMasked:false,
+    motion:'full', brandOpacity:1, captionOpacity:1, waitOpacity:1, brandPresent:true, brandVisible:true,
     width:1440, height:880, brand, mark:boxes.mark, caption:boxes.caption, wait:boxes.wait, ...overrides };
 }
 function observation(samples, installedAt = 500) {
   return { installedAt, samples, resourceErrors:0, scriptErrors:0, cspViolations:0 };
 }
 function waiting() {
-  return observation([sample(500, 'waiting', 1, 1), sample(1400, 'waiting', 1, 1),
-    sample(3950, 'waiting', 1, .8), sample(6500, 'waiting', 1, .6), sample(7100, 'waiting', 1, .6)]);
+  return observation([
+    sample(500, 'waiting', 1, 1, { progress:.18 }),
+    sample(1200, 'waiting', 1, 1, { progress:.42 }),
+    sample(1800, 'waiting', 1, 1, { progress:.55 }),
+    sample(2200, 'waiting', 1, 1, { progress:.62 }),
+  ]);
 }
 function handoff({ reduced = false } = {}) {
-  const scale = reduced ? 140 / 1100 : 1;
-  // Independent boundary/midpoint examples: a continuous fade traverses both
-  // bright and dim states before removal, on the real normal/reduced duration.
-  return observation([[0, 1], [110, .9975], [275, .917], [550, .5], [825, .083], [990, .0025], [1100, 0]]
-    .map(([time, opacity], index) => sample(8000 + time * scale, index === 6 ? 'complete' : 'handoff', opacity,
-      reduced ? 1 : .6, { motion:reduced ? 'reduce' : 'full' })));
+  const quintic = value => { const x = Math.max(0, Math.min(1, value)); return x*x*x*(x*(x*6-15)+10); };
+  if (reduced) {
+    return observation([[0, 1], [14, .9975], [35, .917], [70, .5], [105, .083], [126, .0025], [140, 0]]
+      .map(([time, opacity], index) => sample(3000 + time, index === 6 ? 'complete' : 'handoff', opacity, 1,
+        { motion:'reduce', progress:1, contentOpacity:1, brandOpacity:1, veilMasked:false })));
+  }
+  const times = [0, 180, 480, 820, 1120, 1420, 1580, 1650];
+  return observation(times.map((elapsed, index) => {
+    const p = Math.max(0, Math.min(1, (elapsed - 180) / (1650 - 180)));
+    const contentOpacity = 1 - quintic((p - .26) / .6);
+    const exitOpacity = 1 - quintic((p - .72) / .28);
+    return sample(3000 + elapsed, index === times.length - 1 ? 'complete' : 'handoff', exitOpacity, 1,
+      { motion:'full', progress:1, contentOpacity, brandOpacity:contentOpacity, veilMasked:p > 0 });
+  }));
 }
 
 test('hidden Windows frame geometry preserves raw resize borders and validates Electron logical bounds',()=>{
@@ -188,23 +200,24 @@ test('relative geometry check catches title/loading reflow even while all boxes 
   assert.throws(() => assertLayout(value, { width:960, height:440, dpr:1, reference }), /STARTUP_RELATIVE_GEOMETRY_CHANGED/);
 });
 
-test('waiting records pure beginning, gradual forty-percent reveal, and no automatic completion', () => {
+test('waiting records pure opaque curtain, monotonic progress, and no automatic completion', () => {
   const result = assertWaitingObservation(waiting());
   assert.equal(result.initialOpaqueObserved, true);
-  assert.equal(result.finalBackdropOpacity, .6);
+  assert.equal(result.finalBackdropOpacity, 1);
+  assert.equal(result.finalProgress, .62);
   assert.equal(result.frameIntervals.strictFrameRateGate, false);
-  const late = waiting(); late.installedAt = 2000; late.samples.splice(0, 2);
+  const late = waiting(); late.installedAt = 2000;
   const partial = assertWaitingObservation(late);
   assert.equal(partial.initialOpaqueCoverage, 'late-attach');
-  assert.equal(partial.initialOpaqueObserved, false, 'late observation cannot prove initial opaque phase');
 });
 
-test('waiting rejects premature readiness, reversals, over-transparent endpoint and rendering errors', () => {
+test('waiting rejects premature readiness, backdrop leaks, reversed progress and rendering errors', () => {
   for (const [mutate, expected] of [
-    [value => { value.samples[3].phase = 'handoff'; }, /STARTUP_LEFT_WAITING_BEFORE_RELEASE/],
-    [value => { value.samples[3].backdropOpacity = .9; }, /STARTUP_WAITING_BACKDROP_REVERSED/],
-    [value => { value.samples.at(-1).backdropOpacity = .4; }, /STARTUP_WAITING_BACKDROP_ENDPOINT/],
-    [value => { value.samples[0].backdropOpacity = .9; value.samples[1].backdropOpacity = .9; }, /STARTUP_INITIAL_OPAQUE_MISSING/],
+    [value => { value.samples[2].phase = 'handoff'; }, /STARTUP_LEFT_WAITING_BEFORE_RELEASE/],
+    [value => { value.samples[2].backdropOpacity = .8; }, /STARTUP_WAITING_BACKDROP_ENDPOINT/],
+    [value => { value.samples[2].progress = .2; }, /STARTUP_WAITING_PROGRESS_REVERSED/],
+    [value => { value.samples.at(-1).progress = 1; }, /STARTUP_WAITING_PROGRESS_RANGE/],
+    [value => { for (const sample of value.samples) sample.progress = .06; }, /STARTUP_WAITING_PROGRESS_STALLED/],
     [value => { value.scriptErrors = 1; }, /STARTUP_SCRIPT_ERROR/],
     [value => { value.cspViolations = 1; }, /STARTUP_CSP_VIOLATION/],
   ]) {
@@ -213,10 +226,10 @@ test('waiting rejects premature readiness, reversals, over-transparent endpoint 
   }
 });
 
-test('real handoff observations validate normal 1100ms and reduced 140ms parent fades', () => {
+test('real handoff observations validate normal 1650ms veil dissolve and reduced 140ms parent fade', () => {
   for (const reduced of [false, true]) {
     const result = assertHandoffObservation(handoff({ reduced }), { targetGone:true });
-    assert.equal(result.expectedDurationMs, reduced ? 140 : 1100);
+    assert.equal(result.expectedDurationMs, reduced ? 140 : 1650);
     assert.equal(result.targetDisposed, true);
     assert.equal(result.lastObservedOpacity, 0);
   }
@@ -225,15 +238,16 @@ test('real handoff observations validate normal 1100ms and reduced 140ms parent 
     'the last read before target disposal need not observe an exact zero');
 });
 
-test('handoff rejects abrupt removal, independently hidden titles, resetting opacity and wrong timing', () => {
+test('handoff rejects abrupt removal, independently hidden titles, missing veil mask, resetting opacity and wrong timing', () => {
   for (const [mutate, expected] of [
     [value => { value.samples[2].brandPresent = false; }, /STARTUP_HANDOFF_GROUP_REMOVED_EARLY/],
     [value => { value.samples[2].captionOpacity = 0; }, /STARTUP_HANDOFF_CHILD_FADE_DIVERGED/],
     [value => { value.samples[2].brand.x += 12; }, /STARTUP_HANDOFF_GROUP_JUMP/],
-    [value => { value.samples[4].exitOpacity = .9; }, /STARTUP_HANDOFF_OPACITY_REVERSED/],
+    [value => { value.samples[4].contentOpacity = .95; value.samples[4].brandOpacity = .95; }, /STARTUP_HANDOFF_OPACITY_REVERSED/],
     [value => { value.samples[3].backdropOpacity = .4; }, /STARTUP_HANDOFF_BACKDROP_CHANGED/],
-    [value => { value.samples.forEach((item, index) => { item.time = 8000 + index * 20; }); }, /STARTUP_HANDOFF_DURATION/],
-    [value => { value.samples.forEach(item => { item.exitOpacity = item.phase === 'complete' ? 0 : 1; }); }, /STARTUP_HANDOFF_SKIPPED_FADE/],
+    [value => { value.samples.forEach(item => { item.veilMasked = false; }); }, /STARTUP_HANDOFF_VEIL_MASK_MISSING/],
+    [value => { value.samples.forEach((item, index) => { item.time = 3000 + index * 20; }); }, /STARTUP_HANDOFF_DURATION/],
+    [value => { value.samples.forEach(item => { const v = item.phase === 'complete' ? 0 : 1; item.exitOpacity = v; item.contentOpacity = v; item.brandOpacity = v; }); }, /STARTUP_HANDOFF_SKIPPED_FADE/],
     [value => { value.samples.pop(); value.samples.at(-1).exitOpacity = .5; }, /STARTUP_HANDOFF_OPACITY_REVERSED|STARTUP_HANDOFF_DISAPPEARED_OPAQUE/],
   ]) {
     const value = handoff(); mutate(value);
@@ -249,8 +263,8 @@ test('handoff uses the renderer frame clock when CI executes animation callbacks
     if (index) { sample.rafTime = sample.time; sample.time += 180; }
   });
   const result = assertHandoffObservation(value, { targetGone:true });
-  assert.equal(result.expectedDurationMs, 1100);
-  assert.equal(result.observedSpanMs, 1100);
+  assert.equal(result.expectedDurationMs, 1650);
+  assert.equal(result.observedSpanMs, 1650);
 });
 
 test('frame summaries report shared-runner gaps without declaring a strict 60fps gate', () => {
@@ -261,14 +275,13 @@ test('frame summaries report shared-runner gaps without declaring a strict 60fps
   assert.equal(result.strictFrameRateGate, false);
 });
 
-test('Win32 client owns one permanent 44 DIP caption above both body views', () => {
+test('chromeless startup surface fills the full Win32 client with zero top chrome inset', () => {
   const native = {scaleFactor:1,client:{width:944,height:625}};
-  assert.equal(assertNativeClientGeometry(native,{width:944,height:581,dpr:1}),44);
+  assert.equal(assertNativeClientGeometry(native,{width:944,height:625,dpr:1}),0);
   assert.equal(assertNativeClientGeometry({scaleFactor:1.5,client:{width:1416,height:937.5}},
-    {width:944,height:581,dpr:1.5},44),44);
-  assert.throws(() => assertNativeClientGeometry(native,{width:960,height:605,dpr:1}),/STARTUP_NATIVE_CLIENT_WIDTH/);
-  assert.throws(() => assertNativeClientGeometry(native,{width:944,height:626.5,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
+    {width:944,height:625,dpr:1.5},0),0);
+  assert.throws(() => assertNativeClientGeometry(native,{width:960,height:625,dpr:1}),/STARTUP_NATIVE_CLIENT_WIDTH/);
+  assert.throws(() => assertNativeClientGeometry(native,{width:944,height:581,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
   assert.throws(() => assertNativeClientGeometry(native,{width:944,height:500,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
-  assert.throws(() => assertNativeClientGeometry(native,{width:944,height:605,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
-  assert.throws(() => assertNativeClientGeometry(native,{width:944,height:581,dpr:1},26),/STARTUP_NATIVE_CLIENT_CHROME_CHANGED/);
+  assert.throws(() => assertNativeClientGeometry(native,{width:944,height:625,dpr:1},26),/STARTUP_NATIVE_CLIENT_CHROME_CHANGED/);
 });
