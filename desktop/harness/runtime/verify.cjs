@@ -28,7 +28,10 @@ async function verifyNode(nodePath) {
   return verified
 }
 
-async function verifyStage(stagePath) {
+// mode 'full' (packaging, first start after install) reads every file; 'quick' (every start) checks the reviewed
+// inventory, that exactly its files are present, and the digests of the CLI and every native file. Both guard against
+// a damaged or partial install, not tampering: the install folder is the user's to write.
+async function verifyStage(stagePath, { mode = 'full' } = {}) {
   const root = path.resolve(stagePath)
   const rootStat = await fs.lstat(root)
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('Invalid Harness stage')
@@ -64,7 +67,8 @@ async function verifyStage(stagePath) {
       if (entry.isDirectory() && dirs.has(relative)) {
         pendingDirs.push(relative)
       } else if (entry.isFile() && Object.hasOwn(manifest.files, relative)) {
-        toHash.push(relative)
+        if (mode !== 'quick' || relative === manifest.cli || Object.hasOwn(manifest.native || {}, relative)) toHash.push(relative)
+        else seen++
       } else {
         throw new Error('Unexpected entry in Harness stage')
       }

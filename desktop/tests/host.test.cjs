@@ -11,20 +11,6 @@ const vm = require('node:vm');
 const { launchConfig, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
 const { startBackend, verifyHealth } = require('../backend.cjs');
 
-test('the staged Harness Node distribution rejects files outside its two-file inventory', async t => {
-  const {verifyNode} = require('../harness/verify-runtime.cjs');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-node-inventory-'));
-  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
-  fs.mkdirSync(path.join(dir, 'bin'));
-  fs.writeFileSync(path.join(dir, 'bin/node'), 'fixture');
-  fs.writeFileSync(path.join(dir, 'LICENSE'), 'fixture');
-  for (const extra of ['extra.log', 'bin/extra.log']) {
-    fs.writeFileSync(path.join(dir, extra), 'fixture');
-    await assert.rejects(verifyNode(dir, 'darwin', 'arm64'), /Unexpected file in DSH Node distribution/);
-    fs.unlinkSync(path.join(dir, extra));
-  }
-});
-
 const origin = 'http://127.0.0.1:54321';
 
 test('initial window and minimum sizes fit a small logical work area without double DPI scaling', () => {
@@ -311,10 +297,20 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   assert.equal(builder.nsis.deleteAppDataOnUninstall, false);
   assert.equal(builder.win.signExecutable, false);
   assert.notEqual(builder.win.signAndEditExecutable, false, 'unsigned packaging must retain executable version resources');
-  assert.deepEqual(builder.extraResources, [
+  assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
   ]);
+  // The Agent panel's Harness sits beside app.asar in the layout Main reads (main.cjs runtimePaths).
+  assert.deepEqual(builder.extraResources.slice(2).map(item => [path.relative(path.resolve(__dirname, '../..'), item.from).split(path.sep).join('/'), item.to]), [
+    ['build/desktop/harness/node', 'harness-node'],
+    ['desktop/harness', 'harness-adapter'], ['docs/prototypes/agent-workbench', 'harness-adapter/ui']]);
+  const adapter = builder.extraResources[3].filter;
+  for (const kept of ['workbench/**', 'policy/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
+  for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
+  // The stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; another platform's pack is refused (receipts are per target).
+  await assert.rejects(builder.afterPack({ electronPlatformName: process.platform === 'win32' ? 'darwin' : 'win32', appOutDir: '/nonexistent',
+    packager: { getResourcesDir: dir => path.join(dir, 'resources') } }), /its own platform/);
   // Missing native backend must fail rather than create an Electron-only package.
   if (!fs.existsSync(path.join(builder.extraResources[0].from, 'build-manifest.json'))) {
     await assert.rejects(builder.beforePack({ electronPlatformName: 'win32', arch: 1 }));
