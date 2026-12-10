@@ -958,7 +958,11 @@ def test_missing_marker_rule_retains_literal_alphanumeric_and_zero_identifiers(c
                            ("acc.csv", table("account", [account(number=number, card=card)]))])
     own = next(row for row in entities(client, cid)["entities"] if row["account_number"] == number)
     assert own["cards"] == [card] and own["display_account"] == card
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["raw_payer_account"] == number
+    # Since the same-class identity reading (I1, review B-1) an all-zero own
+    # account is no number: the row's own card stands for it. The literal
+    # stays in the resolution entity above.
+    expected = card if number == "000000" else number
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["raw_payer_account"] == expected
 
 
 @pytest.mark.parametrize("marker", ["N/A", "null", "--"])

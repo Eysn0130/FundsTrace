@@ -44,7 +44,6 @@ _DIGITS = re.compile(r"[0-9]+")
 _EMPTY = frozenset({"", "null", "none"})
 # Fields whose cell values may be enumerated (H-3).
 VALUE_FIELDS = frozenset({"direction", "currency", "status", "channel"})
-_CSV_ENCODINGS = frozenset({"utf-8-sig", "utf-8", "gb18030", "gbk", "utf-16"})
 _READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError)
 
 
@@ -259,6 +258,8 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
             if label in labels:
                 decided.setdefault(labels.index(label) + 1, field)
         last = min((row - 1 for row in document["header_rows"] if row > header_row), default=document["source_rows"])
+        # The readings the session was prepared under (name -> version).
+        readings = dict(request.get(imports.READINGS_KEY) or {})
     else:
         parsed = _plan(session, request, profile)
         try:
@@ -285,7 +286,7 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
             imports._close_staging(parsed)
     binding = _binding(session, manifest, profile, member_path, header_row, last, readings)
     coverage = {"first_row": header_row + 1, "last_row": last, "scanned_rows": 0, "complete": False, "reason": None}
-    if member["encoding"] not in {"xlsx", "xls", *_CSV_ENCODINGS}:
+    if member["encoding"] not in {"xlsx", "xls", *import_originals.CSV_ENCODINGS}:
         # A web table, SpreadsheetML or Word member is not re-read cell by cell here.
         return {"version": COLUMN_PROFILE_VERSION, "binding": binding,
                 "coverage": {**coverage, "reason": "source_unreadable"}, "balance": None, "columns": []}

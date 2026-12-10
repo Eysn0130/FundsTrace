@@ -2109,13 +2109,26 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
     if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
         _paired_split_columns(headers, found, profile)
     if reading:
-        _reading_roles(headers, found)
-    elif profile in IDENTITY_FAMILY_PROFILES and identity_complement.active():
-        _same_class_roles([_norm(_text(header)) for header in headers], found)
+        _reading_roles(headers, found, family=_identity_family(headers, profile))
+    elif identity_complement.active() and _identity_family(headers, profile):
+        _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
 
 
-def _reading_roles(headers, found):
+def _identity_family(headers, profile):
+    """Whether a header belongs to a registered uniform bank query-feedback family (Z-1): a family
+    profile, or the family's archive members (archive v66-v68) whose header is the uniform-37 one."""
+    if profile in IDENTITY_FAMILY_PROFILES:
+        return True
+    if profile not in _IDENTITY_FAMILY_ARCHIVE_PROFILES:
+        return False
+    names = [_text(header) for header in headers]
+    while names and (not names[-1] or names[-1].lower().startswith("unnamed:")):
+        names.pop()
+    return frozenset(names) == _UNIFORM37_NAMES and len(names) == len(_UNIFORM37_NAMES)
+
+
+def _reading_roles(headers, found, *, family=False):
     """Roles the structure reading settles from the whole header (F21, F48, P1).
 
     人民币金额 states its currency. A payment account (支付账号) is the own
@@ -2136,7 +2149,7 @@ def _reading_roles(headers, found):
             found["self_account"] = [item for item in owners if item not in cards]
             found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
     queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
-    if identity_complement.active() and _same_class_roles(names, found):
+    if identity_complement.active() and _same_class_roles(names, found, family=family):
         # I1: every column of a class is read row by row, by its tier.
         pass
     elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
@@ -2170,12 +2183,15 @@ _COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
     "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号", "对方账号", "对方帐号", "对方卡号"))
 # Registered bank query-feedback families read by the same-class identity
 # reading without the structure reading (coordinator ruling of 2026-12-10).
+_IDENTITY_FAMILY_ARCHIVE_PROFILES = frozenset((BANK_SOURCE_ARCHIVE_PROFILE, BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
+                                               BANK_SOURCE_XLS_ARCHIVE_PROFILE))
+_UNIFORM37_NAMES = frozenset(name for name in UNIFORM_FEEDBACK_37_COLUMNS if not name.startswith("Unnamed"))
 IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFILE, BANK_SOURCE_EVIDENCE_PROFILE,
                                       *UNIFORM37_WORKBOOK_PROFILES))
 _UNSORTED_RANK = 10 ** 9
 
 
-def _same_class_roles(names, found):
+def _same_class_roles(names, found, *, family=False):
     """Register every own account and card column with its tier (identity_complement); False keeps the former reading.
 
     A payment-institution layout, a uniform transaction contract and a
@@ -2186,8 +2202,10 @@ def _same_class_roles(names, found):
     # A bank's query-feedback template carries merchant and terminal fields
     # beside a counterparty account; only without one do they mark a
     # payment-institution statement (coordinator ruling of 2026-12-10).
-    counterparty = bool(found.get("counter_account") or found.get("counter_card")
-                        or _COUNTER_ACCOUNT_HEADINGS.intersection(names))
+    # The relaxation is confined to the registered query-feedback families
+    # (review of f5ba202a, Z-2): an ordinary table keeps the full guard.
+    counterparty = family and bool(found.get("counter_account") or found.get("counter_card")
+                                   or _COUNTER_ACCOUNT_HEADINGS.intersection(names))
     if _PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
             not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
         return False
@@ -4754,7 +4772,7 @@ def _ranked_identity(row, candidates, issues, trace):
     an unmarked row is the row's own card (B1).
     """
     accounts, cards = _identity_columns(candidates, "self_account")
-    taken, conflicts = {}, []
+    taken, conflicts, scientific = {}, [], []
     for kind, items in (("account", accounts), ("card", cards)):
         read = []
         for item in items:
@@ -4762,8 +4780,11 @@ def _ranked_identity(row, candidates, issues, trace):
             if text and not _literal_identity(text):
                 # An all-zero, masked or scientific-notation number is no
                 # value: it is not taken, holds no lower tier back, and marks
-                # the row (B-1 of the review of 95d5c5bb).
+                # the row (B-1 of the review of 95d5c5bb). A scientific one
+                # stays a last resort (F12, G-2).
                 conflicts.append(_identity_cite(item, kind="not_literal"))
+                if _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip()) and item.get("identity_fill") != "dot":
+                    scientific.append((kind, item, text))
                 text = ""
             read.append((item, text))
         value, picked = "", None
@@ -4784,6 +4805,11 @@ def _ranked_identity(row, candidates, issues, trace):
                 if not _same_identity(value, text):
                     conflicts.append(_identity_cite(item, kind="differs"))
         taken[kind] = (value, picked)
+    if not taken["account"][0] and not taken["card"][0] and scientific:
+        # No number of the row is written out: a long workbook number read as
+        # scientific notation is booked and marked, as before this reading (F12, G-2).
+        kind, item, text = scientific[0]
+        taken[kind] = (text, item)
     # Only a value a lower tier or the stated account supplied is cited: a row
     # its first tier reads is read as before (H1).
     trace["columns"] = {field: _identity_cite(picked) for field, (_value_text, picked) in
@@ -4791,7 +4817,11 @@ def _ranked_identity(row, candidates, issues, trace):
                         if picked is not None and picked.get("identity_fill") == "fill"}
     trace["conflicts"] = conflicts[:8]
     card, card_item = taken["card"]
-    trace["own_card"] = card if card_item is not None and card_item.get("identity_rank", 1) == 1 and not conflicts else ""
+    account_item = taken["account"][1]
+    # Only a first-tier card beside a first-tier account is the row's own card (B1, G-1).
+    trace["own_card"] = (card if card_item is not None and card_item.get("identity_rank", 1) == 1
+                         and account_item is not None and account_item.get("identity_rank", 1) == 1
+                         and _literal_identity(card) and not conflicts else "")
     trace["values"] = (taken["account"][0], card)
     return taken["account"][0], card
 

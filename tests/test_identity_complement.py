@@ -478,9 +478,11 @@ def test_long_workbook_numbers_in_a_query_column_are_no_own_account(client, make
             ["2024-01-06 09:00:00", "6222000033334440", 6222000033334440, "SYN-PEER-2", "付", "2.00", "CNY"]]
     case = make_case()
     view = preview(client, case, workbook_bytes([("明细", [head, *rows])]), "long.xlsx")
-    assert view["table_summary"]["reason_counts"] == {"missing_identity": 1, "transaction_valid": 1}
+    # Row 1 writes no number out: its scientific query value is booked and marked (F12, G-2).
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     _job, flows, _stats = committed(client, case, view)
-    assert edges(flows) == [("6222000033334440", "SYN-PEER-2", "2.00")]
+    assert ("6222000033334440", "SYN-PEER-2", "2.00") in edges(flows)
+    assert details(records(client, case, view)[0], identity_complement.CONFLICT_FIELD)[0]["kind"] == "not_literal"
     second = records(client, case, view)[-1]
     assert details(second, identity_complement.CONFLICT_FIELD) == [
         {"column": 3, "heading": "查询账号", "kind": "not_literal", "rank": 2}]
@@ -526,3 +528,66 @@ def test_an_enterprise_query_feedback_with_empty_merchant_fields_is_read(client,
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     _job, flows, _stats = committed(client, case, view)
     assert {item["raw_self_account"] for item in flows} == {"SYN-CORP"}
+
+
+# Review of f5ba202a (Z-1, Z-2, G-1, G-2) ----------------------------------------
+
+def uniform_rows():
+    from test_uniform37_reference import row as feedback_row
+    return [feedback_row(),
+            feedback_row(**{"交易流水号": "SYN-Q1", "本方账号": "", "本方卡号": "SYN-C1", "查询账号": "SYN-A"}),
+            feedback_row(**{"交易流水号": "SYN-Q2", "本方账号": "", "本方卡号": "", "查询账号": "SYN-A", "查询卡号": ""}),
+            feedback_row(**{"交易流水号": "SYN-Q3", "本方账号": "0000", "本方卡号": "", "查询账号": "SYN-A"}),
+            feedback_row(**{"交易流水号": "SYN-Q4", "本方账号": "", "本方卡号": "", "查询账号": "", "查询卡号": "SYN-C9"})]
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_the_uniform_feedback_family_reads_alike_alone_in_a_zip_and_in_a_directory(client, make_case, suffix):
+    from test_feedback31_reference import payload
+    from test_uniform37_reference import COLUMNS
+    raw = payload(uniform_rows(), COLUMNS, suffix)
+    results = carried(client, make_case, "feedback." + suffix, raw)
+    assert results["alone"][0] == 5, results["alone"]
+    assert results["directory"] == results["alone"], results
+    assert sorted(item[0] for item in results["alone"][4]) == ["SYN-A"] * 4 + ["SYN-C9"]
+    if "zip" in results:
+        # A plain ZIP member of this family keeps its former reference-role
+        # reading (every row conflicting_field before and after I1); its
+        # identity columns are read alike.
+        assert results["zip"][2] == {"conflicting_field": 5}
+
+
+@pytest.mark.parametrize("head", [
+    ["账号", "查询卡号", "商户号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"],
+    ["用户ID", "查询卡号", "商户号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"],
+    ["交易账号", "查询卡号", "终端号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"]])
+def test_an_ordinary_payment_style_table_never_takes_its_query_card_for_its_own(client, make_case, head):
+    first = {"账号": "SYN-PAY-A", "用户ID": "SYN-USER", "交易账号": "SYN-PAY-A"}[head[0]]
+    rows = [[first, "SYN-QCARD", "SYN-M", "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-CREDIT"],
+            ["", "SYN-QCARD", "SYN-M", "2025-01-03 11:23:24", "25.45", "出", "CNY", "SYN-DEBIT"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    flows = []
+    if view["table_summary"]["accepted"]:
+        _job, flows, _stats = committed(client, case, view)
+    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+
+
+def test_a_first_tier_card_beside_a_query_account_is_no_alias(client, make_case):
+    head = ["交易时间", "本方账号", "本方卡号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "", "SYN-C1", "SYN-A", "SYN-PEER-1", "收", "10.00", "CNY"]]
+    case = make_case()
+    _job, flows, _stats = committed(client, case, preview(client, case, lines(head, *rows)))
+    assert edges(flows) == [("SYN-PEER-1", "SYN-A", "10.00")]
+    assert db.q("select card,account from card_account_bindings where case_id=?", [case]) == []
+
+
+def test_a_scientific_own_number_alone_is_still_booked_and_marked(client, make_case):
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", 6222000033334440, "", "SYN-PEER-1", "收", "10.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, workbook_bytes([("明细", [head, *rows])]), "scientific.xlsx")
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+    _job, flows, _stats = committed(client, case, view)
+    [record] = records(client, case, view)
+    assert details(record, identity_complement.CONFLICT_FIELD)[0]["kind"] == "not_literal"

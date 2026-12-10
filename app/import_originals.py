@@ -545,6 +545,8 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
 # Not bounded by the page budget above; bounded by the parse limits and, for a
 # workbook's shared strings, by SHARED_STRING_BYTES (M4).
 SHARED_STRING_BYTES = 64 * 1024 * 1024
+# The text encodings a CSV member is registered under (csv_original_records).
+CSV_ENCODINGS = frozenset({'utf-8-sig', 'utf-8', 'gb18030', 'gbk', 'utf-16'})
 
 
 def _xlsx_shared_strings(archive, budget):

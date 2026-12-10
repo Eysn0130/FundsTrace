@@ -95,10 +95,16 @@ def test_unknown_padding_and_invalid_financial_values_are_not_admitted(client, m
     assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
 
 
-def test_query_only_owner_does_not_gain_an_identity_from_reference_contract(client, make_case):
-    _, receipt = accepted(client, make_case("Synthetic query only remains unresolved"), [("rows.csv", payload([
-        row(**{"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY", "查询卡号": "SYN-QUERY-CARD"})], COLUMNS))], scope_bank=None)
-    assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
+def test_query_only_owner_takes_its_identity_from_the_query_columns(client, make_case):
+    """Ruling of 2026-12-10 (I1): a directory member of this family reads its
+    query columns like the same table alone; the former reading left it unresolved."""
+    files = [("rows.csv", payload([
+        row(**{"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY", "查询卡号": "SYN-QUERY-CARD"})], COLUMNS))]
+    with identity_complement.reading(False):
+        _, former = accepted(client, make_case("Synthetic former query only"), files, scope_bank=None)
+    assert former["ok"] == 0 and former["table_summary"]["unresolved"] == 1
+    _, receipt = accepted(client, make_case("Synthetic query only"), files, scope_bank=None)
+    assert receipt["ok"] == 1
 
 
 def test_reference37_does_not_inherit31_institution_or_select_a_query_ledger(client, make_case):
@@ -109,9 +115,11 @@ def test_reference37_does_not_inherit31_institution_or_select_a_query_ledger(cli
         ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))], scope_bank=None)
     assert receipt["ok"] == 1
     flow = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]
-    assert flow["raw_self_account"] == "SYN-C1"
+    # The account class comes first (I1): the query account, not the card, is
+    # the own account; it inherits no institution from the 31-column contract.
+    assert flow["raw_self_account"] == "SYN-QUERY-PARENT"
     own = next(item for item in client.get(f"/api/v1/cases/{cid}/resolution").json()["entities"] if item["entity_id"] == flow["payer_account"])
-    assert own["kind"] == "card" and own["bank"] == "" and own["parent_entity_id"] is None
+    assert own["bank"] == "" and own["parent_entity_id"] is None
 
 
 def test_old_profile_keeps37_reference_conflict():
