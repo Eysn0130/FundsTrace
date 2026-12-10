@@ -1,6 +1,8 @@
 #Requires -Version 7.0
 param([switch]$Installer, [switch]$VerifyInstallerLifecycle, [switch]$VerifyInAppUpdate,
-    [string]$PriorVersion = '')
+    [string]$PriorVersion = '',
+    # The Visual C++ runtime collected by scripts/harvest-vc-runtime.ps1 (on a Visual Studio 2026 machine).
+    [string]$VcRuntime = '')
 if ($VerifyInstallerLifecycle -and -not $Installer) { throw "Installer lifecycle verification requires -Installer." }
 if ($VerifyInAppUpdate -and -not $VerifyInstallerLifecycle) { throw 'In-app update verification requires installer lifecycle verification.' }
 $ErrorActionPreference = "Stop"
@@ -43,7 +45,9 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $HarnessRoot "node/bin") | Out-Null
     Copy-Item -LiteralPath (Join-Path $NodeSrc "node.exe") -Destination (Join-Path $HarnessRoot "node/bin/node.exe")
     Copy-Item -LiteralPath (Join-Path $NodeSrc "LICENSE") -Destination (Join-Path $HarnessRoot "node/LICENSE")
-    $HarnessNode = (Resolve-Path (Join-Path $HarnessRoot "node/bin/node.exe")).Path
+    # stage.py runs npm ci with the npm bundled beside node.exe in the official distribution, so it is given the
+    # extracted distribution; only node.exe and its LICENSE are packed.
+    $HarnessNode = (Resolve-Path (Join-Path $NodeSrc "node.exe")).Path
     $StageOut = (& $PythonExe desktop/harness/runtime/stage.py --node $HarnessNode --target win32-x64)
     if ($LASTEXITCODE -ne 0) { throw "The Harness stage did not build." }
     # The stage is built in a temporary folder (often another volume): copy it, then remove it.
@@ -51,6 +55,12 @@ try {
     Copy-Item -LiteralPath $StageDir -Destination (Join-Path $HarnessRoot "stage") -Recurse
     Remove-Item -LiteralPath $StageDir -Recurse -Force
     Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
+    # The local review models' llama.cpp server: the pinned upstream files (desktop/llama-runtime.json) and the
+    # Visual C++ runtime they import, app-local beside them. electron-builder packs build/desktop/llama; afterPack and
+    # the installed-app check verify it against the pin and build/desktop/llama-receipt.json.
+    if (-not $VcRuntime) { $VcRuntime = Join-Path $ProjectRoot 'build/desktop/vc-runtime' }
+    if (-not (Test-Path -LiteralPath (Join-Path $VcRuntime 'crt-receipt.json') -PathType Leaf)) { throw 'Collect the Visual C++ runtime first (scripts/harvest-vc-runtime.ps1).' }
+    Invoke-Checked { & $PythonExe scripts/llama_runtime.py stage build/desktop/llama --crt $VcRuntime --receipt build/desktop/llama-receipt.json }
     Push-Location desktop
     try {
         Invoke-Checked { npm.cmd ci }
@@ -161,6 +171,7 @@ try {
         lockSha256 = $Locks
         nativeManifestSha256 = Get-Sha256 $NativeManifest
         hostResourcesReportSha256 = Get-Sha256 $HostResourceReport
+        llamaRuntimeReceiptSha256 = Get-Sha256 (Join-Path $EvidenceRoot 'llama-receipt.json')
         iconResourcesReportSha256 = Get-Sha256 $IconReportPath
         smokeReportSha256 = Get-Sha256 $SmokeReport
         checks = [ordered]@{ desktopNodeTests = "passed"; nativeBackendSmoke = "passed"; nativeIconResources = 'passed'; installerLifecycle = $(if ($VerifyInstallerLifecycle) { "passed" } else { "not-run" }) }
@@ -179,7 +190,7 @@ try {
     $ManifestPath = Join-Path $EvidenceRoot "windows-candidate.json"
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ManifestPath -Encoding utf8
     $Sums = @($Files | ForEach-Object { "$($_.sha256)  $($_.path)" })
-    foreach ($File in @($NativeManifest, $HostResourceReport, $IconReportPath, $SmokeReport, $ManifestPath)) {
+    foreach ($File in @($NativeManifest, $HostResourceReport, $IconReportPath, $SmokeReport, (Join-Path $EvidenceRoot 'llama-receipt.json'), $ManifestPath)) {
         $Relative = [System.IO.Path]::GetRelativePath($ProjectRoot, $File).Replace('\', '/')
         $Sums += "$(Get-Sha256 $File)  $Relative"
     }

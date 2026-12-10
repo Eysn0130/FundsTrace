@@ -13,3 +13,10 @@
 # Preserve hash-pinned input and upstream notice bytes across Git checkouts.
 tests/fixtures/native-bank/native-small.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 resources/rar-decoder/LICENSE.txt -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+desktop/licenses/llama-runtime-NOTICE.txt -text
+desktop/llama-runtime.json -text
+# The Harness runtime receipts hash these files byte for byte (stage.py, verify.cjs): never convert line endings.
+desktop/harness/runtime/*.json -text
+desktop/harness/runtime/*.tsv -text
+# The review profile and its support files are registered by digest (official_review_runtime.py).
+desktop/review-runtime/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

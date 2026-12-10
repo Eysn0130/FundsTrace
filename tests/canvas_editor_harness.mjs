@@ -1211,7 +1211,9 @@ test('canvas Delete handles an edge selection through the same reversible member
   const f=editor({relationships:[{source:'SYN-A',target:'SYN-B',ids:[1]}]});
   f.state.graphView.selectedEdge='SYN-A=>SYN-B';
   f.event('keydown',{key:'Delete',target:f.h.element('#graphContainer'),preventDefault(){}});
-  await new Promise(resolve=>setTimeout(resolve,10));
+  // The edge command settles after a few turns (about 6 ms on a fast machine): wait for it, not for a fixed 10 ms
+  // that a busy Windows runner overruns.
+  for(const deadline=Date.now()+2000;f.history.status().count<1&&Date.now()<deadline;)await new Promise(resolve=>setTimeout(resolve,5));
   assert.deepEqual(f.tracked.get('1:0'),[]);assert.equal(f.history.status().count,1);
   await f.h.element('#btnUndo').onclick();assert.deepEqual(f.tracked.get('1:0'),[1]);
 });

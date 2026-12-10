@@ -161,15 +161,18 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         # An interim build's reading (1-6) is never committed: preview again.
         assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
         return
-    # The structure and amount-sign readings record themselves beside it in the same layer, and so does
-    # the long-number reading every workbook source records (F12; ruling of 2026-12-04 22:43Z, low 1).
+    # The structure, amount-sign and duplicate (S1) readings record themselves beside it in the same layer,
+    # and so does the long-number reading every workbook source records (F12; ruling of 2026-12-04 22:43Z,
+    # low 1).
+    from app.services import import_posting_overlap
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
                 "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v3",
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
                 # Every table source read by the unit-statement reading (R1) records it.
-                "unit_statement": "unit-statement-reading-v1"}
+                "unit_statement": "unit-statement-reading-v1",
+                "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
     assert client.get(records).json()["readings"] == expected

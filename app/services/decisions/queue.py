@@ -1,0 +1,359 @@
+"""The background 2+1 queue: one item at a time, bound to what it was asked about.
+
+Each item is one pending decision of one domain at one original position. Its
+domain supplies three callbacks: read the current evidence (binding and
+packet digest), answer on a leased provider, adopt through the domain's own
+revision-checked write. The queue owns ordering, the model lease, the
+invalidation keys and the attempt receipt; it never writes case facts itself.
+
+The queue is runtime state: it is empty after a restart and is never packaged.
+An item whose binding already has a settled receipt is not sent again; a
+failed one is sent again only when the user asks (`front=True`). An item the
+runtime could not serve costs no model call and is asked on its next trigger.
+"""
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+import logging
+import threading
+import time
+from types import MappingProxyType
+from typing import Any, NamedTuple
+
+from ... import db
+from ..desktop_model_trial import Choice, ProviderError
+from . import registry
+from .gates import FIRST, Gate
+
+
+_log = logging.getLogger(__name__)
+# The busy flag is set by bulk imports; the queue yields to them between items.
+_YIELD_SECONDS = 0.2
+OVER_BUDGET = "input_over_budget"
+# Runtime reasons that mean "models cannot answer on this machine now"; the
+# item costs no model call and is asked again on its next trigger.
+_NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
+
+
+# Every binding names these; an import also its preview revision.
+REQUIRED_BINDING = frozenset({"source_revision", "analysis_revision", "policy", "packet_version",
+                              "question_version", "threshold"})
+
+
+class Evidence(NamedTuple):
+    """What an item is asked about now. `binding` names the source, analysis and
+    (for imports) preview revisions, the rule policy, the packet builder and
+    question versions and the gate threshold; `digest` is the evidence
+    packet's SHA-256. Anything that would change the answer belongs in it."""
+    binding: Mapping[str, str]
+    digest: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A domain's answer. `payload` is the domain's own, passed back to `adopt`."""
+    gate: Gate
+    first: Mapping[str, Choice]
+    counts: Mapping[str, int]
+    material_sha256: str
+    payload: Any = None
+    # The first round of review, when it was asked: its option code (None for
+    # an invalid reply) and the two-of-three gate.
+    review: str | None = None
+    review_gate: Gate | None = None
+
+
+@dataclass(eq=False)
+class Pending:
+    case_id: int
+    domain: str
+    position: str
+    evidence: Callable[[], "Evidence | str"]
+    answer: Callable[[Any, Evidence], "Decision | str"]
+    adopt: Callable[[Decision, Evidence], "str | None"]
+    roles: tuple[str, ...] = ("d1-2b", "d3-nano")
+    # Set by the queue.
+    snapshot: Evidence | None = field(default=None, init=False)
+    binding_sha256: str | None = field(default=None, init=False)
+
+    @property
+    def key(self):
+        return (int(self.case_id), self.domain, self.position)
+
+
+def _checked_evidence(item, value):
+    """The evidence as given, frozen, or None for a reason code. A binding
+    without the agreed keys is a caller error, never a silent new question."""
+    if type(value) is str:
+        return None
+    if not (isinstance(value, Evidence) and isinstance(value.binding, Mapping)
+            and all(type(k) is str and type(v) is str for k, v in value.binding.items())
+            and type(value.digest) is str and len(value.digest) == 64):
+        raise ValueError("decision evidence must be Evidence or a reason code")
+    required = REQUIRED_BINDING | ({"preview_revision"} if item.domain == "import" else set())
+    if not required <= value.binding.keys():
+        raise ValueError("decision binding lacks " + ", ".join(sorted(required - value.binding.keys())))
+    return Evidence(MappingProxyType(dict(value.binding)), value.digest)
+
+
+def runtime_revision(runtime):
+    """A stable code for the models and parameters behind an answer."""
+    try:
+        facts = runtime.facts()
+    except Exception:
+        return None
+    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build") if key in facts}
+    if not stable:
+        return None
+    return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
+
+
+def _binding_sha256(item, evidence, revision):
+    return sha256(json.dumps({"domain": item.domain, "position": item.position, "binding": dict(evidence.binding),
+                              "digest": evidence.digest, "runtime": revision},
+                             sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+
+_OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_error": "failed",
+             "runtime_failed": "failed", "review_isolation_unavailable": "failed",
+             "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
+             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed"}
+
+
+def _outcome(reason):
+    """One rule for every pending reason, whether a gate, a domain callback or the runtime gave it."""
+    return _OUTCOMES.get(reason, "undecided"), reason
+
+
+class _Refused(Exception):
+    def __init__(self, reason):
+        self.reason = reason
+
+
+class DecisionQueue:
+    def __init__(self, runtime: Callable[[], Any]):
+        self._runtime = runtime
+        self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
+        self._current: Pending | None = None
+        self._cancelled: set[tuple] = set()
+        # A newer binding the user asked for while the old one was running.
+        self._follow: dict[tuple, tuple[Pending, bool]] = {}
+        self._cond = threading.Condition()
+        self._thread = None
+        self._closed = False
+
+    # -- callers
+
+    def submit(self, item: Pending, *, front: bool = False) -> bool:
+        """Queue one pending decision. False when it is already queued or
+        running for the same binding, settled for this binding, or cannot be
+        asked. A new binding for a position still running is asked next."""
+        if item.domain not in registry.DOMAINS:
+            raise ValueError("unregistered decision domain")
+        with self._cond:
+            if self._closed:
+                return False
+            if item.key in self._items:
+                if front:
+                    self._items.move_to_end(item.key, last=False)
+                return False
+        runtime = self._runtime()
+        revision = runtime_revision(runtime)
+        raw = item.evidence()
+        evidence = _checked_evidence(item, raw)
+        if evidence is None:
+            # Nothing can be asked: record it against the bare position.
+            outcome, reason = _outcome(raw)
+            registry.record(item.case_id, item.domain, item.position,
+                            binding_sha256=sha256(f"{item.domain}:{item.position}:{reason}".encode()).hexdigest(),
+                            outcome=outcome, reason=reason, runtime_revision=revision)
+            return False
+        binding = _binding_sha256(item, evidence, revision)
+        settled = registry.terminal(item.case_id, item.domain, item.position, binding)
+        if settled is not None and (settled["outcome"] in registry.SETTLED
+                                    or settled["outcome"] == "failed" and not front):
+            return False
+        with self._cond:
+            running, waiting = self._current, self._follow.get(item.key, (None,))[0]
+            # The same object may be running or waiting: never rebind it in place.
+            if self._closed or item.key in self._items or item is running or item is waiting:
+                return False
+            if running is not None and running.key == item.key:
+                if binding in (running.binding_sha256, waiting and waiting.binding_sha256):
+                    return False
+                item.snapshot, item.binding_sha256 = evidence, binding
+                self._follow[item.key] = (item, front)
+                return True
+            item.snapshot, item.binding_sha256 = evidence, binding
+            self._enqueue(item, front)
+        return True
+
+    def _enqueue(self, item, front):
+        self._cancelled.discard(item.key)
+        self._items[item.key] = item
+        if front:
+            self._items.move_to_end(item.key, last=False)
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._work, daemon=True, name="decision-queue")
+            self._thread.start()
+        self._cond.notify_all()
+
+    def drop_case(self, case_id):
+        """Discard a case's queued items and refuse the result of its running one
+        (case switched or deleted)."""
+        case_id = int(case_id)
+        with self._cond:
+            for key in [key for key in self._items if key[0] == case_id]:
+                del self._items[key]
+            for key in [key for key in self._follow if key[0] == case_id]:
+                del self._follow[key]
+            if self._current is not None and self._current.key[0] == case_id:
+                self._cancelled.add(self._current.key)
+
+    def state(self, case_id):
+        """Runtime state for the status route: whether this case has work queued
+        or running, and at which positions."""
+        case_id = int(case_id)
+        with self._cond:
+            items = [item for item in self._items.values() if item.key[0] == case_id]
+            if self._current is not None and self._current.key[0] == case_id:
+                items.insert(0, self._current)
+            return {"busy": bool(items), "pending": [{"domain": item.domain, "position": item.position}
+                                                     for item in items]}
+
+    def wait_idle(self, timeout):
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._items or self._current is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(remaining)
+        return True
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._items.clear()
+            self._follow.clear()
+            if self._current is not None:
+                self._cancelled.add(self._current.key)
+            self._cond.notify_all()
+
+    # -- worker
+
+    def _next(self):
+        with self._cond:
+            while not self._items and not self._closed:
+                self._cond.wait()
+            if self._closed:
+                return None
+            _, item = self._items.popitem(last=False)
+            self._current = item
+            return item
+
+    def _work(self):
+        while (item := self._next()) is not None:
+            try:
+                self._run(item)
+            except Exception as error:
+                # A domain callback failed. Keep the queue alive; the item stays
+                # pending at its original control and is asked again on demand.
+                # Only the type is logged: a message can carry original values.
+                _log.error("2+1 decision failed: %s", type(error).__name__)
+                try:
+                    self._record(item, "failed", "decision_error")
+                except Exception as failure:
+                    _log.error("2+1 receipt failed: %s", type(failure).__name__)
+            finally:
+                with self._cond:
+                    self._cancelled.discard(item.key)
+                    self._current = None
+                    if (follow := self._follow.pop(item.key, None)) is not None and not self._closed:
+                        self._enqueue(*follow)
+                    self._cond.notify_all()
+
+    def _cancelled_now(self, item):
+        with self._cond:
+            return self._closed or item.key in self._cancelled
+
+    def _record(self, item, outcome, reason, decision=None, revision=None):
+        registry.record(item.case_id, item.domain, item.position, binding_sha256=item.binding_sha256,
+                        outcome=outcome, reason=reason,
+                        gate_passed=None if decision is None else (decision.review_gate or decision.gate).passed,
+                        counts=None if decision is None else {
+                            **decision.counts, **({"review_asked": 1} if decision.review_gate is not None
+                                                  and decision.review_gate.reason != "review_isolation_unavailable" else {})},
+                        material_sha256=None if decision is None else decision.material_sha256,
+                        runtime_revision=revision)
+
+    def _run(self, item):
+        while db._busy and not self._cancelled_now(item):
+            time.sleep(_YIELD_SECONDS)
+        if self._cancelled_now(item):
+            return self._record(item, "stale", "case_changed")
+        runtime = self._runtime()
+        revision = runtime_revision(runtime)
+        status = runtime.status()
+        if status.get("state") != "ready":
+            return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
+        # A question that changed while queued does not take the models.
+        if item.evidence() != item.snapshot:
+            return self._record(item, "stale", "evidence_changed", revision=revision)
+        # One lease per item: the provider's time limit starts when its models are ready.
+        try:
+            with runtime.lease(item.roles) as provider:
+                decision = item.answer(provider, item.snapshot)
+        except ProviderError as error:
+            reason = getattr(error, "reason", None)
+            if reason in _NOT_ENABLED:
+                return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
+            return self._record(item, *_outcome(reason if reason in _OUTCOMES else "model_error"), revision=revision)
+        if isinstance(decision, str):
+            outcome, reason = _outcome(decision)
+            return self._record(item, outcome, reason, revision=revision)
+        if not isinstance(decision, Decision) or set(decision.first) != set(FIRST):
+            raise ValueError("decision answer must be a Decision with both first answers")
+        gate = decision.review_gate or decision.gate
+        if not gate.passed:
+            outcome, reason = _outcome(gate.reason)
+            return self._record(item, outcome, reason, decision, revision)
+        # Adoption and its receipt commit together, or neither does. A refusal
+        # rolls back whatever the domain wrote before refusing.
+        try:
+            with db.transaction():
+                if self._cancelled_now(item):
+                    raise _Refused("case_changed")
+                if item.evidence() != item.snapshot:
+                    raise _Refused("evidence_changed")
+                refused = item.adopt(decision, item.snapshot)
+                if refused is not None:
+                    raise _Refused(refused)
+                self._record(item, "adopted", None, decision, revision)
+        except _Refused as refusal:
+            outcome, reason = _outcome(refusal.reason)
+            self._record(item, outcome, reason, decision, revision)
+
+def for_app(app):
+    """The application's queue, reading its model runtime on each item."""
+    queue = getattr(app.state, "decision_queue", None)
+    if queue is None:
+        queue = app.state.decision_queue = DecisionQueue(
+            lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
+    return queue
+
+
+class _Absent:
+    def status(self):
+        return {"state": "unavailable", "reason": "runtime_absent"}
+
+    def facts(self):
+        return {}
+
+    def lease(self, roles):
+        raise ProviderError("runtime_absent")
+
+
+_ABSENT = _Absent()

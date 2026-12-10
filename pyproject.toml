@@ -2,3 +2,5 @@
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --strict-config --strict-markers"
+# A background thread's unhandled exception fails the test that left it.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]

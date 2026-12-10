@@ -557,6 +557,14 @@ create table if not exists source_number_members (
     case_id integer not null, source_id varchar not null, member_path varchar not null,
     primary key (case_id, source_id, member_path)
 );
+-- Members whose cells under no heading were read too (review of df74368,
+-- H1): a member completed before (by a build that marked a table without
+-- number columns complete unread) states unknown unnamed text unless its
+-- header names every column. Not packaged yet (the unnamed_numbers layer).
+create table if not exists source_number_unnamed (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    primary key (case_id, source_id, member_path)
+);
 -- Same-side pending groups and folds (app/same_side_pairs.py): derived with
 -- events and mirror folds, never packaged.
 create table if not exists same_side_state (
@@ -649,6 +657,26 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- 2+1 attempt receipts (decisions.registry): one terminal outcome per item and
+-- binding, so the same question is not sent to the models twice. Codes,
+-- booleans, counts and digests only, never packaged. The queue itself is
+-- runtime state and has no table.
+create table if not exists model_attempts (
+    case_id integer not null, domain varchar not null, position varchar not null,
+    binding_sha256 varchar not null, outcome varchar not null, reason varchar,
+    gate_passed boolean, counts_json varchar not null, material_sha256 varchar,
+    runtime_revision varchar, recorded_at timestamp not null,
+    primary key (case_id, domain, position, binding_sha256)
+);
+-- Import 2+1 column decisions that passed the first-answer gate, kept until
+-- the import's write entry adopts them. Codes, positions, counts and digests
+-- only, never cell text (the member path is the original's own file name, as
+-- in import_members). Bound to one preview revision of one import.
+create table if not exists import_column_decisions (
+    case_id integer not null, import_id varchar not null, preview_revision varchar not null,
+    position varchar not null, decision_json varchar not null, recorded_at timestamp not null,
+    primary key (import_id, position)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.
@@ -657,6 +685,33 @@ create table if not exists import_upload_staging (
     suffix varchar not null,
     run_id varchar not null,
     created_at timestamp not null
+);
+-- Re-reading registered originals after an interpretation upgrade (P5,
+-- app/services/upgrade_reread.py), one row per case. snapshot_dir holds the
+-- previous revision a revert restores, staging_dir an attempt not yet
+-- committed, removed at the next start. code_identity is the program that
+-- wrote the snapshot, tracked_digest the canvas references it left,
+-- review_json the originals left for review, attempts the starts that began
+-- the current re-read, forced a user request past the large-case wait.
+-- Local undo history, never packaged.
+create table if not exists case_rereads (
+    case_id integer primary key, generation integer not null, declined_generation integer not null,
+    state varchar not null, snapshot_dir varchar, staging_dir varchar, write_revision varchar,
+    summary_json varchar, progress_done integer not null, progress_total integer not null,
+    updated_at_utc timestamp not null, code_identity varchar, review_json varchar,
+    tracked_digest varchar, attempts integer not null default 0, forced boolean not null default false
+);
+alter table case_rereads add column if not exists tracked_digest varchar;
+alter table case_rereads add column if not exists attempts integer default 0;
+alter table case_rereads add column if not exists forced boolean default false;
+-- A read of originals that came back, added to this generation's revision (its snapshot stays
+-- the revert point), and the file mapping the case's flows back to those before this generation.
+alter table case_rereads add column if not exists restore_due boolean default false;
+alter table case_rereads add column if not exists mapping_file varchar;
+-- Revision folders no longer needed, deleted after the commit that released
+-- them and again at the next start: never found by scanning.
+create table if not exists reread_folder_gc (
+    path varchar primary key, registered_at timestamp not null
 );
 """
 

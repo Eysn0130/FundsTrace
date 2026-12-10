@@ -4348,7 +4348,15 @@ def historical_balance_reading(off=True):
 
 
 def source_readings(plan):
-    """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version).
+
+    ``posting_identity``: the commit read the rows anew under the current
+    duplicate reading (held_rows, commit=True; the re-preview gate let an
+    older session through only when both readings hold the same rows), so a
+    plan whose rows that reading read (its number members captured) records
+    it (review of 1866aa1, M1). Its profiles come from the registry; the
+    upgrade re-read (upgrade_reread.current_readings) asks this same test.
+    """
     readings = dict(table_structure_reading.readings_of(plan))
     if plan.get(BALANCE_AFFECTED):
         readings[BALANCE_READING_RECEIPT_KEY] = BALANCE_READING
@@ -4360,6 +4368,10 @@ def source_readings(plan):
     readings.update(unit_statement_reading.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
+    from .services.import_posting_overlap import NUMBER_MEMBERS, POSTING_IDENTITY_READING
+    from . import importer
+    if plan.get("profile") in importer.reading_profiles("posting_identity") and NUMBER_MEMBERS in plan:
+        readings["posting_identity"] = POSTING_IDENTITY_READING
     if table_amount_sign.AFFECTED in plan:
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).

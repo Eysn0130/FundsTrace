@@ -19,9 +19,17 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-// The Agent panel: opt-in (--agent in the installed app, --agent-workbench for synthetic development runs) until its
-// conversations and files are kept across restarts; today they live in a per-run folder removed on exit.
-let agentWorkbench = app.isPackaged ? process.argv.includes('--agent') : synthetic && process.argv.includes('--agent-workbench');
+// The Agent panel ships with the installed app and has no off switch in settings (it collapses; maintainer 12-10).
+// AGENT_PANEL_DEFAULT stays false only until Windows process clean-up and installer evidence are in place
+// (docs/desktop-delivery.md); --agent / --no-agent decide for one start (testing and recovery).
+// Synthetic development runs opt in with --agent-workbench.
+const AGENT_PANEL_DEFAULT = false;
+function agentPanelWanted() {
+  if (process.argv.includes('--no-agent')) return false;
+  if (process.argv.includes('--agent')) return true;
+  return AGENT_PANEL_DEFAULT;
+}
+let agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
 const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
@@ -34,6 +42,8 @@ if (isolatedRoot) {
   app.setPath('sessionData', storage);
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
+// Decided once the app's name is set (startup flags only; there is no settings switch).
+if (app.isPackaged) agentWorkbench = agentPanelWanted();
 app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
@@ -402,13 +412,17 @@ else {
       // A slow start (an upgraded case library can take minutes) must stay closable and movable.
       const controlsTimer = setTimeout(() => shells.get(primary)?.revealControls(), 3000);
       controlsTimer.unref?.();
+      // Read once: the download service and the backend's model runtime use the same folder.
+      const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
+        userData: app.getPath('userData'), appData: app.getPath('appData') });
       preparation = (async () => {
         const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
-        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial });
+        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
+          localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
           onStarting: () => startup.stage('database') });
         startup.stage('backend');
@@ -424,6 +438,8 @@ else {
         // antivirus), the panel is unavailable and everything else carries on.
         try {
           const paths = await runtimePaths();
+          // The data service's port, before the windows' origin becomes the gateway's.
+          const dataPort = Number(new URL(origin).port);
           const { createGateway } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'gateway.mjs')).href);
           const { prepareHosts, homeFor } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'host.mjs')).href);
           const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
@@ -433,8 +449,15 @@ else {
           await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
           const startHost = await prepareHosts({runtimeDir:paths.runtimeDir,
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
-            nodePath:paths.executable, temporaryRoot:temporaryRoot || await agentRunRoot(),
-            localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
+            nodePath:paths.executable, temporaryRoot,
+            // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
+            // Recycle Bin. Development runs keep them in the run's temporary folder.
+            ...(app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', 'cases'),
+              dataDir:await fs.realpath(path.join(app.getPath('userData'), 'data')), trash:file => shell.trashItem(file)} : {}),
+            // Installed app: the data service's foreground relay to the local model, asked at each Host start (its key
+            // changes with each data-service start). Development: a llama server named by FT_AGENT_LOCAL_MODEL_PORT.
+            localModel: app.isPackaged ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
+              : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
             fixture:!app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
               model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
               entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
@@ -444,7 +467,11 @@ else {
           // Main's own requests keep going to the data service; the windows load through the gateway.
           backendOrigin = origin;
           workbenchStartHost = startHost;
-          const { workbenchSettings, SETTINGS_IDENTITY } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          const { workbenchSettings, SETTINGS_IDENTITY, migrateLegacySettings } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          // Settings, keys and agents of installed versions before 0.2.1 (userData/agent-harness) are carried over once.
+          if (app.isPackaged) await migrateLegacySettings({legacyHome:path.join(app.getPath('userData'), 'agent-harness'),
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)})
+            .catch(error => console.warn('[agent-workbench] earlier settings not carried over:', error?.message));
           harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
             settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           origin = agentGateway.origin;
@@ -517,8 +544,7 @@ else {
       let modelSession;
       modelService = models.modelService({
         enabled: app.isPackaged && !synthetic && !modelTrial,
-        directory: models.modelDirectory({ platform: process.platform, env: process.env,
-          userData: app.getPath('userData'), appData: app.getPath('appData') }),
+        directory: modelDirectory,
         totalMemory: os.totalmem(), preferences,
         fetch: (url, init) => (modelSession ||= models.downloadSession(session)).fetch(url, init),
         chooseFiles: async owner => {
@@ -553,17 +579,6 @@ else {
         if (!process.env.FT_HARNESS_STAGE || !process.env.FT_HARNESS_NODE) throw Error('Set FT_HARNESS_STAGE and FT_HARNESS_NODE (see desktop/harness/runtime/README.md)');
         return {runtimeDir:process.env.FT_HARNESS_STAGE, executable:process.env.FT_HARNESS_NODE,
           adapterRoot:path.join(__dirname, 'harness'), uiRoot:path.resolve(__dirname, '../docs/prototypes/agent-workbench')};
-      }
-      // Case and tools Host homes of this run (the installed app has no other temporary root); removed on exit.
-      async function agentRunRoot() {
-        const parent = path.join(app.getPath('userData'), 'agent-workbench');
-        await fs.mkdir(parent, { recursive: true, mode: 0o700 });
-        // This instance holds the single-instance lock: any run folder left here belongs to a run that crashed or was
-        // killed (it may hold a copy of the model keys), so it goes before a new one is made.
-        for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
-          if (entry.isDirectory() && /^run-[A-Za-z0-9]{6}$/.test(entry.name)) await fs.rm(path.join(parent, entry.name), { recursive: true, force: true }).catch(() => {});
-        }
-        return temporaryRoot = await fs.mkdtemp(path.join(parent, 'run-'));
       }
       notifyHarnessChangeSoon = () => notifyHarnessChange();
       function notifyHarnessChange() {

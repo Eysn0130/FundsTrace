@@ -41,6 +41,7 @@ from .services import imports as import_service
 from .services import accounts as account_service
 from .services import account_suggestions as account_suggestion_service
 from .services import trace_review
+from .services import decisions
 from .services.cases import ServiceError
 from .api.models import FundsProjection
 from .main_account_routes import CaseIdIn, router as main_account_router
@@ -55,6 +56,12 @@ async def application_lifespan(application):
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
         raise
+    # After the interrupted imports above (F45): re-read originals an upgrade reads
+    # differently (P5), in the background, skipping cases with an import in flight.
+    # A crash of the previous run (in native code too) is recorded, and this run is watched.
+    diagnostics.watch_crashes()
+    from .services import upgrade_reread
+    upgrade_reread.start_background()
     # Tracing decided by another rule, or whose re-decision failed, is decided again
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
@@ -281,7 +288,14 @@ def create_case(body: CaseIn):
 
 @app.delete("/api/cases/{case_id}")
 def delete_case(case_id: int):
-    return delete_package_case(case_id)
+    # Its background decisions stop first; a running one is refused on return.
+    queue = getattr(app.state, "decision_queue", None)
+    if queue is not None:
+        queue.drop_case(case_id)
+    result = delete_package_case(case_id)
+    if queue is not None:
+        queue.drop_case(case_id)  # anything queued while the case was being deleted
+    return result
 
 
 # ---------------- 演示数据 ----------------
@@ -660,7 +674,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(
-            body, ledger_display=getattr(app.state, "desktop_model_trial", None) is not None)
+            body, ledger_display=decisions.product_cards(app.state))
 
 
 @app.post("/api/canvas/investigation/paths")
@@ -942,7 +956,7 @@ def _graph(case_id: int, canvas_id: int, view=None):
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
             "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
     from .services import book_scope
-    product = getattr(app.state, "desktop_model_trial", None) is not None
+    product = decisions.product_cards(app.state)
     from . import mirror_pairs
     if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
         observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
@@ -1313,7 +1327,7 @@ def track_bulk(body: BulkTrackIn):
                                             [body.case_id])}
 
         destination = None
-        if body.direction == "target" and x == 1 and getattr(app.state, "desktop_model_trial", None) is not None:
+        if body.direction == "target" and x == 1 and decisions.product_cards(app.state):
             from .services import trial_pair_comparison
 
             destination = trial_pair_comparison.recorded_destination(body.case_id, {row["id"] for row in anchors})
@@ -1444,7 +1458,7 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
         if not review:
             return value
         card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=getattr(app.state, "desktop_model_trial", None) is not None)
+                                 product=decisions.product_cards(app.state))
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
         from .services import tracing
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
@@ -1472,7 +1486,7 @@ class EdgeReviewIn(BaseModel):
 def context_edge(body: EdgeReviewIn):
     with db._lock:
         _require_canvas(body.case_id, body.canvas_id)
-        return trace_review.edge(body, _context, product=getattr(app.state, "desktop_model_trial", None) is not None)
+        return trace_review.edge(body, _context, product=decisions.product_cards(app.state))
 
 
 class ContextSummaryIn(BaseModel):
@@ -1492,7 +1506,7 @@ def context_summary(body: ContextSummaryIn,
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
-                                   product=getattr(app.state, "desktop_model_trial", None) is not None)
+                                   product=decisions.product_cards(app.state))
     from . import source_ledger
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)

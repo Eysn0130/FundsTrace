@@ -1,0 +1,471 @@
+"""The local model runtime starts, checks and ends its own processes. Synthetic only."""
+from hashlib import sha256
+import contextlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+
+import pytest
+
+from app.services import model_runtime as mr
+from app.services.desktop_model_trial import ProviderError
+
+STUB = Path(__file__).with_name("model_runtime_stub_server.py")
+ROOT = Path(__file__).resolve().parents[1]
+REAL_OWNER_CHECK = mr._default_owner_check()
+# The stub needs only the standard library. A Windows venv python.exe is a
+# redirector whose child would hold the port, so start the base interpreter.
+STUB_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+
+
+def _gone(pid, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if os.name == "nt":
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not handle:
+                return True
+            try:
+                if kernel.WaitForSingleObject(ctypes.c_void_p(handle), 100) == 0:
+                    return True
+            finally:
+                kernel.CloseHandle(ctypes.c_void_p(handle))
+        else:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+    return False
+
+
+class Lab:
+    """A runtime directory with the stub server and three synthetic weights."""
+
+    def __init__(self, root):
+        self.root = root
+        self.bin = root / "runtime"
+        self.models = root / "models"
+        self.bin.mkdir()
+        self.models.mkdir()
+        self.server = self.bin / "llama-server.py"
+        shutil.copyfile(STUB, self.server)
+        self.weights, files = {}, {}
+        for index, role in enumerate(mr.ROLES):
+            path = self.models / f"{role}.gguf"
+            data = f"synthetic weight {role}".encode() * (index + 1)
+            path.write_bytes(data)
+            digest = sha256(data).hexdigest()
+            self.weights[role] = {"path": str(path), "bytes": len(data), "sha256": digest}
+            files[path.name] = {"sha256": digest, "bytes": len(data), "mtimeMs": path.stat().st_mtime_ns / 1e6}
+        (self.models / "verified.json").write_text(json.dumps({"version": 1, "files": files}))
+        self.runtimes = []
+
+    def config(self, **change):
+        return {"server": str(self.server), "lowMemory": False, "weights": self.weights, **change}
+
+    def modes(self, **modes):
+        (self.bin / "modes.json").write_text(json.dumps(modes))
+
+    def runtime(self, owner_check=None, exclude_from_error_reporting=lambda name: True, **change):
+        # Stub servers leave the user's Error Reporting settings alone; one Windows test exercises the real exclusion.
+        if owner_check is None:
+            owner_check = REAL_OWNER_CHECK or (lambda port, pid: True)
+        runtime = mr.ModelRuntime(self.config(**change), owner_check=owner_check, launcher=(STUB_PYTHON,),
+                                  exclude_from_error_reporting=exclude_from_error_reporting)
+        self.runtimes.append(runtime)
+        return runtime
+
+    def started(self, role=None):
+        found = [json.loads(path.read_text()) for path in sorted(self.bin.glob("started-*.json"))]
+        return [entry for entry in found if role is None or entry["argv"][entry["argv"].index("--alias") + 1] == role]
+
+    def pids(self, runtime):
+        return {role: process.popen.pid for role, process in runtime._processes.items()}
+
+
+@pytest.fixture
+def lab(tmp_path):
+    value = Lab(tmp_path)
+    yield value
+    for runtime in value.runtimes:
+        runtime.close()
+
+
+def _view():
+    return {"context": {"范围": "合成"}, "witnesses": {"W1": "合成原件"}, "question": "选一项",
+            "choices": {"A": "动作甲", "DEFER": "待核"}}
+
+
+def test_parameter_table_is_pinned():
+    common, first = mr.PARAMETERS["common"], mr.PARAMETERS["first"]
+    value = lambda args, name: args[args.index(name) + 1]
+    assert value(common, "--host") == "127.0.0.1" and value(common, "--parallel") == "1"
+    assert "--no-cache-prompt" in common and "--no-webui" in common and "--no-slots" in common
+    assert "--offline" in common and value(common, "--gpu-layers") == "0"
+    # Without it a usable GPU would still take host operations (--op-offload is on by default).
+    assert value(common, "--device") == "none"
+    # A first-answer batch below the context rejects wide tables on /v1/systemone.
+    assert int(value(first, "--batch-size")) >= int(value(common, "--ctx-size")) == mr.CONTEXT
+    assert int(value(first, "--ubatch-size")) >= mr.CONTEXT
+    for forbidden in ("--hf-repo", "--model-url", "--tools", "--agent", "--props", "--metrics", "--api-key",
+                      "--connect", "--rpc"):
+        assert forbidden not in common + first
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"lowMemory": True}, "insufficient_memory"),
+    ({"server": "/nonexistent/llama-server"}, "runtime_absent"),
+])
+def test_unavailable_settings_start_nothing(lab, change, reason):
+    runtime = lab.runtime(**change)
+    assert runtime.status()["reason"] == reason
+    with pytest.raises(mr.Unavailable) as caught:
+        with runtime.lease():
+            pass
+    assert caught.value.reason == reason
+    assert lab.started() == []
+
+
+@pytest.mark.parametrize("damage", ["missing", "size", "verified_hash", "mtime", "no_record"])
+def test_unverified_weights_are_missing_models(lab, damage):
+    path = Path(lab.weights["d3-nano"]["path"])
+    record = json.loads((lab.models / "verified.json").read_text())
+    if damage == "missing":
+        path.unlink()
+    elif damage == "size":
+        path.write_bytes(path.read_bytes() + b"x")
+    elif damage == "verified_hash":
+        record["files"][path.name]["sha256"] = "0" * 64
+    elif damage == "mtime":
+        record["files"][path.name]["mtimeMs"] -= 10
+    else:
+        del record["files"][path.name]
+    (lab.models / "verified.json").write_text(json.dumps(record))
+    runtime = lab.runtime()
+    assert runtime.status() == {"state": "unavailable", "reason": "models_missing",
+                                "review": {"state": "unavailable", "reason": "models_missing"}}
+    with pytest.raises(mr.Unavailable, match="models_missing"):
+        with runtime.lease(mr.FIRST):
+            pass
+    assert lab.started() == []
+
+
+def test_no_model_starts_when_crash_reports_cannot_be_kept_local(lab):
+    asked = []
+    runtime = mr.ModelRuntime(lab.config(), owner_check=REAL_OWNER_CHECK or (lambda port, pid: True),
+                              launcher=(STUB_PYTHON,), exclude_from_error_reporting=lambda name: asked.append(name))
+    lab.runtimes.append(runtime)
+    assert asked == ["llama-server.py"]
+    assert runtime.status()["reason"] == "runtime_failed"
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(("d1-2b",)):
+            pass
+    assert lab.started() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Error Reporting")
+def test_windows_excludes_the_server_from_error_reporting_for_this_user(lab):
+    import winreg
+
+    path = r"Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"
+    try:
+        runtime = lab.runtime(exclude_from_error_reporting=None)
+        assert runtime.status()["state"] == "ready"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            value, kind = winreg.QueryValueEx(key, "llama-server.py")
+        assert (value, kind) == (1, winreg.REG_DWORD)
+    finally:
+        with contextlib.suppress(FileNotFoundError), \
+                winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "llama-server.py")
+
+
+def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):
+    class App:
+        state = type("State", (), {})()
+
+    assert mr.current(App).status()["reason"] == "runtime_absent"
+    with pytest.raises(mr.Unavailable, match="runtime_absent"):
+        with mr.current(App).lease():
+            pass
+    monkeypatch.setattr(mr, "_default_owner_check", lambda: None)
+    runtime = mr.ModelRuntime(lab.config(), launcher=(STUB_PYTHON,))
+    assert runtime.status()["reason"] == "runtime_absent"
+
+
+def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(lab):
+    runtime = lab.runtime()
+    # The pinned release is a fact before any model has started.
+    assert runtime.facts()["build"] == mr.BUILD and runtime.facts()["server_build"] == {}
+    assert runtime.status() == {"state": "ready", "reason": None,
+                                "review": {"state": "unavailable", "reason": "review_isolation_unavailable"}}
+    assert lab.started() == []  # status never starts a process
+    with runtime.lease(mr.FIRST) as provider:
+        assert sorted(entry["argv"][3] for entry in lab.started()) == sorted(mr.FIRST)
+        for role in mr.FIRST:
+            (entry,) = lab.started(role)
+            port = str(runtime._processes[role].port)
+            assert entry["argv"] == ["--model", lab.weights[role]["path"], "--alias", role, "--port", port,
+                                     "--threads", str(os.cpu_count()), *mr.PARAMETERS["common"],
+                                     *mr.PARAMETERS["first"]]
+        assert provider.business_decision("d1-2b", _view()) == {"choice": "A", "witness": "W1"}
+        assert set(provider.first_transport) == {"d1-2b"}
+        # No direct review path: the pending host refuses and the review model never loads.
+        with pytest.raises(ProviderError):
+            provider.review_counterparty("合成复审", (), None, lambda: None, None)
+        assert provider.last_review_stage == "review_isolation_unavailable"
+        assert lab.started(mr.RECHECK) == []
+        # Membership questions never start a model.
+        assert "d3-lite" not in provider.endpoints and mr.RECHECK in provider.endpoints
+        with pytest.raises(TypeError):
+            provider.endpoints.values()
+        assert lab.started(mr.RECHECK) == []
+        # Asking for the review model's endpoint loads it within the lease.
+        provider.endpoints[mr.RECHECK]
+        (entry,) = lab.started(mr.RECHECK)
+        assert "--batch-size" not in entry["argv"]
+    with pytest.raises(ProviderError, match="lease ended"):
+        provider.endpoints["d1-2b"]
+    facts = runtime.facts()
+    assert facts["weights"] == {role: lab.weights[role]["sha256"] for role in mr.ROLES}
+    assert set(facts["server_build"]) == set(mr.ROLES) and facts["backend"] == "cpu"
+
+
+@pytest.mark.parametrize("mode,owner", [
+    ({"d1-2b": {"alias": "qwen35-4b"}}, None),
+    ({"d1-2b": {"build": "b9999-other"}}, None),
+    ({"d1-2b": {"slots": 4}}, None),
+    ({}, lambda port, pid: False),
+])
+def test_unproven_server_is_killed(lab, mode, owner):
+    lab.modes(**mode)
+    runtime = lab.runtime(owner_check=owner)
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(("d1-2b",)):
+            pass
+    (entry,) = lab.started("d1-2b")
+    assert runtime._processes == {}
+    pid = int(next(lab.bin.glob("started-d1-2b-*.json")).stem.rsplit("-", 1)[1])
+    assert _gone(pid)
+
+
+def test_an_interrupted_check_never_leaves_an_unproven_model(lab):
+    calls = []
+
+    def check(port, pid):
+        calls.append(pid)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic interruption")
+        return True
+
+    runtime = lab.runtime(owner_check=check)
+    with pytest.raises(RuntimeError):
+        with runtime.lease(("d1-2b",)):
+            pass
+    assert runtime._processes == {} and _gone(calls[0])
+    with runtime.lease(("d1-2b",)):
+        assert calls[1] == runtime._processes["d1-2b"].popen.pid != calls[0]
+
+
+def test_owner_check_sees_the_started_process(lab):
+    seen = []
+    runtime = lab.runtime(owner_check=lambda port, pid: seen.append((port, pid)) or True)
+    with runtime.lease(("d3-nano",)):
+        process = runtime._processes["d3-nano"]
+        assert seen == [(process.port, process.popen.pid)]
+
+
+@pytest.mark.skipif(REAL_OWNER_CHECK is None, reason="no listener table on this platform")
+def test_platform_listener_check_rejects_other_owners(lab):
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        process = runtime._processes["d1-2b"]
+        assert REAL_OWNER_CHECK(process.port, process.popen.pid)
+        assert not REAL_OWNER_CHECK(process.port, os.getpid())
+        assert not REAL_OWNER_CHECK(mr._free_port(), process.popen.pid)
+
+
+def test_dead_model_restarts_then_repeated_failure_sticks(lab):
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        first = runtime._processes["d1-2b"].popen.pid
+    runtime._processes["d1-2b"].popen.kill()
+    runtime._processes["d1-2b"].popen.wait()
+    with runtime.lease(("d1-2b",)):
+        assert runtime._processes["d1-2b"].popen.pid != first
+    lab.modes(**{"d3-nano": {"fail": True}})
+    for _ in range(mr.MAX_FAILED_STARTS):
+        with pytest.raises(mr.Unavailable, match="runtime_failed"):
+            with runtime.lease(("d3-nano",)):
+                pass
+    assert runtime.status()["reason"] == "runtime_failed"
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(("d1-2b",)):
+            pass
+
+
+def test_slow_load_waits_and_load_limit_fails(lab, monkeypatch):
+    lab.modes(**{"d1-2b": {"load_seconds": 1}})
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)) as provider:
+        # The provider's clock starts after the load.
+        assert provider.deadline - time.monotonic() > 59
+    lab.modes(**{"d3-nano": {"load_seconds": 30}})
+    monkeypatch.setattr(mr, "LOAD_SECONDS", 1)
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(("d3-nano",)):
+            pass
+    assert runtime.last_start_failure == "health"
+
+
+def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
+    lab.modes(**{mr.RECHECK: {"load_seconds": 30}})
+    runtime = lab.runtime()
+    for _ in range(mr.MAX_FAILED_STARTS + 1):
+        with runtime.lease(mr.FIRST) as provider:
+            provider.deadline = time.monotonic() + 0.5
+            provider.endpoints.deadline = provider.deadline
+            started = time.monotonic()
+            with pytest.raises(ProviderError, match="deadline") as caught:
+                provider.endpoints[mr.RECHECK]
+            assert not isinstance(caught.value, mr.Unavailable) and time.monotonic() - started < 5
+            assert mr.RECHECK not in runtime._processes
+            provider.endpoints.deadline = time.monotonic() - 1
+            before = len(lab.started(mr.RECHECK))
+            with pytest.raises(ProviderError, match="deadline"):
+                provider.endpoints[mr.RECHECK]
+            assert len(lab.started(mr.RECHECK)) == before  # nothing starts once time is up
+    # Running out of the caller's time is not a model failure.
+    assert runtime.status()["state"] == "ready"
+
+
+def test_idle_models_unload_but_not_during_a_lease(lab, monkeypatch):
+    monkeypatch.setattr(mr, "IDLE_SECONDS", 0.3)
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        pid = runtime._processes["d1-2b"].popen.pid
+        time.sleep(0.8)
+        assert runtime._processes["d1-2b"].alive()
+    assert _gone(pid, 5)
+    assert runtime._processes == {}
+
+
+def test_close_ends_models_and_fails_requests_in_flight(lab):
+    lab.modes(**{"d3-nano": {"hang": True}})
+    runtime = lab.runtime()
+    outcome = []
+    entered = threading.Event()
+
+    def work():
+        try:
+            with runtime.lease(mr.FIRST) as provider:
+                entered.set()
+                provider.business_decision("d3-nano", _view())
+        except Exception as error:
+            outcome.append(error)
+        else:
+            outcome.append(None)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    assert entered.wait(30)
+    time.sleep(0.3)
+    pids = list(lab.pids(runtime).values())
+    started = time.monotonic()
+    runtime.close()
+    thread.join(10)
+    assert not thread.is_alive() and time.monotonic() - started < 10
+    assert isinstance(outcome[0], ProviderError)
+    assert all(_gone(pid, 5) for pid in pids)
+    assert runtime.status()["reason"] == "runtime_failed"
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(mr.FIRST):
+            pass
+
+
+def test_model_environment_is_an_allow_list(lab, monkeypatch):
+    for name, value in {"LLAMA_ARG_PORT": "1", "HTTPS_PROXY": "http://127.0.0.1:9",
+                        "http_proxy": "http://127.0.0.1:9", "FUND_DATA_DIR": str(lab.root)}.items():
+        monkeypatch.setenv(name, value)
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        pass
+    (entry,) = lab.started("d1-2b")
+    names = {name.upper() for name in entry["env"]}
+    assert not {"LLAMA_ARG_PORT", "HTTPS_PROXY", "HTTP_PROXY", "FUND_DATA_DIR"} & names
+    allowed = {"SYSTEMROOT", "WINDIR", "PATH"} if os.name == "nt" else {"PATH"}
+    # The interpreter of the stub may add its own locale marker; nothing else is inherited.
+    assert names - {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"} <= allowed
+
+
+def test_stub_runtime_serves_loopback_stubs(lab):
+    runtime = lab.runtime()
+    with runtime.lease(mr.ROLES):
+        endpoints = {role: ("127.0.0.1", process.port) for role, process in runtime._processes.items()}
+        stub = mr.StubRuntime(endpoints)
+        assert stub.status()["state"] == "ready"
+        with stub.lease(mr.FIRST) as provider:
+            assert provider.business_decision("d3-nano", _view())["choice"] == "A"
+            with pytest.raises(ProviderError):
+                provider.review_counterparty("合成复审", (), None, lambda: None, None)
+        assert stub.facts()["build"] == mr.BUILD
+        stub.close()
+        with pytest.raises(mr.Unavailable):
+            with stub.lease():
+                pass
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job object")
+def test_windows_models_end_with_a_killed_backend(lab):
+    script = textwrap.dedent(f"""
+        import json, sys, time
+        from app.services import model_runtime as mr
+        import os
+        runtime = mr.ModelRuntime(json.loads(sys.argv[1]), launcher=(sys.argv[2],))
+        with runtime.lease(("d1-2b",)):
+            print(os.getpid(), runtime._processes["d1-2b"].popen.pid, flush=True)
+            time.sleep(120)
+    """)
+    backend = subprocess.Popen([sys.executable, "-c", script, json.dumps(lab.config()), STUB_PYTHON], cwd=ROOT,
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        owner, model = map(int, backend.stdout.readline().split())
+        assert not _gone(model, 0.5)
+        # Kill the interpreter that built the job (not a venv redirector): no exit hook runs.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x0001, False, owner)  # PROCESS_TERMINATE
+        assert handle and kernel.TerminateProcess(ctypes.c_void_p(handle), 9)
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        assert _gone(owner, 10)
+        assert _gone(model, 10)
+    finally:
+        backend.kill()
+        backend.wait(10)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job object")
+def test_windows_models_start_inside_the_backend_job(lab):
+    import ctypes
+    from ctypes import wintypes
+
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        popen = runtime._processes["d1-2b"].popen
+        inside = wintypes.BOOL()
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+        assert kernel.IsProcessInJob(wintypes.HANDLE(int(popen._handle)), wintypes.HANDLE(mr._JOB),
+                                     ctypes.byref(inside))
+        assert inside.value

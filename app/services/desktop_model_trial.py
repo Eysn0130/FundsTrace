@@ -4,11 +4,14 @@ from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import json
+import math
 import re
 from socket import SHUT_RDWR
+import sys
 from threading import Timer
 from time import monotonic
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from .. import bank_posting_pairs, principal_ledger, transaction_time
 from . import assistance, import_column_trial, import_ready_evidence, imports, trace_explanation, trace_group_evidence, trial_user_decision
@@ -49,6 +52,36 @@ ModelEndpoints = dict[str, tuple[str, int]]
 
 class ProviderError(Exception):
     """A transport or reply failed without exposing source or response text."""
+
+
+class Choice(NamedTuple):
+    """One first answer to one single-choice question.
+
+    `confidence` is the model server's own figure for the chosen option, or
+    None when it is missing, not a number or outside [0, 1]. None never passes
+    a confidence gate.
+    """
+    choice: str
+    confidence: float | None
+
+
+def normalized_confidence(value):
+    """A confidence in [0, 1] as float, or None (never passes a gate)."""
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+        return None
+    return float(value)
+
+
+def _distributed():
+    return bool(getattr(sys, "frozen", False))
+
+
+def _direct(endpoints):
+    """The source-only trial's provider. A distributed backend reaches models
+    only through `app.state.model_runtime`, whose reviews go through the host."""
+    if _distributed():
+        raise ProviderError("direct model provider unavailable")
+    return _LoopbackProvider(endpoints)
 
 
 def first_reviewers(endpoints: Mapping[str, object] | None) -> tuple[str, str]:
@@ -494,20 +527,30 @@ class _LoopbackProvider:
             raise ProviderError("model response is not an object")
         return value
 
-    def _native(self, tag, state, questions):
+    def _native_answers(self, tag, state, questions):
         value = self._request(tag, "/v1/systemone", {"state": state, "questions": questions})
         usage, answers = value.get("usage"), value.get("answers")
         if (not isinstance(usage, dict) or type(usage.get("output_tokens")) is not int or usage["output_tokens"] != 0
                 or not isinstance(answers, dict) or answers.keys() != questions.keys()):
             raise ProviderError("invalid native decision response")
-        result = {}
         for key, question in questions.items():
             answer = answers[key]
             code = answer.get("choice") if isinstance(answer, dict) else None
             if not isinstance(code, str) or code not in question["criteria"] or answer.get("error"):
                 raise ProviderError("invalid native choice")
-            result[key] = code
-        return result
+        return answers
+
+    def _native(self, tag, state, questions):
+        return {key: answer["choice"] for key, answer in self._native_answers(tag, state, questions).items()}
+
+    def single_choice(self, tag, material, question, options):
+        """One first answer with the server's confidence for it (2+1 decisions)."""
+        if tag == _RECHECK or not options or not all(isinstance(code, str) and isinstance(text, str)
+                                                    for code, text in options.items()):
+            raise ValueError("single choice needs a first-answer model and labelled options")
+        questions = {"choice": {"type": "choice", "instructions": question, "criteria": dict(options)}}
+        answer = self._native_answers(tag, material, questions)["choice"]
+        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
 
     def first(self, tag, view):
         def choice(instructions, criteria):
@@ -638,6 +681,11 @@ class _LoopbackProvider:
         return self._completion(material, schema)
 
     def _completion(self, material, schema, *, on_generation=None, before_request=None):
+        # A distributed backend reviews only through the isolated host
+        # (OfficialReviewProvider overrides this); never a direct Qwen call.
+        if _distributed():
+            raise ProviderError("direct review unavailable")
+
         def request(route, payload):
             if before_request is not None:
                 before_request()
@@ -742,7 +790,7 @@ def _run_column_trial(initial, current, endpoints, provider, *, experimental_rev
     coverage = initial["facts"].get("column_coverage")
     if coverage and not coverage["complete"]:
         return result("pending", "candidate_scope_incomplete")
-    provider = provider if provider is not None else _LoopbackProvider(endpoints)
+    provider = provider if provider is not None else _direct(endpoints)
     heads = first_reviewers(endpoints)
     replies, verified, conflicts = [], [], []
     for tag in heads:
@@ -837,7 +885,7 @@ def _pair_support_positions(packet):
 
 
 def decide_business(endpoints, view, verify):
-    provider = _LoopbackProvider(endpoints) if endpoints is not None else None
+    provider = _direct(endpoints) if endpoints is not None else None
     return trial_user_decision.decide(view, provider, first_reviewers(endpoints), verify, ProviderError)
 
 
@@ -863,7 +911,7 @@ def explain_trace(prepare, endpoints, result):
         result["explanation_calls"] = 1
 
     try:
-        answer = _LoopbackProvider(endpoints)._completion(request.material, request.schema, on_generation=count_generation)
+        answer = _direct(endpoints)._completion(request.material, request.schema, on_generation=count_generation)
     except ProviderError:
         answer = None
     current = _current(prepare, digest)
@@ -1053,7 +1101,7 @@ def run(prepare: Callable[[SimpleNamespace | None], dict], endpoints: ModelEndpo
         return result("pending", "insufficient_evidence")
     if provider is None and endpoints is None:
         return result("unavailable", "not_configured")
-    provider = provider if provider is not None else _LoopbackProvider(endpoints)
+    provider = provider if provider is not None else _direct(endpoints)
     view, aliases, observed, checkable = scope
 
     def backed(reply):
