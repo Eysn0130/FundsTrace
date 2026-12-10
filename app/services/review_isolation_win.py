@@ -801,8 +801,9 @@ class Container:
     def cancel(self):
         with self._guard:
             self._cancelled = True
+            self.cancel_at = time.monotonic()
             if self._running is not None:
-                _api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED)
+                self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
     def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline):
         """Run `harness` (a command line) with `payload` on stdin; its model and tool are behind `gate_port`.
@@ -831,6 +832,7 @@ class Container:
 
     def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline):
         w = _api()
+        started = time.monotonic()
         sid, expected = container_sid(self.name)
         facts["container_sid"] = expected
         try:
@@ -892,7 +894,8 @@ class Container:
             if self._cancelled_now():
                 raise Unavailable("cancelled")
             code = main.wait(max(0, deadline - time.monotonic()))
-            facts.update(timed_out=code is None, pipe_clients=pipe.relayed, pipe_dropped=pipe.dropped)
+            facts.update(timed_out=code is None, pipe_clients=pipe.relayed, pipe_dropped=pipe.dropped,
+                         harness_ended=round(time.monotonic() - started, 1))
             facts.pop("step")
         finally:
             with self._guard:
@@ -908,6 +911,10 @@ class Container:
                     step()
                 except (OSError, ValueError):
                     pass
+        facts["cleaned_up"] = round(time.monotonic() - started, 1)
+        if getattr(self, "cancel_at", None) is not None:
+            facts.update(cancel_after=round(self.cancel_at - started, 1),
+                         cancel_terminated=getattr(self, "cancel_terminated", None))
         if facts["canary_hits"] != 0:
             raise Unavailable("container_check")
         if self._cancelled_now():
