@@ -45,7 +45,9 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $HarnessRoot "node/bin") | Out-Null
     Copy-Item -LiteralPath (Join-Path $NodeSrc "node.exe") -Destination (Join-Path $HarnessRoot "node/bin/node.exe")
     Copy-Item -LiteralPath (Join-Path $NodeSrc "LICENSE") -Destination (Join-Path $HarnessRoot "node/LICENSE")
-    $HarnessNode = (Resolve-Path (Join-Path $HarnessRoot "node/bin/node.exe")).Path
+    # stage.py runs npm ci with the npm bundled beside node.exe in the official distribution, so it is given the
+    # extracted distribution; only node.exe and its LICENSE are packed.
+    $HarnessNode = (Resolve-Path (Join-Path $NodeSrc "node.exe")).Path
     $StageOut = (& $PythonExe desktop/harness/runtime/stage.py --node $HarnessNode --target win32-x64)
     if ($LASTEXITCODE -ne 0) { throw "The Harness stage did not build." }
     # The stage is built in a temporary folder (often another volume): copy it, then remove it.

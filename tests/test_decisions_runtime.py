@@ -52,7 +52,7 @@ def test_both_first_models_answer_through_the_leased_provider(make_case, second,
         return Decision(gates.first_agreement(first, threshold=0.75, abstain={"DEFER"}), first, {"columns": 2},
                         "e" * 64, payload=first["d1-2b"].choice)
 
-    item = Pending(case, "import", "m1:h1:self_account", lambda: Evidence({"preview_revision": "pv"}, "d" * 64),
+    item = Pending(case, "import", "m1:h1:self_account", lambda: Evidence({"source_revision": "s", "analysis_revision": "a", "preview_revision": "pv", "policy": "p", "packet_version": "1", "question_version": "1", "threshold": "0.75"}, "d" * 64),
                    answer, lambda decision, evidence: adopted.append(decision.payload))
     try:
         assert queue.submit(item) and queue.wait_idle(10)
