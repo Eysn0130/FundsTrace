@@ -357,8 +357,7 @@ def proven(case_id, account, anchor, direction):
     # fall, under some local zone, between the reverse bound (the record of the other kind beyond which no
     # equal record of the anchor's kind competes) and the window's far end leaves the step unplaced
     # (external review of 2026-12-10, item 1; advisor review of 0d84cd5).
-    reverse = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
-                              order="asc" if before else "desc", limit=1)
+    reverse, _ = _reverse_bound(case_id, account, anchor, before, at, anchor_dated)
     near = None if not reverse else datetime.combine(transaction_time.clock(reverse[0]).date(), time.max if before else time.min)
     if _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None,
                             far if before else near, near if before else far):
@@ -649,16 +648,12 @@ def _possibly_before(x, x_dated, y, y_dated):
     return x <= y or (x_dated or y_dated) and x.date() == y.date()
 
 
-def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated=False):
-    """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
-
-    A destination's competitors are the inflows since the last outflow
-    certainly before the anchor; a source's, the outflows until the next
-    inflow certainly after it. A record whose order against a bound is not
-    proved (the same time, or a date-only record on its day) counts (H1)."""
-    from .money import money_decimal
+def _reverse_bound(case_id, account, anchor, before, at, anchor_dated=False):
+    """The record of the other kind beyond which no record of the anchor's kind competes for its step
+    (the last outflow certainly before a destination's anchor, the first inflow certainly after a source's),
+    as ``([row] or [], dated ids)``: one on the anchor's day that the clocks do not place gives way to the
+    nearest one on another day."""
     other = "in" if before else "out"
-    same = "out" if before else "in"
     day = datetime.combine(at.date(), time.min)
     edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
                            order="asc" if before else "desc", limit=1)
@@ -668,6 +663,20 @@ def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_da
         edge = _ledger_records(case_id, account, anchor, other, ">=" if before else "<",
                                day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
         dated = _dated(case_id, edge)
+    return edge, dated
+
+
+def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated=False):
+    """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
+
+    A destination's competitors are the inflows since the last outflow
+    certainly before the anchor; a source's, the outflows until the next
+    inflow certainly after it. A record whose order against a bound is not
+    proved (the same time, or a date-only record on its day) counts (H1)."""
+    from .money import money_decimal
+    same = "out" if before else "in"
+    day = datetime.combine(at.date(), time.min)
+    edge, dated = _reverse_bound(case_id, account, anchor, before, at, anchor_dated)
     bound = transaction_time.clock(edge[0]) if edge else None
     bound_dated = bool(edge) and int(edge[0]["id"]) in dated
     far = datetime.combine(bound.date(), time.min) + (timedelta(days=1, microseconds=-1) if before else timedelta()) if edge else None

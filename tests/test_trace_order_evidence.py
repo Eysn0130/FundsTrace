@@ -153,3 +153,28 @@ def test_a_date_only_record_of_another_currency_may_break_a_run(client, make_cas
     assert found["status"] == expected
     if expected == "proven":
         assert found["rule"] == "exact_sum"
+
+
+@pytest.mark.parametrize("extra,expected", [(True, "pending"), (False, "pending")])
+def test_the_clock_guard_reads_the_reverse_bound_the_competitors_read(client, make_case, extra, expected):
+    """Advisor re-review of 341345e: a date-only outflow on the anchor's day moves the reverse bound to the
+    day before (_reverse_bound); a zoned equal inflow beyond the old bound but within the moved one may
+    stand after it, so the step waits with or without that outflow."""
+    rows = [("2041-02-27 23:00:00+00:00", "进", "100.00", "CNY", "101.00"),
+            ("2041-02-28", "出", "1.00", "CNY", "100.00"),
+            *([("2041-03-02", "出", "5.00", "CNY", "95.00")] if extra else []),
+            ("2041-03-02 09:00:00", "进", "100.00", "CNY", "195.00" if extra else "200.00"),
+            ("2041-03-02 11:00:00", "出", "100.00", "CNY", "95.00" if extra else "100.00")]
+    found = step(client, make_case, f"guard bound {extra}", rows, "100.00")
+    assert found["status"] == expected
+
+
+def test_the_clock_guard_reads_the_reverse_bound_for_a_source_too(client, make_case):
+    """The same for a source: a date-only debit anchor, the next inflow certainly after it is on the 4th
+    (date only), and a zoned equal debit on the 5th may stand before that bound."""
+    rows = [("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
+            ("2041-03-02", "出", "100.00", "CNY", "0.00"),
+            ("2041-03-04", "进", "3.00", "CNY", "3.00"),
+            ("2041-03-05 08:00:00+00:00", "出", "100.00", "CNY", "0.00")]
+    found = step(client, make_case, "guard bound source", rows, "100.00", "source")
+    assert found["status"] == "pending"
