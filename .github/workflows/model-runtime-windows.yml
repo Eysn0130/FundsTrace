@@ -1,8 +1,10 @@
 name: Model runtime (Windows and macOS)
 
 # The local model runtime's platform code (Windows job object and listener
-# table, macOS lsof) cannot run on the Linux checks. Synthetic stub servers
-# only: no model weights, no llama.cpp download, no case data.
+# table, macOS lsof) cannot run on the Linux checks. Synthetic stub servers,
+# and on Windows also the shipped llama.cpp server (pinned files plus the
+# Visual C++ runtime from a Visual Studio 2026 machine) with a tiny public
+# toy GGUF. No product weights, no case data.
 on:
   pull_request:
     branches: [main]
@@ -12,18 +14,52 @@ on:
       - tests/test_model_runtime.py
       - tests/model_runtime_stub_server.py
       - tests/test_desktop_backend.py
+      - tests/test_model_runtime_real_windows.py
+      - scripts/llama_runtime.py
+      - scripts/harvest-vc-runtime.ps1
+      - desktop/llama-runtime.json
+      - desktop/llama-runtime.cjs
+      - desktop/host-policy.cjs
+      - desktop/backend.cjs
+      - desktop/models.cjs
+      - desktop/main.cjs
       - .github/workflows/model-runtime-windows.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # A 1 MB public toy model (stories260K), pinned by its hash.
+  TINY_GGUF_REVISION: main
+  TINY_GGUF_SHA256: 270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
+
 concurrency:
   group: model-runtime-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  vc-runtime:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Collect the Visual C++ runtime for the llama.cpp server
+        shell: pwsh
+        run: ./scripts/harvest-vc-runtime.ps1 -Out (Join-Path $env:RUNNER_TEMP 'vc-runtime')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vc-runtime-${{ github.run_id }}
+          retention-days: 1
+          if-no-files-found: error
+          path: ${{ runner.temp }}/vc-runtime/
   runtime:
+    needs: vc-runtime
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -45,12 +81,77 @@ jobs:
           if [ -x .venv/Scripts/python.exe ]; then py=.venv/Scripts/python.exe; else py=.venv/bin/python; fi
           uv pip sync --python "$py" --require-hashes requirements-dev.lock
           echo "PY=$py" >> "$GITHUB_ENV"
+      - name: Download this run's Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $api = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=vc-runtime-$env:GITHUB_RUN_ID"
+          $artifacts = @((Invoke-RestMethod -Uri $api -Headers $headers).artifacts)
+          if ($artifacts.Count -ne 1) { throw 'Expected exactly one Visual C++ runtime artifact from this run.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'vc-runtime.zip'
+          Invoke-WebRequest -Uri $artifacts[0].archive_download_url -Headers $headers -OutFile $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'vc-runtime')
+      - name: Stage the shipped llama.cpp server and a tiny public GGUF
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $llama = Join-Path $env:RUNNER_TEMP '安装 资源\llama'
+          & $env:PY scripts/llama_runtime.py stage $llama --crt (Join-Path $env:RUNNER_TEMP 'vc-runtime') --receipt (Join-Path $env:RUNNER_TEMP 'llama-receipt.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Staging failed.' }
+          node desktop/llama-runtime.cjs $llama --receipt (Join-Path $env:RUNNER_TEMP 'llama-receipt.json')
+          if ($LASTEXITCODE -ne 0) { throw 'The staged runtime differs from its pin or receipt.' }
+          $gguf = Join-Path $env:RUNNER_TEMP 'stories260K.gguf'
+          Invoke-WebRequest -Uri "https://huggingface.co/ggml-org/models/resolve/$env:TINY_GGUF_REVISION/tinyllamas/stories260K.gguf" -OutFile $gguf
+          if ((Get-FileHash -LiteralPath $gguf -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TINY_GGUF_SHA256) { throw 'The toy GGUF differs from its pin.' }
+          "FUNDS_TRACE_LLAMA_DIR=$llama" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "FUNDS_TRACE_TINY_GGUF=$gguf" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: The Microsoft signature check accepts an older genuine runtime and refuses other signers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Python's own vcruntime140.dll is an older Microsoft build (its signer certificate may have expired; the
+          # timestamped signature stays valid). node.exe is validly signed, but not by Microsoft.
+          $older = Join-Path $env:pythonLocation 'vcruntime140.dll'
+          if (-not (Test-Path -LiteralPath $older)) { throw 'No older Visual C++ runtime next to Python.' }
+          (Get-AuthenticodeSignature -LiteralPath $older).SignerCertificate | Format-List Subject, NotAfter
+          $env:FUNDS_TRACE_CONTROL = $older
+          node -e "require('./desktop/llama-runtime.cjs').microsoftSigned([process.env.FUNDS_TRACE_CONTROL])"
+          if ($LASTEXITCODE -ne 0) { throw 'An older genuine Microsoft runtime was refused.' }
+          $env:FUNDS_TRACE_CONTROL = (Get-Command node).Source
+          node -e "try { require('./desktop/llama-runtime.cjs').microsoftSigned([process.env.FUNDS_TRACE_CONTROL]); process.exit(3) } catch (error) { console.log(error.message) }"
+          if ($LASTEXITCODE -ne 0) { throw 'node.exe passed as signed by Microsoft.' }
+      - name: On a clean Windows (container without the Visual C++ runtime), the server starts only with its own copy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false  # the exit codes are checked here
+          $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2022'
+          docker pull -q $image | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'No clean Windows container image.' }
+          $bare = Join-Path $env:RUNNER_TEMP 'llama-without-runtime'
+          Copy-Item -LiteralPath $env:FUNDS_TRACE_LLAMA_DIR -Destination $bare -Recurse
+          foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Remove-Item -LiteralPath (Join-Path $bare $name) }
+          $system = docker run --rm $image cmd /c "dir /b C:\Windows\System32\vcruntime140*.dll C:\Windows\System32\msvcp140*.dll 2>nul"
+          if ($system) { throw "The container is not clean: $system" }
+          docker run --rm -v "${env:FUNDS_TRACE_LLAMA_DIR}:C:\llama:ro" $image C:\llama\funds-trace-llama-server.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "With its own runtime the server failed: $LASTEXITCODE" }
+          docker run --rm -v "${bare}:C:\llama:ro" $image C:\llama\funds-trace-llama-server.exe --version
+          "Without its own runtime the server exited with $LASTEXITCODE."
+          if ($LASTEXITCODE -ne -1073741515) { throw "Without its runtime the server should not load (0xC0000135), got $LASTEXITCODE" }
+          exit 0
       - name: Run model runtime and backend exit-path tests
         shell: bash
         env:
           PYTHONUTF8: '1'
+          FUNDS_TRACE_REQUIRE_REAL_LLAMA: ${{ runner.os == 'Windows' && '1' || '' }}
         run: >-
-          "$PY" -m pytest tests/test_model_runtime.py
+          "$PY" -m pytest tests/test_model_runtime.py tests/test_model_runtime_real_windows.py
           "tests/test_desktop_backend.py::test_model_runtime_bootstrap_shape"
+          "tests/test_desktop_backend.py::test_model_runtime_from_the_installed_host_is_what_the_backend_accepts"
           "tests/test_desktop_backend.py::test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof"
-          -v --tb=short -rs
+          -v --tb=short -rs -s
