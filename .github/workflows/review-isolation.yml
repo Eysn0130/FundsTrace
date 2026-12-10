@@ -1,0 +1,53 @@
+name: Background review host
+
+# The product's background review against the real Harness: the reviewed
+# installation is staged from its lock file, and a scripted model endpoint
+# drives the real gate and the real host. Synthetic inputs only.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - app/services/official_review_*.py
+      - desktop/review-runtime/**
+      - desktop/harness/runtime/**
+      - tests/test_official_review_*.py
+      - .github/workflows/review-isolation.yml
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-isolation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install the test environment
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Fetch the official Node the Harness receipts name
+        run: |
+          archive=$(python -c "import json; print(json.load(open('desktop/harness/runtime/reviewed.json'))['darwin-arm64']['archive'])")
+          digest=$(python -c "import json; print(json.load(open('desktop/harness/runtime/reviewed.json'))['darwin-arm64']['archiveSha256'])")
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" "https://nodejs.org/dist/v24.22.3/$archive"
+          echo "$digest  $RUNNER_TEMP/$archive" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/node"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/node" --strip-components 1
+          echo "FUNDS_TRACE_REVIEW_NODE=$RUNNER_TEMP/node/bin/node" >> "$GITHUB_ENV"
+      - name: Stage the reviewed Harness installation
+        run: |
+          stage=$(python desktop/harness/runtime/stage.py --node "$FUNDS_TRACE_REVIEW_NODE" --target darwin-arm64)
+          echo "FUNDS_TRACE_REVIEW_FILES=$stage" >> "$GITHUB_ENV"
+      - name: Review contract with the real Harness
+        run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
