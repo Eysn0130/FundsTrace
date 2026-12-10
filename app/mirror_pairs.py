@@ -383,6 +383,7 @@ def _order_numbers(rows):
     # Only a named serial some record of the other side writes as its own counts (advisor, 2026-12-10):
     # another numbering (a clearing number against a core serial) is no evidence either way.
     own = defaultdict(set)
+    rows = [row for row in rows if row.get("self_account")]
     for row in rows:
         side = "付款" if row["self_account"] == row["payer_account"] else "收款"
         if (serial := _evident_serial(row.get("trade_no"))) is not None:
@@ -1163,9 +1164,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
     order and a payment paired on one is out of the others, so it pairs once,
     and the pair names the record kept for it. ``held`` and ``apart`` name
     kept records. The payments of a window or day these rules withhold for
-    unequal counts, or for a date-only record whose numbers bear on it, are
-    added to ``withheld``: no later rule folds them either (external review
-    of 2026-12-10, item 5)."""
+    unequal counts (and of a window left to the same-day rule for a date-only
+    record's numbers, when its day is too large to list) are added to
+    ``withheld``: no later rule folds them either (external review of
+    2026-12-10, items 3 and 5)."""
     withheld = set() if withheld is None else withheld
     classes = classes or _Classes(case_id)
     rows = [row for row in classes.distinct(_candidates(case_id), _rule_key) if row["cls"] not in held]
@@ -2146,7 +2148,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
     spans = _coverage(case_id, {row["self_account"] for sides in buckets for row in (*sides[0], *sides[1])})
     pairs = _three_day(buckets, rules, boundary, spans)
-    # A payment the 120-second or same-day rule withheld (unequal counts, numbers of a date-only record)
+    # A payment the 120-second or same-day rule withheld (unequal counts, or a large day it could not list)
     # still competes here but never folds: the reason it waits holds across days too (item 5).
     pairs = [(payer, payee) for payer, payee in pairs if payer["cls"] not in withheld and payee["cls"] not in withheld]
     # Candidate (external review of 2026-12-10, item 2; advisor ruling of the same day): balances that

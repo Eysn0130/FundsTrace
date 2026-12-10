@@ -101,7 +101,8 @@ def test_a_date_only_reversal_competes_in_the_window_of_its_day(client, make_cas
 
 def test_a_window_withheld_for_unequal_counts_is_not_folded_three_days_on(client, make_case):
     """Item 5: one payment against two receipts in one 120-second window waits; the three-day rule, which
-    would see the first receipt as its only candidate once the second names another order, folds nothing:
+    would see the first receipt as its only candidate once the second names another order (and the first
+    names the payment's own order, so the three-day number requirement holds), folds nothing:
     3 records of 20.00 and four coverage rows (1+2+3+4), one dot."""
     cid = make_case("SYN unequal then three-day")
     register(client, cid, book("a.csv", HEAD, [
@@ -110,7 +111,7 @@ def test_a_window_withheld_for_unequal_counts_is_not_folded_three_days_on(client
         line("2041-03-03 08:00:00", "P", ["78.00", "SYN-A3", "转账", ""], "2.00", C)]))
     register(client, cid, book("b.csv", HEAD, [
         line("2041-03-01 08:00:00", "R", ["100.00", "SYN-B0", "转账", ""], "3.00"),
-        line("08:00:10", "R", ["120.00", "SYN-B1", "转账", "付款行交易流水号 SYN-P009"]),
+        line("08:00:10", "R", ["120.00", "SYN-B1", "转账", "订单号 PAY-0001"]),
         line("08:00:20", "R", ["140.00", "SYN-B2", "转账", "订单号 PAY-0002"]),
         line("2041-03-03 08:00:00", "R", ["144.00", "SYN-B3", "转账", ""], "4.00")]))
     assert state(client, cid) == (7, "70.00", 1)
@@ -135,3 +136,40 @@ def test_a_receipt_naming_the_payer_banks_serial_pairs_with_that_payment(client,
     assert graph["transaction_count"] == 2
     [edge] = graph["edges"]
     assert edge["amount_totals"] == [{"currency": "CNY", "amount": "40.00"}]
+
+
+@pytest.mark.parametrize("stamp", ["2041-03-03", "2041-03-02 08:05:00"])
+def test_a_reversal_outside_the_window_does_not_hold_back_a_fold(client, make_case, stamp):
+    """Item 4's controls: a date-only reversal of the next day, or a timed one five minutes on, is no
+    candidate in the 08:00 window: the pair folds, the reversal counts alone (2 records, 40.00, no dot)."""
+    cid = make_case(f"SYN reversal outside {stamp}")
+    register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-A1", "转账", ""])]))
+    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-B1", "转账", ""]),
+                                               line(stamp, "R", ["140.00", "SYN-B2", "转账冲正", ""])]))
+    assert state(client, cid) == (2, "40.00", 0)
+
+
+def test_a_named_serial_no_record_writes_is_no_evidence(client, make_case):
+    """Item 6's control: the receipts name payer serials neither payment writes: the pairs fold by time."""
+    cid = make_case("SYN named serial unknown")
+    register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-P001", "转账", ""]),
+                                               line("08:00:35", "P", ["80.00", "SYN-P002", "转账", ""])]))
+    register(client, cid, book("b.csv", HEAD, [
+        line("08:00:10", "R", ["120.00", "SYN-R001", "转账", "付款行交易流水号 SYN-Q902"]),
+        line("08:00:36", "R", ["140.00", "SYN-R002", "转账", "付款行交易流水号 SYN-Q901"])]))
+    assert state(client, cid) == (2, "40.00", 0)
+    rows = by_serial(client, cid)
+    assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R001"]["id"]
+
+
+def test_a_payment_naming_the_payee_banks_serial_pairs_with_that_receipt(client, make_case):
+    """Item 6, the other direction: each payment names the payee bank's serial of the later receipt."""
+    cid = make_case("SYN named payee serial")
+    register(client, cid, book("a.csv", HEAD, [
+        line("08:00:09", "P", ["100.00", "SYN-P001", "转账", "收款行交易流水号 SYN-R002"]),
+        line("08:00:35", "P", ["80.00", "SYN-P002", "转账", "收款行交易流水号 SYN-R001"])]))
+    register(client, cid, book("b.csv", HEAD, [line("08:00:10", "R", ["120.00", "SYN-R001", "转账", ""]),
+                                               line("08:00:36", "R", ["140.00", "SYN-R002", "转账", ""])]))
+    assert state(client, cid) == (2, "40.00", 0)
+    rows = by_serial(client, cid)
+    assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R002"]["id"]

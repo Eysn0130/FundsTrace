@@ -353,11 +353,15 @@ def proven(case_id, account, anchor, direction):
     # states only a date). Nothing past it bears on the decision.
     far = None if edge is None else (datetime.combine(edge.date(), time.min) + (
         timedelta() if before else timedelta(days=1, microseconds=-1)) if edge_dated else edge)
-    # A record with a stated offset in a ledger of bare clocks may stand anywhere its offset against the
-    # bare clocks allows: one that could fall between the anchor and the window's far end leaves the
-    # window unplaced (external review of 2026-12-10, item 1).
-    if anchor.get("trade_time_utc") is None and _zoned_between(
-            case_id, account, far if before else day, day_end if before else far):
+    # Records with a stated offset and bare ones share no clock: a record of the other basis that could
+    # fall, under some local zone, between the reverse bound (the record of the other kind beyond which no
+    # equal record of the anchor's kind competes) and the window's far end leaves the step unplaced
+    # (external review of 2026-12-10, item 1; advisor review of 0d84cd5).
+    reverse = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
+                              order="asc" if before else "desc", limit=1)
+    near = None if not reverse else datetime.combine(transaction_time.clock(reverse[0]).date(), time.max if before else time.min)
+    if _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None,
+                            far if before else near, near if before else far):
         return pending("order_unknown")
     if before:
         today = _ledger_records(case_id, account, anchor, other, ">=", day, until=day_end, order="desc", full=True,
@@ -457,23 +461,25 @@ def proven(case_id, account, anchor, direction):
     return decisions[0]
 
 
-# Bare clocks are some local time: from UTC-12 to UTC+14.
-_BARE_EARLIEST, _BARE_LATEST = timedelta(hours=14), timedelta(hours=12)
+# A bare clock is some local time, from UTC-12 to UTC+14: against a UTC instant it may be off by 14 hours.
+_ZONE_SPREAD = timedelta(hours=14)
 
 
-def _zoned_between(case_id, account, low, high):
-    """Whether the account's own ledger (as _ledger_records reads it) has a record with a stated offset
-    that could lie between the bare clocks ``low`` and ``high`` (None: unbounded) under some local zone."""
+def _other_basis_between(case_id, account, zoned, low, high):
+    """Whether the account's own ledger (as _ledger_records reads it) has a record of the other clock basis
+    (bare, for a ``zoned`` anchor; with a stated offset otherwise) that could lie between ``low`` and
+    ``high`` (the anchor's clocks; None: unbounded) under some local zone."""
     clauses, params = [], [case_id, account, account, account]
     if low is not None:
-        clauses.append("trade_time_utc >= cast(? as timestamp)")
-        params.append(transaction_time.text(low - _BARE_EARLIEST))
+        clauses.append(f"{transaction_time.sql_clock()} >= cast(? as timestamp)")
+        params.append(transaction_time.text(low - _ZONE_SPREAD))
     if high is not None:
-        clauses.append("trade_time_utc <= cast(? as timestamp)")
-        params.append(transaction_time.text(high + _BARE_LATEST))
+        clauses.append(f"{transaction_time.sql_clock()} <= cast(? as timestamp)")
+        params.append(transaction_time.text(high + _ZONE_SPREAD))
     return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
-        and trade_time_utc is not null{''.join(' and ' + clause for clause in clauses)} limit 1""", params))
+        and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}
+        {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
 
 
 def _source_ordered(case_id, window, before):

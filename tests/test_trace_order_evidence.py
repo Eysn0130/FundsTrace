@@ -9,7 +9,7 @@ date-only record of another currency on the day of an 整进散出 run (it may s
 between the run's records). Each control varies the one fact in question."""
 import pytest
 
-from test_proven_destinations import A, B, NAMES, imported, rows_by
+from test_proven_destinations import A, B, NAMES, imported
 
 HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,交易币种,余额,摘要"
 
@@ -24,7 +24,9 @@ def step(client, make_case, name, rows, amount, direction="target"):
     cid = make_case(f"SYN order {name}")
     imported(client, cid, statement(rows), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
-    anchor = rows_by(client, cid)[(B, A, amount) if direction == "target" else (A, B, amount)]
+    items = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "page_size": 100}).json()["items"]
+    [anchor] = [item["id"] for item in items if item["amount"] == amount and str(item["trade_time"]).startswith("2041-03-02")
+                and item["raw_payee_account" if direction == "target" else "raw_payer_account"] == A]
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": direction, "x": 5})
     assert response.status_code == 200, response.text
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"}).json()
@@ -55,6 +57,27 @@ PRIOR = ("2041-03-01 08:00:00", "出", "1.00", "CNY", "0.00")
              ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
              ("2041-03-02 12:00:00", "进", "500.00", "CNY", "500.00"),
              ("2041-03-04 12:05:00+10:00", "出", "500.00", "CNY", "0.00")], ("proven", "exact_amount")),
+    # A zoned anchor and bare records after it: the mirror case.
+    ("zoned anchor", [("2041-03-01 08:00:00+00:00", "出", "1.00", "CNY", "0.00"),
+                      ("2041-03-02 09:00:00+00:00", "进", "100.00", "CNY", "100.00"),
+                      ("2041-03-02 11:00:00+00:00", "出", "100.00", "CNY", "0.00"),
+                      ("2041-03-02 12:00:00", "进", "500.00", "CNY", "500.00"),
+                      ("2041-03-02 12:05:00", "出", "500.00", "CNY", "0.00")], ("pending", "order_unknown")),
+    ("all zoned", [("2041-03-01 08:00:00+00:00", "出", "1.00", "CNY", "0.00"),
+                   ("2041-03-02 09:00:00+00:00", "进", "100.00", "CNY", "100.00"),
+                   ("2041-03-02 11:00:00+00:00", "出", "100.00", "CNY", "0.00"),
+                   ("2041-03-02 12:00:00+00:00", "进", "500.00", "CNY", "500.00"),
+                   ("2041-03-02 12:05:00+00:00", "出", "500.00", "CNY", "0.00")], ("proven", "exact_amount")),
+    # An equal inflow with an offset two days before, written before the last outflow before the anchor
+    # but possibly after it: a reverse competitor (written bare and before, it is none).
+    ("zoned rival", [("2041-02-28 08:00:00+00:00", "进", "100.00", "CNY", "101.00"),
+                     ("2041-02-28 10:00:00", "出", "1.00", "CNY", "100.00"),
+                     ("2041-03-02 09:00:00", "进", "100.00", "CNY", "200.00"),
+                     ("2041-03-02 11:00:00", "出", "100.00", "CNY", "100.00")], ("pending", "order_unknown")),
+    ("bare rival", [("2041-02-28 08:00:00", "进", "100.00", "CNY", "101.00"),
+                    ("2041-02-28 10:00:00", "出", "1.00", "CNY", "100.00"),
+                    ("2041-03-02 09:00:00", "进", "100.00", "CNY", "200.00"),
+                    ("2041-03-02 11:00:00", "出", "100.00", "CNY", "100.00")], ("proven", "exact_amount")),
     ("bare", [PRIOR, ("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
               ("2041-03-02 12:00:00", "进", "500.00", "CNY", "600.00"),
@@ -77,6 +100,36 @@ ORDERED = [("2041-03-01 08:00:00", "出", "1.00", "CNY", "100.00"),
 @pytest.mark.parametrize("name,rows", [("oldest first", ORDERED), ("newest first", ORDERED[::-1])])
 def test_a_run_follows_the_posting_order_not_the_file_order(client, make_case, name, rows):
     found = step(client, make_case, name, rows, "110.00")
+    assert (found["status"], found["rule"]) == ("pending", "no_exact_amount")
+
+
+# Balances 210 → 170 → 100 → 40: the 11:00 debits post 70 then 60; 40 and 70 run on from the anchor.
+RUN = [("2041-03-01 08:00:00", "出", "1.00", "CNY", "100.00"),
+       ("2041-03-02 09:00:00", "进", "110.00", "CNY", "210.00"),
+       ("2041-03-02 10:00:00", "出", "40.00", "CNY", "170.00"),
+       ("2041-03-02 11:00:00", "出", "70.00", "CNY", "100.00"),
+       ("2041-03-02 11:00:00", "出", "60.00", "CNY", "40.00")]
+
+
+@pytest.mark.parametrize("name,rows", [("oldest first", RUN), ("newest first", RUN[::-1])])
+def test_a_run_the_posting_order_makes_holds_in_either_file_order(client, make_case, name, rows):
+    """The balances post 70 before 60: 40 and 70 run on from the anchor and make 110.00 in both files."""
+    found = step(client, make_case, name, rows, "110.00")
+    assert (found["status"], found["rule"]) == ("proven", "exact_sum")
+
+
+# Read backwards for a source: balances 0 → 70 → 110 → 210 then out 110: the 11:00 receipts post 30 then 40
+# (not consecutive with 70 before the 30).
+SOURCES = [("2041-03-02 08:00:00", "进", "70.00", "CNY", "70.00"),
+           ("2041-03-02 09:00:00", "进", "30.00", "CNY", "100.00"),
+           ("2041-03-02 09:00:00", "进", "40.00", "CNY", "140.00"),
+           ("2041-03-02 12:00:00", "出", "110.00", "CNY", "30.00")]
+
+
+@pytest.mark.parametrize("name,rows", [("oldest first", SOURCES), ("newest first", SOURCES[::-1])])
+def test_a_source_run_follows_the_posting_order_not_the_file_order(client, make_case, name, rows):
+    """Before the 110.00 debit: 40 (posted last), then 30, then 70; 40 and 70 are not consecutive."""
+    found = step(client, make_case, name, rows, "110.00", "source")
     assert (found["status"], found["rule"]) == ("pending", "no_exact_amount")
 
 

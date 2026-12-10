@@ -78,14 +78,18 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
-    """The same pair with both ledgers covering 30 December to 10 January: folded, 4 payments, 113."""
+    """The same pair with both ledgers covering 30 December to 10 January, both naming order PAY-0001 (the
+    three-day rule's number requirement, external review of 2026-12-10 item 2): folded, 4 payments, 113."""
+    def numbered(name, *rows):
+        body = "".join(row + (",订单号 PAY-0001" if ",100.00," in row else ",") + "\n" for row in rows)
+        return name, (HEAD.rstrip("\n") + ",摘要\n" + body).encode()
     cid = _case(client, make_case,
-                _csv("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
-                     "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
-                     "2026-01-10 10:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,894.00"),
-                _csv("payee.csv", "2025-12-31 15:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
-                     "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
-                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,608.00"))
+                numbered("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
+                         "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
+                         "2026-01-10 10:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,894.00"),
+                numbered("payee.csv", "2025-12-31 15:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
+                         "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
+                         "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,608.00"))
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (5, [("CNY", "114.00")], 0)
 
