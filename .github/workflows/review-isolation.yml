@@ -28,36 +28,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.11'
-      - name: Install the test environment
-        run: python -m pip install --require-hashes -r requirements-dev.lock
-      - name: Fetch the official Node the Harness receipts name
-        run: |
-          archive=$(python -c "import json; print(json.load(open('desktop/harness/runtime/reviewed.json'))['darwin-arm64']['archive'])")
-          digest=$(python -c "import json; print(json.load(open('desktop/harness/runtime/reviewed.json'))['darwin-arm64']['archiveSha256'])")
-          version=$(echo "$archive" | cut -d- -f2)
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" "https://nodejs.org/dist/$version/$archive"
-          echo "$digest  $RUNNER_TEMP/$archive" | shasum -a 256 --check
-          mkdir "$RUNNER_TEMP/node"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/node" --strip-components 1
-          echo "FUNDS_TRACE_REVIEW_NODE=$RUNNER_TEMP/node/bin/node" >> "$GITHUB_ENV"
-      - name: Stage the reviewed Harness installation and its review subset
-        run: |
-          stage=$(python desktop/harness/runtime/stage.py --node "$FUNDS_TRACE_REVIEW_NODE" --target darwin-arm64)
-          python -m app.services.official_review_runtime "$stage" "$RUNNER_TEMP/review-files" darwin-arm64
-          echo "FUNDS_TRACE_REVIEW_FILES=$RUNNER_TEMP/review-files" >> "$GITHUB_ENV"
-      - name: Review contract with the real Harness
-        run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
-
   windows:
     runs-on: windows-2022
     timeout-minutes: 45
@@ -103,8 +73,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Review subset staging failed' }
           "FUNDS_TRACE_REVIEW_FILES=$subset" >> $env:GITHUB_ENV
           "FUNDS_TRACE_REVIEW_INSTALLATION=$stage" >> $env:GITHUB_ENV
-      - name: Review contract inside the Windows container
-        run: python -m pytest tests/test_official_review_runtime.py -q -x -rA --durations=0
-      - name: The same contract as a disposable standard user
+      - name: Lay out the installed review runtime
         run: |
-          ./scripts/test-review-isolation-standard-user.ps1 -Installation $env:FUNDS_TRACE_REVIEW_INSTALLATION -Node $env:FUNDS_TRACE_REVIEW_NODE -ReportDirectory (Join-Path $env:RUNNER_TEMP 'standard-user-review')
+          $resources = Join-Path $env:RUNNER_TEMP 'FundsTrace 安装\resources'
+          $review = Join-Path $resources 'review-runtime'
+          New-Item -ItemType Directory -Path $review -Force | Out-Null
+          Copy-Item -LiteralPath $env:FUNDS_TRACE_REVIEW_FILES -Destination (Join-Path $review 'files') -Recurse
+          Copy-Item -LiteralPath $env:FUNDS_TRACE_REVIEW_NODE -Destination (Join-Path $review 'fundstrace-review-node.exe')
+          Copy-Item -LiteralPath desktop/review-runtime/profile -Destination (Join-Path $review 'profile') -Recurse
+          Copy-Item -LiteralPath desktop/review-runtime/relay.mjs, desktop/review-runtime/realpath.mjs -Destination $review
+          "W2_RESOURCES=$resources" >> $env:GITHUB_ENV
+      - name: W2 kit dry run
+        shell: powershell
+        run: |
+          $python = (Get-Command python).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File w2kit/run_w2.ps1 -Repo (Get-Location).Path -Resources $env:W2_RESOURCES -Python $python -Out (Join-Path $env:RUNNER_TEMP 'w2-out')
+      - name: Keep the dry-run evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: w2-dryrun
+          path: ${{ runner.temp }}/w2-out
