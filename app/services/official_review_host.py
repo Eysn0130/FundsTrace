@@ -197,7 +197,10 @@ class ReviewHost:
                 self._cli = cli
             else:
                 runtime.verify_profile(self._profile)
-        except (ProviderError, isolation.Unavailable):
+        except isolation.Unavailable as stopped:
+            self.facts = {**stopped.facts, "stopped": stopped.reason}
+            raise ReviewEnded(UNAVAILABLE) from None
+        except ProviderError:
             raise ReviewEnded(UNAVAILABLE) from None
         return self._cli
 

@@ -537,7 +537,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             except (UnicodeError, ValueError, RecursionError):
                 # The Harness may end on its own once its model turn ran out of time,
                 # just before the host would have ended it: the review was interrupted.
-                if monotonic() >= self.deadline:
+                if session.terminal_failure is None and monotonic() >= self.deadline:
                     self.last_review_stage = "review_interrupted"
                 raise models.ProviderError("official review unavailable") from None
         self.last_review_stage = "terminal_matched"

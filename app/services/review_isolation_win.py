@@ -838,9 +838,11 @@ class Container:
         This lies outside every review's time. A start after an update replaces the
         files and prepares again, so the access entries are added where they were lost.
         """
-        sid, expected = container_sid(self.name)
-        facts = {"container_sid": expected}
+        facts = {}
+        started = time.monotonic()
         try:
+            sid, expected = container_sid(self.name)
+            facts["container_sid"] = expected
             facts["links"] = sum(links_in(path) for path in readable if os.path.isdir(path))
             if facts["links"]:
                 raise Unavailable("links_in_review_files", facts)
@@ -848,6 +850,10 @@ class Container:
             facts["crash_reports_excluded"] = exclude_from_crash_reports(node)
         except OSError:
             raise Unavailable("container_access", facts) from None
+        facts["prepare_seconds"] = round(time.monotonic() - started, 1)
+        if not facts["crash_reports_excluded"]:
+            # A crash of the review's Node must not leave a report with review material.
+            raise Unavailable("crash_reports_not_excluded", facts)
         self._prepared = (tuple(readable), facts)
         return facts
 
