@@ -20,21 +20,27 @@ from test_ledger_mirror_pairs import ledger, listing, stats, track_all
 COVER = ("2025-12-20 09:00:00", "2027-01-01 09:00:00")
 
 
-def _covered(own, flag, rows, summaries=False):
-    """``rows`` with a 1.00 transfer to an unrelated party before and after them, so the ledger's coverage
-    holds every pair the test names."""
-    first, last = (f"{stamp},{own},SYN-Z-0009,{flag},1.00,1.00" + ("," if summaries else "") for stamp in COVER)
-    return [first, *rows, last]
+def _chained(own, flag, entries, notes=None):
+    """CSV rows of one own ledger: ``entries`` as (time, counterparty, amount in cents), in time order, between
+    a 1.00 transfer to an unrelated party before and after them (so the ledger's coverage holds every pair the
+    test names), with a balance chaining through every row (so the ledger shows it lacks no record, P0-M)."""
+    step = -1 if flag == "借" else 1
+    balance, rows = 100000, []
+    entries = [(COVER[0], "SYN-Z-0009", 100, None), *sorted((*entry, note) for entry, note in
+                                                           zip(entries, notes or [None] * len(entries))),
+               (COVER[1], "SYN-Z-0009", 100, None)]
+    for stamp, counterparty, amount, note in entries:
+        balance += step * amount
+        rows.append(f"{stamp},{own},{counterparty},{flag},{amount // 100}.{amount % 100:02d},"
+                    f"{balance // 100}.{balance % 100:02d}" + (f",{note or ''}" if notes else ""))
+    return rows
 
 
 def _book(name, own, counter, flag, times, summaries=None):
-    """One own ledger of 100.00 transfers at ``times``, balances chaining, optional summaries."""
+    """One own ledger of 100.00 transfers at ``times``, optional summaries."""
     head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额" + (",摘要" if summaries else "")
-    rows = []
-    for number, stamp in enumerate(times, 1):
-        balance = (1000 - 100 * number) if flag == "借" else (500 + 100 * number)
-        rows.append(f"{stamp},{own},{counter},{flag},100.00,{balance}.00" + (f",{summaries[number - 1]}" if summaries else ""))
-    return name, (head + "\n" + "\n".join(_covered(own, flag, rows, bool(summaries))) + "\n").encode()
+    rows = _chained(own, flag, [(stamp, counter, 10000) for stamp in times], summaries)
+    return name, (head + "\n" + "\n".join(rows) + "\n").encode()
 
 
 def _case(client, make_case, payer_times, payee_times, *, payee_first=False, payer_notes=None, payee_notes=None):
@@ -128,10 +134,10 @@ def test_twenty_pairs_of_distinct_amounts_fold_without_a_review(client, make_cas
     """F36: twenty transfers, each booked by the payee a day later, every amount different: all folded by
     rule, nothing left to review."""
     cid = make_case("Synthetic twenty pairs")
-    payer = [f"2026-01-{day:02d} 10:00:00,SYN-A-0001,SYN-B-0002,借,{100 + day}.00,{9000 - day}.00" for day in range(1, 21)]
-    payee = [f"2026-01-{day + 1:02d} 09:00:00,SYN-B-0002,SYN-A-0001,贷,{100 + day}.00,{500 + day}.00" for day in range(1, 21)]
-    register(client, cid, ledger("payer.csv", _covered("SYN-A-0001", "借", payer)))
-    register(client, cid, ledger("payee.csv", _covered("SYN-B-0002", "贷", payee)))
+    payer = [(f"2026-01-{day:02d} 10:00:00", "SYN-B-0002", 10000 + 100 * day) for day in range(1, 21)]
+    payee = [(f"2026-01-{day + 1:02d} 09:00:00", "SYN-A-0001", 10000 + 100 * day) for day in range(1, 21)]
+    register(client, cid, ledger("payer.csv", _chained("SYN-A-0001", "借", payer)))
+    register(client, cid, ledger("payee.csv", _chained("SYN-B-0002", "贷", payee)))
     track_all(client, cid)
     count, _, folded = stats(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
@@ -161,3 +167,38 @@ def test_a_competitor_imported_later_reopens_a_three_day_fold(client, make_case)
     register(client, cid, ("payee-more.csv", more))
     track_all(client, cid)
     assert _state(client, cid) == (3, 0, [(1, 2)])
+
+
+def test_a_ledger_missing_a_record_between_the_two_leaves_them_for_judgment(client, make_case):
+    """P0-M (ruling 2026-12-10): the payee's ledger books two receipts of 100.00 from the payer, 30 seconds and
+    two days after its one payment, but the export lacks the first (the balance does not chain where it was).
+    The payment and the later receipt are then each other's only candidate within 3 days, yet the payee's
+    ledger shows a gap between them: the rule waits with a dot instead of folding the payment onto the other
+    receipt (one payment fewer). With the gap closed the payment folds with the first receipt by the
+    120-second rule and the later one stands alone."""
+    payer = [("2026-01-02 10:00:00", "SYN-B-0002", 10000)]
+    receipts = [("2026-01-02 10:00:30", "SYN-A-0001", 10000), ("2026-01-04 10:00:00", "SYN-A-0001", 10000)]
+    for drop, expected in ((False, (2, 1, [])), (True, (2, 0, [(1, 1)]))):
+        cid = make_case(f"Synthetic three-day gap {drop}")
+        payee = _chained("SYN-B-0002", "贷", receipts)
+        if drop:
+            # The later rows keep their balances, so the chain breaks where the receipt was.
+            payee = [row for row in payee if not row.startswith("2026-01-02 10:00:30")]
+        register(client, cid, ledger("payer.csv", _chained("SYN-A-0001", "借", payer)))
+        register(client, cid, ledger("payee.csv", payee))
+        track_all(client, cid)
+        assert _state(client, cid) == expected, drop
+
+
+def test_a_three_day_pair_without_a_balance_chain_waits(client, make_case):
+    """P0-M: the only pair a day apart folds only when both ledgers show by their balances that they lack no
+    record between the two; ledgers without a balance chain there leave it for judgment."""
+    cid = make_case("Synthetic three-day no balance")
+    for name, own, counter, flag, stamp in (("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", "2026-01-02 10:00:00"),
+                                            ("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", "2026-01-03 10:00:00")):
+        rows = [f"{COVER[0]},{own},SYN-Z-0009,{flag},1.00,", f"{stamp},{own},{counter},{flag},100.00,",
+                f"{COVER[1]},{own},SYN-Z-0009,{flag},1.00,"]
+        register(client, cid, ledger(name, rows))
+    track_all(client, cid)
+    assert _state(client, cid) == (2, 0, [(1, 1)])
+

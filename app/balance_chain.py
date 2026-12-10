@@ -78,6 +78,11 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     ``PENDING_FIELD`` detail, the same in both import passes, and read back
     the same way at analysis. Streams are keyed by ``(account_key, currency)``;
     ``account_key`` uses its own constant, not POLICY.
+``closed_rows(case_id, account, currency, start, end, *, after=True)`` and ``closed_span(...)``
+    One own ledger's records from start to end, with the nearest record
+    before (and after) them, in posting order when they lie in one closed
+    segment at consecutive positions, else None; closed_span tells whether
+    they do. The three-day same-pair rule and the trace grades read it.
 ``reversal_break(details) -> bool``
     Whether a record is of the amount-sign reading's reversal class
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
@@ -608,3 +613,54 @@ def ledger_evidence(case_id, flow_ids):
         else:
             result[flow_id] = {**base, "balance_kind": "post_book", "basis": BASIS, "posting_order": "", "order_scopes": []}
     return result
+
+
+
+def closed_rows(case_id, account, currency, start, end, *, after=True):
+    """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
+    there, else None (P0-M; T-A).
+
+    Every record of ``account``'s own ledger in ``currency`` written within
+    [start, end] (by its written time), with the nearest record before that
+    interval and, when ``after``, the nearest after it, must lie in one closed
+    segment of the chain (``ledger_evidence``) at consecutive posting
+    positions: no row is missing there, and none was hidden, unless rows
+    netting to twice an amount the other way coincide (the chain's own
+    accepted coincidence). A ledger with no balance column, a break, a
+    pending row, a segment start or end inside the interval, or records of
+    several members that no single segment orders is not closed (a break
+    before the earlier neighbour only starts the segment). The rows come
+    with the earlier neighbour first; read-only."""
+    from . import db
+
+    columns = """select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
+        where case_id=? and self_account=? and currency=? and trade_time is not null"""
+    params = [case_id, account, currency]
+    inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
+    before = db.q_raw(columns + " and trade_time<? order by trade_time desc,id desc limit 1", [*params, start])
+    later = db.q_raw(columns + " and trade_time>? order by trade_time,id limit 1", [*params, end]) if after else [{}]
+    if not before or not later:
+        return None
+    rows = {int(row["id"]): row for row in (*before, *inside, *(later if after else ()))}
+    evidence = ledger_evidence(case_id, rows)
+    if {str(key) for key in rows} - evidence.keys():
+        return None
+    scopes, ranked = None, []
+    for flow_id, row in rows.items():
+        item = evidence[str(flow_id)]
+        if not item.get("posting_order") or not item.get("order_scopes"):
+            return None
+        scopes = set(item["order_scopes"]) if scopes is None else scopes & set(item["order_scopes"])
+        ranked.append((int(item["posting_order"]), row))
+    ranked.sort(key=lambda pair: pair[0])
+    ranks = [rank for rank, _ in ranked]
+    if not scopes or ranks != list(range(ranks[0], ranks[0] + len(ranks))):
+        return None
+    return [row for _, row in ranked]
+
+
+def closed_span(case_id, account, currency, start, end):
+    """Whether one own ledger is closed and gapless from ``start`` to ``end`` (``closed_rows``), the
+    nearest records on both sides included. The same test serves the three-day same-pair rule and any
+    later program proof of a pair."""
+    return closed_rows(case_id, account, currency, start, end) is not None

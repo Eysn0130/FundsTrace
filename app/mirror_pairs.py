@@ -52,7 +52,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from array import array
 from collections import Counter, defaultdict, deque
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 import hashlib
 from itertools import accumulate
 import json
@@ -1551,6 +1551,19 @@ def _three_day(buckets, rules, boundary, spans=None):
     return pairs
 
 
+def _closed_between(case_id, payer, payee, dated):
+    """Both ledgers closed and gapless from the earlier record less TOLERANCE to the later one plus it
+    (a date-only record: its whole day), by balance_chain.closed_span (P0-M, ruling 2026-12-10).
+    A ledger with no balance chain there is not closed: the three-day rule then waits."""
+    from . import balance_chain
+    low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
+              else row["trade_time"] - TOLERANCE for row in (payer, payee))
+    high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
+               else row["trade_time"] + TOLERANCE for row in (payer, payee))
+    return all(balance_chain.closed_span(case_id, row["self_account"], row["currency"], low, high)
+               for row in (payer, payee))
+
+
 def _covered(payer, payee, spans):
     """Both ledgers cover every day between the two records, beyond either record's own day."""
     low, high = sorted((payer["trade_time"].date(), payee["trade_time"].date()))
@@ -2027,7 +2040,11 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     pairs = _three_day(buckets, rules, boundary, spans)
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
-    folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
+    # Each ledger must show it lacks no record between the two (P0-M): a
+    # record whose counterpart is missing would otherwise fold with the only
+    # other one of its key within three days.
+    pairs = [pair for pair in pairs if _closed_between(case_id, *pair, dated)]
+    folds =[("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
     parts = []
