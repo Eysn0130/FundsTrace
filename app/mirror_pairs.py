@@ -115,6 +115,29 @@ def _reversals(case_id):
     return set(marked) - paired, paired
 
 
+def _span(row, dated):
+    """The instants a record may stand at: its whole day when it states only its date, else its second."""
+    if row["id"] in dated:
+        start = datetime.combine(_clock(row).date(), time.min)
+        return start, start + DAY - timedelta(seconds=1)
+    return _stamp(row), _stamp(row)
+
+
+def _meets(rule, row, other, dated=frozenset()):
+    """Whether two records of one key may stand in one window of the rule: within TOLERANCE of each other
+    for the 120-second rule (a date-only record anywhere in its day, the day before or after a window
+    across midnight included: second external review of 2026-12-10, items 7 and 8), on one day for the
+    same-day rule, within RULE_DAYS days for the three-day rule."""
+    if rule == "120s":
+        if row["basis"] != other["basis"]:
+            return False
+        (low, high), (other_low, other_high) = _span(row, dated), _span(other, dated)
+        return other_low - high <= TOLERANCE and low - other_high <= TOLERANCE
+    if rule == "same_day":
+        return _day(row) == _day(other)
+    return abs(_day(other) - _day(row)) <= RULE_DAYS
+
+
 def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset()):
     """Folds a rule chose while a marked reversal of the other ledger competes in that rule's own window.
 
@@ -122,7 +145,8 @@ def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset(
     folded record (same ends, amount and currency, on the opposite ledger, inside the rule's window), the
     fold is not made; its records wait with the reversal for judgment, with a dot (_pending). A same-side
     payment judged one meets it on any relation of its records (``classes``), and a reversal stating only
-    its date lies in every window of its day (``dated``; external review of 2026-12-10, item 4)."""
+    its date spans its whole day (``dated``, _meets; external review of 2026-12-10, item 4, and its second
+    pass, item 8: the day before a window just past midnight too)."""
     if not reversals:
         return set()
     by_key = defaultdict(list)
@@ -137,8 +161,7 @@ def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset(
         for row, other in (two, two[::-1]):
             members = [rows[flow_id] for flow_id in (classes.of(row["id"]) if classes else [row["id"]]) if flow_id in rows]
             if any(reversal["self_account"] != member["self_account"] and reversal["id"] != other["id"]
-                   and (_Serials._within(rule, member, reversal)
-                        or rule != "three_day" and reversal["id"] in dated and _day(member) == _day(reversal))
+                   and _meets(rule, member, reversal, dated)
                    for member in members for reversal in by_key.get(_rule_key(member), ())):
                 contested.add((kept, folded, rule))
                 break
@@ -182,15 +205,12 @@ class _Serials:
             if (serial := _serial(row.get("trade_no"))) is not None:
                 self.by_key[_rule_key(row), serial].append(row)
         self.notes = {}
+        # Records stating only their date (_precision): each spans its day in a 120-second window.
+        self.dated = _precision(case_id, list(self.rows.values())) if self.by_key else set()
 
-    @staticmethod
-    def _within(rule, row, other):
+    def _within(self, rule, row, other):
         """The window of the rule that chose the pair (review of daa92cb): evidence outside it is none."""
-        if rule == "120s":
-            return row["basis"] == other["basis"] and abs(_stamp(row) - _stamp(other)) <= TOLERANCE
-        if rule == "same_day":
-            return _day(row) == _day(other)
-        return abs(_day(other) - _day(row)) <= RULE_DAYS
+        return _meets(rule, row, other, self.dated)
 
     def _same(self, row, other_side, rule):
         serial = _serial(row.get("trade_no"))
@@ -306,13 +326,29 @@ def _coverage(case_id, accounts):
           and trade_time is not null group by self_account""", [case_id, sorted(accounts)])}
 
 
-def _numbers_contradict(numbers, left, right):
-    """Both records state numbers of one scope (or shape), and none is shared.
+def _number_verdict(numbers, left, right):
+    """What the two records' numbers of one scope (or shape) say about one transfer (advisor ruling of
+    2026-12-10 on the second external review): "same" when each record reads exactly one whole number of
+    every scope both state and these agree; "differ" when one such scope disagrees, or either record reads
+    several numbers of it or one only in part (unclear: no evidence for a pair, and never folded); None when
+    no scope is stated by both. An ordinal (第N) alone is never evidence for a pair, only against one.
 
     ``numbers`` maps a record to {scope: {number}}: declared references by
     their scope, or free-text order numbers by their shape."""
     ours, theirs = numbers.get(left), numbers.get(right)
-    return bool(ours and theirs) and any(scope in theirs and not values & theirs[scope] for scope, values in ours.items())
+    if not (ours and theirs):
+        return None
+    common = [scope for scope in ours if scope in theirs]
+    if not common:
+        return None
+    if any(len(ours[scope]) != 1 or len(theirs[scope]) != 1 or ours[scope] != theirs[scope] for scope in common):
+        return "differ"
+    return "same" if any(scope != _ORDINAL for scope in common) else None
+
+
+def _numbers_contradict(numbers, left, right):
+    """Both records state numbers of one scope (or shape) that differ, or that are unclear (_number_verdict)."""
+    return _number_verdict(numbers, left, right) == "differ"
 
 
 # A closed set of order labels (after width and case folding). A bank's own
@@ -330,7 +366,20 @@ _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account
 
 # A summary naming the other bank's serial of the same transfer: the payer bank's (on a receipt) or the
 # payee bank's (on a payment). Read only right after the label, as the order labels are.
-_NAMED_SERIAL = re.compile(r"(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+# A serial named as the original transaction's (原付款行流水号, on a return or a reissue) is not this
+# transfer's: not read (second external review of 2026-12-10, item 5).
+_NAMED_SERIAL = re.compile(r"(?<!原)(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+# A number that runs on past what the pattern reads (PAY-2026/0001 read as PAY-2026) is read only in part.
+_RUNS_ON = frozenset("/\\|+&@~*")
+# An ordinal of the transfer (第1期, 第2笔): two records naming one order but different ordinals are two
+# payments of it (item 4). Never evidence for a pair.
+_ORDINAL = ("ordinal",)
+_ORDINAL_NUMBER = re.compile(r"第\s*([0-9]+)")
+
+
+def _read(pattern, text):
+    """The pattern's matches in text, each with whether its number runs on past the match."""
+    return [(match, match.end() < len(text) and text[match.end()] in _RUNS_ON) for match in pattern.finditer(text)]
 
 
 def _fold_text(value):
@@ -367,13 +416,15 @@ def _order_numbers(rows):
     for row in rows:
         excluded = endpoints[(row["payer_account"], row["payee_account"])] | {_fold_text(row.get("trade_no"))}
         shapes = defaultdict(set)
-        for token in _ORDER_NUMBER.findall(_fold_text(row.get("summary"))):
+        for match, partial in _read(_ORDER_NUMBER, _fold_text(row.get("summary"))):
+            token = match[1]
             digit = next((index for index, char in enumerate(token) if char.isdigit()), None)
             if digit is None or token in excluded:
                 continue
             prefix = token[:digit]
             if any(char.isalpha() for char in prefix) or token.isdigit() and len(token) >= 8 and not _is_date(token):
-                shapes[(prefix, len(token))].add(token)
+                # A number read in part is no number: it stands for itself alone (unclear, _number_verdict).
+                shapes[(prefix, len(token))].add(f"{token}\u2026{row['id']}" if partial else token)
         if shapes:
             found[row["id"]] = shapes
     # The other bank's serial a summary names (external review of 2026-12-10, item 6): a receipt naming
@@ -391,24 +442,32 @@ def _order_numbers(rows):
     named = defaultdict(set)
     for row in rows:
         paying = row["self_account"] == row["payer_account"]
-        for side, token in _NAMED_SERIAL.findall(_fold_text(row.get("summary"))):
-            key = (row["payer_account"], row["payee_account"], side)
-            serial = _evident_serial(token)
-            if (side == "付款") != paying and serial is not None and any(map(str.isdigit, serial)) and serial in own[key]:
-                named[key].add(row["id"])
-                found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
+        side = "收款" if paying else "付款"
+        key = (row["payer_account"], row["payee_account"], side)
+        # Every serial of the other side the summary names, as written: one names a record; several, or
+        # one read in part, name none (unclear), counted before any is matched to a record (item 5).
+        tokens = {f"{match[2]}\u2026{row['id']}" if partial else _evident_serial(match[2])
+                  for match, partial in _read(_NAMED_SERIAL, _fold_text(row.get("summary"))) if match[1] == side}
+        tokens = {token for token in tokens if token is not None and any(map(str.isdigit, token))}
+        if tokens & own[key]:
+            named[key].add(row["id"])
+            found.setdefault(row["id"], {})[("named_serial", side)] = tokens
     for row in rows:
         side = "付款" if row["self_account"] == row["payer_account"] else "收款"
         serial = _evident_serial(row.get("trade_no"))
         if serial is not None and named.get((row["payer_account"], row["payee_account"], side)):
             found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
+    # The ordinals of a record that names a number (item 4).
+    for row in rows:
+        if row["id"] in found and (ordinals := set(_ORDINAL_NUMBER.findall(_fold_text(row.get("summary"))))):
+            found[row["id"]][_ORDINAL] = {",".join(sorted(ordinals, key=int))}
     return found
 
 
 def _shares(numbers, left, right):
-    """Both records name one number of one scope (or shape): positive evidence."""
-    ours, theirs = numbers.get(left), numbers.get(right)
-    return bool(ours and theirs) and any(scope in theirs and values & theirs[scope] for scope, values in ours.items())
+    """Both records name one whole number of one scope (or shape), and no other number of theirs differs or
+    is unclear: positive evidence (_number_verdict)."""
+    return _number_verdict(numbers, left, right) == "same"
 
 
 def _stamp(row):
@@ -1207,9 +1266,16 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
             undated[_window_key(row)][row["self_account"] != row["payer_account"]] += 1
             undated_rows[_window_key(row)].append(row)
 
+    def window_keys(members):
+        """The relations and days these records' 120-second windows reach: the day before or after one
+        across midnight too (second external review of 2026-12-10, item 8)."""
+        return {(*_window_key(row)[:4], moved.date())
+                for row in members for shift in (-TOLERANCE, timedelta(0), TOLERANCE)
+                for moved in [_shift(row["trade_time"], shift)]}
+
     def dated_in(members):
         """The date-only records of these records' relations and days: they lie in any window of them."""
-        return [row for key in {_window_key(row) for row in members} for row in undated_rows[key]]
+        return [row for key in window_keys(members) for row in undated_rows[key]]
 
     deferred = set()
 
@@ -1229,7 +1295,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
     def unequal(left, right):
         """Whether one window holds unequal counts of the relation's records in the two ledgers (P0-M)."""
         extra = [0, 0]
-        for key in {_window_key(row) for row in (*left, *right)}:
+        for key in window_keys((*left, *right)):
             extra[0] += undated[key][0]
             extra[1] += undated[key][1]
         return len(left) + extra[0] != len(right) + extra[1]
@@ -1324,7 +1390,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
         for key, members in sorted(days.items(), key=_key_order):
             payer_account, payee_account, *_, day = key
             payers, payees = sides(members)
-            if (not payers or not payees or not any(row["id"] in dated for row in members)
+            # A relation of a window left here whole (``deferred``) takes part even with no date-only record
+            # of its own: the window's other relations must not be compared without it (second external
+            # review of 2026-12-10, item 6).
+            if (not payers or not payees or not any(row["id"] in dated or row["id"] in deferred for row in members)
                     # Boundary day of either ledger: left for user judgment (P0-2).
                     or any(day in coverage.get(account, ()) for account in (payer_account, payee_account))):
                 continue
@@ -1333,8 +1402,12 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
             if len(group) > 1:
                 # The payment's day is its component under the same-day rule; unequal counts of payments
                 # fold nothing (P0-M).
-                if _unequal_payments(row for _, members in group for row in members):
-                    withheld.update(row["cls"] for _, members in group for row in members)
+                every = [row for _, members in group for row in members]
+                if (_unequal_payments(every)
+                        # A window left here from a day too large to list pair by pair waits whole, joint or not
+                        # (second external review of 2026-12-10, item 2).
+                        or len(every) > GROUP_LIMIT and any(row["id"] in deferred for row in every)):
+                    withheld.update(row["cls"] for row in every)
                     continue
                 found, nodes = _joint(group, day_allowed, classes, evidence, timed=False,
                                       estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))

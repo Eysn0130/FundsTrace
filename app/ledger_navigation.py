@@ -443,6 +443,12 @@ def proven(case_id, account, anchor, direction):
             foreign_dated = _dated(case_id, foreign)
             if any(int(row["id"]) in foreign_dated or low <= transaction_time.clock(row) <= high for row in foreign):
                 return pending("no_exact_amount", window)
+        # Another ledger of the case may record the account's money moving between the anchor and the chosen
+        # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
+        # the step is then not proven (second external review of 2026-12-10, item 1).
+        ends = [transaction_time.clock(row) for row in chosen]
+        if _other_ledgers_between(case_id, account, anchor, min([at, *ends]), max([at, *ends])):
+            return pending("order_unknown", window)
         if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
             return pending("reverse_ambiguous", window)
         return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
@@ -482,6 +488,33 @@ def _other_basis_between(case_id, account, zoned, low, high):
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
         and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
+
+
+def _other_ledgers_between(case_id, account, anchor, low, high):
+    """Whether another ledger of the case records a transfer of the account in the anchor's currency, folded
+    with none of the account's own records, that could stand between ``low`` and ``high`` (the anchor's
+    clocks): on any day from ``low``'s to ``high``'s, so a record stating only its date or a few seconds off
+    the account's own clock counts; a record of the other clock basis a day further either way; one with no
+    time at all always."""
+    zoned = anchor.get("trade_time_utc") is not None
+    clock = transaction_time.sql_clock("f")
+    low_day, high_day = low.date(), high.date()
+    return bool(db.q_raw(f"""with own as (select id from effective_flows where case_id=? and self_account=?),
+        joined as (
+            select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
+            where m.case_id=? and o.flow_id in (select id from own)
+            union all
+            select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
+            where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
+        select 1 from effective_flows f where f.case_id=? and coalesce(f.self_account,'')<>''
+        and f.self_account<>? and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
+        and f.currency=? and f.id not in (select flow_id from joined)
+        and (f.trade_time is null
+             or f.trade_time_utc is {'not null' if zoned else 'null'} and cast({clock} as date) between cast(? as date) and cast(? as date)
+             or f.trade_time_utc is {'null' if zoned else 'not null'} and cast({clock} as date) between cast(? as date) and cast(? as date))
+        limit 1""", [case_id, account, case_id, case_id, case_id, account, account, account, anchor.get("currency") or "",
+                     low_day.isoformat(), high_day.isoformat(),
+                     (low_day - timedelta(days=1)).isoformat(), (high_day + timedelta(days=1)).isoformat()]))
 
 
 def _source_ordered(case_id, window, before):
