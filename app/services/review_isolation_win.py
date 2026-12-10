@@ -840,13 +840,17 @@ class Container:
         processes = []
         main = None
         try:
+            facts["step"] = "canaries"
             canaries = _Canaries()
+            facts["step"] = "pipe"
             pipe = _PipeRelay(gate_port, expected)
+            facts["step"] = "job"
             job = _job(2)
             with self._guard:
                 if self._cancelled:
                     raise Unavailable("cancelled")
                 self._running = job
+            facts["step"] = "relay"
             base = environment(folder, {key: value for key, value in extra.items()
                                         if key != "FUNDS_TRACE_REVIEW_KEY"})
             side = _Process(relay, folder, _environment_block({
@@ -874,6 +878,7 @@ class Container:
                     or facts["canary_hits"] != 0
                     or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
                 raise Unavailable("container_check")
+            facts["step"] = "harness"
             main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
                                                                  "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),
                             sid, expected, job, payload)
@@ -882,6 +887,7 @@ class Container:
                 raise Unavailable("cancelled")
             code = main.wait(max(0, deadline - time.monotonic()))
             facts.update(timed_out=code is None, pipe_clients=pipe.relayed, pipe_dropped=pipe.dropped)
+            facts.pop("step")
         finally:
             with self._guard:
                 self._running = None
