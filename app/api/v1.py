@@ -26,7 +26,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -590,6 +590,20 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, response: Respons
     response.headers["Cache-Control"] = "no-store"
     return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision),
             "pending": import_queue.pending(case_id, import_id, revision)}
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
+             operation_id="v1_apply_column_use")
+async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest, request: Request):
+    """Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them."""
+    from app.services import import_column_apply
+
+    with imports._naming_redo_preview():
+        result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
+                                                body.column_decisions)
+    if not result["committed"]:
+        _ask_columns(request, result["preview"])
+    return result
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")

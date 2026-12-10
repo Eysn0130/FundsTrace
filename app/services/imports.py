@@ -5156,13 +5156,17 @@ def _fresh_upload_reproduces(session, frozen):
     reading depends on the whole upload (its currency notes), which a plain
     upload of the batch alone cannot reproduce.
     """
+    # Proved under the reading it was frozen with: never replayed by a newer program.
+    return plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
+
+
+def plain_upload_shape(session, frozen):
+    """Whether the import was previewed as a plain upload of its retained original would be."""
     from . import book_scope
     return (session["surface"] in ("v1", "legacy") and session["filename"] != _DIRECTORY_ORIGINAL
             and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
             and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
-                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH}
-            # Proved under the reading it was frozen with: never replayed by a newer program.
-            and not import_column_decision.needs_proof(frozen))
+                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH})
 
 
 def _commit_after_update(case_id, import_id, surface, frozen):
