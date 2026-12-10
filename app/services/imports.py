@@ -1009,7 +1009,11 @@ def _bind_reading_history(case_id, plan, rows, stats):
         batch = cursor.fetchmany(1024)
     if links:
         plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
-    _table_history_conflicts(plan, rows, stats, conflicting, reason=table_import.READING_HISTORY_REASON)
+    # An archive's held row carries the archive basis, as its other history
+    # holds do; a package accepts the table basis on table sources only.
+    basis = (table_import.ARCHIVE_HISTORY_CONFLICT_BASIS if plan["profile"] in table_archive.SUPPORTED_PROFILES
+             else table_import.HISTORY_CONFLICT_BASIS)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=basis, reason=table_import.READING_HISTORY_REASON)
 
 
 def _bind_occurrence_history(case_id, plan, rows, stats):
