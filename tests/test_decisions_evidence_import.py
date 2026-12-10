@@ -409,10 +409,6 @@ def test_a_binding_without_its_region_is_refused():
 
 # The whole-region reader arrives with the import rules' I1 (PR #219); this
 # file is queued after it and the mark goes once I1 is on the main branch.
-needs_reader = pytest.mark.skipif(not hasattr(import_originals, "iter_region_rows"),
-                                  reason="the I1 whole-region reader (PR #219) is not on this branch yet")
-
-
 def _binding(view, header=None):
     [stored] = db.q_raw("select case_id, sha256, request_json from import_sessions where import_id=?",
                         [view["import_id"]])
@@ -435,7 +431,6 @@ _ORIGINAL = ("户名：SYN甲,,,,,\n"
              "合计,123.00,,,,\n").encode()
 
 
-@needs_reader
 def test_tools_read_the_bound_region_of_a_ready_preview_and_refuse_a_moved_preview(client, make_case):
     binding = _binding(preview(client, make_case("SYN evidence"), _ORIGINAL, filename="SYN-ledger.csv"))
 
@@ -451,7 +446,6 @@ def test_tools_read_the_bound_region_of_a_ready_preview_and_refuse_a_moved_previ
         evidence_import.TOOLS["declarations"].run({**binding, "preview_revision": "0" * 64}, {})
 
 
-@needs_reader
 def test_a_later_page_reads_the_sheet_head_not_the_previous_page(client, make_case):
     head = "交易时间,交易金额,备注,余额\n"
     page = "".join(f"2026-01-01 10:{minute:02d}:00,1.00,货款{minute},{100 + minute}.00\n" for minute in range(1, 5))
@@ -467,7 +461,6 @@ def test_a_later_page_reads_the_sheet_head_not_the_previous_page(client, make_ca
     assert found.text == "表外声明1条：第1行（表首）「户名：SYN甲」（无列相等）。"
 
 
-@needs_reader
 def test_a_failed_transaction_between_rows_does_not_break_the_chain(client, make_case):
     original = ("交易时间,交易金额,收付标志,余额,本方账号,交易状态\n"
                 "2026-01-01 10:00:00,10.00,X,110.00,SYN-A,成功\n"
@@ -482,7 +475,6 @@ def test_a_failed_transaction_between_rows_does_not_break_the_chain(client, make
     assert (found.numbers["value1_down"], found.numbers["value1_up"]) == (1, 1)
 
 
-@needs_reader
 def test_rows_with_no_own_account_read_are_not_chained_across_accounts(client, make_case):
     original = ("交易时间,交易金额,标记,余额,对方账号,交易账户\n"
                 "2026-01-01 10:00:00,50.00,J,1050.00,SYN-B,P\n"
@@ -496,7 +488,6 @@ def test_rows_with_no_own_account_read_are_not_chained_across_accounts(client, m
     assert "减1" not in found.text
 
 
-@needs_reader
 def test_a_second_statement_in_one_sheet_reads_its_own_holder(client, make_case):
     head = "交易时间,交易金额,收付标志,余额,对方账号\n"
     original = ("户名：SYN甲,,,,\n账号：0000222233334444,,,,\n" + head
@@ -514,7 +505,6 @@ def test_a_second_statement_in_one_sheet_reads_its_own_holder(client, make_case)
     assert "0000555566667777" in found.text and "（表首）「户名：SYN甲」" in found.text
 
 
-@needs_reader
 def test_a_page_of_pending_rows_still_ends_where_its_transactions_end(client, make_case):
     head = "交易时间,交易金额,收付标志,余额,摘要\n"
     original = ("户名：SYN甲,,,,\n" + head
@@ -533,7 +523,6 @@ def test_a_page_of_pending_rows_still_ends_where_its_transactions_end(client, ma
     assert "「户名：SYN乙」" in found.text
 
 
-@needs_reader
 def test_pending_rows_keep_their_time_so_a_balance_before_each_row_proves_nothing(client, make_case):
     original = ("交易时间,交易金额,收付标志,余额,本方账号\n"
                 "2026-01-01 10:00:00,10.00,X,100.00,SYN-A\n"
@@ -551,7 +540,6 @@ def _direction_proven(client, make_case, original, name):
     return evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
 
 
-@needs_reader
 def test_offset_times_of_accepted_and_pending_rows_read_together(client, make_case):
     original = ("交易时间,交易金额,借贷标志,余额,本方账号\n"
                 "2026-01-01T10:00:00+08:00,10.00,贷,110.00,SYN-A\n"
@@ -564,7 +552,6 @@ def test_offset_times_of_accepted_and_pending_rows_read_together(client, make_ca
                           "\"X\" 增0 减1 平0 未证0。")
 
 
-@needs_reader
 @pytest.mark.parametrize("original", [
     ("交易日期,交易时刻,收付标志,交易金额,余额,本方账号\n"
      "2026-01-01,10:00:00,X,10.00,100.00,SYN-A\n"
@@ -587,7 +574,6 @@ def test_a_balance_before_each_timed_row_is_not_proven_the_wrong_way(client, mak
     assert found.numbers["proven"] == 0, found.text
 
 
-@needs_reader
 def test_a_date_beside_a_clock_is_one_time_and_proves_a_balance_after_each_row(client, make_case):
     original = ("交易日期,交易时刻,收付标志,交易金额,余额,本方账号\n"
                 "2026-01-01,10:00:00,X,10.00,110.00,SYN-A\n"
@@ -601,7 +587,6 @@ def test_a_date_beside_a_clock_is_one_time_and_proves_a_balance_after_each_row(c
                           "\"Y\" 增0 减1 平0 未证0。")
 
 
-@needs_reader
 def test_a_dated_ledger_with_the_balance_before_each_row_is_not_proven_against_its_written_direction(
         client, make_case):
     original = ("交易日期,交易金额,借贷标志,余额,本方账号,对方账号\n"
@@ -615,7 +600,6 @@ def test_a_dated_ledger_with_the_balance_before_each_row_is_not_proven_against_i
     assert (found.numbers["proven"], found.numbers["conflict"], found.numbers["timed"]) == (0, 3, 0)
 
 
-@needs_reader
 def test_unread_flags_in_a_dated_segment_against_its_written_direction_are_not_proven(client, make_case):
     original = ("交易日期,交易金额,借贷标志,余额,本方账号,对方账号\n"
                 "2026-01-01,10.00,贷,100.00,SYN-A,SYN-B\n"
@@ -633,7 +617,6 @@ def test_unread_flags_in_a_dated_segment_against_its_written_direction_are_not_p
     assert "未按时刻定序，不计" in found.text
 
 
-@needs_reader
 def test_rows_at_one_time_of_day_against_their_written_direction_are_not_proven(client, make_case):
     original = ("交易时间,交易金额,借贷标志,余额,本方账号,对方账号\n"
                 + "".join(f"2026-01-01 10:00:00,{amount},{flag},{balance},SYN-A,SYN-B\n" for amount, flag, balance in
@@ -645,7 +628,6 @@ def test_rows_at_one_time_of_day_against_their_written_direction_are_not_proven(
     assert (found.numbers["proven"], found.numbers["timed"], found.numbers["doubted"]) == (0, 0, 2), found.text
 
 
-@needs_reader
 def test_an_unreadable_original_an_oversized_region_and_a_moved_region_are_unavailable(client, make_case, monkeypatch):
     binding = _binding(preview(client, make_case("SYN limits"), _ORIGINAL, filename="SYN-limits.csv"))
     tool = evidence_import.TOOLS["declarations"]
