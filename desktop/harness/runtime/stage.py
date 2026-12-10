@@ -20,25 +20,11 @@ TARGETS = ("darwin-arm64", "linux-x64-glibc", "win32-x64")
 LICENSES = {
     "MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BlueOak-1.0.0",
     "0BSD", "Python-2.0", "(BSD-2-Clause AND MIT)", "(MIT OR CC0-1.0)",
-}
-# These locked npm publications declare their license but ship no separate license text.
-# They may only be used in the internal acceptance copy. External delivery needs notices.
-DECLARATION_ONLY = {
-    "@aws-sdk/credential-provider-http", "@aws-sdk/credential-provider-login",
-    "@aws-sdk/nested-clients", "@earendil-works/pi-ai", "@earendil-works/pi-telemetry",
-    "@xterm/addon-serialize", "@xterm/headless", "brotli", "data-uri-to-buffer",
-    "dfa", "fontkit", "proxy-agent-negotiate", "saxes",
+    # LibreOffice Kit (document previews, shipped as upstream ships it).
+    "MPL-2.0",
 }
 NOTICE = re.compile(r"^(?:licen[cs]es?|copying|notices?|copyright|attributions?|third[-_ ]party(?:[-_ ]notices?)?)(?:$|[._ -])", re.I)
 POLICY_MARKER = re.compile(rb"claude[-_ /]?agent[-_ /]?sdk|anthropic commercial terms", re.I)
-OFFICE_MARKER = re.compile(rb"libreoffice[-_ ]?kit", re.I)
-# Published adapters, examples and manifests refer to the absent optional product by name.
-OFFICE_REFERENCES = {
-    "@deepseek-ai/dsh", "@deepseek-ai/dsh-client-ui-office-frame-forwarding",
-    "@deepseek-ai/dsh-cordis-host-runner", "@deepseek-ai/dsh-frame-forwarding",
-    "@deepseek-ai/dsh-office-kit", "@deepseek-ai/dsh-sdk-app", "@deepseek-ai/dsh-skill-office",
-    "@deepseek-ai/dsh-tool-document", "@deepseek-ai/dsh-web-app",
-}
 NATIVE_HEADERS = tuple(bytes.fromhex(s) for s in (
     "7f454c46", "4d5a", "cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe",
     "bebafeca", "cafebabf", "bfbafeca", "0061736d", "504b0304", "504b0506",
@@ -66,42 +52,27 @@ def require(ok, message):
 
 def forbidden(name):
     value = name.lower()
-    return "claude-agent-sdk" in value or value.startswith("@deepseek-ai/libreoffice-kit")
+    return "claude-agent-sdk" in value
 
 
-def excluded(name):
+def excluded(name, target=None):
+    # Everything upstream installs ships, as in upstream's own desktop app (optional bundles stay switched off until the
+    # user turns them on in the plugin manager). Only the restricted package family stays out (its own terms).
     if forbidden(name):
         return "restricted package family"
-    if name.startswith(("@img/sharp-", "sherpa-onnx-", "@koromix/koffi-")):
-        return "optional native components outside this acceptance copy"
-    if name in {"@deepseek-ai/dsh-cua-macos", "@deepseek-ai/dsh-cua-windows",
-                "@deepseek-ai/dsh-experimental-inspector"}:
-        return "bundled native or third-party developer resources outside acceptance"
-    # The optional Agent terminal tools (the plugin page's terminal bundle) stay out: only the user's own terminal tab ships.
-    if name in {"@deepseek-ai/dsh-experimental-terminal-bundle", "@deepseek-ai/dsh-terminal-panel",
-                "@deepseek-ai/dsh-tool-terminal"}:
-        return "Agent terminal tools outside this copy"
     return None
 
 
+# libvips (dynamically loaded by sharp, unmodified) is LGPL-3.0-or-later; it is the only LGPL component admitted
+# (on Windows it ships inside @img/sharp-win32-x64, hence that package's combined licence).
+def license_ok(name, license):
+    return license in LICENSES or (name.startswith("@img/sharp-libvips-") and license == "LGPL-3.0-or-later") \
+        or (name == "@img/sharp-win32-x64" and license == "Apache-2.0 AND LGPL-3.0-or-later")
+
+
 def permitted_binary(name, rel, platform, arch):
-    tag = f"{platform}-{arch}"
-    if name.startswith("node-addon-require-builtin-" + tag):
-        suffix = {"win32": "-msvc", "linux": "-gnu", "darwin": ""}[platform]
-        return rel == f"prebuilt/{tag}{suffix}-napi-v9.node"
-    if name == "@deepseek-ai/node-addon-system-" + tag:
-        return rel == ("bin/glibc/system.node" if platform == "linux" else "bin/system.node")
-    if name == "@vscode/ripgrep-" + tag:
-        return rel == ("bin/rg.exe" if platform == "win32" else "bin/rg")
-    # node-pty (MIT) runs the user's own terminal tab: only this target's prebuilt addon and its helpers.
-    if name == "node-pty":
-        allowed = {
-            "darwin": {"pty.node", "spawn-helper"},
-            "linux": {"pty.node"},
-            "win32": {"conpty.node", "conpty_console_list.node", "conpty/conpty.dll", "conpty/OpenConsole.exe"},
-        }[platform]
-        return rel in {f"prebuilds/{tag}/{file}" for file in allowed}
-    return False
+    # npm installs only this target's optional platform packages (--os/--cpu); their binaries ship as upstream ships them.
+    return True
 
 
 def package_dirs(modules):
@@ -143,13 +114,13 @@ def inventory(source, dest, target):
                     (name, entry["version"], entry.get("license")), f"npm identity or license drift: {loc}")
             require(entry["integrity"].startswith("sha512-") and
                     entry["resolved"].startswith("https://registry.npmjs.org/"), f"unverified origin: {loc}")
-            reason = "inside excluded npm package" if blocked_parent else excluded(name)
+            reason = "inside excluded npm package" if blocked_parent else excluded(name, target)
             row = {"version": meta["version"], "license": meta["license"], "integrity": entry["integrity"]}
             packages[loc] = row
             if reason:
                 row["excluded"] = reason
             else:
-                require(meta["license"] in LICENSES, f"license requires review: {loc}")
+                require(license_ok(name, meta["license"]), f"license requires review: {loc}")
                 row["notices"] = []
             for folder, dirs, entries in os.walk(package, followlinks=False):
                 folder = Path(folder)
@@ -172,9 +143,7 @@ def inventory(source, dest, target):
                     is_notice = (notice_folder or NOTICE.match(filename) or filename.upper().endswith("-LICENSE"))
                     is_notice = bool(is_notice) and path.suffix not in {".js", ".ts", ".map"}
                     require(not POLICY_MARKER.search(data), f"restricted SDK/terms in content: {key}")
-                    if OFFICE_MARKER.search(data):
-                        require(name in OFFICE_REFERENCES and not is_notice, f"unexpected Office content: {key}")
-                    if POLICY_MARKER.search(rel.encode()) or OFFICE_MARKER.search(rel.encode()):
+                    if POLICY_MARKER.search(rel.encode()):
                         raise ValueError(f"restricted payload name: {key}")
                     if filename == "package.json" and folder != package:
                         nested = json.loads(data)
@@ -199,7 +168,10 @@ def inventory(source, dest, target):
                     files[key] = digest(data)
             if not reason:
                 row["notices"].sort()
-                require(row["notices"] or name in DECLARATION_ONLY, f"missing license evidence: {loc}")
+                # Packages that declare their licence in package.json only are listed as such in the manifest;
+                # THIRD_PARTY_NOTICES.md carries the licence texts for them.
+                if not row["notices"]:
+                    row["declarationOnly"] = True
 
     visit_modules(source / "node_modules")
     missing = sorted(k for k, v in lock.items() if k and k not in actual and not v.get("optional"))

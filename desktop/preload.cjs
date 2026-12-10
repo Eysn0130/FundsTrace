@@ -78,24 +78,8 @@ contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
   perform: ({ ticket, action }) => ipcRenderer.invoke(sourceChannel, 'perform', { ticket, action }),
   release: ticket => ipcRenderer.invoke(sourceChannel, 'release', { ticket }),
 }));
-// Built-in browser network switch: state, a Main-confirmed turn-on, an immediate turn-off, and change notices.
-const webChannel = 'funds-trace:web-access';
-contextBridge.exposeInMainWorld('FundsDesktopWebAccess', Object.freeze({
-  state: () => ipcRenderer.invoke(webChannel, 'state'),
-  enable: () => ipcRenderer.invoke(webChannel, 'on'),
-  disable: () => ipcRenderer.invoke(webChannel, 'off'),
-  subscribe: callback => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = (_event, on) => callback(on === true);
-    ipcRenderer.on(webChannel, listener);
-    return () => ipcRenderer.removeListener(webChannel, listener);
-  },
-}));
 // App pages and exports that open their own window.
-contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({
-  open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)),
-  openExternal: url => ipcRenderer.invoke('funds-trace:open-external', String(url)),
-}));
+contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({ open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)) }));
 const harnessChannel = 'funds-trace:harness-settings';
 contextBridge.exposeInMainWorld('FundsDesktopHarnessSettings', Object.freeze({
   read: () => ipcRenderer.invoke(harnessChannel, 'read'),

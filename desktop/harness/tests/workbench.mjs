@@ -6,13 +6,14 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import { _electron as electron } from 'playwright-core';
+import {execFileSync} from 'node:child_process';
 import {verifyHarnessFlow} from './flow.mjs';
 
 const desktop = fileURLToPath(new URL('../../',import.meta.url));
 const gateDir = await mkdtemp(path.join(tmpdir(),'fundstrace-flow-'));
-// 完全权限 (the default) reaches files outside the case folder; a FundsTrace-protected place stays refused.
-const outsideDir = await mkdtemp(path.join(tmpdir(),'fundstrace-outside-')), guardedDir = await mkdtemp(path.join(tmpdir(),'fundstrace-guarded-'));
-const env = {...process.env, FT_HARNESS_TEST_GATE:gateDir, FT_AGENT_PROTECTED_PATHS:guardedDir};
+// 完全权限 (the default) reaches files outside the case folder, as upstream's does.
+const outsideDir = await mkdtemp(path.join(tmpdir(),'fundstrace-outside-'));
+const env = {...process.env, FT_HARNESS_TEST_GATE:gateDir};
 delete env.ELECTRON_RUN_AS_NODE;
 let app;
 async function until(read,description) {
@@ -23,6 +24,9 @@ try {
   app = await electron.launch({args:[desktop,'--synthetic','--agent-workbench','--agent-workbench-acceptance'],
     executablePath:process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop,'package.json'))('electron'),env,timeout:60000});
   const page=await until(()=>app.context().pages().find(p=>/^http:\/\/127\.0\.0\.1:\d+\//.test(p.url())), 'The synthetic canvas did not open');
+  // An app request's own headers (what Main adds): used below to look for leaks.
+  let appHeaders={};
+  page.on('request',async request=>{ if(Object.keys(appHeaders).length)return; try{ const headers=await request.allHeaders(); if(Object.keys(headers).some(name=>/^x-(fundstrace|ft-)/i.test(name)))appHeaders=headers; }catch{} });
   await page.locator('#caseSelect option').first().waitFor({state:'attached'});
   await page.waitForFunction(()=>typeof window.FundsAgentPanel?.toggle==='function' && new URL(location.href).searchParams.has('case_id'));
   assert.equal(await page.locator('#ft-agent-workbench').count(),0);
@@ -46,11 +50,17 @@ try {
     return until(async()=>{const text=await transcriptText();const at=text.lastIndexOf('FT-WRITE '+target);const after=at<0?'':text.slice(at);
       return /write-ok/.test(after)?'ok':/write-denied/.test(after)?'denied':null;},'No answer to the write check');
   }
-  const outsideFile=path.join(await realpath(outsideDir),'agent-note.md'), guardedFile=path.join(await realpath(guardedDir),'planted.md');
+  const outsideFile=path.join(await realpath(outsideDir),'agent-note.md');
   assert.equal(await askWrite(outsideFile),'ok','完全权限 did not write outside the case folder');
   assert.equal((await readFile(outsideFile,'utf8')).trim(),'synthetic file-access check');
-  assert.equal(await askWrite(guardedFile),'denied','a protected place was writable');
-  assert.equal(await stat(guardedFile).then(()=>true,()=>false),false);
+  // Main's credentials are nowhere an Agent shell can look: no process's arguments or environment carries the
+  // bootstrap header value or the gateway's per-window headers.
+  await page.evaluate(()=>fetch('/api/cases',{cache:'no-store'}).catch(()=>{}));
+  await until(()=>Object.keys(appHeaders).length>0,'no app request observed');
+  const credentials=Object.entries(appHeaders).filter(([name])=>/^x-(fundstrace|ft-)/i.test(name)).map(([,value])=>value).filter(value=>value&&value.length>=16);
+  assert.ok(credentials.length,'no app credential observed');
+  const processes=execFileSync('/bin/ps',['-axeww','-o','command='],{encoding:'utf8',maxBuffer:64<<20});
+  for(const value of credentials)assert.ok(!processes.includes(value),'a credential is visible in a process list');
   // 案件内修改 in the same conversation: upstream itself keeps writes inside the case folder.
   const composerNow=first.locator('[data-conversation-variant=main] [data-composer-input]').first();
   await composerNow.click(); await composerNow.pressSequentially('/permission workspace-write',{delay:5}); await composerNow.press('Enter');
@@ -99,9 +109,9 @@ try {
   await until(async()=>await fontPx()==='17px','The conversation did not take the font size');
   await setFont(Number.parseInt(fontBefore,10)||14);
   await until(async()=>await fontPx()===fontBefore,'The conversation did not follow the font size back');
-  console.log(JSON.stringify({fullAccessWritesOutside:true,protectedRefused:true,caseOnlyOutsideNotWritten:true,fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+  console.log(JSON.stringify({fullAccessWritesOutside:true,credentialsInProcesses:false,caseOnlyOutsideNotWritten:true,fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
 } finally {
   await app?.close();
   await rm(gateDir,{recursive:true,force:true});
-  await rm(outsideDir,{recursive:true,force:true}); await rm(guardedDir,{recursive:true,force:true});
+  await rm(outsideDir,{recursive:true,force:true});
 }

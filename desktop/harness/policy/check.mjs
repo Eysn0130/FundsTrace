@@ -62,10 +62,14 @@ try {
   const policyFile = path.join(scratch, 'managed.patch.yml');
   const clean = invoke(['--dump-default-config']);
   writeFileSync(policyFile, await createHarnessPolicy({runtimeDir, dump:clean}), {mode:0o600});
-  const args = ['--patch', policyFile];
+  // FundsTrace's settings profile writes session logs off once (workbench/settings.mjs seed v3); the user may turn them
+  // on there. Applied here as that user layer would be.
+  const userDefault = path.join(scratch, 'user-default.patch.yml');
+  writeFileSync(userDefault, "- id: session-log-deepseek\n  name: '@deepseek-ai/dsh-session-log-deepseek'\n  config:\n    enabled: false\n", {mode:0o600});
+  const args = ['--patch', userDefault, '--patch', policyFile];
   const dump = invoke([...args, '--dump-config']);
   await verifyHarnessPolicy({runtimeDir, dump});
-  await assert.rejects(verifyHarnessPolicy({runtimeDir,dump:clean}), /diverged/);
+  await assert.rejects(verifyHarnessPolicy({runtimeDir,dump:clean}), /kept-off/);
   await assert.rejects(createHarnessPolicy({runtimeDir,dump:clean.replace('id: terminal-controller','id: unexpected-controller')}), /Unrecognized/);
 
   for (const name of ['policy.mjs','readback.mjs','check-host.mjs']) {

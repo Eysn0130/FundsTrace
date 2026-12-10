@@ -652,7 +652,8 @@ export function apply(ctx) {
   if (typeof process.send !== 'function' || !root || !path.isAbsolute(root) || root === homedir() ||
       [homedir(),userInfo().homedir].some(home => [home,path.join(home,'.dsh'),path.join(home,'.deepseek')].includes(path.resolve(root)))) return;
   const {version,localeIds} = startupMetadata();
-  const workbench = process.env.FT_WORKBENCH_SANDBOX === '1';
+  // In the Agent workbench, conversations start from this profile when they open (case Hosts copy it then).
+  const workbench = process.env.FT_WORKBENCH === '1';
   ctx.inject(['settings'], host => {
     const send = message => { if (process.connected) process.send({channel,...message}, () => {}); };
     let resolveHistory;
@@ -681,12 +682,9 @@ export function apply(ctx) {
       }
       const view = {version,canReadAccountModels,writable:host.settings.writable,fields:fieldProjection(host,rows,presets,localeIds),
         presets,providers,providerTypes:protocols.length ? [{id:'custom',protocols,revision:pi.revision,advanced:advancedProvider(pi,['providers','new-route'],'custom')}] : [],
-        canOpenConfig:Boolean(controllerRef(host)?.openSettingsDocument)&&!workbench,inventory:await inventory(host)};
-      // In the Agent workbench the Host is sandboxed (no system opens) and the embedded conversation is Chinese only,
-      // so the config-file opener and the interface-language row would be controls that do nothing.
+        canOpenConfig:Boolean(controllerRef(host)?.openSettingsDocument),inventory:await inventory(host)};
+      // The embedded conversation follows FundsTrace's Chinese interface, so the language row would do nothing there.
       if(workbench)delete view.fields.language;
-      // Provider changes would land outside the settings the policy accepts and reach no case Host yet.
-      if(workbench)view.providersLocked=true;
       if(workbench)view.appliesOnOpen=true;
       return view;
     }
@@ -703,7 +701,6 @@ export function apply(ctx) {
       const action = message.action;
       if (message.operation !== 'change' || !action || typeof action !== 'object' || Array.isArray(action)) fail();
       if(action.type==='readModelPage')return read(true);
-      if(workbench&&action.type!=='set'&&action.type!=='readCatalog')fail('DSH_UNAVAILABLE');
       if(action.type==='readCatalog')return readCatalog(host,action.id);
       if (action.type === 'openConfig') {
         const controller = controllerRef(host);

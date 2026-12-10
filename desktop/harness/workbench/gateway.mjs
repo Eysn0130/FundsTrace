@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listOutputs, resolveOutput, renameOutput, trashOutput, systemOpenable } from './outputs.mjs';
+import { listOutputs, resolveOutput, renameOutput, trashOutput } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -35,7 +35,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, webAccess = () => false }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -86,7 +86,6 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       const file = await resolveOutput(host.work,input.id);
       if (!file) { json(200,{done:false}); return; }
       if (action === 'reveal') { system.showItemInFolder(file); json(200,{done:true}); return; }
-      if (!systemOpenable(file)) { json(200,{done:false,reason:'type'}); return; }
       json(200,{done:!(await system.openPath(file))});
       return;
     }
@@ -131,11 +130,6 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       if (binding) {
         headers['cache-control']='no-store';
         headers['referrer-policy']='no-referrer';
-        // Harness documents may frame outside pages (the built-in browser) only while the network switch is on;
-        // images stay the app's own (a remote image in a reply never loads), and no plugins or outside form posts.
-        if (String(headers['content-type']||'').startsWith('text/html')) {
-          headers['content-security-policy']="frame-src 'self' blob:"+(webAccess()?' https: http:':'')+"; img-src 'self' data: blob:; object-src 'none'; form-action 'self'; webrtc 'block'";
-        }
         if (response.statusCode >= 300 && response.statusCode < 400 && headers.location) {
           // The embedded client uses Main-owned peer admission without redirect login.
           response.destroy();res.writeHead(502).end();return;

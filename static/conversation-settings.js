@@ -313,7 +313,7 @@
           // Each case conversation reads these when it opens; one already open keeps what it started with.
           if(state.appliesOnOpen)body.append(el('p','更改对之后打开的案件对话生效。','fta-description'));
           presetCards(section,body,seat);
-          fieldGroup(section,body,'会话操作',['language','busyAction'],{language:'用于会话状态和工具标签。',busyAction:'在回复生成期间按下发送时执行。'});
+          fieldGroup(section,body,'会话操作',['language','busyAction','linkOpening'],{language:'用于会话状态和工具标签。',busyAction:'在回复生成期间按下发送时执行。',linkOpening:'对话里的网页链接在内置浏览器或系统浏览器中打开。'});
           const modes=['transcriptView','collapseTiming'];
           if(state.fields.transcriptView?.value!=='verbose')modes.push('foldedReplies');
           modes.push('performanceUsage');
@@ -323,13 +323,8 @@
           void window.FundsSessionHistory?.mountHistoryWorkspaces(workspaces,section);
         }else if(id==='privacy'){
           fieldGroup(section,body,'访问权限',['permission'],{permission:'只用于之后创建的会话。'});
-          if(state.fields.sessionLog)fieldGroup(section,body,'数据共享',['sessionLog'],{sessionLog:'允许符合条件的官方 DeepSeek 模型请求附带会话日志。'});
-          else{
-            // The offline build mounts no session-log upload at all: say so instead of a switch that does nothing.
-            heading(body,'数据共享');
-            const row=el('div',undefined,'ft-pref-row'),text=el('div',undefined,'ft-pref-text');
-            text.append(el('span','发送会话日志'),el('small','当前版本不发送会话日志。'));row.append(text);body.append(row);
-          }
+          // Off until the user turns it on (FundsTrace's default; nothing goes out without the user acting).
+          fieldGroup(section,body,'数据共享',['sessionLog'],{sessionLog:'允许符合条件的官方 DeepSeek 模型请求附带会话日志。默认关闭。'});
         }else if(id==='about'){
           if(state.version){const line=el('div',undefined,'ft-pref-row');line.append(el('span','DeepSeek Harness'),el('span',state.version));body.append(line)}
           if(state.canOpenConfig&&desktop&&state.fields.developerTools?.value===true)body.append(button('打开配置文件',()=>section.change({type:'openConfig'})));
@@ -362,9 +357,7 @@
               body.append(row('API 密钥',input,credentialHelp(provider)));
             }
           }
-          // Outside models are not connected in the Agent workbench yet (sending case data out needs consent first).
-          if(state.providersLocked){const row=el('div',undefined,'ft-pref-row'),text=el('div',undefined,'ft-pref-text');text.append(el('span','外部模型'),el('small','外部模型还未接入，对话使用本机模型。'));row.append(text);body.append(row)}
-          else if(state.writable&&(state.providerTypes?.length||state.providers.some(p=>!p.configured)))body.append(button('＋ 添加模型提供商',()=>edit(null),'ft-provider-add'));
+          if(state.writable&&(state.providerTypes?.length||state.providers.some(p=>!p.configured)))body.append(button('＋ 添加模型提供商',()=>edit(null),'ft-provider-add'));
         }
         if(focus)body.querySelector(focus==='defaultPreset'?'[name=ft-default-preset]:checked':'[data-preference="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
       }
@@ -685,7 +678,7 @@
   }
   function searchEntries(){
     const categories={appearance:['fontSize','codeFontSize','terminalFontSize','textFontFamily','codeFontFamily','terminalFontFamily'],
-      conversation:['language','busyAction','defaultPreset','transcriptView','collapseTiming','foldedReplies','performanceUsage','developerTools'],
+      conversation:['language','busyAction','linkOpening','defaultPreset','transcriptView','collapseTiming','foldedReplies','performanceUsage','developerTools'],
       privacy:['permission','sessionLog']};
     const entries=[];
     for(const [id,keys] of Object.entries(categories))for(const key of keys){

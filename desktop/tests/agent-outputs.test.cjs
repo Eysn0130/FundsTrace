@@ -9,7 +9,7 @@ const { pathToFileURL } = require('node:url');
 const load = () => import(pathToFileURL(path.join(__dirname, '..', 'harness', 'workbench', 'outputs.mjs')).href);
 
 test('agent outputs list only the case workspace files, relative and without hidden or linked entries', async () => {
-  const { listOutputs, resolveOutput, renameOutput, trashOutput, systemOpenable } = await load();
+  const { listOutputs, resolveOutput, renameOutput, trashOutput } = await load();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-'));
   const work = path.join(root, 'workspace');
   const outside = path.join(root, 'outside.txt');
@@ -47,9 +47,6 @@ test('agent outputs list only the case workspace files, relative and without hid
     assert.equal(await trashOutput(work, '小结.md', file => { trashed.push(file); }), true);
     assert.deepEqual(trashed, [path.join(fs.realpathSync(work), '小结.md')]);
     assert.equal(fs.readFileSync(outside, 'utf8'), 'secret');
-    // Only documents, sheets, slides, images and plain text go to the system's default application.
-    for (const name of ['a.docx', 'b.XLSX', 'c.pdf', 'd.png', 'e.md', 'f.pptx']) assert.equal(systemOpenable(name), true, name);
-    for (const name of ['a.exe', 'b.sh', 'c.command', 'd.html', 'e.svg', 'f.app', 'g.bat', 'h.ps1', 'i.lnk', 'j.js', 'k.py', 'l.docm', 'm', 'n.doc', 'o.xls', 'p.rtf', 'q.csv', 'r.tsv']) assert.equal(systemOpenable(name), false, name);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

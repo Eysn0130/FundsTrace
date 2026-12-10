@@ -54,21 +54,7 @@
     try { if (store) store.setItem(prefKey, JSON.stringify(list)); else localStorage.setItem(pinKey, JSON.stringify(list)); unsaved = null; }
     catch { unsaved = list; window.FundsFeedback?.notify?.({scope: caseContext(), title: '置顶未能保存，只在本次使用中有效', severity: 'warning'}); }
   };
-  // Built-in browser: offered only in the desktop app and only once the offline policy enables the upstream tab
-  // (flipped together with desktop/harness/policy). The network switch belongs to Main.
-  const BROWSER_POLICY = true;
-  const webAccess = window.FundsDesktopWebAccess;
-  const browserOffered = () => BROWSER_POLICY && Boolean(webAccess);
-  let webOn = Boolean(webAccess), staleFrame = false;
-  if (webAccess) {
-    void webAccess.state().then(on => { webOn = on === true; }, () => {});
-    // The Harness document's CSP follows the switch when it is served: a change needs a fresh document.
-    webAccess.subscribe(on => {
-      webOn = on; staleFrame = true;
-      if (!on && view?.tab === 'browser') leave(); else reloadFrame();
-    });
-  }
-  const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && (k !== 'browser' || browserOffered())) : []; };
+  const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k]) : []; };
   const nameOf = id => id.split('/').pop();
   const fileById = id => files.find(f => f.id === id);
   const running = () => sessions.some(s => s.running);
@@ -302,16 +288,10 @@
     if (groups.notes?.length) items.push(kindRow('notes', 1));
     const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
     // The browser row appears once the offline policy offers the upstream browser tab (desktop only).
-    for (const key of browserOffered() ? ['terminal', 'browser', 'files'] : ['terminal', 'files']) {
-      const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), lock: key === 'browser' && !webOn, pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
+    for (const key of ['terminal', 'browser', 'files']) {
+      const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
       r.addEventListener('pointerenter', closeList);
       items.push(r);
-      // While online, the way back offline sits right under the browser.
-      if (key === 'browser' && webOn) {
-        const off = row('关闭联网', {level: 2, icon: kindIcon('browser'), onOpen: () => { closeMenu(); void webAccess.disable().catch(() => {}); }});
-        off.addEventListener('pointerenter', closeList);
-        items.push(off);
-      }
     }
     tree.replaceChildren(...items);
     const first = tree.querySelector('[role=treeitem]'); if (first) first.tabIndex = 0;
@@ -380,7 +360,7 @@
     actions.replaceChildren(
       act('重命名', () => rename(item, f), busy, hint, true),
       act('在文件夹中显示', () => fileAction('reveal', {id: f.id})),
-      act('用其他应用打开', async () => { const r = await fileAction('open', {id: f.id}); if (!r?.done) window.FundsFeedback?.notify?.({scope: caseContext(), title: r?.reason === 'type' ? '这类文件不交给其他应用打开' : '未能打开这个文件', severity: 'warning'}); }),
+      act('用其他应用打开', async () => { const r = await fileAction('open', {id: f.id}); if (!r?.done) window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能打开这个文件', severity: 'warning'}); }),
       act('移到回收站', () => trash(f), busy, hint, true),
     );
     actions.lastChild.classList.add('cf-danger');
@@ -454,12 +434,6 @@
     listFor?.removeAttribute('data-listing'); listFor = listKind = null;
   });
   function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
-  // The browser is online by default; after 关闭联网 opening it turns the network back on (no dialog).
-  async function askNetwork(focus, extra = {}) {
-    let on = false;
-    try { on = await webAccess.enable(); } catch {}
-    if (on) { webOn = true; staleFrame = true; openPage('browser', focus, extra); }
-  }
   tree.addEventListener('keydown', event => {
     const rows = [...tree.querySelectorAll('[role=treeitem]')], i = rows.indexOf(document.activeElement);
     if (i < 0) return;
@@ -504,7 +478,6 @@
     show();
   }
   function openPage(tab, focus = null, extra = {}) {
-    if (tab === 'browser' && !webOn) { closeMenu(); if (webAccess) void askNetwork(focus, extra); return; }
     view = {tab, from: 'canvas', ...extra};
     enter(focus);
     show();
@@ -528,7 +501,6 @@
     if (!path || !view || frameTarget !== target) return;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
-    if (staleFrame) { force = true; staleFrame = false; frame.removeAttribute('src'); }
     if (!force && frame.getAttribute('src')?.startsWith(path)) frame.contentWindow.location.hash = hash;
     else frame.src = path + hash;
   }

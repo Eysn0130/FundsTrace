@@ -7,8 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds, classifyRequest, publicWebUrl, publicAddress, foreignFrame, resolvableHost } = require('./host-policy.cjs');
-const net = require('node:net');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -117,52 +116,27 @@ else {
       const localSession = session.fromPartition(`funds-trace-${randomUUID()}`, { cache: false });
       localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       localSession.setPermissionCheckHandler(() => false);
-      // Built-in browser network switch: on by default like an ordinary browser (the user can turn it off). Requests are judged
-      // by the origin that started them (host-policy classifyRequest), not by the window: the browser tab is an
-      // iframe in the same window and session as the app.
-      const web = { on: true, tainted: new Set(), resolved: new Map() };
+      // FundsTrace's credentials and headers reach only FundsTrace's own service, and a web page (the built-in browser
+      // tab is an iframe in this same session) never reaches the app through its origin: requests are judged by the
+      // origin that started them, and an outside redirect back to the app is refused by request id. Everything else
+      // loads as in upstream's browser.
+      const tainted = new Set();
       const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
       const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
-        resourceType: details.resourceType, network: web.on, confirmed: () => true, tainted: web.tainted.has(details.id) });
-      // Every outside request (a page's own included) must resolve only to public
-      // addresses: names pointing at this computer or the local network are refused. Answers are kept briefly.
-      async function publicName(url) {
-        const host = resolvableHost(url);
-        if (net.isIP(host)) return publicAddress(host);
-        // Only refusals are remembered (briefly); an allowed name is resolved again each time, so a later answer
-        // pointing at a local address is still caught (Chromium's own cache serves the repeat lookups).
-        const refused = web.resolved.get(host);
-        if (refused && refused > Date.now()) return false;
-        let ok = false;
-        try {
-          const answer = await localSession.resolveHost(host);
-          ok = Boolean(answer?.endpoints?.length) && answer.endpoints.every(endpoint => publicAddress(endpoint.address));
-        } catch { ok = false; }
-        if (!ok) web.resolved.set(host, Date.now() + 10000);
-        return ok;
-      }
-      // The app's own requests are answered at once; only outside ones wait for name resolution or a confirmation.
-      function judgeNow(details) {
-        if (!owned.has(details.webContentsId)) return false;
-        if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) return true;
-        let outside;
-        try { outside = new URL(details.url).origin !== origin; } catch { return false; }
-        if (!outside) return decide(details).allow;
-        web.tainted.add(details.id);
-        if (!web.on || details.resourceType === 'mainFrame' || !publicWebUrl(details.url)) return false;
-        return null;
-      }
-      async function judgeOutside(details) {
-        if (!await publicName(details.url) || !web.on) return false;
-        return decide(details).allow;
-      }
+        resourceType: details.resourceType, tainted: tainted.has(details.id) });
       localSession.webRequest.onBeforeRequest((details, callback) => {
-        let now;
-        try { now = judgeNow(details); } catch { now = false; }
-        if (now !== null) { callback({ cancel: !now }); return; }
-        judgeOutside(details).then(allow => callback({ cancel: !allow }), () => callback({ cancel: true }));
+        let allow = false;
+        try {
+          if (!owned.has(details.webContentsId)) allow = false;
+          else if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) allow = true;
+          else {
+            if (new URL(details.url).origin !== origin) tainted.add(details.id);
+            allow = decide(details).allow;
+          }
+        } catch { allow = false; }
+        callback({ cancel: !allow });
       });
-      const forget = details => web.tainted.delete(details.id);
+      const forget = details => tainted.delete(details.id);
       localSession.webRequest.onCompleted(forget);
       localSession.webRequest.onErrorOccurred(forget);
       localSession.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -386,8 +360,10 @@ else {
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
-          // The opener cannot be told apart: while any web page is loaded, every popup is refused. The app's own
-          // links (全案分析, 版本与许可, exports) open through the page-open request below instead.
+          // Outside web addresses (links, the browser tab's 在系统浏览器中打开) open in the system browser, as upstream's.
+          if (/^https?:\/\//i.test(url) && !pageAllowed(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+          // An app page or download is opened only by the app itself: the opener cannot be told apart, so not while a
+          // web page is loaded (the app's own links go through the page-open request below instead).
           let foreign = false;
           try { foreign = (contents.mainFrame?.framesInSubtree || []).some(frame => foreignFrame(frame.origin, origin)); } catch { foreign = true; }
           if (foreign) return { action: 'deny' };
@@ -421,9 +397,8 @@ else {
       // maximize() also shows a hidden window; wait for both local surfaces first.
       if (savedWindow?.maximized) primary.maximize();
       primary.show();
-      let backendDataDir;
       preparation = (async () => {
-        const dataDir = backendDataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
+        const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
@@ -438,17 +413,14 @@ else {
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {
         const { createGateway } = await import('./harness/workbench/gateway.mjs');
-        const { prepareHosts } = await import('./harness/workbench/host.mjs');
+        const { prepareHosts, homeFor } = await import('./harness/workbench/host.mjs');
         const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
-        // The settings page's values reach each new case Host; settings themselves persist beside the profile.
+        // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
         let workbenchSettingsService;
-        const settingsFor = async () => workbenchSettingsService?.caseSettings();
+        const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
+        await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
         const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
-          userSettings:settingsFor, settingsRoot:path.join(app.getPath('userData'), 'agent-workbench-settings'),
-          // Out of the Agent's reach whatever its permission: FundsTrace's data (its database, settings, keys and every
-          // case) and its own code. FT_AGENT_PROTECTED_PATHS adds machine-local places (for example signing material).
-          protect:{denied:[app.getPath('userData'), backendDataDir, ...String(process.env.FT_AGENT_PROTECTED_PATHS || '').split(path.delimiter).filter(p => path.isAbsolute(p))],
-            frozen:[app.getAppPath(), process.resourcesPath, path.join(__dirname, '..')]},
+          settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
           nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
           localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
           fixture:process.argv.includes('--agent-workbench-acceptance') ? {
@@ -456,13 +428,13 @@ else {
             entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined});
-        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, webAccess:() => web.on});
+        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
         // Main's own requests keep going to the data service; the windows load through the gateway.
         backendOrigin = origin;
         workbenchStartHost = startHost;
-        const { workbenchSettings } = await import('./harness/workbench/settings.mjs');
+        const { workbenchSettings, SETTINGS_IDENTITY } = await import('./harness/workbench/settings.mjs');
         harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
-          snapshotFile:path.join(app.getPath('userData'), 'agent-workbench-settings', 'case-settings-v1.json')});
+          settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
         origin = agentGateway.origin;
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
@@ -570,42 +542,8 @@ else {
           if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
         }
       }
-      // Network switch for the built-in browser: on by default, the user can turn it off (and on again) from the
-      // app's own pages; outside pages never reach this (they cannot reach the app or its preload object).
-      const webChannel = 'funds-trace:web-access';
-      function broadcastWeb() {
-        for (const host of shells.values()) if (!host.contents.isDestroyed() && pageAllowed(host.contents.getURL(), origin)) host.contents.send(webChannel, web.on);
-      }
-      ipcMain.handle(webChannel, async (event, operation) => {
-        if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');
-        if (operation === 'state') return web.on;
-        if (operation === 'off') {
-          web.on = false; web.resolved.clear(); broadcastWeb();
-          // Unload any web page still loaded (the panel unloads its own first; this is the fallback), which ends its
-          // connections. The conversation, the app's own requests and the case Host are left alone.
-          for (const host of shells.values()) {
-            let frames = [];
-            try { frames = host.contents.mainFrame.framesInSubtree; } catch {}
-            for (const frame of frames) {
-              let page = false;
-              try { page = /^https?:/.test(frame.origin) && frame.origin !== origin; } catch {}
-              if (page) void frame.executeJavaScript('location.replace("about:blank")').catch(() => {});
-            }
-          }
-          return false;
-        }
-        if (operation !== 'on') throw Error('不可用');
-        if (!web.on && !quitting) { web.on = true; broadcastWeb(); }
-        return web.on;
-      });
       // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
       // while a web page is loaded (popups are refused then).
-      // 在系统浏览器中打开 (the user's own click in the browser tab): only with the network on, only public http(s).
-      ipcMain.handle('funds-trace:open-external', async (event, url) => {
-        if (quitting || !updates.allowed(event, origin, owned) || !web.on || typeof url !== 'string' || !publicWebUrl(url)) return false;
-        await shell.openExternal(new URL(url).href);
-        return true;
-      });
       ipcMain.handle('funds-trace:open-page', (event, url) => {
         if (quitting || !updates.allowed(event, origin, owned) || typeof url !== 'string' || url.length > 2048) return false;
         const contents = event.sender, kind = popupKind(url, origin);

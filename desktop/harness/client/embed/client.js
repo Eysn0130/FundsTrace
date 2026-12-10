@@ -190,69 +190,6 @@ window.__ModuleLoader__.load({
           ctx.sidebarRight.close(record.id);
           if (ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
         }
-        // Built-in browser: the per-tab sandbox switch is not offered (a page without the sandbox could move or
-        // reload the app); 在系统浏览器中打开 goes through Main (network on, full address shown); while the network is
-        // off a page shows only its full address with 复制 and a way to turn the network on.
-        const desktopPages = window.top?.FundsDesktopPages, webAccess = window.top?.FundsDesktopWebAccess;
-        const address = frame => frame.dataset.ftAddress || frame.getAttribute('src') || '';
-        const outsidePage = url => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) && u.origin !== location.origin; } catch { return false; } };
-        const browserFrames = () => [...document.querySelectorAll('iframe')].filter(frame => outsidePage(address(frame)));
-        let online = false;
-        const browserGuard = event => {
-          const button = event.target.closest?.('button');
-          if (!button) return;
-          const label = button.getAttribute('aria-label') || '';
-          if (/沙箱限制|sandbox restrictions/i.test(label)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
-          if (/系统浏览器|system browser/i.test(label)) {
-            event.preventDefault(); event.stopImmediatePropagation();
-            const frame = browserFrames().find(f => button.closest('[data-sidebar-right-panel]')?.contains(f));
-            if (frame && online) void desktopPages?.openExternal(address(frame));
-          }
-        };
-        window.addEventListener('click', browserGuard, true);
-        const offlineViews = new WeakMap();
-        const offlineView = frame => {
-          // A page without the upstream sandbox (its switch is hidden, but the attribute could still go) is unloaded.
-          if (!frame.hasAttribute('sandbox') && frame.getAttribute('src') !== 'about:blank') {
-            frame.dataset.ftAddress = address(frame); frame.src = 'about:blank';
-          }
-          // One view per page frame (several can share a parent).
-          let view = offlineViews.get(frame);
-          if (online) { if (view) { view.remove(); offlineViews.delete(frame); } frame.style.visibility = ''; return; }
-          // Offline: the page is unloaded (its open connections are cut by Main), only its address stays.
-          const url = address(frame);
-          if (frame.getAttribute('src') !== 'about:blank') { frame.dataset.ftAddress = url; frame.src = 'about:blank'; }
-          frame.style.visibility = 'hidden';
-          if (!view) {
-            view = document.createElement('div'); view.className = 'ft-offline';
-            view.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--dsw-alias-label-secondary,#888);font:13px/1.6 system-ui';
-            frame.parentElement.style.position ||= 'relative';
-            frame.after(view); offlineViews.set(frame, view);
-          }
-          // Rebuilt only when the address changes (the observer below also sees this view's own changes).
-          if (view.dataset.for === url) return;
-          view.dataset.for = url;
-          view.replaceChildren();
-          const note = document.createElement('p'); note.textContent = '联网已关闭，网页不会加载。'; note.style.margin = '0';
-          const shown = document.createElement('code'); shown.textContent = url; shown.style.cssText = 'max-width:100%;word-break:break-all;user-select:all;color:var(--dsw-alias-label-primary,inherit)';
-          const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px';
-          const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制网址';
-          copy.onclick = () => navigator.clipboard?.writeText(url).then(() => { copy.textContent = '已复制'; }, () => {});
-          const enable = document.createElement('button'); enable.type = 'button'; enable.textContent = '开启联网';
-          enable.onclick = () => void webAccess?.enable();
-          row.append(copy, enable); view.append(note, shown, row);
-        };
-        // Nothing is unloaded before Main has said whether the network is on.
-        let known = false;
-        const paintOffline = () => { if (!known) return; for (const frame of browserFrames()) offlineView(frame); };
-        const offlineWatch = new MutationObserver(paintOffline);
-        offlineWatch.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['src']});
-        const stopWeb = webAccess?.subscribe?.(on => { online = on; known = true; paintOffline(); }) || (() => {});
-        void webAccess?.state?.().then(on => { online = on === true; known = true; paintOffline(); }, () => { known = true; paintOffline(); });
-        ctx.effect(() => () => { window.removeEventListener('click', browserGuard, true); offlineWatch.disconnect(); stopWeb(); }, 'fundstrace: browser guard');
-        const sandboxStyle = document.createElement('style');
-        sandboxStyle.textContent = 'html[data-ft-embed] button[aria-label*="沙箱限制"]{display:none!important}';
-        document.head.append(sandboxStyle);
         // A link the conversation opens in the browser tab goes to the file area (the preview frame), like files do.
         if (!previewing) {
           const right = ctx.sidebarRight, openTab = right.openTab;
@@ -547,6 +484,7 @@ function fundstraceLocale(ctx) {
       for (const [ns, dict] of Object.entries(FT_WORDS)) { try { ctx.locale.register(ns, FT_LOCALE, dict); } catch { /* Registered by another frame. */ } }
     }
     ctx.locale.setLocale(FT_LOCALE);
+    document.documentElement.lang = 'zh-CN';
   } catch { ctx.locale.setLocale('zh'); }
 }
 // Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.

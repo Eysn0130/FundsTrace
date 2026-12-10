@@ -1,31 +1,31 @@
 {
   "lockSha256": "16025332dd585e24165c6a26727d10f2a83e274206fa1510b6e9c9c0810de870",
   "darwin-arm64": {
-    "manifestSha256": "fdfc7c77f70ff73bb029cdcd3225cc4337c2841f07fd490b8f2418888a5a0f30",
+    "manifestSha256": "0ace20e18ba75ec1e8e652dd0d73353f04aba4a541b6d41eac82d0c2bd78cc63",
     "installedPackages": 654,
-    "retainedPackages": 641,
-    "files": 39748,
-    "retainedNative": 5,
+    "retainedPackages": 654,
+    "files": 42394,
+    "retainedNative": 47,
     "archive": "node-v24.22.3-darwin-arm64.tar.gz",
     "archiveSha256": "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd",
     "nodeSha256": "ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854"
   },
   "linux-x64-glibc": {
-    "manifestSha256": "87bb4995047fa4b10f0e6124b83cd61539bfca018da9c2ea4639dd29bd8fb4ae",
+    "manifestSha256": "ec7a6f6499262e10e5b0358bb5e3d44a60c9ba446a55ef6e723e06967271bd17",
     "installedPackages": 657,
-    "retainedPackages": 642,
-    "files": 39752,
-    "retainedNative": 4,
+    "retainedPackages": 657,
+    "files": 42423,
+    "retainedNative": 89,
     "archive": "node-v24.22.3-linux-x64.tar.xz",
     "archiveSha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
     "nodeSha256": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01"
   },
   "win32-x64": {
-    "manifestSha256": "086fffd2aad83abfb8dfec8388fd63c96bd849e5408ba6efe0fd3294ab04c828",
+    "manifestSha256": "2d4cbc329caf10f6850271ba73f1e93b1a7e2e6af42bcba08d1df8a116957330",
     "installedPackages": 652,
-    "retainedPackages": 640,
-    "files": 39743,
-    "retainedNative": 6,
+    "retainedPackages": 652,
+    "files": 42303,
+    "retainedNative": 85,
     "archive": "node-v24.22.3-win-x64.zip",
     "archiveSha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
     "nodeSha256": "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"

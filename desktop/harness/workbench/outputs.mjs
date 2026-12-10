@@ -93,11 +93,6 @@ export async function renameOutput(work, id, name) {
   return next;
 }
 
-// Files the system may open in their default application: documents, sheets, slides, images and plain text.
-// Programs, scripts, shortcuts and web pages (which could run code or go online) are never handed to the system.
-// Macro-capable legacy formats, RTF and CSV/TSV (formulas, remote fields) stay out.
-const openable = new Set(['docx','xlsx','pptx','pdf','txt','md','markdown','json','png','jpg','jpeg','gif','webp','bmp']);
-export const systemOpenable = name => openable.has(path.extname(name).slice(1).toLowerCase());
 
 /** Move a listed file to the system trash through the host's trash function (recoverable there). */
 export async function trashOutput(work, id, trash) {

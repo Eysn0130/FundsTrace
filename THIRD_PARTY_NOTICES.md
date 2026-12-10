@@ -135,3 +135,15 @@ The preview sidebar, pin, unpin, filled pin, pencil, archive, trash, copy and el
 The `plugins`, `skills`, `new-chat`, `search`, `branch` and `refresh` symbols in `navigation/art/icons.svg` under the preview use [Tabler Icons v3.35.0](https://github.com/tabler/tabler-icons/tree/v3.35.0), covered by [the Tabler MIT notice](static/ui-icons/LICENSE).
 
 The Agent workbench's terminal tab uses [node-pty](https://github.com/microsoft/node-pty) 1.2.0-beta.15 (MIT; Copyright (c) 2012-2015 Christopher Jeffrey, Copyright (c) 2016 Daniel Imms, Copyright (c) 2018 - present Microsoft Corporation) from the same upstream Harness runtime lock. Only the prebuilt files for the staged target are retained: `prebuilds/darwin-arm64/pty.node` and `spawn-helper` on macOS, `prebuilds/linux-x64/pty.node` on Linux, and `prebuilds/win32-x64/conpty.node`, `conpty_console_list.node`, `conpty/conpty.dll` and `conpty/OpenConsole.exe` on Windows; the last two are Microsoft's ConPTY components from [Windows Terminal](https://github.com/microsoft/terminal) (MIT) as shipped in the node-pty package. Their SHA-256 values are recorded in the staged manifest bound by `desktop/harness/runtime/reviewed.json`, and the package's `LICENSE` stays with it.
+
+## Agent workbench runtime components (DeepSeek Harness 0.2.3-alpha.4 installation)
+
+The Agent workbench ships the upstream DeepSeek Harness installation for its target, as upstream's desktop app does. Besides the packages above, it includes, unmodified:
+
+- LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
+- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input.
+- koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
+- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
+
+Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
