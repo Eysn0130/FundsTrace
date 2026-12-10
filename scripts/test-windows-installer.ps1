@@ -233,11 +233,12 @@ function Get-SafeIconFailure([string]$Text) {
 }
 function Invoke-Native {
     param([string]$FileName, [string[]]$Arguments = @(), [string]$RawArguments = '',
-        [hashtable]$Environment = @{}, [int]$TimeoutSeconds = 180, [switch]$CaptureIconFailure)
+        [hashtable]$Environment = @{}, [int]$TimeoutSeconds = 180, [switch]$CaptureIconFailure,
+        [string]$WorkingDirectory = $ProjectRoot)
     $script:NativeStep = 'configure'
     $script:NativeDiagnostic = $null
     $Start = [System.Diagnostics.ProcessStartInfo]::new()
-    $Start.FileName = $FileName; $Start.WorkingDirectory = $ProjectRoot
+    $Start.FileName = $FileName; $Start.WorkingDirectory = $WorkingDirectory
     $Start.UseShellExecute = $false; $Start.CreateNoWindow = $true
     $Start.RedirectStandardOutput = $true; $Start.RedirectStandardError = $true
     if ($RawArguments) { $Start.Arguments = $RawArguments }
@@ -282,12 +283,17 @@ function Invoke-Native {
         return $Text
     } finally { if (-not $TimedOut) { $Process.Dispose() } }
 }
-function Invoke-Nsis([string]$Label, [string]$FileName, [string]$RawArguments) {
+function Invoke-Nsis([string]$Label, [string]$FileName, [string]$RawArguments, [string]$WorkingDirectory = $ProjectRoot) {
     # 0.2.x installs, upgrades and reinstalls write ~44k files (the Harness runtime): about 4 minutes on the
     # GitHub Windows machines. Print each measured duration (no paths or data).
     $Watch = [Diagnostics.Stopwatch]::StartNew()
-    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 600) }
+    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 600 -WorkingDirectory $WorkingDirectory) }
     finally { Write-Host ("NSIS {0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds) }
+    Assert-NoStaging
+}
+function Assert-NoStaging {
+    # An update moves the old entries into this folder and deletes it; it must never stay behind.
+    if (Test-Path -LiteralPath (Join-Path $InstallRoot '.removing')) { throw 'The old installation''s staging folder was left behind.' }
 }
 function Invoke-Uninstall {
     $Uninstaller = Join-Path $InstallRoot 'Uninstall FundsTrace.exe'
@@ -673,7 +679,8 @@ try {
         $Stage = 'productionUpdateAutoRelaunch'
         $QueryPath = (Join-Path $InstallRoot 'FundsTrace.exe').Replace('\','\\').Replace("'","\'")
         $Relaunched = $null
-        $Deadline = [DateTime]::UtcNow.AddSeconds(90)
+        # The relaunch follows a full silent replacement (~4 minutes on GitHub machines until the runtime ships archived).
+        $Deadline = [DateTime]::UtcNow.AddSeconds(360)
         do {
             foreach ($Owned in @(Get-CimInstance Win32_Process -Filter "ExecutablePath='$QueryPath'")) {
                 $Process = Get-Process -Id $Owned.ProcessId -ErrorAction SilentlyContinue
@@ -817,6 +824,7 @@ public static class FundsTraceUpdateWindowState {
         # Let NSIS find the existing custom directory from its registered identity.
         Invoke-Nsis 'upgrade' $InstallerPath '/S'
     }
+    Assert-NoStaging
     Assert-Installed $CurrentVersion
     Assert-Sentinel
     $Report.currentVersion = $CurrentVersion; $Report.checks.upgradedSameIdentity = 'passed'
@@ -886,16 +894,18 @@ public static class FundsTraceUpdateWindowState {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         $Ended = $Busy.WaitForExit(240000)
         Write-Host ("NSIS busy replacement: {0:N1} s" -f $Watch.Elapsed.TotalSeconds)
-        if (-not $Ended) { [void]$Busy.CloseMainWindow(); throw 'A refused silent replacement did not end.' }
+        if (-not $Ended) { $script:TimedOutProcesses.Add($Busy); [void]$Busy.CloseMainWindow(); throw 'A refused silent replacement did not end.' }
         if ($Busy.ExitCode -eq 0) { throw 'A silent replacement over a busy installation reported success.' }
     } finally { $Held.Dispose() }
+    Assert-NoStaging
     Assert-Installed $CurrentVersion
     Assert-InstalledResources
     Assert-Sentinel
 
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
-    Invoke-Nsis 'reinstall' $InstallerPath '/S'
+    # Started from inside the installation, as the in-app update starts it (it inherits the app's working directory).
+    Invoke-Nsis 'reinstall' $InstallerPath '/S' $InstallRoot
     Assert-Installed $CurrentVersion
     Assert-Sentinel
     $Report.checks.sameVersionReinstalled = 'passed'

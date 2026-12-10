@@ -76,13 +76,20 @@ test('a failed old uninstaller ends a silent install with an error instead of an
   assert.doesNotMatch(hook.split('${ifNot} ${Silent}')[0], /MessageBox/);
 });
 
-test('old files leave in one rename on update and are deleted without the MAX_PATH limit', () => {
+test('old files move aside entry by entry on update and are deleted without the MAX_PATH limit', () => {
   const uninstall = fs.readFileSync(path.join(templates, 'uninstaller.nsh'), 'utf8');
   assert.match(uninstall, /!ifmacrodef customRemoveFiles\s+!insertmacro customRemoveFiles\s+!else/);
   const hook = installer.split('!macro customRemoveFiles\n')[1].split('!macroend')[0];
   const [before, updated] = hook.split('${if} ${isUpdated}');
   assert.match(before, /^\s*SetOutPath \$TEMP/, 'leave the installation directory before moving it');
-  assert.match(updated, /Rename "\$INSTDIR" "\$R1"\s+\$\{if\} \$\{Errors\}[\s\S]*Abort/);
+  assert.match(before, /StrCpy \$R1 "\$INSTDIR\\\.removing"/, 'stage inside the installation: its working-directory handle does not block');
+  // The installation folder itself is never renamed: the installer and the app may hold it as current directory.
+  assert.doesNotMatch(hook, /Rename "\$INSTDIR" /);
+  assert.match(updated, /\$\{andIf\} \$R5 != "\.removing"\s+\$\{andIf\} \$R5 != "\$\{UNINSTALL_FILENAME\}"/,
+    'the running uninstaller and the staging folder stay put');
+  const [move, rollback] = updated.split('${if} $R4 != ""');
+  assert.match(move, /Rename "\$INSTDIR\\\$R3" "\$R1\\\$R3"\s+\$\{if\} \$\{Errors\}\s+StrCpy \$R4 \$R3/);
+  assert.match(rollback, /Rename "\$R1\\\$R3" "\$INSTDIR\\\$R3"[\s\S]*RMDir \$R1\s+Abort/, 'a busy file puts back what moved');
   assert.equal((hook.match(/rd \/s \/q "\\\\\?\\\$(R1|INSTDIR)"/g) || []).length, 3);
   assert.doesNotMatch(hook, /atomicRMDir/);
 });
