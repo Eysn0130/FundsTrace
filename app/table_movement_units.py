@@ -57,19 +57,24 @@ _CURRENCY_WORDS = "|".join(sorted((re.escape(name.casefold()) for name in source
 _SCALE_CHARS = "十拾百佰千仟万萬亿億"
 _LATIN_SCALE = r"(?<![a-z])(?:cents?|k|w|m|mn|bn)(?![a-z])"
 _LATIN_UNIT = rf"(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan|k|w|m|mn|bn)(?![a-z])"
-# A currency or the base unit (人民币, USD, 元, 圆, 块) does not change a
-# magnitude: it is a unit word only where something is counted in it.
-# 原币, 外币, 本位币, 本币 and 折算币 name a currency without naming which.
-# 元, 圆, 块 end their word (以元计, never 是元旦).
-_BASE_UNIT = (rf"(?:{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|(?<![a-z])(?:{_ISO_WORDS}|yuan)(?![a-z])|"
-              r"[元圆块](?=$|[^\u4e00-\u9fff]|[计計为為列整]|人民币))")
-# A unit or scale word. A one-character unit (分) or a scale (千, 万) is one
-# when its word ends there: 分期, 分行, 万科, 百货 are not.
+# One-character units and scales. Each is a unit or scale word wherever it
+# stands (integration review of 1c7895b: 金额以元表示, 金额以分填列), except
+# inside a word of this closed list, which names no unit. Kept short: a word
+# missing from it only withholds a region, never reads an amount wrongly.
+_UNIT_CHARS = "元圆块角分厘" + _SCALE_CHARS
+NON_UNIT_WORDS = ("元旦", "元宵", "元月", "元素", "元件", "单元", "公元", "分期", "分行", "分公司", "分店", "分部",
+                  "分支", "分钟", "分别", "分配", "分析", "分类", "部分", "充分", "百货", "百姓", "万科", "万达", "千万")
+_NON_UNIT = re.compile("|".join(sorted(NON_UNIT_WORDS, key=len, reverse=True)))
+# A currency (人民币, USD; 原币, 外币, 本位币, 本币, 折算币 without naming
+# which) does not change a magnitude: it is a unit word only where something
+# is counted in it.
+_CURRENCY_TERM = rf"(?:{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|(?<![a-z])(?:{_ISO_WORDS}|yuan)(?![a-z]))"
 _UNIT_WORD = re.compile(
-    rf"美分|欧分|{_LATIN_SCALE}|"
-    rf"[{_SCALE_CHARS}](?=$|[^一-鿿]|[{_SCALE_CHARS}元圆块角分厘计計为為列位表记整欧美港日英镑币]|{_CURRENCY_WORDS})|"
-    r"[分角厘](?=$|[^一-鿿]|[计計为為列表记整币]|人民币|单位)|"
-    rf"(?:以|按|为|為|是|用|单位|單位)[\s:=]*(?:人民币)?{_BASE_UNIT}|{_BASE_UNIT}\s*(?:计|計|为单位|列示)")
+    rf"[{_UNIT_CHARS}]|美分|欧分|{_LATIN_SCALE}|"
+    rf"(?:以|按|为|為|是|用|依|照|单位|單位)[\s:=]*(?:人民币)?{_CURRENCY_TERM}|{_CURRENCY_TERM}\s*(?:计|計|为单位|列示)")
+# 以, 按, 用, 依 or 照 right before a unit, scale or currency counts the
+# amounts in it, whatever follows (以分期 included): the region's rule.
+_COUNTED_IN = re.compile(rf"(?:以|按|用|依|照)\s*(?:人民币\s*)?(?:[{_UNIT_CHARS}]|{_CURRENCY_TERM})")
 # A quantity with its unit or scale: 2万元, 500元, 1.5万, 三千元, 人民币2万元.
 # A Chinese quantity begins with a digit numeral (一 to 九), never a bare scale.
 _QUANTITY = re.compile(
@@ -86,7 +91,7 @@ _SCALING = re.compile(
     r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|倍|面额|缩小|放大|扩大|比例|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
     r"(?<![a-z])(?:cents?|units?|scaled?|denominat[a-z]*)(?![a-z])|(?<![a-z])in\s*(?:thousands?|millions?)(?![a-z])")
 # Words that reach beyond one record: a cell that assigns a unit and has any
-# of them governs its region (同 only as 下同, 同上, 同下; 起 only as 自…起,
+# of them governs its region (同 only as 下同, 同上, 同下, 后同; 起 only as 自…起,
 # 本笔起, 此笔起; 及 only before 以下, 之后, 以后, 后续).
 _REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同|同上|同下|后同|自.{0,12}起|[本此该这]笔起|"
                            r"开始|之后|以后|后续")
@@ -119,7 +124,8 @@ def _counts_unit(value):
         remainder.append(" ")
         last = match.end()
     remainder.append(value[last:])
-    return assigned or bool(_UNIT_WORD.search("".join(remainder)))
+    return (assigned or bool(_COUNTED_IN.search(value))
+            or bool(_UNIT_WORD.search(_NON_UNIT.sub(" ", "".join(remainder)))))
 
 
 def record_scope(text):

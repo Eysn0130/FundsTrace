@@ -87,8 +87,8 @@ RELEASED = ["本行人民币活期转账", "合同款人民币转入", "同城�
             "以上款项均已到账，余额以实际为准",
             # A counting word with no unit word (real-case review of 0d16a3e).
             "可追溯计量的业务", "按规定计价", "已列示于对账单",
-            # A one-character unit ends its word: 元旦 is no 元.
-            "本笔是元旦促销款"]
+            # A word of the closed non-unit list (元旦, 分期, 分行) names no unit; a currency alone changes none.
+            "本笔是元旦促销款", "分期付款", "本行分行转入", "本币转账", "折算币种转入"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -140,6 +140,10 @@ DECLARATIONS = [
     "金额以万元计", "以人民币计价", "按千元列示", "以分为单位", "换算为万元",
     # Last quick review of e173577: a currency named generically; 后同.
     "金额按原币列示", "金额以原币计", "金额按外币列示", "金额以本位币计", "本笔按万元计，后同",
+    # Integration review of 1c7895b: a one-character unit or scale is one wherever it stands.
+    "金额以元表示", "金额以元记载", "金额按元取整", "金额以分填列", "金额以分折算", "金额以万填列", "金额以千折算",
+    "金额以分入账", "金额以元显示", "金额以元入账", "金额以分换算", "金额以分核算", "金额以分结算", "金额以分显示",
+    "金额以千元填列", "金额用分记账", "金额以本币计", "以折算币计", "金额以圆计", "金额以块计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -148,7 +152,7 @@ DECLARATIONS = [
 # Read by the former reading as this row's only (its 本笔 scope); it reaches the rows after it.
 TIGHTENED = {"本笔起按万元计"}
 # No unit cue of the former reading finds it, so no reading of R1 meets it (outside R1; see the PR's limits).
-NO_CUE = {"换算为万元"}
+NO_CUE = {"换算为万元", "金额用分记账", "以折算币计"}
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
@@ -179,6 +183,13 @@ def test_a_scoped_declaration_in_a_remark_still_scales_every_row(note, profile):
 def test_a_declaration_above_the_header_still_withholds_rows_with_narratives(cover):
     amounts, held = read(csv_bytes(records([NARRATIVES[0]] * 4), cover=cover), start=3)
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
+
+
+def test_a_remark_counting_in_yuan_conflicts_with_a_heading_in_ten_thousands():
+    """交易金额(万元) with 金额以元表示: the two scales conflict; 1.03 is never booked as 10300.00."""
+    raw = csv_bytes(records(["金额以元表示", "", "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
+    amounts, held = read(raw)
+    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
 
 
 def test_a_scaled_heading_still_scales_rows_with_narratives():
