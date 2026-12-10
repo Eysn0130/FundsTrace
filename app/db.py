@@ -687,6 +687,14 @@ create table if not exists import_column_memory (
     heading_sha256 varchar not null, confirmed_at timestamp not null,
     primary key (header_sha256, field)
 );
+-- Column uses the user withdrew after the models agreed on them, by whole
+-- heading row: the same column is only suggested again, never adopted. Digests
+-- and column numbers only, on this machine, outside every case and package.
+create table if not exists import_column_rejections (
+    header_sha256 varchar not null, field varchar not null, column_number integer not null,
+    rejected_at timestamp not null,
+    primary key (header_sha256, field, column_number)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.

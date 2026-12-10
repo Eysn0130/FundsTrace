@@ -25,7 +25,7 @@ import threading
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import import_columns, registry, review
+from . import gates, import_agreement, import_columns, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -164,7 +164,7 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
+    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
 
@@ -200,7 +200,14 @@ def _bound_revision(session):
                 or session["expires_at"] <= imports._now()):
             return None
         return (request.get(import_ready_evidence._KEY) or {}).get("revision")
-    return request.get(COMMITTED_REVISION) if session["stage"] in _LIVE_STAGES else None
+    if session["stage"] not in _LIVE_STAGES:
+        return None
+    # An imported source withdrawn or replaced since takes no late answers.
+    if session["stage"] == "done" and not db.q_raw(
+            """select 1 from import_source_operations where case_id=? and source_id=? and active""",
+            [session["case_id"], session["import_id"]]):
+        return None
+    return request.get(COMMITTED_REVISION)
 
 
 def _live(case_id, import_id, revision):
@@ -276,11 +283,12 @@ def plan(case_id, import_id, preview):
 
 def _item(case_id, import_id, revision, policy, analysis, position, field, columns, scope, headings, runtime):
     asked = import_columns.material(field, columns)
+    values = {column.column: column.values for column in columns}
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.MATERIAL_VERSION,
                "question_version": import_columns.MATERIAL_VERSION,
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
-               "review": review.binding(runtime(), measured=REVIEW_MEASURED)}
+               "review": review.binding(runtime(), measured=REVIEW_MEASURED, agree=import_agreement.switch())}
 
     def evidence():
         if isinstance(asked, str):
@@ -296,7 +304,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=REVIEW_MEASURED)
+                                      measured=REVIEW_MEASURED, agree=import_agreement.opened(field))
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
@@ -307,6 +315,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         if not _live(case_id, import_id, revision):
             return "stale"
         column = decision.payload["column"]
+        header = _header_digest(headings)
+        # Three votes of three on the first answers' own choice only: a
+        # two-of-three review vote never makes a column adopted without the user.
+        agreement = gates.unanimous(decision.first, decision.gate, decision.review, abstain=(import_columns.ABSTAIN,))
+        if decision.review_gate is not None:
+            agreement = gates.Gate(False, None, "review_disagree")
+        held = import_agreement.refusal(field, (agreement.passed, agreement.reason), headings[column],
+                                        values.get(column, ()), header, column)
         staged = {
             "kind": "column_use_decision", "version": 1,
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
@@ -314,9 +330,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "field": field, "column": column,
             # The whole original heading, without surrounding blanks (the models see at most its first 40 characters).
             "heading_sha256": _heading_digest(headings[column]),
-            "header_sha256": _header_digest(headings),
+            "header_sha256": header,
             "basis": "model_header_choice",
-            "proof": {"kind": "none"}, "admission": "confirm_required",
+            "proof": {"kind": "none"} if held else {"kind": import_agreement.PROOF_KIND},
+            "admission": "confirm_required" if held else "auto",
+            "agreement": {"admitted": held is None, "reason": held},
             "first": [{"model": tag, "choice": decision.first[tag].choice,
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
@@ -499,7 +517,8 @@ def staged(case_id, import_id, revision):
     from .. import import_column_decision, imports
 
     request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
-    return ([{"position": row["position"], **json.loads(row["decision_json"]), "status": "suggested"} for row in rows]
+    return ([{"position": row["position"], **import_agreement.current(json.loads(row["decision_json"])),
+              "status": "suggested"} for row in rows]
             + import_column_decision.listed(request))
 
 
