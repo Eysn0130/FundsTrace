@@ -147,7 +147,10 @@ test('concurrent range chunks merge into the exact file, then atomically replace
   const alpha = synthetic('alpha', 11 * CHUNK + 1234);
   const server = await serve(t, { 'alpha.gguf': alpha.bytes }, { a: { pauseMs: 2 } });
   const { directory } = await workspace(t);
-  const { instance } = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory });
+  const { instance } = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory,
+    // Exactly one request per chunk is asserted below, so a loaded runner must
+    // not trip the 1 s stall timer and resume a chunk mid-range.
+    options: { stallTimeoutMs: 30_000 } });
   await instance.init(); await finished(instance);
   assert.equal(instance.snapshot().phase, 'ready');
   assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
