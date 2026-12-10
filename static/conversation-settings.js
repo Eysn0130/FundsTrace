@@ -13,6 +13,8 @@
       if(next.state==='preparing'||next.state==='idle')return;
       stopWaiting?.();stopWaiting=null;preparing=false;
       for(const section of sections)section.render();
+      // Failed: the sections say they cannot be read (the panel shows why).
+      if(next.state!=='ready')for(const section of sections)section.announce?.('暂时无法读取这些设置。');
       // The models page also needs its account list again (its first request failed while preparing).
       if(next.state==='ready')refresh(Boolean(document.querySelector('[data-settings-panel="models"]:not([hidden])'))).catch(()=>{});
     });
@@ -285,6 +287,7 @@
     }
     function announce(text){status.textContent=text;status.hidden=!text}
     const section={
+      announce:text=>announce(text),
       async choosePreset(cards,input,revision){
         if(choosingPreset)return;
         choosingPreset=true;

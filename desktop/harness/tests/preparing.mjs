@@ -38,6 +38,12 @@ try {
   assert.ok(live, 'the conversation started once ready');
   const shown = await page.evaluate(() => { const f = [...document.querySelectorAll('#agentPreviewDock iframe')].find(x => !x.hidden); return f && {caseId: f.dataset.caseId, live: Boolean(f.contentDocument?.querySelector('iframe.harness-live')?.src)}; });
   assert.deepEqual(shown, {caseId: caseA, live: true}, 'the visible panel is case A with its conversation');
+  // One binding for the window: the dock's path is the one the conversation frame loaded, so no second open.
+  const paths = await page.evaluate(async () => {
+    const f = [...document.querySelectorAll('#agentPreviewDock iframe')].find(x => !x.hidden);
+    return {dock: await window.agentPreviewDock.harnessPath(), live: new URL(f.contentDocument.querySelector('iframe.harness-live').src).pathname};
+  });
+  assert.ok(paths.live.startsWith(paths.dock), 'the conversation uses the window\'s one binding: ' + JSON.stringify(paths));
   const listed = await page.evaluate(async () => (await fetch('/__agent/outputs/list', {cache: 'no-store'})).status);
   assert.equal(listed, 200, 'the window is bound (its case files list)');
   assert.deepEqual(await page.evaluate(() => window.FundsRuntimeState.get()), {state: 'ready', done: 40, total: 40});
