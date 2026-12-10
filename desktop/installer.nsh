@@ -117,8 +117,8 @@ Var FundsTraceInstallerFailureMessage
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     System::Call 'userenv::DeleteAppContainerProfile(w "FundsTrace.BackgroundReview") i .r0'
-    DetailPrint "FundsTrace background review container removed (result $0)."
+    DetailPrint "FundsTrace background review container removal result $0."
     System::Call 'wer::WerRemoveExcludedApplication(w "fundstrace-review-node.exe", i 0) i .r0'
-    DetailPrint "FundsTrace background review crash-report exclusion removed (result $0)."
+    DetailPrint "FundsTrace background review crash-report exclusion removal result $0."
   ${endIf}
 !macroend

@@ -52,10 +52,8 @@ module.exports = {
       const review = path.join(resources, 'review-runtime');
       await fs.promises.rm(review, { recursive: true, force: true });
       await fs.promises.cp(reviewRuntime, review, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
-      const NODE_NAME = 'fundstrace-review-node.exe';
-      const digest = async file => require('node:crypto').createHash('sha256').update(await fs.promises.readFile(file)).digest('hex');
-      if (await digest(path.join(review, NODE_NAME)) !== await digest(path.join(resources, 'harness-node', 'bin', 'node.exe')))
-        throw new Error('The review Node differs from the Harness Node');
+      // The same reviewed Node bytes as harness-node, under the review's own file name.
+      await verifyNode(path.join(review, require('./review-runtime.cjs').NODE_NAME));
     }
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false },

@@ -525,6 +525,5 @@ def test_packaging_names_match_the_isolation_module():
     assert f'DeleteAppContainerProfile(w "{isolation.CONTAINER}")' in installer
     assert f'WerRemoveExcludedApplication(w "{isolation.NODE_NAME}", i 0)' in installer
     assert f"const NODE_NAME = '{isolation.NODE_NAME}';" in (ROOT / "desktop/review-runtime.cjs").read_text()
-    assert f"const NODE_NAME = '{isolation.NODE_NAME}';" in (ROOT / "desktop/electron-builder.cjs").read_text()
     build = (ROOT / "scripts/build-windows.ps1").read_text()
     assert isolation.NODE_NAME in build and "official_review_runtime" in build
