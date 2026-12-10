@@ -10,11 +10,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
+import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
 
 const run = promisify(execFile);
 const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
 
 /** A Host's home folder under root for an identity (a case incarnation, or the settings Host). */
+async function dropKeys(home) {
+  for (const name of ['.credentials.yaml','.env']) await rm(path.join(home,'dsh',name),{force:true});
+}
+
 export function homeFor(root, identity) {
   return path.join(root,'agent-case-'+createHash('sha256').update(identity).digest('hex'));
 }
@@ -31,7 +36,11 @@ async function availablePort() {
 // Hosts run as upstream's do (no extra confinement): the Agent panel follows the user's own settings.
 // settingsProfile() returns the settings Host's profile folder (upstream's user layer: plugins, providers, permission
 // and every other setting); each case Host starts from a copy of it. settingsRoot keeps the settings Host's home.
-export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick'}) {
+// caseRoot (the installed app): case and tools homes persist there, owned through registry.mjs, and homes of deleted
+// cases go to the Recycle Bin (trash) after dataDir is confirmed. Without it (development) they live under
+// temporaryRoot for the run.
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick',
+  caseRoot,dataDir,trash}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
@@ -60,15 +69,36 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   }
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
+  // Registry changes run one at a time.
+  const registryFile=caseRoot && path.join(caseRoot,'registry.json');
+  let registryTurn=Promise.resolve();
+  const withRegistry=work=>{const next=registryTurn.then(work);registryTurn=next.catch(()=>{});return next;};
+  const sameFolder=(a,b)=>process.platform==='win32' ? String(a).toLowerCase()===String(b).toLowerCase() : a===b;
+  const ownHome=(name,entry)=>withRegistry(async()=>{
+    await mkdir(caseRoot,{mode:0o700,recursive:true});
+    const {registry}=await loadRegistry(registryFile);
+    if (!registry.dataDir) registry.dataDir=dataDir;
+    if (!registry.homes[name]) { registry.homes[name]={...entry,firstUsed:new Date().toISOString()}; await saveRegistry(registryFile,registry); }
+  });
   // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
     const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
     // Reopen history only for this window and the same case incarnation.
-    const root=role==='settings'&&settingsRoot ? settingsRoot : temporaryRoot;
-    if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
-    const home=homeFor(await realpath(root),identity);
+    let home;
+    if (caseRoot && role!=='settings') {
+      // Owned in the registry before the folder exists (a folder found without its entry is re-owned the same way:
+      // its name follows from the case incarnation).
+      const name=role==='tools' ? 't-'+String(identity).replace(/\D/g,'').slice(0,3) : caseHomeName(caseKey);
+      if (role==='tools' && name==='t-') throw Error('Invalid tools slot');
+      await ownHome(name,role==='tools' ? {role,caseKey:String(identity)} : {role,caseKey,caseId:String(caseId)});
+      home=path.join(await realpath(caseRoot),name);
+    } else {
+      const root=role==='settings'&&settingsRoot ? settingsRoot : temporaryRoot;
+      if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
+      home=homeFor(await realpath(root),identity);
+    }
     await mkdir(home,{mode:0o700,recursive:true});
     // The settings Host's home is never purged (it holds settings and credentials). A case home goes once its case is
     // closed and nothing runs in it; a window's tools home goes the same way once its Host has stopped.
@@ -152,6 +182,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if (child.exitCode===null && child.signalCode===null) child.kill();
       const timeout=setTimeout(()=>child.kill('SIGKILL'),2000);
       try{await exited;}finally{clearTimeout(timeout);}
+      // A case or tools home keeps no copy of the model keys once its Host is gone (each start copies them again).
+      if (role!=='settings') await dropKeys(home);
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
@@ -172,12 +204,43 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } catch(error) {try{await stop();}finally{release();}throw error;}
     } catch(error) { release(); throw error; }
   };
-  startHost.purge=async liveKeys=>{
-    for (const [home,record] of homes) {
-      if (record.keep || liveKeys.has(record.caseKey) || record.running) continue;
-      homes.delete(home);
-      await rm(home,{recursive:true,force:true});
+  // cases: the full list from GET /api/cases (null when it could not be read).
+  startHost.purge=async cases=>{
+    if (!caseRoot) {
+      if (!Array.isArray(cases)) return;
+      const liveKeys=new Set(cases.map(c=>String(c.id)+'-'+c.created_at));
+      for (const [home,record] of homes) {
+        if (record.keep || liveKeys.has(record.caseKey) || record.running) continue;
+        homes.delete(home);
+        await rm(home,{recursive:true,force:true});
+      }
+      return;
     }
+    await withRegistry(async()=>{
+      const {registry,damaged}=await loadRegistry(registryFile);
+      if (damaged) { console.warn('[agent-workbench] case registry was damaged and kept aside; nothing is removed'); return; }
+      const root=await realpath(caseRoot);
+      const busy=new Set([...homes].filter(([,record])=>record.running).map(([home])=>path.basename(home)));
+      const plan=purgePlan({registry:{...registry,dataDir:registry.dataDir&&sameFolder(registry.dataDir,dataDir)?dataDir:registry.dataDir},cases,dataDir,busy});
+      if (plan.skipped) { if (plan.skipped!=='case list unavailable') console.warn('[agent-workbench] case homes kept: '+plan.skipped); return; }
+      for (const name of plan.remove) {
+        const home=path.join(root,name);
+        try {
+          // What a start rebuilds goes first (keys, profile copy, policy patch): the Recycle Bin gets the conversations
+          // and files, with shorter paths.
+          await dropKeys(home);
+          await rm(path.join(home,'dsh','profiles'),{recursive:true,force:true});
+          await rm(path.join(home,'workbench.yml'),{force:true});
+          await trash(home);
+          delete registry.homes[name];
+          homes.delete(home);
+        } catch (error) {
+          if (error?.code==='ENOENT') { delete registry.homes[name]; continue; }
+          console.warn('[agent-workbench] a deleted case\'s home stays for the next try:', error?.message);
+        }
+      }
+      await saveRegistry(registryFile,registry);
+    });
   };
   return startHost;
 }

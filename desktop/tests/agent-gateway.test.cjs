@@ -18,7 +18,7 @@ test('opening the Agent removes Harness homes left by deleted or recreated cases
   const api = await backend(cases);
   const started = [], purged = [];
   const startHost = async options => { started.push(options); return { port: 1, peer: 'x', stop: async () => {} }; };
-  startHost.purge = async live => { purged.push([...live].sort()); };
+  startHost.purge = async list => { purged.push(list.map(c => c.id + '-' + c.created_at).sort()); };
   const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
   try {
     await gateway.open(7, '2');
@@ -30,6 +30,52 @@ test('opening the Agent removes Harness homes left by deleted or recreated cases
     assert.deepEqual(purged.at(-1), ['1-c']);
     assert.equal(started.at(-1).caseKey, '1-c');
     assert.notEqual(started[0].identity, started.at(-1).identity);
+  } finally {
+    await gateway.dispose();
+    await api.close();
+  }
+});
+
+test('windows on the same case share one Host; it stops with the last of them and restarts after exiting', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const cases = { current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] };
+  const api = await backend(cases);
+  const started = [], stopped = [];
+  let exitHost;
+  const startHost = async options => {
+    started.push(options.caseKey);
+    let exit; const exited = new Promise(resolve => { exit = resolve; });
+    exitHost = exit;
+    const host = { port: 1, peer: 'x', exited, stop: async () => { stopped.push(options.caseKey); exit(); } };
+    return host;
+  };
+  startHost.purge = async () => {};
+  const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
+  try {
+    await Promise.all([gateway.open(1, '1'), gateway.open(2, '1')]);
+    assert.deepEqual(started, ['1-a'], 'one Host for both windows');
+    gateway.close(1);
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(stopped, [], 'the other window still uses it');
+    // Reopening the same case in a window keeps its Host (the new reference comes before the old one goes).
+    await gateway.open(2, '1');
+    assert.deepEqual(started, ['1-a']);
+    gateway.close(2);
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(stopped, ['1-a'], 'stopped with the last window');
+    await gateway.open(1, '1');
+    assert.deepEqual(started, ['1-a', '1-a'], 'a later open starts it again');
+    // The Host exits by itself: the window's binding goes, and the next open starts a new Host.
+    exitHost();
+    await new Promise(r => setTimeout(r, 20));
+    await gateway.open(1, '1');
+    assert.deepEqual(started, ['1-a', '1-a', '1-a']);
+    // An open abandoned before its Host is ready releases it: nothing is left running.
+    const pending = gateway.open(3, '2');
+    gateway.close(3);
+    await pending.catch(() => {});
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(!started.includes('2-b') || stopped.includes('2-b'), 'an abandoned open leaves no Host running');
   } finally {
     await gateway.dispose();
     await api.close();

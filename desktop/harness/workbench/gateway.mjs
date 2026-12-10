@@ -44,9 +44,48 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   const retirements = new Set();
   let origin;
 
+  // Hosts are shared by key (a case incarnation, or a tools slot): every window on the same case talks to one Host,
+  // so two never run on the same home. An entry starts with its own abort signal (a window leaving mid-start does
+  // not cancel the others), stops when its last binding is released, and a later open waits for that stop. If the
+  // Host exits on its own, every binding on it is dropped and the next open starts a new one.
+  const hosts = new Map();
+  async function acquireHost(key, start) {
+    for (;;) {
+      const entry = hosts.get(key);
+      if (!entry) break;
+      if (!entry.stopping) { entry.refs++; return entry; }
+      await entry.stopping;
+    }
+    const entry = { key, refs:1, abort:new AbortController(), stopping:null, host:null };
+    entry.opening = start(entry.abort.signal);
+    hosts.set(key, entry);
+    entry.opening.then(host => {
+      entry.host = host;
+      void host.exited?.then(() => { if (!entry.stopping) dropHost(entry); });
+    }, () => { if (hosts.get(key) === entry && !entry.stopping) retireHost(entry); });
+    return entry;
+  }
+  function retireHost(entry) {
+    if (entry.stopping) return entry.stopping;
+    entry.abort.abort();
+    entry.stopping = entry.opening.then(host => host.stop(), () => {}).finally(() => { if (hosts.get(entry.key) === entry) hosts.delete(entry.key); });
+    retirements.add(entry.stopping);
+    void entry.stopping.finally(() => retirements.delete(entry.stopping));
+    return entry.stopping;
+  }
+  function releaseHost(entry) {
+    if (!entry) return;
+    entry.refs--;
+    if (entry.refs <= 0) retireHost(entry);
+  }
+  // The Host went away by itself: its bindings in every window go with it.
+  function dropHost(entry) {
+    for (const view of owners.values()) for (const slot of ['binding', 'tools']) if (view[slot]?.entry === entry) closeBinding(view, slot);
+    retireHost(entry);
+  }
   function acquireView(id) {
     if (!owners.has(id)) {
-      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null };
+      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null, toolsSlot:null };
       owners.set(id,view); keys.set(view.key,view);
     }
     return owners.get(id);
@@ -57,11 +96,24 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const old = view?.[slot];
     if (!old) return;
     view[slot] = null;
-    old.abort.abort();
-    for (const socket of old.connections) socket.destroy();
-    const stopping = old.opening.then(host => host.stop(), () => {});
-    retirements.add(stopping);
-    void stopping.finally(()=>retirements.delete(stopping));
+    if (slot === 'tools') view.toolsSlot = null;
+    retire(old);
+  }
+  // Each binding releases its Host reference exactly once, whichever way it ends.
+  function retire(binding) {
+    if (!binding.retired) {
+      binding.retired = true;
+      binding.abort.abort();
+      for (const socket of binding.connections) socket.destroy();
+    }
+    // A binding retired while it was still acquiring its Host releases it once it has it (see open).
+    if (binding.entry && !binding.released) { binding.released = true; releaseHost(binding.entry); }
+  }
+  // A window's open still under way is abandoned (its Host reference, if any, is released).
+  function abandon(view) {
+    if (!view?.opening) return;
+    retire(view.opening);
+    view.opening = null;
   }
   function authenticated(req) {
     if (req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin)
@@ -192,43 +244,63 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     },
     async open(id,caseId) {
       const view=acquireView(id);
-      closeBinding(view);
-      const priorStops = [...retirements];
-      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null};
-      binding.opening=(async()=>{
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null};
+      // The newest open of a window wins; an earlier one still under way gives up when it finishes.
+      view.opening=binding;
+      try {
         if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
         const response=await fetch(backendOrigin+'/api/cases',{headers:{[desktopHeader]:bootstrap},redirect:'error',signal:abort.signal});
         if (!response.ok) throw Error('Case unavailable');
         const cases=await response.json();
         const selected=cases.find(c=>String(c.id)===caseId);
         if (!selected || !selected.created_at) throw Error('Case unavailable');
-        await Promise.all(priorStops);
         abort.signal.throwIfAborted();
+        if (view.opening!==binding) throw Error('Superseded');
         const caseKey=caseId+'-'+selected.created_at;
-        await startHost.purge?.(new Set(cases.map(c=>String(c.id)+'-'+c.created_at)));
-        return startHost({caseId,caseKey,identity:id+'-'+caseKey,signal:abort.signal});
-      })();
-      view.binding=binding;
-      try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
-      catch(error) { if(view.binding===binding) closeBinding(view); throw error; }
+        await startHost.purge?.(cases);
+        if (view.opening!==binding) throw Error('Superseded');
+        // The new reference is taken before the old one goes: reopening the same case keeps its Host.
+        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal}));
+        binding.host=await binding.entry.opening;
+        if (view.opening!==binding || binding.retired || owners.get(id)!==view) throw Error('Superseded');
+        const old=view.binding;
+        view.binding=binding; view.opening=null;
+        if (old) retire(old);
+        return binding.path;
+      } catch(error) {
+        retire(binding);
+        if (view.opening===binding) view.opening=null;
+        throw error;
+      }
     },
-    // The tools binding: one Host per window on its own workspace (no case), reused until the window navigates away.
+    // The tools binding: one Host per tools slot (the lowest free among open windows), on a workspace of no case,
+    // reused until the window navigates away.
     async openTools(id) {
       const view=acquireView(id);
       if (view.tools) { await view.tools.opening; return view.tools.path; }
-      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null};
-      binding.opening=startHost({caseId:'tools',caseKey:'fundstrace-tools',identity:id+'-fundstrace-tools',role:'tools',signal:abort.signal});
+      const used=new Set([...owners.values()].map(v=>v.toolsSlot).filter(slot=>slot!==null));
+      let slot=0; while (used.has(slot)) slot++;
+      view.toolsSlot=slot;
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null};
       view.tools=binding;
-      try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
-      catch(error) { if(view.tools===binding) closeBinding(view,'tools'); throw error; }
+      binding.opening=(async()=>{
+        binding.entry=await acquireHost('tools:'+slot, signal=>startHost({caseId:'tools',caseKey:'fundstrace-tools',identity:'tools-'+slot,role:'tools',signal}));
+        return binding.entry.opening;
+      })();
+      try {
+        binding.host=await binding.opening;
+        if (view.tools!==binding) throw Error('Superseded');
+        return binding.path;
+      } catch(error) { if(view.tools===binding) closeBinding(view,'tools'); else retire(binding); throw error; }
     },
     // The case changed: its binding goes, the tools stay.
-    close(id) {closeBinding(owners.get(id));},
+    close(id) {const v=owners.get(id);abandon(v);closeBinding(v);},
     // The window navigated away: both go.
-    closeAll(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');},
-    forget(id) {const v=owners.get(id);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
+    closeAll(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');},
+    forget(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
     async dispose() {
-      for(const v of owners.values()){closeBinding(v);closeBinding(v,'tools');}
+      for(const v of owners.values()){abandon(v);closeBinding(v);closeBinding(v,'tools');}
+      for(const entry of hosts.values()) retireHost(entry);
       owners.clear();keys.clear();
       server.closeAllConnections();
       await Promise.allSettled([...retirements,new Promise(r=>server.close(r))]);
