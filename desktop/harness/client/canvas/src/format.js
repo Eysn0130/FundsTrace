@@ -48,4 +48,3 @@ export function toCanvas(nodes, edges, previous) {
     }),
   };
 }
-

@@ -1,5 +1,5 @@
 // Built by build.mjs from src/index.jsx (React Flow, MIT, bundled). Do not edit.
-// sources sha256 7c945e6a1bb4409b5762df45115ae882e28f9683514526a42682021b09f859ff
+// sources sha256 4b036f04fd69ec6dc0892ef63a9af4f442ed1c4e18cb28a94064b793d4274afa
 window.__ModuleLoader__.load({
   id: '@fundstrace/canvas',
   factory(require) {
