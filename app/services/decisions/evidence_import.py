@@ -97,7 +97,7 @@ class Region(NamedTuple):
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments;
-    `timed` counts the proven rows whose time reads to the time of day;
+    `timed` counts the proven rows of segments ordered by two or more times of day;
     `doubted` the steps left unproven because their date-ordered segment meets
     a settled direction the other way (see `settle`).
     """
@@ -276,12 +276,32 @@ def _trim(text):
     text = text.strip()
     while text:
         last = text[-1]
-        if last in _CLOSE and sum(text.count(mark) for mark in _CLOSE) <= sum(text.count(mark) for mark in _OPEN):
+        if last in _CLOSE and _opened(text[:-1]):
             break
         if last not in _SEPARATORS and not last.isspace():
             break
         text = text[:-1].rstrip()
     return text
+
+
+def _opened(text):
+    """Whether a bracket opened in `text` is still open at its end."""
+    depth = 0
+    for mark in text:
+        if mark in _OPEN:
+            depth += 1
+        elif mark in _CLOSE and depth:
+            depth -= 1
+    return depth > 0
+
+
+def _taken(value):
+    """A following cell's text as a value, or None when it is no value of its own (a label, a statement, bare marks)."""
+    value = _trim(value)
+    if (not value or value in _DECLARED or value[-1] in ":："
+            or any(_LETTER.search(label[1]) for label in _LABEL.finditer(value))):
+        return None
+    return value
 
 
 def _statements(region):
@@ -301,8 +321,8 @@ def _statements(region):
             labels = [match for match in _LABEL.finditer(text) if _LETTER.search(match[1])]
             following = columns[index + 1] if index + 1 < len(columns) else None
             if not labels and text in _DECLARED and following is not None:
-                value = str(cells[following]).strip()
-                if value in _DECLARED or value[-1] in ":：":
+                value = _taken(str(cells[following]))
+                if value is None:
                     continue
                 found.append((place, row, column, following, text, value, f"「{text}」「{value}」"))
                 continue
@@ -314,9 +334,8 @@ def _statements(region):
                     found.append((place, row, column, None, match[1], value,
                                   f"「{_trim(text[match.start():end])}」"))
                 elif not raw and following is not None and number + 1 == len(labels):
-                    value = str(cells[following]).strip()
-                    if (not value or value in _DECLARED or value[-1] in ":："
-                            or any(_LETTER.search(label[1]) for label in _LABEL.finditer(value))):
+                    value = _taken(str(cells[following]))
+                    if value is None:
                         continue
                     found.append((place, row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
     return found
@@ -378,8 +397,9 @@ def direction_balance(region, column):
     ("反"), never as proven, and so are the other steps of a date-ordered
     segment it falls in. Known edge (D4): on a ledger with dates only, a
     day's rows may close either way and the chain takes the balance as the
-    one after each row, as the rules do; the text then says 仅日期定序 and
-    `numbers["timed"]` is 0, which a caller adopting a direction must check.
+    one after each row, as the rules do; the text then says 仅日期定序 (or
+    how many proven rows are not ordered by the clock), and a caller adopting
+    a direction must check `numbers["timed"]` against `numbers["proven"]`.
     """
     column = _column(region, column)
     if region.steps is None:
@@ -395,9 +415,10 @@ def direction_balance(region, column):
     proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
     against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
     head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
-            + ("，仅日期定序" if proven and not region.timed else "")
-            + (f"；另{against}行余额与规则已定方向相反，不计" if against else "")
-            + (f"；另{region.doubted}行与之同段、仅日期定序，不计" if region.doubted else "") + "）：")
+            + ("" if proven == region.timed else "，仅日期定序" if not region.timed
+               else f"，其中{proven - region.timed}行未按时刻定序")
+            + (f"；另{against}行余额与规则已定方向相反或为余额断点，不计" if against else "")
+            + (f"；另{region.doubted}行与之同段、未按时刻定序，不计" if region.doubted else "") + "）：")
     parts = [f"{'；' if index else ''}{'空' if value == '' else _show(value)} "
              + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in _STEPS
                         if step != CONFLICT or table[value][step])
@@ -445,25 +466,28 @@ def settle(entries, written, breaks):
     """(steps, segments, timed, doubted) of a region once the rules' directions are weighed; pure.
 
     A step against a direction the rules have settled, or on a row they record
-    as a chain breakpoint, is CONFLICT. A segment ordered by dates only has
-    taken one reading of each day's order; once one of its steps meets a
-    settled direction the other way, that reading is doubtful, so none of its
-    steps stands as proven (`doubted` counts them). A segment with a row read
-    to the time of day keeps its other steps: one wrong flag there blames only
-    its own row.
+    as a chain breakpoint, is CONFLICT. A segment is ordered by the clock only
+    when its proven rows read at least two distinct times of day; any other
+    segment (dates only, one time, or one time on several rows) has taken one
+    reading of its order, and once one of its steps is CONFLICT that reading is
+    doubtful, so none of its steps stands as proven (`doubted` counts them). A
+    clock-ordered segment keeps its other steps: one wrong flag there blames
+    only its own row. `timed` counts the proven rows of clock-ordered segments.
     """
     steps, joined = _chain(entries)
     steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
              for row, step in steps.items()}
-    clocked = {row for row, _key, entry in entries if entry.clock is not None and not entry.clock[2]}
+    clocks = {row: entry.clock[:2] for row, _key, entry in entries if entry.clock is not None and not entry.clock[2]}
+    times = {}
+    for row, step in steps.items():
+        if step != CONFLICT and row in clocks and row in joined:
+            times.setdefault(joined[row], set()).add(clocks[row])
+    ordered = {segment for segment, seen in times.items() if len(seen) >= 2}
     against = {joined[row] for row, step in steps.items() if step == CONFLICT and row in joined}
-    timed_segments = {joined[row] for row, step in steps.items()
-                      if step != CONFLICT and row in clocked and row in joined}
-    doubtful = against - timed_segments
-    doubted = [row for row, step in steps.items() if step != CONFLICT and joined.get(row) in doubtful]
+    doubted = [row for row, step in steps.items() if step != CONFLICT and joined.get(row) in against - ordered]
     for row in doubted:
         del steps[row]
-    timed = sum(1 for row, step in steps.items() if step != CONFLICT and row in clocked)
+    timed = sum(1 for row, step in steps.items() if step != CONFLICT and joined.get(row) in ordered)
     return steps, len(set(joined.values())), timed, len(doubted)
 
 

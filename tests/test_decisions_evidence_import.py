@@ -155,6 +155,7 @@ def test_a_statement_value_runs_to_the_next_label_after_a_separator_and_is_never
     ("币种：人民币(CNY)", "人民币(CNY)", "币种：人民币(CNY)"),
     ("户名：某公司(北京)，账号：001", "某公司(北京)", "户名：某公司(北京)"),
     ("户名：（张三）", "（张三）", "户名：（张三）"),
+    ("户名：A）B（C）", "A）B（C）", "户名：A）B（C）"),
     ("账号：001（币种：人民币）", "001", "账号：001"),
 ])
 def test_a_bracket_ending_a_value_stays_when_it_closes_a_pair(cell, value, shown):
@@ -165,10 +166,11 @@ def test_a_bracket_ending_a_value_stays_when_it_closes_a_pair(cell, value, shown
 
 
 def test_a_label_left_empty_takes_no_cell_that_is_itself_a_statement_nor_bare_punctuation():
-    found = declarations(region(_M, 3, {1: "本方账号"}, [(4, {1: "001"})],
-                                outside=((1, {1: "备注：", 2: "户名：张三"}), (2, {1: "备注：。", 2: "001"}))))
+    found = declarations(region(_M, 3, {1: "本方账号"}, [(4, {1: "001"})], outside=(
+        (1, {1: "备注：", 2: "户名：张三"}), (2, {1: "备注：。", 2: "001"}), (3, {1: "户名", 2: "账号：002"}),
+        (5, {1: "户名：", 2: "。"}), (6, {1: "户名", 2: "。"}))))
 
-    assert found.text == "表外声明1条：第1行「户名：张三」（无列相等）。"
+    assert found.text == "表外声明2条：第1行「户名：张三」（无列相等）；第3行「账号：002」（无列相等）。"
 
 
 def test_a_label_followed_by_another_label_is_no_statement():
@@ -181,7 +183,7 @@ def test_a_label_followed_by_another_label_is_no_statement():
 def test_steps_against_the_written_direction_are_counted_apart():
     found = direction_balance(_LEDGER._replace(steps={5: "down", 6: evidence_import.CONFLICT, 7: "up"}), 2)
 
-    assert found.text == ("列2「借贷标志」按余额链（已证2/4行，1段，仅日期定序；另1行余额与规则已定方向相反，不计）：\"借\" 增0 减1 平0 反1 未证0；"
+    assert found.text == ("列2「借贷标志」按余额链（已证2/4行，1段，仅日期定序；另1行余额与规则已定方向相反或为余额断点，不计）：\"借\" 增0 减1 平0 反1 未证0；"
                           "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
     assert (found.numbers["proven"], found.numbers["conflict"], found.numbers["value1_conflict"]) == (2, 1, 1)
 
@@ -239,9 +241,21 @@ def test_a_date_ordered_segment_meeting_a_settled_direction_the_other_way_proves
 
     steps, segments, timed, doubted = settle(entries, written, set())
 
-    assert not [row for row, step in steps.items() if step != evidence_import.CONFLICT]
-    assert (timed, doubted) == (0, sum(1 for step in steps.values() if step != evidence_import.CONFLICT) + doubted)
-    assert doubted > 0 and segments >= 1
+    assert {row for row, step in steps.items() if step == evidence_import.CONFLICT} == {1, 3}
+    assert len(steps) == 2 and (segments, timed, doubted) == (1, 0, 2)
+
+
+@pytest.mark.parametrize("times", [
+    [datetime(2026, 1, 1, 10)] * 5,
+    [datetime(2026, 1, 1), datetime(2026, 1, 1, 12), datetime(2026, 1, 1), datetime(2026, 1, 1), datetime(2026, 1, 1)],
+])
+def test_one_time_of_day_orders_no_segment(times):
+    entries = [_both(row, amount, balance, balance_chain.clock(stamp)) for (row, amount, balance), stamp
+               in zip([(1, 10, 100), (2, 5, 110), (3, 20, 105), (4, 7, 125), (5, 3, 118)], times)]
+
+    steps, _segments, timed, doubted = settle(entries, {1: "up", 3: "up", 5: "up"}, set())
+
+    assert all(step == evidence_import.CONFLICT for step in steps.values()) and (timed, doubted) == (0, 2)
 
 
 def test_one_wrong_flag_on_a_timed_ledger_blames_only_its_own_row():
@@ -258,11 +272,11 @@ def test_one_wrong_flag_on_a_timed_ledger_blames_only_its_own_row():
 def test_a_breakpoint_the_rules_record_is_never_a_proven_step():
     def at(minute):
         return balance_chain.clock(datetime(2026, 1, 1, 10, minute))
-    entries = [_both(1, 10, 110, at(1)), _both(2, 5, 105, at(2)), _both(3, 20, 125, at(3))]
+    entries = [_both(1, 10, 110, at(1)), _both(2, 5, 105, at(2)), _both(3, 20, 125, at(3)), _both(4, 7, 118, at(4))]
 
-    steps, _segments, _timed, _doubted = settle(entries, {}, {3})
+    steps, _segments, timed, doubted = settle(entries, {}, {4})
 
-    assert steps[3] == evidence_import.CONFLICT and steps[2] == "down"
+    assert steps == {2: "down", 3: "up", 4: evidence_import.CONFLICT} and (timed, doubted) == (2, 0)
 
 
 def test_a_ledger_ordered_by_dates_only_says_so():
@@ -616,7 +630,19 @@ def test_unread_flags_in_a_dated_segment_against_its_written_direction_are_not_p
     x = next(index for index in range(1, found.numbers["values"] + 1)
              if found.numbers.get(f"value{index}_unproven") == 2 and found.numbers.get(f"value{index}_conflict") == 0)
     assert (found.numbers[f"value{x}_up"], found.numbers[f"value{x}_down"]) == (0, 0)
-    assert "仅日期定序，不计" in found.text
+    assert "未按时刻定序，不计" in found.text
+
+
+@needs_reader
+def test_rows_at_one_time_of_day_against_their_written_direction_are_not_proven(client, make_case):
+    original = ("交易时间,交易金额,借贷标志,余额,本方账号,对方账号\n"
+                + "".join(f"2026-01-01 10:00:00,{amount},{flag},{balance},SYN-A,SYN-B\n" for amount, flag, balance in
+                          [("10.00", "贷", "100.00"), ("5.00", "X", "110.00"), ("20.00", "贷", "105.00"),
+                           ("7.00", "X", "125.00"), ("3.00", "贷", "118.00")])).encode()
+
+    found = _direction_proven(client, make_case, original, "SYN-one-time")
+
+    assert (found.numbers["proven"], found.numbers["timed"], found.numbers["doubted"]) == (0, 0, 2), found.text
 
 
 @needs_reader
