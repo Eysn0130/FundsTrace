@@ -814,8 +814,10 @@ class Container:
             return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
         except Unavailable as stopped:
             raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
-        except (OSError, TypeError, ValueError, KeyError):
-            raise Unavailable("container_start", facts) from None
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            # The class and Windows code only: never a message, which may carry a path.
+            raise Unavailable("container_start", {**facts, "error": type(error).__name__,
+                                                  "winerror": getattr(error, "winerror", None)}) from None
 
     def _cancelled_now(self):
         with self._guard:

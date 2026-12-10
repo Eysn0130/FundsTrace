@@ -218,10 +218,13 @@ def _composition(subset, tmp_path):
             shutil.copyfile(PROFILE.parent / name, support / name)
         start = [NODE, *host._NODE_FLAGS, (support / "realpath.mjs").as_uri()]
         with _closed_gate() as port:
-            done = isolation.Container().run(
-                relay=[*start, str(support / "relay.mjs")], harness=[*start, *arguments], payload=b"",
-                folder=str(tmp_path), readable=[str(Path(subset).absolute()), str(Path(NODE).absolute())],
-                extra={**env, "HOME": str(tmp_path)}, gate_port=port, deadline=time.monotonic() + 60)
+            try:
+                done = isolation.Container().run(
+                    relay=[*start, str(support / "relay.mjs")], harness=[*start, *arguments], payload=b"",
+                    folder=str(tmp_path), readable=[str(Path(subset).absolute()), str(Path(NODE).absolute())],
+                    extra={**env, "HOME": str(tmp_path)}, gate_port=port, deadline=time.monotonic() + 60)
+            except isolation.Unavailable as stopped:
+                pytest.fail(f"{stopped.reason} {stopped.facts}")
         return done.returncode, done.stdout
     sandbox = tmp_path / "review.sb"
     sandbox.write_text(host._SANDBOX)
