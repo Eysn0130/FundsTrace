@@ -1175,6 +1175,8 @@ finally:
         }
         if ($null -ne $ReviewSid) {
             $Traces = Test-ReviewTraces $ReviewSid
+            # A run that failed before its own uninstall step still shows what the cleanup uninstall left.
+            $Report.reviewTracesAfterCleanup = $Traces
             if ($Traces.container -or $Traces.crashExclusion) { Remove-ReviewTraces $ReviewSid }
         }
         foreach ($Process in $script:TimedOutProcesses) {
