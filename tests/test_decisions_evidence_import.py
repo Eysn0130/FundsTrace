@@ -96,10 +96,31 @@ def test_declarations_name_all_competing_columns_and_read_label_cells_without_a_
     assert found.cited == ((_M, 1, 1), (_M, 1, 3))
 
 
+def test_signed_values_and_accounts_split_elsewhere_are_not_the_same():
+    found = compare_columns(region(_M, 1, {1: "甲", 2: "乙"}, [
+        (2, {1: "-100", 2: "100"}), (3, {1: "100-", 2: "100"}), (4, {1: "SYN-A1-23", 2: "SYN-A12-3"}),
+        (5, {1: "SYN-A1-23", 2: "SYNA123"}), (6, {1: "1.50", 2: "1.5"})]), 1, 2)
+
+    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (1, 4)
+
+
+def test_a_later_page_lists_its_own_statement_first_and_the_sheet_head_marked():
+    found = declarations(region(_M, 9, {1: "本方账号"}, [(10, {1: "0002"})], outside=(
+        (1, {1: "账号：0001"}, evidence_import.SHEET_HEAD), (7, {1: "账号：0002"}, evidence_import.NEAR))))
+
+    assert found.text == "表外声明2条：第7行「账号：0002」（列1相等1/1）；第1行（表首）「账号：0001」（无列相等）。"
+
+
+def test_the_rows_kept_out_of_the_table_are_reasons_the_rules_give():
+    from app import table_import
+
+    assert evidence_import._NOT_LEDGER <= table_import.REASON_CODES
+
+
 def test_declarations_say_when_there_are_none():
     found = declarations(_LEDGER._replace(outside=()))
 
-    assert found == evidence.Finding("表头以上与表尾没有“标签：值”形式的声明。", {"declared": 0, "rows": 4}, (), False)
+    assert found == evidence.Finding("表头以上与表尾没有读出户名、账号、币种等声明。", {"declared": 0, "rows": 4}, (), False)
 
 
 def test_direction_balance_counts_the_chain_steps_per_value():
@@ -108,7 +129,7 @@ def test_direction_balance_counts_the_chain_steps_per_value():
     assert found.text == ("列2「借贷标志」按余额链（已证3/4行，1段）：\"借\" 增0 减2 平0 未证0；"
                           "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
     assert (found.numbers["proven"], found.numbers["value1_down"], found.numbers["rest_up"]) == (3, 2, 0)
-    assert found.cited == ((_M, 3, 2), (_M, 5, 2), (_M, 4, 2), (_M, 7, 2))
+    assert found.cited == ((_M, 3, 2), (_M, 3, 3), (_M, 3, 4), (_M, 5, 2), (_M, 4, 2), (_M, 7, 2))
 
 
 def test_direction_balance_says_why_a_balance_is_not_read():
@@ -266,13 +287,13 @@ def _binding(view, header=None):
             "region_last_row": last}
 
 
-_ORIGINAL = ("户名：SYN甲,,,,\n"
-             "账号：SYN-001,,,,\n"
-             "交易时间,交易金额,标记,余额,对方账号\n"
-             "2026-01-01 10:00:00,100.00,J,1100.00,SYN-B\n"
-             "2026-01-01 10:05:00,20.00,D,1080.00,SYN-C\n"
-             "2026-01-01 10:07:00,3.00,D,1077.00,\n"
-             "合计,123.00,,,\n").encode()
+_ORIGINAL = ("户名：SYN甲,,,,,\n"
+             "账号：SYN-001,,,,,\n"
+             "交易时间,交易金额,标记,余额,对方账号,本方账号\n"
+             "2026-01-01 10:00:00,100.00,J,1100.00,SYN-B,SYN-001\n"
+             "2026-01-01 10:05:00,20.00,D,1080.00,SYN-C,SYN-001\n"
+             "2026-01-01 10:07:00,3.00,D,1077.00,,SYN-001\n"
+             "合计,123.00,,,,\n").encode()
 
 
 @needs_reader
@@ -283,7 +304,7 @@ def test_tools_read_the_bound_region_of_a_ready_preview_and_refuse_a_moved_previ
     marks = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
     profile = evidence_import.TOOLS["column_profile"].run(binding, {"column": 5})
 
-    assert declared.text.startswith("表外声明2条：第1行「户名：SYN甲」（无列相等）；第2行「账号：SYN-001」")
+    assert declared.text == "表外声明2条：第1行「户名：SYN甲」（无列相等）；第2行「账号：SYN-001」（列6相等3/3）。"
     assert marks.text == ("列3「标记」按余额链（已证2/3行，1段）：\"D\" 增0 减2 平0 未证0；"
                           "\"J\" 增0 减0 平0 未证1。")
     assert profile.numbers["rows"] == 3
@@ -304,5 +325,51 @@ def test_a_later_page_reads_the_sheet_head_not_the_previous_page(client, make_ca
 
     found = evidence_import.TOOLS["declarations"].run(_binding(view, second), {})
 
-    assert found.text.startswith("表外声明1条：第1行「户名：SYN甲」")
-    assert "货款" not in found.text
+    assert found.text == "表外声明1条：第1行（表首）「户名：SYN甲」（无列相等）。"
+
+
+@needs_reader
+def test_a_failed_transaction_between_rows_does_not_break_the_chain(client, make_case):
+    original = ("交易时间,交易金额,收付标志,余额,本方账号,交易状态\n"
+                "2026-01-01 10:00:00,10.00,X,110.00,SYN-A,成功\n"
+                "2026-01-01 10:01:00,5.00,X,105.00,SYN-A,成功\n"
+                "2026-01-01 10:02:00,9.00,X,105.00,SYN-A,失败\n"
+                "2026-01-01 10:03:00,7.00,X,112.00,SYN-A,成功\n").encode()
+    binding = _binding(preview(client, make_case("SYN failed"), original, filename="SYN-failed.csv"))
+
+    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
+
+    assert found.numbers["segments"] == 1
+    assert (found.numbers["value1_down"], found.numbers["value1_up"]) == (1, 1)
+
+
+@needs_reader
+def test_rows_with_no_own_account_read_are_not_chained_across_accounts(client, make_case):
+    original = ("交易时间,交易金额,标记,余额,对方账号,交易账户\n"
+                "2026-01-01 10:00:00,50.00,J,1050.00,SYN-B,P\n"
+                "2026-01-01 10:01:00,100.00,J,1100.00,SYN-C,Q\n"
+                "2026-01-01 10:02:00,7.00,J,1057.00,SYN-D,P\n").encode()
+    binding = _binding(preview(client, make_case("SYN accounts"), original, filename="SYN-accounts.csv"))
+
+    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
+
+    assert found.numbers["proven"] == 0
+    assert "减1" not in found.text
+
+
+@needs_reader
+def test_a_second_statement_in_one_sheet_reads_its_own_holder(client, make_case):
+    head = "交易时间,交易金额,收付标志,余额,对方账号\n"
+    original = ("户名：SYN甲,,,,\n账号：0000222233334444,,,,\n" + head
+                + "2026-01-01 10:00:00,1.00,收,101.00,SYN-B\n2026-01-01 10:01:00,2.00,收,103.00,SYN-C\n"
+                + "户名：SYN乙,,,,\n账号：0000555566667777,,,,\n" + head
+                + "2026-01-02 10:00:00,3.00,收,203.00,SYN-D\n2026-01-02 10:01:00,4.00,收,207.00,SYN-E\n").encode()
+    view = preview(client, make_case("SYN statements"), original, filename="SYN-statements.csv")
+    [entry] = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])["_ready_evidence_v1"]["layout_members"]
+    second = entry["document"]["header_rows"][1]
+
+    found = evidence_import.TOOLS["declarations"].run(_binding(view, second), {})
+
+    assert found.text.index("SYN乙") < found.text.index("SYN甲")
+    assert "0000555566667777" in found.text and "（表首）「户名：SYN甲」" in found.text

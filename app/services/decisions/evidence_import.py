@@ -22,6 +22,7 @@ several regions, and a count here covers one page.
 """
 from collections import Counter, OrderedDict
 import csv
+from functools import lru_cache
 import json
 import re
 import threading
@@ -37,7 +38,9 @@ VERSION = "evidence-import-v2"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
-MAX_ROWS = 1_000_000
+# Cells read from one original for one region (rows above it included); past
+# this the region is refused rather than held in memory beside the models.
+MAX_CELLS = 3_000_000
 _TOP_VALUES = 5
 _VALUE_CHARS = 32
 _HEADING_CHARS = 20
@@ -48,13 +51,17 @@ _LABEL = re.compile(r"([^\s:：]{1,20})\s*[:：]")
 _LETTER = re.compile(r"[^\W\d_]")
 _DECLARED = ("户名", "姓名", "名称", "账号", "帐号", "卡号", "账户", "帐户", "币种", "币别", "货币")
 # Record reasons of rows that are not ledger rows: they stay outside the table.
-_NOT_LEDGER = frozenset({"blank_record", "repeated_header", "header", "preamble", "auxiliary",
+# A row held as a possible total (TOTAL_PENDING_REASON) may be a transaction and stays a ledger row.
+_NOT_LEDGER = frozenset({"blank_record", "repeated_header", "preamble", "auxiliary_table", "feedback_only",
                          table_tiered_headers.PARENT_REASON, structure.UPPER_HEADER_REASON,
                          structure.ROW_GROUP_REASON, structure.SUMMARY_ROW_REASON, structure.FOOTER_REASON,
-                         structure.TOTAL_REASON, structure.TOTAL_PENDING_REASON})
-# The stream of a region with no own-account column: one account's statement.
-_REGION_ACCOUNT = "<region>"
-_OWN = frozenset({"self_account", "self_card"})
+                         structure.TOTAL_REASON})
+# The rows the rules' balance chain reads (table_import._chain_amounts); other
+# rows are skipped, not breaks.
+_CHAIN_DISPOSITIONS = frozenset({"accepted", "unresolved", "non_monetary"})
+_SIGNED = re.compile(r"^[+\-]|[+\-]$|\.")
+# Where a statement stands: just above this region, after the table, or at the head of the sheet.
+NEAR, FOOTER, SHEET_HEAD = 0, 1, 2
 _STEP = {1: "up", -1: "down", 0: "flat"}
 _SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", None: "未证"}
 
@@ -67,8 +74,9 @@ class Region(NamedTuple):
     column to its texts on those rows (None where the row has no cell);
     `numeric` counts the cells stored as numbers per column (a workbook number
     is shown in its stored decimal form). `outside` holds `(row, {column:
-    text})` above the sheet's first heading row and the non-ledger rows of the
-    region. `decided` maps a column to the field the rules gave it in this
+    text}, place)`: the rows just above this region (NEAR), its non-ledger rows
+    (FOOTER) and, for a later page, the sheet's head (SHEET_HEAD); a pair
+    without its place is NEAR. `decided` maps a column to the field the rules gave it in this
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments.
@@ -98,10 +106,25 @@ def _blank(text):
     return text is None or not str(text).strip()
 
 
+@lru_cache(maxsize=1 << 16)
 def _key(text):
-    """The comparison form: an account spelling's letters and digits, else the width-folded text without blanks."""
-    text = str(text)
-    return account_keys.spelling_key(text) or re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    """The comparison form: an account spelling's letters and digits (account_keys, F15), else the
+    width-folded text without blanks. A signed or decimal value is never an account spelling."""
+    bare = unicodedata.normalize("NFKC", text).strip()
+    key = None if _SIGNED.search(bare) else account_keys.spelling_key(text)
+    return ("account", key) if key else ("text", re.sub(r"\s+", "", bare))
+
+
+def _same(left, right):
+    """Whether two written values are one value: same key, and an account spelling split at the
+    same places or not split at all on one side (account_keys)."""
+    key = _key(left)
+    if key != _key(right):
+        return False
+    if key[0] == "text":
+        return True
+    places, other = account_keys._splits(left), account_keys._splits(right)
+    return places == other or not places or not other
 
 
 def _show(text):
@@ -120,7 +143,9 @@ def _name(region, column):
 
 def _column(region, column):
     if type(column) is not int or column not in region.headings:
-        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{'、'.join(map(str, sorted(region.headings)))}。")
+        columns = sorted(region.headings)
+        listed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
+        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{listed}。")
     return column
 
 
@@ -201,7 +226,7 @@ def compare_columns(region, left, right):
             only_left += 1
         elif _blank(a):
             only_right += 1
-        elif _key(a) == _key(b):
+        elif _same(str(a), str(b)):
             same += 1
             loose += a.strip() != b.strip()
         else:
@@ -222,7 +247,7 @@ def compare_columns(region, left, right):
 
 
 def _statements(region):
-    """Each statement written outside the table, in sheet order: (row, label cell, value cell or None, label, value, shown).
+    """Each statement written outside the table: (place, row, label cell, value cell or None, label, value, shown).
 
     A cell may hold several 标签：值; a value runs to the next label or the
     cell's end. A label with no value in its cell (标签：), or a cell that is
@@ -230,7 +255,8 @@ def _statements(region):
     its row as its value, shown as the two cells.
     """
     found = []
-    for row, cells in sorted(region.outside, key=lambda item: item[0]):
+    for row, cells, *place in sorted(region.outside, key=lambda item: item[0]):
+        place = place[0] if place else NEAR
         columns = sorted(column for column in cells if not _blank(cells[column]))
         for index, column in enumerate(columns):
             text = str(cells[column]).strip()
@@ -238,45 +264,48 @@ def _statements(region):
             following = columns[index + 1] if index + 1 < len(columns) else None
             if not labels and text in _DECLARED and following is not None:
                 value = str(cells[following]).strip()
-                found.append((row, column, following, text, value, f"「{text}」「{value}」"))
+                found.append((place, row, column, following, text, value, f"「{text}」「{value}」"))
                 continue
             for number, match in enumerate(labels):
                 end = labels[number + 1].start() if number + 1 < len(labels) else len(text)
                 value = text[match.end():end].strip()
                 if value:
-                    found.append((row, column, None, match[1], value, f"「{text[match.start():end].strip()}」"))
+                    found.append((place, row, column, None, match[1], value,
+                                  f"「{text[match.start():end].strip()}」"))
                 elif following is not None and number + 1 == len(labels):
                     value = str(cells[following]).strip()
-                    found.append((row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
+                    found.append((place, row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
     return found
 
 
 def declarations(region):
     """What the rows outside the table declare, and every column that repeats each declared value row by row."""
     found = _statements(region)
-    # Holder, account and currency first; the rest after, each in sheet order.
-    found.sort(key=lambda item: (not any(word in item[3] for word in _DECLARED), item[0], item[1]))
+    # Holder, account and currency first; then nearest the table: just above
+    # it, after it, the sheet's head; each in sheet order.
+    found.sort(key=lambda item: (not any(word in item[4] for word in _DECLARED), item[0], item[1], item[2]))
     numbers = {"declared": len(found), "rows": len(region.rows)}
     if not found:
-        return Finding("表头以上与表尾没有“标签：值”形式的声明。", numbers, (), False)
+        return Finding("表头以上与表尾没有读出户名、账号、币种等声明。", numbers, (), False)
     wanted = {}
     for index, item in enumerate(found):
-        wanted.setdefault(_key(item[4]), []).append(index)
+        wanted.setdefault(_key(item[5]), []).append(index)
     equal = [Counter() for _ in found]
     for column, texts in region.cells.items():
-        for text in texts:
-            if not _blank(text):
-                for index in wanted.get(_key(text), ()):
-                    equal[index][column] += 1
+        for text, count in Counter(text for text in texts if not _blank(text)).items():
+            for index in wanted.get(_key(text), ()):
+                if _same(found[index][5], text):
+                    equal[index][column] += count
     parts, cited = [], []
-    for index, (row, label_cell, value_cell, _label, _value, shown) in enumerate(found):
+    for index, (place, row, label_cell, value_cell, _label, _value, shown) in enumerate(found):
         columns = sorted(equal[index], key=lambda column: (-equal[index][column], column))
         listed = "、".join(f"列{column}相等{equal[index][column]}/{len(region.rows)}" for column in columns[:3])
         if len(columns) > 3:
             listed += f"，另{len(columns) - 3}列也有相等"
         if len(shown) > _STATED_CHARS:
             shown = shown[:_STATED_CHARS] + f"…共{len(shown)}字"
-        parts.append(f"{'；' if index else ''}第{row}行{shown}（{listed or '无列相等'}）")
+        parts.append(f"{'；' if index else ''}第{row}行{'（表首）' if place == SHEET_HEAD else ''}{shown}"
+                     f"（{listed or '无列相等'}）")
         cited.append(((region.member_path, row, label_cell),)
                      + (((region.member_path, row, value_cell),) if value_cell is not None else ()))
     text, cut, shown_items = _fit(f"表外声明{len(found)}条：", parts,
@@ -288,6 +317,7 @@ def declarations(region):
 
 
 _CHAIN_NOTES = {"no_balance_column": "本表区没有规则认定的余额列",
+                "no_own_account": "规则读不出各行的本方账号，余额链无法分账户",
                 "balance_not_post_book": "余额列不是交易后余额（如可用余额），不入余额链",
                 "several_balance_columns": "本表区有多个余额列"}
 
@@ -324,7 +354,8 @@ def direction_balance(region, column):
     rest = values[shown:]
     numbers.update({f"rest_{step or 'unproven'}": sum(table[value][step] for value in rest)
                     for step in ("up", "down", "flat", None)})
-    cited = ((region.member_path, region.header_row, column),) + tuple(
+    basis = sorted(other for other, field in region.decided.items() if field in ("amount", "balance"))
+    cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
         (region.member_path, first[value], column) for value in values[:shown])
     return Finding(text, numbers, cited, cut)
 
@@ -353,40 +384,39 @@ class ArgumentError(ValueError):
 _READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile)
 _BOUND = ("case_id", "import_id", "preview_revision", "source_sha256", "member_path", "header_row",
           "region_last_row")
-_CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 4, threading.Lock()
+# One investigation reads one region at a time.
+_CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 1, threading.Lock()
 
 
-def _entries(plan, member_path, rows, one_account):
-    """The chain entries of the region's ledger rows, each offered both ways.
+def _entries(plan, member_path, header_row, last):
+    """The chain entries of the region's rows as the rules' chain reads them, each offered both ways.
 
-    Streams are the rules' own (account and currency); in a region with no
-    own-account column (`one_account`) a row with no account read is placed in
-    the region's one stream instead of breaking it.
+    The rows and streams are the rules' (table_import._chain_amounts): an
+    accepted, unresolved or non-monetary row in its own account and currency
+    stream, a pending row by the facts it shows, a reversal or liability row as
+    a break of its own stream only; other rows are not in the chain.
     """
     results = {result["_source_row"]: result for result in plan["rows"]}
     entries = []
     for record in plan["records"]:
-        if record["member_path"] != member_path or record["source_row"] not in rows:
+        if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
             continue
         details = record.get("details") or {}
+        reversal = (balance_chain.reversal_break(details)
+                    or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK)
+        if record["disposition"] not in _CHAIN_DISPOSITIONS and not reversal:
+            continue
         result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
-        if (balance_chain.reversal_break(details)
-                or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK):
-            key, entry = None, balance_chain.Entry(None, ())
-        elif result is not None and (result.get("self_account") or one_account) and result.get("currency"):
+        if result is not None and result.get("self_account") and result.get("currency"):
             amount = abs(result["amount"])
             stamp = result.get("trade_time_utc") or result["trade_time"]
-            account = balance_chain.account_key(result["self_account"]) if result.get("self_account") else _REGION_ACCOUNT
-            key = (account, result["currency"])
+            key = (balance_chain.account_key(result["self_account"]), result["currency"])
             entry = balance_chain.Entry(result.get("balance"), (amount, -amount) if amount else (amount,),
                                         balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
         else:
-            facts = details.get(balance_chain.PENDING_FIELD)
-            if one_account and facts:
-                value = json.loads(facts)
-                if value.get("account") is None:
-                    facts = json.dumps({**value, "account": _REGION_ACCOUNT})
-            key, entry = balance_chain.pending_entry(facts, record["disposition"])
+            key, entry = balance_chain.pending_entry(details.get(balance_chain.PENDING_FIELD), record["disposition"])
+        if reversal:
+            entry = balance_chain.Entry(None, ())
         entries.append((record["source_row"], key, entry))
     return entries
 
@@ -417,20 +447,36 @@ def _load(session, member_path, header_row, last):
         for proof in plan.get("mapping_evidence", ()):
             if proof.get("member_path") == member_path and proof.get("header_row") == header_row:
                 decided.setdefault(int(proof["column_index"]), proof["field"])
-        ledger = {record["source_row"] for record in plan["records"]
-                  if record["member_path"] == member_path and header_row < record["source_row"] <= last
-                  and record.get("reason_code") not in _NOT_LEDGER}
-        if len(ledger) > MAX_ROWS:
-            raise Unavailable("outside_limits")
+        def ledger_rows(first, end):
+            return {record["source_row"] for record in plan["records"]
+                    if record["member_path"] == member_path and first < record["source_row"] <= end
+                    and record.get("reason_code") not in _NOT_LEDGER}
+
+        ledger = ledger_rows(header_row, last)
+        # Just above this region: from after the previous page's last counted
+        # transaction (or its heading row), whatever the rules made of the rows
+        # between; the sheet's head stands apart for a later page.
         first_heading = min(document["header_rows"])
-        read, numeric = {}, Counter()
+        earlier = [row for row in document["header_rows"] if row < header_row]
+        counted = [record["source_row"] for record in plan["records"]
+                   if record["member_path"] == member_path and record["disposition"] == "accepted"
+                   and earlier and max(earlier) < record["source_row"] < header_row]
+        near = 1 if not earlier else max(counted, default=max(earlier)) + 1
+        spans = [(near, header_row - 1, NEAR), (header_row, last, FOOTER)]
+        if earlier:
+            spans.insert(0, (1, first_heading - 1, SHEET_HEAD))
+        read, place, numeric, cells_read = {}, {}, Counter(), 0
         with imports._source(session, snapshot=True) as source:
-            for first, end in ((1, first_heading - 1), (header_row, last)):
+            for first, end, where in spans:
                 if first > end:
                     continue
                 for row, cells in import_originals.iter_region_rows(source, session["suffix"], member, document,
                                                                     profile, first, end):
+                    cells_read += len(cells)
+                    if cells_read > MAX_CELLS:
+                        raise Unavailable("outside_limits")
                     read[row] = {column: None if text is None else str(text) for column, (_kind, text) in cells.items()}
+                    place[row] = where
                     if row in ledger:
                         numeric.update(column for column, (kind, _text) in cells.items() if kind == "number")
         headings = read.pop(header_row, {})
@@ -438,12 +484,17 @@ def _load(session, member_path, header_row, last):
         chain = (None if len(balances) == 1 and balance_chain.eligible_heading(headings.get(balances[0]) or "")
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
-        steps, segments = chain_steps(
-            _entries(plan, member_path, ledger, not _OWN & set(decided.values()))) if chain is None else (None, 0)
+        steps, segments = None, 0
+        if chain is None:
+            entries = _entries(plan, member_path, header_row, last)
+            if any(key is not None for _row, key, _entry in entries):
+                steps, segments = chain_steps(entries)
+            else:
+                chain = "no_own_account"
     finally:
         imports._close_staging(parsed)
     rows = [(row, read.get(row, {})) for row in sorted(ledger)]
-    outside = tuple((row, cells) for row, cells in sorted(read.items()) if row not in ledger)
+    outside = tuple((row, cells, place[row]) for row, cells in sorted(read.items()) if row not in ledger)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
                   numeric=dict(numeric), steps=steps, chain=chain, segments=segments)
 
@@ -459,7 +510,9 @@ def _read(binding):
     from ..cases import ServiceError
     from .. import import_ready_evidence, imports
 
-    if not isinstance(binding, Mapping) or not set(_BOUND) <= binding.keys():
+    if not isinstance(binding, Mapping) or not set(_BOUND) <= binding.keys() or not all(
+            type(binding[name]) is (int if name in ("case_id", "header_row", "region_last_row") else str)
+            for name in _BOUND):
         raise ValueError("an import evidence binding names case, import, preview revision, source and region")
     key = tuple(binding[name] for name in _BOUND)
     case_id, import_id, revision, digest, member_path, header_row, last = key
