@@ -660,3 +660,10 @@ def test_each_tool_carries_its_description_and_an_open_target_schema_that_schema
         assert tool.target_schema["required"] == closed["required"]
         assert set(tool.target_schema["properties"]) == set(closed["properties"])
         assert tool.target_schema["additionalProperties"] is False
+
+
+def test_numbers_leave_out_what_is_not_there():
+    found = compare_columns(region(_M, 3, {1: "甲", 2: "乙"}, [(4, {1: "1", 2: "1"})]), 1, 2)
+
+    assert "first_differ_row" not in found.numbers and found.numbers["differ_rows"] == 0
+    assert all(value is not None for value in found.numbers.values())

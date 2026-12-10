@@ -264,7 +264,7 @@ def compare_columns(region, left, right):
         cited += ((region.member_path, first_differ, left), (region.member_path, first_differ, right))
     numbers = {"rows": len(region.rows), "same_rows": same, "format_only_rows": loose, "differ_rows": differ,
                "only_left_rows": only_left, "only_right_rows": only_right, "empty_rows": empty,
-               "first_differ_row": first_differ}
+               **({"first_differ_row": first_differ} if first_differ is not None else {})}
     return Finding(text, numbers, cited, cut)
 
 

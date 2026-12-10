@@ -150,3 +150,17 @@ def test_a_moved_or_forged_binding_is_unavailable(client, make_case):
         with pytest.raises(evidence.Unavailable) as raised:
             evidence_pair.TOOLS["group_list"].run(binding, {})
         assert raised.value.args == (reason,)
+
+
+def test_each_tool_carries_its_description_and_target_schema():
+    from app.services.decisions import evidence_trace
+
+    for module in (evidence_pair, evidence_trace):
+        for name, tool in module.TOOLS.items():
+            assert tool.description == module.DESCRIPTIONS[name] and tool.limit == 1_500
+            assert tool.target_schema["additionalProperties"] is False
+
+
+def test_no_finding_number_is_none():
+    for found in (group_list(_GROUP), same_time(_GROUP, 1), same_time(_GROUP, 2), compare_numbers(_GROUP, 1, 3)):
+        assert all(value is not None for value in found.numbers.values())

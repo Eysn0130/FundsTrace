@@ -145,4 +145,4 @@ def _run(name):
     return run
 
 
-TOOLS = {name: Tool(LIST, _run(name)) for name in _TARGETS}
+TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], schema(name)) for name in _TARGETS}

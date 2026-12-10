@@ -389,7 +389,13 @@ def _run(name):
     return run
 
 
-TOOLS = {name: Tool(LIST, _run(name)) for name in _TARGETS}
+def _target_schema(name):
+    """The target's JSON schema before a group's size is known; `schema` closes the record numbers per group."""
+    return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
+            "properties": {field: {"type": "integer", "minimum": 1} for field in _TARGETS[name]}}
+
+
+TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
 
 
 def _revision(case_id):
