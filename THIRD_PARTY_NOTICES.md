@@ -167,3 +167,7 @@ The following packages of that installation declare their licence in package.jso
 - saxes 6.0.0 — ISC
 - sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
 - sherpa-onnx-node 1.13.8 — Apache-2.0
+
+## 白板 (JSON Canvas boards)
+
+The Agent workbench's board (`desktop/harness/client/canvas/client.js`, built from `src/index.jsx`) bundles React Flow (`@xyflow/react` 12.12.1, MIT, © webkid GmbH) and its dependencies `@xyflow/system`, `zustand`, `d3-drag`, `d3-selection`, `d3-zoom`, `d3-interpolate` and related d3 modules (ISC/BSD-3-Clause, © Mike Bostock), `classcat` (MIT) and `use-sync-external-store` (MIT, © Meta Platforms). The licence comments are kept at the end of the bundle. React itself comes from the upstream Harness runtime. The file format follows the JSON Canvas specification (jsoncanvas.org, MIT).

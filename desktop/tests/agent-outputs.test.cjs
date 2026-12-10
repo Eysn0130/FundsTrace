@@ -69,3 +69,22 @@ test('a working folder replaced by a link is never listed or acted on', async ()
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('白板: a new board is an empty JSON Canvas file; saves replace it whole and accept only JSON Canvas boards', async t => {
+  const { createCanvas, saveCanvas } = await load();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-canvas-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const work = path.join(root, 'workspace');
+  fs.mkdirSync(work);
+  assert.equal(await createCanvas(work), '白板.canvas');
+  assert.equal(await createCanvas(work), '白板 2.canvas', 'a taken name gets a number');
+  assert.equal(await createCanvas(work, '../逃出'), '白板 3.canvas', 'a name with a path falls back to 白板');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(work, '白板.canvas'), 'utf8')), { nodes: [], edges: [] });
+  const board = JSON.stringify({ nodes: [{ id: 'a', type: 'text', x: 0, y: 0, width: 200, height: 60, text: '合成' }], edges: [] });
+  assert.equal(await saveCanvas(work, '白板.canvas', board), true);
+  assert.equal(fs.readFileSync(path.join(work, '白板.canvas'), 'utf8'), board);
+  for (const [id, text] of [['白板.canvas', 'not json'], ['白板.canvas', '[]'], ['notes.md', board], ['missing.canvas', board], ['../x.canvas', board]]) {
+    assert.equal(await saveCanvas(work, id, text), false, id + ' ' + text.slice(0, 10));
+  }
+  assert.deepEqual(fs.readdirSync(work).filter(name => name.endsWith('.tmp')), [], 'no temporary file is left');
+});
