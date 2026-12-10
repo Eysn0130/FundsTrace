@@ -1853,3 +1853,64 @@ def test_the_re_read_runs_whatever_stands_in_for_the_redo_worker(client, databas
     upgrade_reread.wait_idle(60)
     assert upgrade_reread._running is None
     assert status(client, old_case)["state"] == "current"
+
+
+# Generation 6: the same-class identity reading (I1). A case imported under the
+# former reading is read again by it: a row may turn pending (two first-tier own
+# numbers that differ), a row without an own identity may be booked, and an
+# original whose preview now maps another column waits for review unchanged.
+def _imported_before_identity_reading(client, database, make_case, monkeypatch, name, text):
+    from app import identity_complement
+    cid = make_case(name)
+    with monkeypatch.context() as former:
+        former.setattr(identity_complement, "active", lambda: False)
+        load(client, cid, text)
+    for source in database.q_raw("select source_id from import_sources where case_id=?", [cid]):
+        [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
+        request = {**json.loads(session["request_json"]), imports.GENERATION_KEY: 5}
+        database.x("update import_sessions set request_json=? where import_id=?",
+                   [json.dumps(request), source["source_id"]])
+    database.x("update case_rereads set generation=5 where case_id=?", [cid])
+    return cid
+
+
+def _records(database, cid):
+    return [(row["record_no"], row["disposition"], row["reason_code"]) for row in database.q_raw(
+        """select r.record_no,r.disposition,r.reason_code from import_records r join import_source_operations o
+           on o.case_id=r.case_id and o.source_id=r.source_id and o.active where r.case_id=? order by r.record_no""",
+        [cid])]
+
+
+def test_generation_6_turns_two_differing_first_tier_accounts_pending(client, database, make_case, monkeypatch):
+    text = ("交易时间,交易账号,本端账号,对方账号,交易金额,收付标志,币种\n"
+            "2026-03-01 10:00:00,000101,000909,000202,100.00,收,CNY\n"
+            "2026-03-01 11:00:00,000101,000101,000303,30.00,支,CNY\n")
+    cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic two own accounts", text)
+    assert counted(client, cid) == (2, "130.00")
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (1, "30.00")
+    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["conflicting_field", "transaction_valid"]
+    assert status(client, cid)["revert_available"] is True
+
+
+def test_generation_6_books_a_row_its_query_account_identifies(client, database, make_case, monkeypatch):
+    text = ("交易时间,本方账号,查询账号,对方账号,交易金额,收付标志,币种\n"
+            "2026-03-01 10:00:00,000101,000101,000202,100.00,收,CNY\n"
+            "2026-03-01 11:00:00,,000101,000303,30.00,支,CNY\n")
+    cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic query account", text)
+    assert counted(client, cid) == (1, "100.00")
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (2, "130.00")
+    assert status(client, cid)["revert_available"] is True
+
+
+def test_generation_6_leaves_an_original_mapped_otherwise_for_review(client, database, make_case, monkeypatch):
+    text = ("交易时间,本方账号,查询卡号,对方账号,交易金额,收付标志,币种\n"
+            "2026-03-01 10:00:00,000101,000777,000202,100.00,收,CNY\n"
+            "2026-03-01 11:00:00,000101,000777,000303,30.00,支,CNY\n")
+    cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic query card", text)
+    before = facts(database, cid)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert facts(database, cid) == before
+    [waiting] = status(client, cid)["needs_review"]
+    assert waiting["reason"] == "reread_needs_review"

@@ -32,6 +32,7 @@ from app import diagnostics, import_preview_cache, import_progress, pdf_import, 
 from app import table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
+from app import identity_complement as identity_reading
 from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
@@ -132,6 +133,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
            same_ledger_repeat.REPREVIEW: same_ledger_repeat.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
@@ -414,7 +416,25 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, **options):
+    """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
+
+    The plan records whether the reading read it and whether a header it
+    reads otherwise was met (identity_complement.AFFECTED, from headers only),
+    for archive members too: every member is parsed inside this block.
+    """
+    with identity_reading.reading(identity_complement), identity_reading.recording() as used:
+        enabled = identity_reading.active()
+        parsed = _parse_read(source, mode, mapping, **options)
+    plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
+    if isinstance(plan, dict):
+        plan[identity_reading.PLAN_FLAG] = enabled
+        if used[0]:
+            plan[identity_reading.AFFECTED] = True
+    return parsed
+
+
+def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
            reference_policy=None, verified_reference=None, _auto_event_profile=False, manual_mapping_evidence=False, confirmed_layout=None,
            intake_policy=None, pdf_member_observations=False, narrative_decisions=False, trial_members=False,
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
@@ -1460,6 +1480,12 @@ def _table_summary(plan, filename=None):
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
+    question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
+    # Counted rows a same-class identity column or the balance alert marks
+    # (I1): counted while parsing, per member of an archive; the journal is
+    # never read again for them.
+    question_counts.update({field: count for field, count in
+                            (plan.get(identity_reading.QUESTION_COUNTS) or {}).items() if count})
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
@@ -1483,8 +1509,7 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
-            **({"question_counts": {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions}}
-               if questions else {}),
+            **({"question_counts": question_counts} if question_counts else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -2393,6 +2418,7 @@ def _reading_options(session, request):
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
+            "identity_complement": _session_reading(request, identity_reading.RECEIPT_KEY) == identity_reading.VERSION,
             **_member_reading_options(request)}
 
 
@@ -2918,6 +2944,7 @@ _READING_GATES = {
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
+    identity_reading.RECEIPT_KEY: (identity_reading.VERSION, identity_reading.REPREVIEW),
     # Read while binding (import_posting_overlap.held_rows), not while
     # parsing: compared after the commit's binding (_refuse_same_ledger_repeats).
     same_ledger_repeat.RECEIPT_KEY: (same_ledger_repeat.VERSION, same_ledger_repeat.REPREVIEW),
@@ -2934,6 +2961,11 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
+# I1 (H3): the columns a row's own identity came from, its marks, and its own
+# card (in the source-ledger observation) are compared too.
+_READING_DETAILS[identity_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
+    identity_reading.COLUMNS_FIELD, identity_reading.CONFLICT_FIELD, identity_reading.BALANCE_FIELD,
+    "source_account_column", "source_ledger_evidence"}
 
 
 def _reading_details(names):
@@ -2956,6 +2988,8 @@ def _reading_off(name, request):
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
+    if name == identity_reading.RECEIPT_KEY:
+        return {"identity_complement": False}
     if name == same_ledger_repeat.RECEIPT_KEY:
         return {}  # A binding reading: the parse is the same without it.
     return {"structure_reading": False}
@@ -2973,6 +3007,7 @@ _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", tabl
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
+                  identity_reading.RECEIPT_KEY: identity_reading.LABEL,
                   same_ledger_repeat.RECEIPT_KEY: same_ledger_repeat.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
@@ -3034,6 +3069,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             continue  # No balance column the reading reads.
         if name == long_number_reading.RECEIPT_KEY and not long_number_reading.applies(plan):
             continue  # No workbook: the long-number reading cannot read it otherwise.
+        if name == identity_reading.RECEIPT_KEY and not identity_reading.applies(plan):
+            continue  # No header with a column the identity reading reads otherwise (H3).
         if name == table_import.CELL_READING_RECEIPT_KEY:
             if plan is None:
                 continue
@@ -3059,6 +3096,28 @@ def _refuse_readings(changed, request, import_id):
     db.x("update import_sessions set request_json=? where import_id=?",
          [_json({**request, _REPREVIEW_READINGS: list(changed)}), import_id])
     raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
+
+
+def _run_options(session, request, *, is_table, layout, financial_scope):
+    """The parse options a prepared session's import task reads its source with (also used to profile its columns)."""
+    return dict(
+        suffix=session["suffix"], source_name=session["filename"],
+        feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
+        table_profile=_table_profile(session),
+        reference_policy=request.get("reference_policy") if is_table else None,
+        verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
+        manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+        reported_bank_name_roles=_stored_bank_name_policy(request),
+        direction_alternatives=_stored_direction_alternatives(request),
+        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+        source_column_edits=request.get(source_column_use.CHOICES),
+        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+        posting_selection=financial_scope,
+        intake_policy=request.get(_INTAKE_KEY),
+        transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
+        pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+        narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
+        **_member_reading_options(request))
 
 
 def _refuse_same_ledger_repeats(request, plan, import_id):
@@ -3089,24 +3148,8 @@ def _parse_committed(session, request):
         elif is_pdf_review:
             parsed = _pdf_parsed(session, request.get("_pdf_plan"))
         else:
-            run_options = dict(
-                suffix=session["suffix"], source_name=session["filename"],
-                feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
-                table_profile=_table_profile(session),
-                reference_policy=request.get("reference_policy") if is_table else None,
-                verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
-                manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
-                reported_bank_name_roles=_stored_bank_name_policy(request),
-                direction_alternatives=_stored_direction_alternatives(request),
-                reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
-                source_column_edits=request.get(source_column_use.CHOICES),
-                transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
-                posting_selection=financial_scope,
-                intake_policy=request.get(_INTAKE_KEY),
-                transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
-                pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
-                **_member_reading_options(request))
+            run_options = _run_options(session, request, is_table=is_table, layout=layout,
+                                       financial_scope=financial_scope)
             run_mode = request["mode"] if not is_table or overrides else None
             run_mapping = request["mapping"] if not is_table or overrides else None
             try:
@@ -3131,9 +3174,14 @@ def _parse_committed(session, request):
                     # The amount-sign reading only reinterprets rows a
                     # parse read; it never makes a source unreadable.
                     # Nor do the balance and long-number readings (T3).
+                    # Nor does the same-class identity reading (I1), except
+                    # that a session prepared under the reported endpoint
+                    # layout (v158) may no longer be read by it.
                     concerned = [name for name in pending if name not in {
                                  table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
                                  long_number_reading.RECEIPT_KEY, same_ledger_repeat.RECEIPT_KEY} and (
+                                 name != identity_reading.RECEIPT_KEY
+                                 or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
                                  or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                     if not concerned:
@@ -3973,7 +4021,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
-                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY):
+                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY, identity_reading.SESSION_KEY):
                 if key in stored:
                     request[key] = stored[key]
             if _stored_bank_name_policy(stored):
