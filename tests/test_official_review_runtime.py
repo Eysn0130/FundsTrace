@@ -527,3 +527,4 @@ def test_packaging_names_match_the_isolation_module():
     assert f"const NODE_NAME = '{isolation.NODE_NAME}';" in (ROOT / "desktop/review-runtime.cjs").read_text()
     build = (ROOT / "scripts/build-windows.ps1").read_text()
     assert isolation.NODE_NAME in build and "official_review_runtime" in build
+    assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")

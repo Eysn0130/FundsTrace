@@ -58,6 +58,7 @@ $Report = [ordered]@{
         installedApplicationStartupClose = 'not-run'
         installedGraphJourney = 'not-run'
         installedImportRecovery = 'not-run'
+        reviewTracesKeptOnUpdate = 'not-run'; reviewTracesRemoved = 'not-run'
         uninstallRegistrationRemoved = 'not-run'; installedExecutableRemoved = 'not-run'
         syntheticDataRetained = 'not-run'; presentationPreferencesRetained = 'not-run'; cleanup = 'not-run'
     }
@@ -110,6 +111,7 @@ $MayHaveInstalled = $false
 $ReportReady = $false
 $Failed = $false
 $TemporaryRoot = $null
+$ReviewSid = $null
 $InstallRoot = $null
 $UserRoot = $null
 $script:TimedOutProcesses = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
@@ -301,13 +303,21 @@ $ReviewCrashExclusions = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporti
 function New-ReviewTraces {
     $Code = 'import sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
         'sid = w.container_sid()[1]; assert w.exclude_from_crash_reports(w.NODE_NAME); print(sid)'
-    $Sid = ((Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60) | Select-Object -Last 1).Trim()
-    if ($Sid -notmatch '^S-1-15-2-') { throw 'The review container could not be created for the uninstall check.' }
+    $Sid = (Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60).Trim()
+    if ($Sid -notmatch '\AS-1-15-2(-\d+){7}\z') { throw 'The review container could not be created for the uninstall check.' }
     return $Sid
 }
 function Test-ReviewTraces([string]$Sid) {
     $Excluded = $null -ne (Get-ItemProperty -LiteralPath $ReviewCrashExclusions -Name 'fundstrace-review-node.exe' -ErrorAction SilentlyContinue)
     return [ordered]@{ container = (Test-Path -LiteralPath (Join-Path $ReviewContainerMappings $Sid)); crashExclusion = $Excluded }
+}
+function Remove-ReviewTraces([string]$Sid) {
+    # Only after the uninstaller failed to: the test's own traces must not outlive it.
+    $Code = 'import ctypes, sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
+        'w.delete_container(); ctypes.WinDLL("wer").WerRemoveExcludedApplication(w.NODE_NAME, 0)'
+    [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60)
+    $Traces = Test-ReviewTraces $Sid
+    if ($Traces.container -or $Traces.crashExclusion) { throw 'The review traces of this test remain.' }
 }
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
@@ -1016,6 +1026,8 @@ public static class FundsTraceUpdateWindowState {
 
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
+    $Traces = Test-ReviewTraces $ReviewSid
+    if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'The review traces were gone before the uninstall.' }
     Invoke-Uninstall
     $MayHaveInstalled = $false
     $Report.checks.uninstallRegistrationRemoved = 'passed'
@@ -1105,6 +1117,10 @@ finally:
         if ($MayHaveInstalled -and $null -ne $InstallRoot) {
             if (Test-Path -LiteralPath (Join-Path $InstallRoot 'Uninstall FundsTrace.exe') -PathType Leaf) { Invoke-Uninstall }
             elseif (-not (Test-Removed)) { throw 'Partial installation needs normal cleanup.' }
+        }
+        if ($null -ne $ReviewSid) {
+            $Traces = Test-ReviewTraces $ReviewSid
+            if ($Traces.container -or $Traces.crashExclusion) { Remove-ReviewTraces $ReviewSid }
         }
         foreach ($Process in $script:TimedOutProcesses) {
             if (-not $Process.HasExited) { throw 'Owned timed-out process is still running.' }

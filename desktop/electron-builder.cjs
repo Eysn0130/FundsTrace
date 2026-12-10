@@ -47,7 +47,7 @@ module.exports = {
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
     // The background review's own tree (Windows only): the review subset of the stage above, its profile and
     // support files, and the same Node under the name excluded from Windows Error Reporting. The backend
-    // checks the subset file by file before every first review; here it is only copied whole and its Node compared.
+    // checks the subset file by file before every first review; here it is only copied whole and its Node checked against the reviewed digest.
     if (process.platform === 'win32') {
       const review = path.join(resources, 'review-runtime');
       await fs.promises.rm(review, { recursive: true, force: true });
