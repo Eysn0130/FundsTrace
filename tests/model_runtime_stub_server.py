@@ -6,6 +6,7 @@ in `started-<alias>-<pid>.json` there.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socketserver
 import os
 from pathlib import Path
 import sys
@@ -61,7 +62,13 @@ def main():
                 return self.reply(200, {"answers": answers, "usage": {"input_tokens": 9, "output_tokens": 0}})
             self.reply(404, {})
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(ThreadingHTTPServer):
+        # HTTPServer.server_bind resolves the host name, which can take half a
+        # minute on a hosted macOS runner. The stub needs only the socket.
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+
+    server = Server(("127.0.0.1", port), Handler)
     if "die_after" in mode:
         threading.Timer(mode["die_after"], os._exit, args=(4,)).start()
     server.serve_forever()

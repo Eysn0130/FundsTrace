@@ -459,6 +459,8 @@ class ModelRuntime:
                 self._stop(role)
             if reason := self._reason():
                 raise Unavailable(reason)
+            if deadline is not None and monotonic() >= deadline:
+                raise ProviderError("model deadline reached")
             try:
                 port = self._start(role, deadline)
             except BaseException as error:
@@ -466,6 +468,9 @@ class ModelRuntime:
                 self._stop(role)
                 if not isinstance(error, _StartFailed):
                     raise
+                if error.stage == "deadline":
+                    # The caller's time ran out; the model itself did not fail.
+                    raise ProviderError("model deadline reached") from None
                 with self._state:
                     self._failed_starts += 1
                     self.last_start_failure = error.stage
@@ -515,8 +520,9 @@ class ModelRuntime:
 
     def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS
-        if limit is not None:
-            deadline = min(deadline, limit)
+        stage = "health"
+        if limit is not None and limit < deadline:
+            deadline, stage = limit, "deadline"
         while monotonic() < deadline:
             if self._closed or not process.alive():
                 raise _StartFailed("health")
@@ -527,7 +533,7 @@ class ModelRuntime:
             if status == 200:
                 return
             sleep(0.1)
-        raise _StartFailed("health")
+        raise _StartFailed(stage)
 
     def _stop(self, role):
         with self._state:

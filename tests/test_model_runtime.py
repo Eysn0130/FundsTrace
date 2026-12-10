@@ -290,6 +290,27 @@ def test_slow_load_waits_and_load_limit_fails(lab, monkeypatch):
     assert runtime.last_start_failure == "health"
 
 
+def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
+    lab.modes(**{mr.RECHECK: {"load_seconds": 30}})
+    runtime = lab.runtime()
+    for _ in range(mr.MAX_FAILED_STARTS + 1):
+        with runtime.lease(mr.FIRST) as provider:
+            provider.deadline = time.monotonic() + 0.5
+            provider.endpoints.deadline = provider.deadline
+            started = time.monotonic()
+            with pytest.raises(ProviderError, match="deadline") as caught:
+                provider.endpoints[mr.RECHECK]
+            assert not isinstance(caught.value, mr.Unavailable) and time.monotonic() - started < 5
+            assert mr.RECHECK not in runtime._processes
+            provider.endpoints.deadline = time.monotonic() - 1
+            before = len(lab.started(mr.RECHECK))
+            with pytest.raises(ProviderError, match="deadline"):
+                provider.endpoints[mr.RECHECK]
+            assert len(lab.started(mr.RECHECK)) == before  # nothing starts once time is up
+    # Running out of the caller's time is not a model failure.
+    assert runtime.status()["state"] == "ready"
+
+
 def test_idle_models_unload_but_not_during_a_lease(lab, monkeypatch):
     monkeypatch.setattr(mr, "IDLE_SECONDS", 0.3)
     runtime = lab.runtime()
