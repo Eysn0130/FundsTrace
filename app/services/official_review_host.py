@@ -220,7 +220,6 @@ class ReviewHost:
         payload = material.encode()
         if not 1 <= len(payload) <= 65536:
             raise ProviderError("official review input outside local budget")
-        self.facts = None
         cli = self._verified()
         seconds = _SECONDS if deadline is None else min(_SECONDS, deadline - monotonic())
         if seconds <= 0:
@@ -260,6 +259,7 @@ class ReviewHost:
                         raise ReviewEnded(UNAVAILABLE)
                     if self._running is not None:
                         raise ProviderError("official review host is busy")
+                    self.facts = None
                     process = self._running = subprocess.Popen(
                         command, cwd=empty, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True)

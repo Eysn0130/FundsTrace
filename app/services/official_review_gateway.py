@@ -478,16 +478,25 @@ class OfficialReviewProvider(models._LoopbackProvider):
             thread.start()
             ended = None
             try:
-                session.fit()
+                # Nothing of the prompt reaches the model server before the host can
+                # run and the source is still current.
+                if (available := getattr(self.host, "available", None)) is not None and (reason := available()):
+                    ended = reason
+                    raise models.ProviderError("official review unavailable")
+                fresh()
+                try:
+                    session.fit()
+                except ValueError:
+                    raise models.ProviderError("official review unavailable") from None
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
                                        client_key=secret, page_choices=session.pages, before_request=fresh,
                                        deadline=self.deadline)
             except models.ProviderError as exc:
-                # The host names why a review did not run to its end.
-                ended = getattr(exc, "stage", None)
+                # The host names why a review did not run to its end, unless the gate
+                # already recorded the first failure.
+                if session.terminal_failure is None and ended is None:
+                    ended = getattr(exc, "stage", None)
                 raise
-            except ValueError:
-                raise models.ProviderError("official review unavailable") from None
             finally:
                 # The host is gone: a model turn still in flight has no reader.
                 if (abandoned := self._forwarding) is not None:

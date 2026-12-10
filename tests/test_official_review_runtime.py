@@ -170,8 +170,11 @@ def test_harness_composes_exactly_the_registered_rows(subset, tmp_path):
     home = tmp_path / "home"
     shutil.copytree(PROFILE, home / "profiles" / runtime.PROFILE)
     cli = runtime.verify(subset, NODE, PROFILE)
+    sandbox = tmp_path / "review.sb"
+    sandbox.write_text(host._SANDBOX)
     done = subprocess.run(
-        [NODE, str(cli), "--profile", runtime.PROFILE, "--dump-config"], cwd=tmp_path, capture_output=True, timeout=60,
+        ["/usr/bin/sandbox-exec", "-f", str(sandbox), "-D", f"FUNDS_TRACE_REVIEW_DIR={tmp_path}",
+         "-D", "FUNDS_TRACE_REVIEW_GATE=localhost:9", NODE, str(cli), "--profile", runtime.PROFILE, "--dump-config"], cwd=tmp_path, capture_output=True, timeout=60,
         env={"HOME": str(tmp_path), "DSH_HOME": str(home), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
              "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_GATE": "9", "FUNDS_TRACE_REVIEW_KEY": "k" * 48,
              "FUNDS_TRACE_REVIEW_MS": "1000"})
@@ -252,12 +255,12 @@ def test_real_model_client_keeps_its_answer_allowance_over_two_reads_at_the_limi
 @installed
 def test_real_harness_is_ended_at_the_deadline(subset):
     def soon(provider, _host):
-        provider.deadline = time.monotonic() + 5
+        provider.deadline = time.monotonic() + 10
 
     done = _review(subset, None, before=soon)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
-    assert 4 < done.seconds < 15
+    assert 9 < done.seconds < 20
     # The Harness was running and waiting for the model when its time ended.
     assert len(done.seen) == 1
 
@@ -265,12 +268,12 @@ def test_real_harness_is_ended_at_the_deadline(subset):
 @installed
 def test_cancel_ends_a_running_review_and_refuses_the_next(subset):
     def later(_provider, review_host):
-        Thread(target=lambda: (time.sleep(5), review_host.cancel()), daemon=True).start()
+        Thread(target=lambda: (time.sleep(10), review_host.cancel()), daemon=True).start()
 
     done = _review(subset, None, before=later)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
-    assert 4 < done.seconds < 15 and len(done.seen) == 1
+    assert 9 < done.seconds < 20 and len(done.seen) == 1
     assert done.host.available() == host.UNAVAILABLE
     with pytest.raises(models.ProviderError):
         done.host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),

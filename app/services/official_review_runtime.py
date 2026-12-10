@@ -155,7 +155,9 @@ def verify(root, node, profile):
                 path = file if relative == "." else f"{relative}/{file}"
                 if path == INVENTORY:
                     continue
-                if expected.get(path) != _digest(Path(base) / file):
+                digest = expected.get(path)
+                if digest is None or not stat.S_ISREG(os.lstat(Path(base) / file).st_mode) \
+                        or _digest(Path(base) / file) != digest:
                     raise ProviderError("official review installation invalid")
                 seen += 1
             if not files and not folders:
@@ -169,16 +171,14 @@ def verify(root, node, profile):
 
 
 def verify_profile(profile):
-    """The profile folder holds exactly the registered files with their digests.
+    """The registered profile files carry their digests. Only these are copied into a review.
 
-    On Windows the support files beside it are checked as well."""
+    On Windows the two support files beside the profile folder are checked as well."""
     profile = Path(profile)
     checks = [(profile, PROFILE_FILES)]
     if target().startswith("win32"):
         checks.append((profile.parent, SUPPORT_FILES))
     try:
-        if sorted(os.listdir(profile)) != sorted(PROFILE_FILES):
-            raise ProviderError("official review installation invalid")
         for folder, files in checks:
             for file, digest in files.items():
                 if _is_link(os.lstat(folder / file)) or _digest(folder / file) != digest:
