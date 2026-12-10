@@ -816,7 +816,9 @@ class Container:
             raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
             # The class and Windows code only: never a message, which may carry a path.
-            raise Unavailable("container_start", {**facts, "error": type(error).__name__,
+            import traceback
+            where = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(error.__traceback__)][-3:]
+            raise Unavailable("container_start", {**facts, "error": type(error).__name__, "at": where,
                                                   "winerror": getattr(error, "winerror", None)}) from None
 
     def _cancelled_now(self):
