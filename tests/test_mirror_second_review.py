@@ -300,3 +300,42 @@ def test_without_another_ledgers_equal_amount_the_match_holds(client, make_case,
     register(client, cid, book("b.csv", [row("2041-02-20 08:00:00", B, Z, "借", 3)]))
     found = trace_step(client, cid, "SYN-A100" if direction == "target" else "SYN-A999", direction)
     assert found["status"] == "proven" and found["proof"]["score"] == 95
+
+
+def run_books(others):
+    """甲: 100.00 in at 09:00, out 60.00 and 40.00 right after (a run), out 25.00 the next day, an inflow on
+    3-06; no balances. 乙's ledger writes ``others`` (甲 → 乙)."""
+    a = [row("2041-02-20 08:00:00", A, Z, "借", 1), row("09:00:00", A, B, "贷", 100, "", "SYN-A100"),
+         row("10:00:00", A, B, "借", 60, "", "SYN-A060"), row("10:30:00", A, B, "借", 40, "", "SYN-A040"),
+         row("2041-03-03 10:00:00", A, Z, "借", 25, "", "SYN-A025"), row("2041-03-06 09:00:00", A, Z, "贷", 7)]
+    b = [row("2041-02-20 08:00:00", B, Z, "借", 3), *others]
+    return [book("a.csv", a), book("b.csv", b)]
+
+
+@pytest.mark.parametrize("others,proven", [
+    # In 甲's ledger, 75.00 after the 25.00 would be another run of 100.00 (advisor review of 11ffce8).
+    ([row("2041-03-03 13:00:00", B, A, "贷", 75, "", "SYN-B075")], False),
+    ([row("2041-03-03 13:00:00", B, A, "贷", 30, "", "SYN-B030"), row("2041-03-03 14:00:00", B, A, "贷", 70, "", "SYN-B070")], False),
+    # Controls: nothing else; or the record after the window's far end (the 3-06 inflow).
+    ([], True),
+    ([row("2041-03-07 13:00:00", B, A, "贷", 75, "", "SYN-B075")], True),
+])
+def test_another_ledgers_record_in_the_window_leaves_a_run_unproven(client, make_case, others, proven):
+    cid = make_case(f"SYN run elsewhere {len(others)} {proven}")
+    for item in run_books(others):
+        register(client, cid, item)
+    found = trace_step(client, cid, "SYN-A100", "target")
+    assert (found["status"], found["rule"]) == (("proven", "exact_sum") if proven else ("pending", "order_unknown"))
+
+
+@pytest.mark.parametrize("payer_note,payee_note", [
+    ("订单号 PAY-0001 第三方支付 第1期", "订单号 PAY-0001 第1期"),
+    ("合成第一医院 订单号 PAY-0001 第2期", "订单号 PAY-0001 第2期"),
+    ("订单号 PAY-0001 共 2 期", "订单号 PAY-0001"),
+])
+def test_words_after_di_are_no_ordinals(client, make_case, payer_note, payee_note):
+    """第三方, 第一医院 and 共 2 期 name no instalment: one order, one transfer of 20.00 folds."""
+    cid = make_case("SYN no ordinal")
+    register(client, cid, book("a.csv", [row("10:00:00", A, B, "借", 20, "", "SYN-P1", payer_note)]))
+    register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, "", "SYN-R1", payee_note)]))
+    assert state(client, cid) == (1, "20.00", 0)

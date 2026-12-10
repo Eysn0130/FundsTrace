@@ -377,11 +377,12 @@ _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account
 # (second external review of 2026-12-10, item 5; advisor review of c017792).
 _NAMED_SERIAL = re.compile(rf"(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*{_NUMBER}")
 _CLAUSE_BREAKS = re.compile(r"[;,，。、\n]")
-# An ordinal of the transfer (第1期, 第二笔, 3期; not 共2期): two records naming one order but different
+# An ordinal of the transfer (第1期, 第二笔, 3期; not 共2期, nor 第三方): two records naming one order but different
 # ordinals are two payments of it (item 4). Never evidence for a pair.
 _ORDINAL = ("ordinal",)
 _CHINESE_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-_ORDINAL_NUMBER = re.compile(r"第\s*([0-9]+|[零〇一二两三四五六七八九十百]+)|(?<![共0-9])([0-9]+)\s*期")
+_ORDINAL_NUMBER = re.compile(r"第\s*([0-9]+|[零〇一二两三四五六七八九十百]+)\s*(?:期|笔|次|批|单|回|轮|部分)"
+                             r"|(?<![共0-9])(?<!共\s)([0-9]+)\s*期")
 
 
 def _count(text):

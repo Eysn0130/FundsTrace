@@ -452,12 +452,12 @@ def proven(case_id, account, anchor, direction):
         shown = [int(row["id"]) for row in [anchor, *chosen]]
         if _other_ledgers_between(case_id, account, anchor, min([at, *ends]), max([at, *ends]), shown):
             return pending("order_unknown", window)
-        # Nor may another ledger hold a record of the anchor's amount anywhere the account's own ledger would
-        # have to show one for the match to stay unique (its reverse bound to the window's far end, within the
-        # days the own ledger covers): there it would make several equal amounts or a reverse competitor
-        # (advisor review of c017792).
+        # Nor may another ledger hold a record of the anchor's amount (for a run, of any amount) anywhere the
+        # account's own ledger would have to show one for the match to stay unique (its reverse bound to the
+        # window's far end, within the days the own ledger covers): there it would make several equal amounts,
+        # another run or a reverse competitor (advisor reviews of c017792 and 11ffce8).
         if _other_ledgers_between(case_id, account, anchor, far if before else near, near if before else far,
-                                  shown, amount=anchor["amount"]):
+                                  shown, amount=anchor["amount"] if rule == "exact_amount" else None):
             return pending("order_unknown", window)
         if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
             return pending("reverse_ambiguous", window)
