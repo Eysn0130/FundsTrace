@@ -52,8 +52,15 @@ def _roles(document, evidence, schema, expected, *, blank_tail=False):
     if split_clock:
         columns["peer_context"] = headings.index("已调取账号对手身份") + 1
     fields = {field for field, _ in schema.values()}
-    claims = [(r["field"], r["column"], r["column_index"], r["candidate_count"], r["unit_factor"], r["basis"])
-              for r in evidence if r.get("header_row") == "1" and r.get("field") in fields]
+    # Same-class own columns (identity_complement, I1) are further witnesses
+    # of the owner role, not a different owner column: the owner claim keeps
+    # its own column and basis, counted alone.
+    same_class = {r["field"] for r in evidence if r.get("header_row") == "1" and r.get("basis") == "same_class_identity"}
+    claims = [(r["field"], r["column"], r["column_index"],
+               "1" if r["field"] in same_class and r["field"] in {"self_account", "self_card"} else r["candidate_count"],
+               r["unit_factor"], r["basis"])
+              for r in evidence if r.get("header_row") == "1" and r.get("field") in fields
+              and r.get("basis") != "same_class_identity"]
     expected_claims = {(field, heading, str(columns[role]), "2" if split_clock and field == "trade_time" else "1",
                         "1", "explicit_identity_role" if role == "peer_card" else "exact_header_alias")
                        for role, (field, heading) in schema.items()}
