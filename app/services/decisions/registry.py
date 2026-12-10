@@ -18,10 +18,24 @@ OUTCOMES = ("adopted", "undecided", "over_budget", "failed", "not_enabled", "sta
 # An outcome the queue does not send again for the same binding even when the
 # user asks; a failed or disabled attempt is retried on the user's next trigger.
 SETTLED = frozenset({"adopted", "undecided", "over_budget"})
+# Reasons the base records; a domain adds its own with register_reasons.
+_REASONS = {
+    "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
+    "model_not_enabled", "model_error", "decision_error", "runtime_failed", "review_isolation_unavailable",
+    "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
+}
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _POSITION = re.compile(r"[a-z0-9][a-z0-9_.:/-]{0,199}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def register_reasons(codes):
+    """A domain's own pending reasons (for example its program proofs)."""
+    codes = set(codes)
+    if not all(type(code) is str and _CODE.fullmatch(code) for code in codes):
+        raise ValueError("reasons must be codes")
+    _REASONS.update(codes)
 
 
 def _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
@@ -32,8 +46,8 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt binding must be a digest")
     if outcome not in OUTCOMES or (outcome == "adopted") != (reason is None):
         raise ValueError("model attempt needs an outcome, with a reason unless adopted")
-    if reason is not None and (type(reason) is not str or not _CODE.fullmatch(reason)):
-        raise ValueError("model attempt reason must be a code")
+    if reason is not None and reason not in _REASONS:
+        raise ValueError("model attempt reason must be a registered code")
     if gate_passed is not None and type(gate_passed) is not bool:
         raise ValueError("model attempt gate must be a boolean")
     if (type(counts) is not dict or not all(type(key) is str and _CODE.fullmatch(key) for key in counts)

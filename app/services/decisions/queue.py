@@ -19,6 +19,7 @@ import json
 import logging
 import threading
 import time
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from ... import db
@@ -34,6 +35,11 @@ OVER_BUDGET = "input_over_budget"
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
+
+
+# Every binding names these; an import also its preview revision.
+REQUIRED_BINDING = frozenset({"source_revision", "analysis_revision", "policy", "packet_version",
+                              "question_version", "threshold"})
 
 
 class Evidence(NamedTuple):
@@ -73,10 +79,19 @@ class Pending:
         return (int(self.case_id), self.domain, self.position)
 
 
-def _valid_evidence(value):
-    return (isinstance(value, Evidence) and isinstance(value.binding, Mapping)
+def _checked_evidence(item, value):
+    """The evidence as given, frozen, or None for a reason code. A binding
+    without the agreed keys is a caller error, never a silent new question."""
+    if type(value) is str:
+        return None
+    if not (isinstance(value, Evidence) and isinstance(value.binding, Mapping)
             and all(type(k) is str and type(v) is str for k, v in value.binding.items())
-            and type(value.digest) is str and len(value.digest) == 64)
+            and type(value.digest) is str and len(value.digest) == 64):
+        raise ValueError("decision evidence must be Evidence or a reason code")
+    required = REQUIRED_BINDING | ({"preview_revision"} if item.domain == "import" else set())
+    if not required <= value.binding.keys():
+        raise ValueError("decision binding lacks " + ", ".join(sorted(required - value.binding.keys())))
+    return Evidence(MappingProxyType(dict(value.binding)), value.digest)
 
 
 def runtime_revision(runtime):
@@ -97,8 +112,20 @@ def _binding_sha256(item, evidence, revision):
                              sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
-def _unavailable_outcome(reason):
-    return ("over_budget" if reason == OVER_BUDGET else "undecided"), reason
+_OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_error": "failed",
+             "runtime_failed": "failed", "review_isolation_unavailable": "failed",
+             "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
+             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget"}
+
+
+def _outcome(reason):
+    """One rule for every pending reason, whether a gate, a domain callback or the runtime gave it."""
+    return _OUTCOMES.get(reason, "undecided"), reason
+
+
+class _Refused(Exception):
+    def __init__(self, reason):
+        self.reason = reason
 
 
 class DecisionQueue:
@@ -107,6 +134,8 @@ class DecisionQueue:
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
         self._cancelled: set[tuple] = set()
+        # A newer binding the user asked for while the old one was running.
+        self._follow: dict[tuple, tuple[Pending, bool]] = {}
         self._cond = threading.Condition()
         self._thread = None
         self._closed = False
@@ -115,7 +144,8 @@ class DecisionQueue:
 
     def submit(self, item: Pending, *, front: bool = False) -> bool:
         """Queue one pending decision. False when it is already queued or
-        running, settled for this binding, or cannot be asked."""
+        running for the same binding, settled for this binding, or cannot be
+        asked. A new binding for a position still running is asked next."""
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
         with self._cond:
@@ -125,39 +155,46 @@ class DecisionQueue:
                 if front:
                     self._items.move_to_end(item.key, last=False)
                 return False
-            if self._current is not None and self._current.key == item.key:
-                return False
         runtime = self._runtime()
         revision = runtime_revision(runtime)
-        evidence = item.evidence()
-        if not _valid_evidence(evidence):
-            if type(evidence) is not str:
-                raise ValueError("decision evidence must be Evidence or a reason code")
+        raw = item.evidence()
+        evidence = _checked_evidence(item, raw)
+        if evidence is None:
             # Nothing can be asked: record it against the bare position.
-            outcome, reason = _unavailable_outcome(evidence)
+            outcome, reason = _outcome(raw)
             registry.record(item.case_id, item.domain, item.position,
                             binding_sha256=sha256(f"{item.domain}:{item.position}:{reason}".encode()).hexdigest(),
                             outcome=outcome, reason=reason, runtime_revision=revision)
             return False
-        item.snapshot = evidence
-        item.binding_sha256 = _binding_sha256(item, evidence, revision)
-        settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
+        binding = _binding_sha256(item, evidence, revision)
+        settled = registry.terminal(item.case_id, item.domain, item.position, binding)
         if settled is not None and (settled["outcome"] in registry.SETTLED
                                     or settled["outcome"] == "failed" and not front):
             return False
         with self._cond:
-            if self._closed or item.key in self._items or (
-                    self._current is not None and self._current.key == item.key):
+            running, waiting = self._current, self._follow.get(item.key, (None,))[0]
+            # The same object may be running or waiting: never rebind it in place.
+            if self._closed or item.key in self._items or item is running or item is waiting:
                 return False
-            self._cancelled.discard(item.key)
-            self._items[item.key] = item
-            if front:
-                self._items.move_to_end(item.key, last=False)
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._work, daemon=True, name="decision-queue")
-                self._thread.start()
-            self._cond.notify_all()
+            if running is not None and running.key == item.key:
+                if binding in (running.binding_sha256, waiting and waiting.binding_sha256):
+                    return False
+                item.snapshot, item.binding_sha256 = evidence, binding
+                self._follow[item.key] = (item, front)
+                return True
+            item.snapshot, item.binding_sha256 = evidence, binding
+            self._enqueue(item, front)
         return True
+
+    def _enqueue(self, item, front):
+        self._cancelled.discard(item.key)
+        self._items[item.key] = item
+        if front:
+            self._items.move_to_end(item.key, last=False)
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._work, daemon=True, name="decision-queue")
+            self._thread.start()
+        self._cond.notify_all()
 
     def drop_case(self, case_id):
         """Discard a case's queued items and refuse the result of its running one
@@ -166,6 +203,8 @@ class DecisionQueue:
         with self._cond:
             for key in [key for key in self._items if key[0] == case_id]:
                 del self._items[key]
+            for key in [key for key in self._follow if key[0] == case_id]:
+                del self._follow[key]
             if self._current is not None and self._current.key[0] == case_id:
                 self._cancelled.add(self._current.key)
 
@@ -194,6 +233,7 @@ class DecisionQueue:
         with self._cond:
             self._closed = True
             self._items.clear()
+            self._follow.clear()
             if self._current is not None:
                 self._cancelled.add(self._current.key)
             self._cond.notify_all()
@@ -227,6 +267,8 @@ class DecisionQueue:
                 with self._cond:
                     self._cancelled.discard(item.key)
                     self._current = None
+                    if (follow := self._follow.pop(item.key, None)) is not None and not self._closed:
+                        self._enqueue(*follow)
                     self._cond.notify_all()
 
     def _cancelled_now(self, item):
@@ -262,27 +304,30 @@ class DecisionQueue:
             reason = getattr(error, "reason", None)
             if reason in _NOT_ENABLED:
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
-            return self._record(item, "failed", reason or "model_error", revision=revision)
+            return self._record(item, *_outcome(reason if reason in _OUTCOMES else "model_error"), revision=revision)
         if isinstance(decision, str):
-            outcome, reason = _unavailable_outcome(decision)
+            outcome, reason = _outcome(decision)
             return self._record(item, outcome, reason, revision=revision)
         if not isinstance(decision, Decision) or set(decision.first) != set(FIRST):
             raise ValueError("decision answer must be a Decision with both first answers")
         if not decision.gate.passed:
-            # A missing confidence says more about the reply than the question: ask again later.
-            outcome = "failed" if decision.gate.reason == "confidence_invalid" else "undecided"
-            return self._record(item, outcome, decision.gate.reason, decision, revision)
-        # Adoption and its receipt commit together, or neither does.
-        with db.transaction():
-            if self._cancelled_now(item):
-                return self._record(item, "stale", "case_changed", decision, revision)
-            current = item.evidence()
-            if current != item.snapshot:
-                return self._record(item, "stale", "evidence_changed", decision, revision)
-            refused = item.adopt(decision, current)
-            if refused is None:
-                return self._record(item, "adopted", None, decision, revision)
-            return self._record(item, "stale" if refused == "stale" else "undecided", refused, decision, revision)
+            outcome, reason = _outcome(decision.gate.reason)
+            return self._record(item, outcome, reason, decision, revision)
+        # Adoption and its receipt commit together, or neither does. A refusal
+        # rolls back whatever the domain wrote before refusing.
+        try:
+            with db.transaction():
+                if self._cancelled_now(item):
+                    raise _Refused("case_changed")
+                if item.evidence() != item.snapshot:
+                    raise _Refused("evidence_changed")
+                refused = item.adopt(decision, item.snapshot)
+                if refused is not None:
+                    raise _Refused(refused)
+                self._record(item, "adopted", None, decision, revision)
+        except _Refused as refusal:
+            outcome, reason = _outcome(refusal.reason)
+            self._record(item, outcome, reason, decision, revision)
 
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
