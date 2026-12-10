@@ -349,3 +349,18 @@ def test_a_deleted_case_keeps_no_receipt_of_its_running_item(make_queue, make_ca
     domain.during_answer = delete
     run(queue, domain.item())
     assert receipt(domain) is None
+
+
+def test_the_runtime_revision_follows_the_static_server_build_not_running_processes():
+    class Facts:
+        def __init__(self, **facts):
+            self.value = facts
+
+        def facts(self):
+            return self.value
+
+    base = {"parameters_sha256": "p" * 64, "weights": {"d1-2b": "w1"}, "backend": "cpu"}
+    revision = decision_queue.runtime_revision(Facts(**base, build="b12548"))
+    assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
+    assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
+    assert decision_queue.runtime_revision(Facts()) is None
