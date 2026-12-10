@@ -440,6 +440,8 @@ def _serial_books(receipts, payer_serial="SYN-A1"):
     ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
     # Without the rival: fold.
     ([(9, "SYN-B1")], (1, 0)),
+    # The one receipt writes A's serial: fold, the serial in its basis.
+    ([(9, "SYN-A1")], (1, 0)),
     # The serial names the receipt time chose, yet a second receipt stands in the window: no fold, a dot
     # (v19; through v18 it folded with the serial in its basis).
     ([(9, "SYN-A1"), (55, "SYN-B2")], (3, 1)),
@@ -512,3 +514,20 @@ def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_cas
     cid = _case(client, make_case, a, b, title="Synthetic short serials")
     count, _, _, dots = _state(client, cid)
     assert (count, dots) == (2, 0)
+
+
+def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
+    """Ruling of 2026-12-04 at equal counts (P0-M keeps them): A pays at 08:00:09 (SYN-A1) and 08:00:55
+    (SYN-A2); B's receipt at 08:00:09 writes SYN-A2 and the one at 08:00:55 writes SYN-A1. Time pairs each
+    with its own second, each serial names the other receipt: no fold, the records wait, the group names the
+    nearest and the same-serial rows."""
+    a = ("a.csv", (SER_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1\n"
+                   "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,SYN-A2\n").encode())
+    b = ("b.csv", (SER_HEAD + "2041-03-02 08:00:09,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,120.00,SYN-A2\n"
+                   "2041-03-02 08:00:55,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,140.00,SYN-A1\n").encode())
+    cid = _case(client, make_case, a, b, title="Synthetic crossed serials")
+    count, _, _, dots = _state(client, cid)
+    assert (count, dots) == (4, 1)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert group["facts"].get("serial_conflict")
+

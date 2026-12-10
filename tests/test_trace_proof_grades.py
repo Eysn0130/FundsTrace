@@ -112,3 +112,16 @@ def test_large_amounts_keep_the_sentence_short(client, make_case):
     step = steps(client, cid, rows_by(client, cid)[(B, A, "987654321.99")])
     assert step["proof"]["grade"] == "amount_match"
     assert len(step["proof"]["sentence"]) <= 60, step["proof"]["sentence"]
+
+
+def test_a_source_paid_by_other_receipts_says_so(client, make_case):
+    """Nothing before the 100.00 receipt from B, then 500.00 from C, then the 100.00 payment to D: its only
+    equal earlier receipt is B's, but C's money alone pays it, so nothing of it must be B's: 95, and the
+    sentence says the other funds sufficed (the balance before B's receipt does not cover it)."""
+    rows = [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "进", "500.00"),
+            ("2026-05-01 11:00:00", D, "出", "100.00")]
+    cid = _case(client, make_case, "other funds", ledger(-100, *rows))
+    step = steps(client, cid, rows_by(client, cid)[(A, D, "100.00")], "source")
+    assert (step["status"], step["rule"]) == ("proven", "exact_amount")
+    assert (step["proof"]["grade"], step["proof"]["balance"], step["proof"]["certain"]) == ("amount_match", "covers", None)
+    assert step["proof"]["sentence"] == "其余资金已够支付本笔出账，唯一等额入账100.00元按金额对应。"

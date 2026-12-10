@@ -1018,6 +1018,15 @@ def _rule_key(row):
     return row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["basis"]
 
 
+def _unequal_payments(rows):
+    """Whether the payer's and the payee's ledgers hold unequal counts of payments among ``rows``, a
+    payment judged one on the same side counted once (by its class) whichever relations it stands on."""
+    payers, payees = set(), set()
+    for row in rows:
+        (payers if row["self_account"] == row["payer_account"] else payees).add(row["cls"])
+    return len(payers) != len(payees)
+
+
 def _window_key(row):
     """A record's relation, amount, currency and day: date-only records of it lie in any of its windows."""
     return row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["trade_time"].date()
@@ -1179,7 +1188,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 parts[union.find(row["id"])][key].append(row)
         for part in parts.values():
             if len(part) > 1:
-                # A same-side payment judged one, with records on several relations.
+                # A same-side payment judged one, with records on several relations: each payment counts
+                # once whichever relations it stands on, and unequal counts fold nothing (P0-M).
+                if _unequal_payments(row for members in part.values() for row in members):
+                    continue
                 found, nodes = _joint(list(part.items()), window_allowed, classes, evidence,
                                       estimate=lambda members: _window_pairs(*sides(members)))
                 for payer, payee in found:
@@ -1234,7 +1246,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             eligible.append((key, members))
         for group in _spanning(eligible):
             if len(group) > 1:
-                # The payment's day is its component under the same-day rule.
+                # The payment's day is its component under the same-day rule; unequal counts of payments
+                # fold nothing (P0-M).
+                if _unequal_payments(row for _, members in group for row in members):
+                    continue
                 found, nodes = _joint(group, day_allowed, classes, evidence, timed=False,
                                       estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))
                 undated = {row["cls"] for _, members in group for row in members if row["id"] not in dated}
@@ -1551,17 +1566,20 @@ def _three_day(buckets, rules, boundary, spans=None):
     return pairs
 
 
-def _closed_between(case_id, payer, payee, dated):
-    """Both ledgers closed and gapless from the earlier record less TOLERANCE to the later one plus it
-    (a date-only record: its whole day), by balance_chain.closed_span (P0-M, ruling 2026-12-10).
-    A ledger with no balance chain there is not closed: the three-day rule then waits."""
+def _closed_between(case_id, pairs, dated):
+    """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
+    the later one plus it (a date-only record: its whole day), by balance_chain.closed_spans in one read
+    (P0-M, ruling 2026-12-10). A ledger with no balance chain there is not closed: the pair then waits."""
     from . import balance_chain
-    low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
-              else row["trade_time"] - TOLERANCE for row in (payer, payee))
-    high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
-               else row["trade_time"] + TOLERANCE for row in (payer, payee))
-    return all(balance_chain.closed_span(case_id, row["self_account"], row["currency"], low, high)
-               for row in (payer, payee))
+    spans = []
+    for pair in pairs:
+        low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
+                  else row["trade_time"] - TOLERANCE for row in pair)
+        high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
+                   else row["trade_time"] + TOLERANCE for row in pair)
+        spans.extend((row["self_account"], row["currency"], low, high) for row in pair)
+    closed = balance_chain.closed_spans(case_id, spans) if spans else []
+    return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
 
 def _covered(payer, payee, spans):
@@ -2043,7 +2061,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = [pair for pair in pairs if _closed_between(case_id, *pair, dated)]
+    pairs = _closed_between(case_id, pairs, dated)
     folds =[("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}

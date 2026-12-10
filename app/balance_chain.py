@@ -78,11 +78,12 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     ``PENDING_FIELD`` detail, the same in both import passes, and read back
     the same way at analysis. Streams are keyed by ``(account_key, currency)``;
     ``account_key`` uses its own constant, not POLICY.
-``closed_rows(case_id, account, currency, start, end, *, after=True)`` and ``closed_span(...)``
-    One own ledger's records from start to end, with the nearest record
-    before (and after) them, in posting order when they lie in one closed
+``closed_rows(case_id, account, currency, start, end, *, after=True)``, ``closed_span(...)``, ``closed_spans(case_id, spans)``
+    One own ledger's records from start to end, with the records at the
+    nearest time before (and after) them, in posting order when they lie in one closed
     segment at consecutive positions, else None; closed_span tells whether
-    they do. The three-day same-pair rule and the trace grades read it.
+    they do, closed_spans for many intervals with one evidence read. The
+    three-day same-pair rule and the trace grades read it.
 ``reversal_break(details) -> bool``
     Whether a record is of the amount-sign reading's reversal class
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
@@ -631,18 +632,38 @@ def closed_rows(case_id, account, currency, start, end, *, after=True):
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
     with the earlier neighbour first; read-only."""
+    found = _span_rows(case_id, account, currency, start, end, after)
+    return None if found is None else _closed(found, ledger_evidence(case_id, found))
+
+
+# Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.
+NEIGHBOUR_TIES = 64
+
+
+def _span_rows(case_id, account, currency, start, end, after=True):
+    """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
+    None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
+    ordered by the chain, never by ID."""
     from . import db
 
     columns = """select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
         where case_id=? and self_account=? and currency=? and trade_time is not null"""
     params = [case_id, account, currency]
     inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
-    before = db.q_raw(columns + " and trade_time<? order by trade_time desc,id desc limit 1", [*params, start])
-    later = db.q_raw(columns + " and trade_time>? order by trade_time,id limit 1", [*params, end]) if after else [{}]
-    if not before or not later:
-        return None
-    rows = {int(row["id"]): row for row in (*before, *inside, *(later if after else ()))}
-    evidence = ledger_evidence(case_id, rows)
+    sides = [("<", start, "max")] + ([(">", end, "min")] if after else [])
+    rows = {int(row["id"]): row for row in inside}
+    for comparison, bound, pick in sides:
+        near = db.q_raw(columns + f""" and trade_time=(select {pick}(trade_time) from effective_flows where case_id=?
+            and self_account=? and currency=? and trade_time {comparison} ?) limit ?""",
+                        [*params, *params, bound, NEIGHBOUR_TIES + 1])
+        if not near or len(near) > NEIGHBOUR_TIES:
+            return None
+        rows.update((int(row["id"]), row) for row in near)
+    return rows
+
+
+def _closed(rows, evidence):
+    """closed_rows' answer for its rows and their chain evidence: the rows in posting order, or None."""
     if {str(key) for key in rows} - evidence.keys():
         return None
     scopes, ranked = None, []
@@ -659,8 +680,42 @@ def closed_rows(case_id, account, currency, start, end, *, after=True):
     return [row for _, row in ranked]
 
 
+def closed_spans(case_id, spans):
+    """closed_span for each (account, currency, start, end) of ``spans``, the nearest records on both
+    sides included, reading each ledger's records once (from the earliest start to the latest end of its
+    spans, with the ties at the nearest time outside) and the chain evidence of all of them at once. The
+    same test serves the three-day same-pair rule and any later program proof of a pair."""
+    from bisect import bisect_left, bisect_right
+    by_ledger = {}
+    for account, currency, start, end in spans:
+        low, high = by_ledger.get((account, currency), (start, end))
+        by_ledger[account, currency] = (min(low, start), max(high, end))
+    ledgers = {key: _span_rows(case_id, *key, low, high) for key, (low, high) in by_ledger.items()}
+    ids = {flow_id for rows in ledgers.values() if rows for flow_id in rows}
+    evidence = ledger_evidence(case_id, ids) if ids else {}
+    timelines = {}
+    for key, rows in ledgers.items():
+        if rows:
+            ordered = sorted(rows.values(), key=lambda row: (row["trade_time"], int(row["id"])))
+            timelines[key] = ([row["trade_time"] for row in ordered], ordered)
+    answers = []
+    for account, currency, start, end in spans:
+        if (account, currency) not in timelines:
+            answers.append(False)
+            continue
+        clocks, ordered = timelines[account, currency]
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if first == 0 or last == len(clocks):
+            answers.append(False)
+            continue
+        # Every record at the nearest earlier and later time, read whole.
+        first = bisect_left(clocks, clocks[first - 1])
+        last = bisect_right(clocks, clocks[last])
+        rows = {int(row["id"]): row for row in ordered[first:last]}
+        answers.append(_closed(rows, evidence) is not None)
+    return answers
+
+
 def closed_span(case_id, account, currency, start, end):
-    """Whether one own ledger is closed and gapless from ``start`` to ``end`` (``closed_rows``), the
-    nearest records on both sides included. The same test serves the three-day same-pair rule and any
-    later program proof of a pair."""
-    return closed_rows(case_id, account, currency, start, end) is not None
+    """closed_spans for one interval."""
+    return closed_spans(case_id, [(account, currency, start, end)])[0]

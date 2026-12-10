@@ -271,16 +271,18 @@ def _pending_pair(client, cid, names):
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
-def test_a_payment_meeting_payee_records_on_two_relations_pairs_the_one_the_ranking_prefers(client, database, make_case, kept):
-    """R2 10 seconds after the payment, Q1 40: the least squared seconds pair it with R2 (Q1 alone), 200.
-
-    On 479c9dd the raw relation came first in a fixed order and took Q1."""
+def test_a_payment_meeting_payee_records_on_two_relations_waits_with_both(client, database, make_case, kept):
+    """R2 10 seconds after the payment, Q1 40: one payment (its two records judged one) against two payee
+    records across its relations. The payment counts once, the payee records twice: unequal counts fold
+    nothing (P0-M, v19), so both pairs wait, 300. Through v18 the least squared seconds paired it with R2
+    (Q1 alone, 200); on 479c9dd the raw relation came first in a fixed order and took Q1."""
     files = _two_payees(("10:00:10", "SYN-Q-2"), ("10:00:40", "SYN-Q-1"))
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept)
         _judge(client, cid)
         assert _two_state(client, database, cid) == {
-            "count": 2, "totals": TOTAL(2), "paired": ["ledger.csv#3"], "mirror_dots": [], "same_side_dots": []}, (order, kept)
+            "count": 3, "totals": TOTAL(3), "paired": [],
+            "mirror_dots": [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], "same_side_dots": []}, (order, kept)
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))

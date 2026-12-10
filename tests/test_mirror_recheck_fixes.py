@@ -609,7 +609,7 @@ def test_two_uncrossed_pairings_leaving_different_payments_are_left_to_the_user(
 
 
 @pytest.mark.parametrize("receipts_first", [False, True], ids=["payments-first", "receipts-first"])
-def test_the_one_uncrossed_optimal_pairing_is_folded(client, make_case, receipts_first):
+def test_two_payments_against_three_receipts_wait_whatever_pairing_crosses_nothing(client, make_case, receipts_first):
     # P1 names an order Q1 contradicts. P1-Q2 with P2-Q1 and P1-Q2 with P2-Q3
     # tie on seconds; only the second crosses no posting order: 3 笔 300.00
     # through v18. Two payments against three receipts in one window: from

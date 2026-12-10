@@ -121,3 +121,19 @@ def test_the_review_reads_the_canvas_conclusion(client, make_case, monkeypatch):
                 "kind": "pair", "anchor_id": str(flow), "canvas_id": "0",
                 "review_token": context["review"]["token"]}).raise_for_status().json()
             assert (native["reason"] == "two_ledger_rule_same") == ruled, (scene, native["reason"])
+
+
+def test_a_date_only_record_of_the_day_counts_in_every_window_of_it(client, make_case):
+    """A books a payment at 00:00:00 (no offset: possibly its date only, v10) and one at 08:00:09; B books
+    one receipt at 08:00:39. The date-only payment may lie anywhere in the day, so it counts in the
+    08:00 window: 2 against 1, nothing folds, 3 records, 60.00, one dot. Counted only by clock, the 08:00
+    pair would fold and the midnight payment stand alone (2 payments, 40.00)."""
+    cid = make_case("Synthetic date-only in window")
+    a, b = _books([(DAY + "00:00:00", "100.00"), (DAY + "08:00:09", "80.00")], [(DAY + "08:00:39", "120.00")])
+    register(client, cid, a)
+    register(client, cid, b)
+    track_all(client, cid)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert (stats["funds"]["count"]["upper"], stats["amount_totals"][0]["amount"], len(graph["mirror_pending"])) == (
+        3, "60.00", 1)

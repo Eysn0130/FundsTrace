@@ -738,7 +738,8 @@ def proof(case_id, account, anchor, decision, direction):
             what = "唯一等额出账" if len(chosen) == 1 else f"紧随{len(chosen)}笔出账合计"
             head = f"{what}{_figure(total, currency)}按金额对应。"
         sentence = (f"余额未能逐笔核对，{head}" if reason == "unverified" else
-                    f"所选入账前余额{_figure(opening, currency)}不少于本笔出账，{head}" if before else
+                    f"所选入账前余额{_figure(opening, currency)}不少于本笔出账，{head}" if before and opening is not None else
+                    f"其余资金已够支付本笔出账，{head}" if before else
                     f"入账前余额{_figure(opening, currency)}不少于本笔入账，{head}")
         return {**result, "balance": reason, "sentence": sentence}
 
@@ -769,6 +770,10 @@ def proof(case_id, account, anchor, decision, direction):
     # The earlier neighbour's balance opens the interval.
     opening, entries = balances[0], entries[1:]
     places = sorted(position[key] - 1 for key in chosen)
+    # The chosen records lie past the anchor (before it, for a source); an anchor reached through a
+    # confirmed event may stand elsewhere in its own ledger.
+    if any((position[key] > position[int(own["id"])]) == before for key in chosen):
+        return match("unverified")
     if before:
         sources, target = {str(key) for key in chosen}, str(own["id"])
     else:
@@ -790,8 +795,12 @@ def proof(case_id, account, anchor, decision, direction):
     if certain <= 0:
         # The balance that could pay it alone: before the anchor (a destination), before the first chosen
         # record (a source).
-        first = index if not before else position[chosen[0]] if len(chosen) == 1 else min(position[key] for key in chosen)
-        return match("covers", balances[first] - signed[first])
+        if not before:
+            return match("covers", balances[index] - signed[index])
+        first = min(position[key] for key in chosen)
+        # The balance before the chosen records pays the outflow alone, or other receipts after them do.
+        prior = balances[first] - signed[first]
+        return match("covers", prior if prior >= principal_ledger.units(own["amount"]) else None)
     whole = certain >= (total if not before else principal_ledger.units(own["amount"]))
     if before:
         sentence = f"出账后余额{_figure(balances[index], currency)}，本笔出账中至少{_figure(certain, currency)}来自所选入账。"
