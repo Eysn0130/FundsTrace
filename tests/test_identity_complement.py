@@ -577,9 +577,31 @@ def test_a_first_tier_card_beside_a_query_account_is_no_alias(client, make_case)
     head = ["交易时间", "本方账号", "本方卡号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
     rows = [["2024-01-05 09:00:00", "", "SYN-C1", "SYN-A", "SYN-PEER-1", "收", "10.00", "CNY"]]
     case = make_case()
-    _job, flows, _stats = committed(client, case, preview(client, case, lines(head, *rows)))
+    view = preview(client, case, lines(head, *rows))
+    _job, flows, _stats = committed(client, case, view)
     assert edges(flows) == [("SYN-PEER-1", "SYN-A", "10.00")]
     assert db.q("select card,account from card_account_bindings where case_id=?", [case]) == []
+    # The account from the query column is the node key; the row is marked.
+    [record] = records(client, case, view)
+    assert {"column": 3, "heading": "本方卡号", "kind": "card_over_query", "rank": 1} in details(
+        record, identity_complement.CONFLICT_FIELD)
+
+
+def test_a_session_prepared_under_the_endpoint_layout_asks_for_a_new_preview(client, make_case, monkeypatch):
+    from app import import_preview_cache
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-ACC-A", "SYN-CARD-K", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "", "SYN-CARD-K", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_complement, "active", lambda: False)
+        view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    _forget_reading(view)
+    import_preview_cache.discard()
+    job = complete(client, case, view)
+    assert (job["stage"], job["error_code"]) == ("error", identity_complement.REPREVIEW), job
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 
 def test_a_scientific_own_number_alone_is_still_booked_and_marked(client, make_case):

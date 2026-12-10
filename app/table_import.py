@@ -4810,6 +4810,13 @@ def _ranked_identity(row, candidates, issues, trace):
         # scientific notation is booked and marked, as before this reading (F12, G-2).
         kind, item, text = scientific[0]
         taken[kind] = (text, item)
+    account_from, card_from = taken["account"][1], taken["card"][1]
+    if (account_from is not None and account_from.get("identity_rank", 1) > 1
+            and card_from is not None and card_from.get("identity_rank", 1) == 1):
+        # The own account came from a query column while the row writes its own
+        # card: the account is kept as the node key and the row is marked; the
+        # card is not bound to it (coordinator ruling of 2026-12-10).
+        conflicts.append(_identity_cite(card_from, kind="card_over_query"))
     # Only a value a lower tier or the stated account supplied is cited: a row
     # its first tier reads is read as before (H1).
     trace["columns"] = {field: _identity_cite(picked) for field, (_value_text, picked) in

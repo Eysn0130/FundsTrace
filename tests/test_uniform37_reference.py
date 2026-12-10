@@ -115,8 +115,11 @@ def test_reference37_does_not_inherit31_institution_or_select_a_query_ledger(cli
         ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))], scope_bank=None)
     assert receipt["ok"] == 1
     flow = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]
-    # The account class comes first (I1): the query account, not the card, is
-    # the own account; it inherits no institution from the 31-column contract.
+    # The account class comes first (I1; coordinator ruling of 2026-12-10 on
+    # 178c29c0: any blank own cell takes the same row's class, nodes keyed by
+    # account): the query account, not the card, is the own account; the row
+    # is marked card_over_query and the card is bound to no account. It
+    # inherits no institution from the 31-column contract.
     assert flow["raw_self_account"] == "SYN-QUERY-PARENT"
     own = next(item for item in client.get(f"/api/v1/cases/{cid}/resolution").json()["entities"] if item["entity_id"] == flow["payer_account"])
     assert own["bank"] == "" and own["parent_entity_id"] is None
