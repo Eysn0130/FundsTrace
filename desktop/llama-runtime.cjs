@@ -23,7 +23,9 @@ foreach ($f in $env:FUNDS_TRACE_SIGNED_FILES.Split([char]10)) {
   if (-not $ok) { Write-Output ([System.IO.Path]::GetFileName($f)) }
 }`;
   const unsigned = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { env: { ...process.env, FUNDS_TRACE_SIGNED_FILES: files.join('\n') }, encoding: 'utf8', windowsHide: true }).trim();
+    // Without PSModulePath: one inherited from PowerShell 7 stops Windows PowerShell loading its own Security module.
+    { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')),
+      FUNDS_TRACE_SIGNED_FILES: files.join('\n') }, encoding: 'utf8', windowsHide: true }).trim();
   if (unsigned) throw new Error(`Not validly signed by Microsoft: ${unsigned.split(/\r?\n/).join(', ')}`);
 }
 
