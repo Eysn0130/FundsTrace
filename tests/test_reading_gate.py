@@ -169,7 +169,11 @@ def test_a_session_the_current_cell_reading_cannot_parse_is_previewed_again(clie
     from app import table_import
     cid = _case(client, "Synthetic current cell reading fails")
     view = _preview(client, cid, f"{_HEAD}\n{_ROW},100.00\n")
-    _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
+    # Saved under the current unit-statement reading too: that reading can also make a source
+    # unreadable (R1), so a session predating it would name both readings together.
+    from app import unit_statement_reading
+    _saved_readings(view, {"table_structure": table_structure_reading.VERSION,
+                           unit_statement_reading.RECEIPT_KEY: unit_statement_reading.VERSION})
     parse = table_import.parse
 
     def failing(*args, **kwargs):
