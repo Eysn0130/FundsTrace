@@ -8,7 +8,7 @@ const CHANNEL = 'funds-trace:preferences';
 const DEFAULT_APPEARANCE = Object.freeze({ version: 1, theme: 'dark', accent: 'blue', translucency: false });
 const labels = new Set(['money', 'time', 'summary', 'currency']);
 const pinnableKinds = new Set(['word', 'excel', 'ppt', 'pdf', 'image', 'code', 'web', 'notes', 'browser', 'terminal', 'files']);
-const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins', 'fund_agent_panel']);
+const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins']);
 
 function normalizeAppearance(parsed) {
   if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
@@ -68,8 +68,6 @@ function validPreference(key, value) {
     case 'fund_window_state': return readWindowState(value) !== null;
     // Main owns the background model download switch; renderer IPC cannot read or write it.
     case 'fund_model_auto': return value === '0' || value === '1';
-    // The Agent panel on (1) or off (0); read by Main at start-up only.
-    case 'fund_agent_panel': return value === '0' || value === '1';
     // 本案文件 kinds pinned to the rail: at most four distinct known kinds, in pin order.
     case 'fund_case_file_pins':
       try { const items = JSON.parse(value); return Array.isArray(items) && items.length <= 4 && new Set(items).size === items.length && items.every(item => pinnableKinds.has(item)); }

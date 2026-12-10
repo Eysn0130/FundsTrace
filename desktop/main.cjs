@@ -19,15 +19,15 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-// The Agent panel in the installed app: --agent or --no-agent for this start, else the user's switch in 设置 → 关于与更新
-// (fund_agent_panel), else the default. The default stays off until Windows process clean-up and installer evidence
-// are in place (docs/desktop-delivery.md); then it turns on. Synthetic development runs opt in with --agent-workbench.
+// The Agent panel ships with the installed app and has no off switch in settings (it collapses; maintainer 12-10).
+// AGENT_PANEL_DEFAULT stays false only until Windows process clean-up and installer evidence are in place
+// (docs/desktop-delivery.md); --agent / --no-agent decide for one start (testing and recovery).
+// Synthetic development runs opt in with --agent-workbench.
 const AGENT_PANEL_DEFAULT = false;
 function agentPanelWanted() {
   if (process.argv.includes('--no-agent')) return false;
   if (process.argv.includes('--agent')) return true;
-  const chosen = synthetic ? null : preferenceStore(app.getPath('userData')).getItem('fund_agent_panel');
-  return chosen === null ? AGENT_PANEL_DEFAULT : chosen === '1';
+  return AGENT_PANEL_DEFAULT;
 }
 let agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
