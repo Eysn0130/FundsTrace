@@ -121,13 +121,14 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import long_number_reading, table_import, table_structure_reading
+    from app import long_number_reading, same_ledger_repeat, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
     return {table_import.BALANCE_READING_RECEIPT_KEY: lambda value: value == table_import.BALANCE_READING,
             trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
             long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
+            same_ledger_repeat.RECEIPT_KEY: lambda value: value == same_ledger_repeat.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
@@ -136,8 +137,8 @@ def read_otherwise(recorded, parser_version):
 
     Every reading the profile records (``current_readings``) must be recorded
     at its current version; a reading recorded only when the rows needed it
-    (``_data_readings``: balance, balance meaning, long numbers, the table
-    decoding of a family table) must name the version this program writes.
+    (``_data_readings``: balance, balance meaning, long numbers, same-ledger
+    repeats, the table decoding of a family table) must name the version this program writes.
     Anything else recorded is a reading this program no longer records.
     """
     if recorded is None:

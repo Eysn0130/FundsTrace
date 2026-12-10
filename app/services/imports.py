@@ -32,6 +32,7 @@ from app import diagnostics, import_preview_cache, import_progress, pdf_import, 
 from app import table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
+from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -131,6 +132,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           same_ledger_repeat.REPREVIEW: same_ledger_repeat.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
@@ -2916,6 +2918,9 @@ _READING_GATES = {
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
+    # Read while binding (import_posting_overlap.held_rows), not while
+    # parsing: compared after the commit's binding (_refuse_same_ledger_repeats).
+    same_ledger_repeat.RECEIPT_KEY: (same_ledger_repeat.VERSION, same_ledger_repeat.REPREVIEW),
 }
 # The record details each reading's comparison includes: what a record shows
 # as its outcome (review of 26da7f0). Explanations such as currency_basis or
@@ -2951,6 +2956,8 @@ def _reading_off(name, request):
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
+    if name == same_ledger_repeat.RECEIPT_KEY:
+        return {}  # A binding reading: the parse is the same without it.
     return {"structure_reading": False}
 
 
@@ -2965,7 +2972,8 @@ def _readings_off(names, request):
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
-                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL}
+                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
+                  same_ledger_repeat.RECEIPT_KEY: same_ledger_repeat.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
 _LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
@@ -3016,6 +3024,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             _close_staging(old)
 
     for name in pending:
+        if name == same_ledger_repeat.RECEIPT_KEY:
+            continue  # Read while binding: _refuse_same_ledger_repeats.
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
         if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
@@ -3049,6 +3059,17 @@ def _refuse_readings(changed, request, import_id):
     db.x("update import_sessions set request_json=? where import_id=?",
          [_json({**request, _REPREVIEW_READINGS: list(changed)}), import_id])
     raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
+
+
+def _refuse_same_ledger_repeats(request, plan, import_id):
+    """409 when a ready prepared before the same-ledger repeat reading (I7) now has rows it writes as repeats.
+
+    The reading decides while binding, so it is compared there: without it no
+    row is a repeat, so the readings differ exactly when it found one.
+    """
+    if (plan and plan.get(same_ledger_repeat.PLAN_KEY)
+            and _session_reading(request, same_ledger_repeat.RECEIPT_KEY) != same_ledger_repeat.VERSION):
+        _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
 def _parse_committed(session, request):
@@ -3112,7 +3133,7 @@ def _parse_committed(session, request):
                     # Nor do the balance and long-number readings (T3).
                     concerned = [name for name in pending if name not in {
                                  table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
-                                 long_number_reading.RECEIPT_KEY} and (
+                                 long_number_reading.RECEIPT_KEY, same_ledger_repeat.RECEIPT_KEY} and (
                                  name != table_structure_reading.RECEIPT_KEY
                                  or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                     if not concerned:
@@ -3256,6 +3277,8 @@ def _run(import_id, prepared=None):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
+            if not request.get(UPGRADE_REREAD_KEY):
+                _refuse_same_ledger_repeats(request, table_plan, import_id)
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:

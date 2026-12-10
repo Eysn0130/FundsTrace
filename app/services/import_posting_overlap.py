@@ -11,7 +11,7 @@ import unicodedata
 from pathlib import PurePosixPath
 from zipfile import BadZipFile
 
-from app import bank_posting_pairs, db, evidence_resolution, import_originals, importer, table_archive, table_import as table
+from app import bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -1012,7 +1012,9 @@ def _balance_proves_one_posting(plan, rows, first, second):
 
     The adapter to the shared balance chain (F16): the only place an import
     reads a balance as proof that two fact-equal rows of one file are one
-    posting, reached through one call (``held_rows``' ``reprint``). ``first``
+    posting pair by pair, reached through one call (``held_rows``' ``reprint``);
+    a moment's group of an own ledger is read afterwards by the same-ledger
+    repeat reading (I7, ``_same_ledger_repeats``) for rows this kept apart. ``first``
     and ``second`` (``first < second``) are plan positions of two such rows of
     one member; ``plan["records"]`` holds every physical record of the upload
     (member path, physical row, disposition) and ``rows`` the accepted rows by
@@ -1737,6 +1739,128 @@ def _former_note(plan, pos, row, kind):
         details["reason"] = (details.get("reason", "") + " " + note).strip()
 
 
+def _forget_same_ledger_repeats(plan):
+    """Undo what an earlier binding of this plan marked as same-ledger repeats (I7)."""
+    for pos, (_anchor, proof) in (plan.pop(same_ledger_repeat.PLAN_KEY, None) or {}).items():
+        details = plan["records"][int(pos) - 1]["details"]
+        details.pop(same_ledger_repeat.DETAIL_FIELD, None)
+        text = same_ledger_repeat.note(proof)
+        if text in details.get("reason", ""):
+            details["reason"] = details["reason"].replace(text, "").strip()
+
+
+def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, roles, *, evidence, container):
+    """Write rows the balance proves repeats of one posting of their own ledger as its duplicates (I7).
+
+    Runs after ruling D3 has decided this upload's postings (aliases and links
+    on the plan) and before the rows of a repeated member follow their first
+    copy. A candidate is a row of a fact-equal group of this upload (every
+    mapped fact, the balance included), in one member, under one own account,
+    readable, whose issued numbers agree with the group's first such row (a
+    differing or possibly differing number is never a repeat). D3 may already
+    have made some of them one posting. ``same_ledger_repeat.repeats`` decides
+    over each own ledger stream; a row it leaves out follows its kept row as a
+    copy does, so every writer and carrier links it to the kept row's flow.
+    """
+    keys = plan.get("_card_posting_keys", {})
+    existing = plan.get("_card_existing_postings", {})
+    linked = plan.get("_trial_occurrence_links", {})
+
+    def posting(pos):
+        """The posting a row is written as (``importer.commit_rows`` and its staged writer)."""
+        if (fid := linked.get(pos) or existing.get(pos)) is not None:
+            return ("flow", fid)
+        alias, row = keys.get(pos), by_position[pos]
+        if alias and alias[0] == DISTINCT_REFERENCE:
+            return ("distinct", alias[1])
+        if evidence:
+            return ("occurrence", *(alias[1:3] if alias else (row.get("_occurrence_key"), row.get("_occurrence_scope"))))
+        if container:
+            return ("record", alias[0] if alias else row.get("_source_posting_record_key", row.get("_record_key")))
+        return ("ledger", importer._posting_key(row, default_currency="CNY"), row.get("self_account") or "")
+
+    content, ledgers = {}, set()
+    for group in incoming.values():
+        if len(group) < 2:
+            continue
+        clusters = defaultdict(list)
+        for item in group:
+            pos = item["_source_row"]
+            record = plan["records"][pos - 1]
+            if pos in held or pos in copies or not item.get("self_account"):
+                continue
+            original = actual.get((record["member_path"], record["source_row"]))
+            named = (_named_cells(original, frozenset().union(*roles.get((record["member_path"], original[0]), {}).values()))
+                     if original else None)
+            if named is None:
+                continue  # Unreadable: its numbers are unknown.
+            clusters[record["member_path"], item.get("self_account"), item.get("currency") or "",
+                     importer._posting_key(item, default_currency="CNY"), item.get("self_name") or ""].append(
+                (pos, _issued_numbers(named[0])))
+        for key, found in clusters.items():
+            first = found[0][1]
+            agreeing = [pos for pos, numbers in found if vector_relation(first, numbers) == "same"]
+            if len(agreeing) > 1:
+                for pos in agreeing:
+                    content[pos] = key
+                ledgers.add(key[:3])
+    if not ledgers:
+        return
+    members = {ledger[0] for ledger in ledgers}
+    streams = defaultdict(list)
+    for record in plan["records"]:
+        member = record["member_path"]
+        if member not in members:
+            continue
+        pos = record["record_no"]
+        row = by_position.get(pos)
+        if row is None or pos in held:
+            if record["disposition"] not in ("non_transaction", "auxiliary"):
+                # A data row that did not become a transaction cuts every
+                # ledger of its member, as the balance chain does.
+                for ledger in ledgers:
+                    if ledger[0] == member:
+                        streams[ledger].append(same_ledger_repeat.BREAK)
+            continue
+        ledger = (member, row.get("self_account"), row.get("currency") or "")
+        if ledger not in ledgers:
+            continue
+        when, change = same_ledger_repeat.moment(row), same_ledger_repeat.movement(row)
+        if when is None or change is None:
+            streams[ledger].append(same_ledger_repeat.BREAK)
+            continue
+        identity = posting(pos)
+        streams[ledger].append(same_ledger_repeat.Row(
+            pos, record["source_row"], when[0], when[1], change, same_ledger_repeat.decimal(row.get("balance")),
+            content.get(pos, ("posting", identity)), identity))
+    found = {}
+    for stream in streams.values():
+        found.update(same_ledger_repeat.repeats(stream))
+    if not found:
+        return
+    plan[same_ledger_repeat.PLAN_KEY] = {pos: [anchor, proof] for pos, (anchor, proof) in sorted(found.items())}
+    former = plan.get("_former_fold_rows")
+    for pos, (anchor, proof) in sorted(found.items()):
+        first = by_position[anchor]
+        plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(anchor) or (
+            first.get("_source_posting_record_key", first["_record_key"]), first.get("_occurrence_key"),
+            first.get("_occurrence_scope"), anchor)
+        if (fid := existing.get(anchor)) is not None:
+            plan.setdefault("_card_existing_postings", {})[pos] = fid
+        else:
+            plan.get("_card_existing_postings", {}).pop(pos, None)
+        if former and pos in former:
+            plan["_former_fold_rows"] = former = [item for item in former if item != pos]
+        details = plan["records"][pos - 1]["details"]
+        # The D3 note that kept this row apart no longer holds.
+        if (apart := plan.get("_source_reference_notes", {}).pop(pos, None)) and apart in details.get("reason", ""):
+            details["reason"] = details["reason"].replace(apart, "").strip()
+        details[same_ledger_repeat.DETAIL_FIELD] = same_ledger_repeat.detail(proof)
+        text = same_ledger_repeat.note(proof)
+        if text not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + text).strip()
+
+
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
     """Rows of this upload to hold, and how the others meet registered flows.
 
@@ -1755,6 +1879,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     plan.pop(NUMBER_MEMBERS,None)
     plan.pop("_former_fold_rows",None)
     plan.pop(FRESH_HOLD,None)
+    _forget_same_ledger_repeats(plan)
     if not rows or not session or session["suffix"] not in SUFFIXES:
         if commit and session and session["suffix"] in SUFFIXES:
             # No comparable row to read: the commit read every member it has
@@ -3015,6 +3140,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
+    # Rows of one own ledger at one moment the balance proves repeats of one
+    # posting follow their kept row (I7), before copies follow theirs.
+    _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, roles,
+                         evidence=evidence, container=container)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
         if leader in held:

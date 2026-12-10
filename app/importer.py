@@ -821,6 +821,9 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "balance_meaning": frozenset({"balance-meaning-v3"}),
                    # long_number_reading.POLICY (F12).
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # same_ledger_repeat.POLICY (I7): recorded where a row of one own
+                   # ledger at one moment was written as a repeat the balance proves.
+                   "same_ledger_repeat": frozenset({"same-ledger-repeat-v1"}),
                    # The ordinary profile a table was decoded under before it was
                    # selected into a family that keeps its own reading (F74).
                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
