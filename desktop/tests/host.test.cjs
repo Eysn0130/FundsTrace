@@ -8,7 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const vm = require('node:vm');
-const { launchConfig, sameOrigin, pageAllowed, popupKind, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
+const { launchConfig, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
 const { startBackend, verifyHealth } = require('../backend.cjs');
 
 test('the staged Harness Node distribution rejects files outside its two-file inventory', async t => {
@@ -67,7 +67,11 @@ test('host denies remote/credential origins, documents and arbitrary popups', ()
   assert.equal(popupKind(`${origin}/api/cases`, origin), 'deny');
 });
 
-test('blob downloads stay local', () => {
+test('requests require an owned renderer and exact backend origin; blob downloads stay local', () => {
+  const owned = new Set([7]);
+  assert.equal(requestAllowed(`${origin}/static/graph-layout.js`, origin, 7, owned), true);
+  for (const id of [-1, 0, 8, undefined]) assert.equal(requestAllowed(`${origin}/`, origin, id, owned), false);
+  assert.equal(requestAllowed('https://example.com/', origin, 7, owned), false);
   assert.equal(downloadAllowed(`blob:${origin}/a-b`, origin), true);
   assert.equal(downloadAllowed('blob:https://example.com/a', origin), false);
 });
@@ -306,7 +310,6 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   assert.notEqual(builder.win.signAndEditExecutable, false, 'unsigned packaging must retain executable version resources');
   assert.deepEqual(builder.extraResources, [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
-    { from: path.resolve(__dirname, '../harness'), to: 'harness-adapter', filter: ['managed-runtime.mjs','child-lifetime.mjs','settings-service.mjs','settings-host.mjs','session-history.mjs'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
   ]);
   // Missing native backend must fail rather than create an Electron-only package.

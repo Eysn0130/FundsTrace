@@ -123,7 +123,7 @@ else {
       const tainted = new Set();
       const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
       const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
-        resourceType: details.resourceType, tainted: tainted.has(details.id) });
+        resourceType: details.resourceType, tainted: tainted.has(details.id), browser: agentWorkbench });
       localSession.webRequest.onBeforeRequest((details, callback) => {
         let allow = false;
         try {
@@ -361,7 +361,7 @@ else {
         }
         contents.setWindowOpenHandler(({ url }) => {
           // Outside web addresses (links, the browser tab's 在系统浏览器中打开) open in the system browser, as upstream's.
-          if (/^https?:\/\//i.test(url) && !sameOrigin(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+          if (agentWorkbench && /^https?:\/\//i.test(url) && !sameOrigin(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
           // An app page or download is opened only by the app itself: the opener cannot be told apart, so not while a
           // web page is loaded (the app's own links go through the page-open request below instead).
           let foreign = false;

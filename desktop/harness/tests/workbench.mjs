@@ -53,6 +53,18 @@ try {
   const outsideFile=path.join(await realpath(outsideDir),'agent-note.md');
   assert.equal(await askWrite(outsideFile),'ok','完全权限 did not write outside the case folder');
   assert.equal((await readFile(outsideFile,'utf8')).trim(),'synthetic file-access check');
+  // An HTML page in the case folder, previewed in the file area, cannot read the app's API (same window, same origin
+  // as the app on paper, but an opaque sandbox).
+  {
+    const composer=first.locator('[data-conversation-variant=main] [data-composer-input]').first();
+    await composer.click(); await composer.pressSequentially('FT-PROBE',{delay:5}); await composer.press('Enter');
+    await until(async()=>/write-(ok|denied)/.test((await transcriptText()).slice((await transcriptText()).lastIndexOf('FT-PROBE'))),'the probe page was not written');
+    const sid=await first.locator('[data-conversation-region="chat"]').first().getAttribute('data-conversation-session');
+    await page.evaluate(sid=>window.FundsAgentOutputs.openTarget({address:'dsh-resource://file/session/'+sid+'/probe.html',sessionId:sid}),sid);
+    const verdict=await until(async()=>{for(const f of page.frames()){try{const v=await f.evaluate(()=>document.body?.dataset?.cases||null);if(v)return v;}catch{}}return null;},'the probe page did not run');
+    assert.equal(verdict,'blocked','an HTML preview reached the app API');
+    await page.evaluate(()=>window.FundsAgentPanel?.toggle && document.querySelector('#appRail [data-nav-page=home], #appRail .rail-home')?.click());
+  }
   // Main's credentials are nowhere an Agent shell can look: no process's arguments or environment carries the
   // bootstrap header value or the gateway's per-window headers.
   await page.evaluate(()=>fetch('/api/cases',{cache:'no-store'}).catch(()=>{}));
@@ -109,7 +121,7 @@ try {
   await until(async()=>await fontPx()==='17px','The conversation did not take the font size');
   await setFont(Number.parseInt(fontBefore,10)||14);
   await until(async()=>await fontPx()===fontBefore,'The conversation did not follow the font size back');
-  console.log(JSON.stringify({fullAccessWritesOutside:true,credentialsInProcesses:false,caseOnlyOutsideNotWritten:true,fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+  console.log(JSON.stringify({fullAccessWritesOutside:true,htmlPreviewReachedApp:false,credentialsInProcesses:false,caseOnlyOutsideNotWritten:true,fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
 } finally {
   await app?.close();
   await rm(gateDir,{recursive:true,force:true});

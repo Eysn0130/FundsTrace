@@ -61,7 +61,10 @@ export function apply(ctx) {
       }
       // File-access check: "FT-WRITE <absolute path>" asks upstream's write tool to create that file, then reports.
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
-      const writeAsk = lastUser.findLast(block => block.type === 'text' && /^FT-WRITE \/\S+$/u.test(block.text))?.text;
+      // "FT-PROBE" writes an HTML page into the case folder that tries to read the app's API when previewed.
+      const probe = lastUser.some(block => block.type === 'text' && block.text === 'FT-PROBE');
+      const writeAsk = probe ? 'FT-WRITE probe.html'
+        : lastUser.findLast(block => block.type === 'text' && /^FT-WRITE \/\S+$/u.test(block.text))?.text;
       if (writeAsk) {
         const target = writeAsk.slice('FT-WRITE '.length), writeId = 'write-' + Buffer.from(target).toString('hex').slice(-24);
         const done = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === writeId);
@@ -70,7 +73,10 @@ export function apply(ctx) {
           yield* textAnswer((done.isError ? 'write-denied ' : 'write-ok ') + text.slice(0, 200));
           return;
         }
-        const args = JSON.stringify({file_path: target, content: 'synthetic file-access check\n'});
+        const content = probe
+          ? '<!doctype html><title>probe</title><body>probe<script>fetch("/api/cases").then(r=>document.body.dataset.cases="status-"+r.status,()=>document.body.dataset.cases="blocked")</script></body>\n'
+          : 'synthetic file-access check\n';
+        const args = JSON.stringify({file_path: target, content});
         yield {type: 'block-start', index: 0, blockType: 'tool-call'};
         yield {type: 'tool-call-delta', index: 0, id: writeId, name: 'write', argumentsDelta: args};
         yield {type: 'block-end', index: 0, block: {type: 'tool-call', id: writeId, name: 'write', arguments: args}};

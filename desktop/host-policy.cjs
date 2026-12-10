@@ -45,14 +45,20 @@ function popupKind(url, origin) {
 function appAddress(url, origin) {
   try {
     const target = new URL(url), app = new URL(origin);
-    const host = raw => { const name = raw.replace(/\.+$/, ''); return ['localhost', '[::1]', '0.0.0.0'].includes(name) ? '127.0.0.1' : name; };
+    const host = raw => { const name = raw.replace(/\.+$/, ''); return ['localhost', '[::1]', '0.0.0.0', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]'].includes(name) ? '127.0.0.1' : name; };
     return target.port === app.port && host(target.hostname) === host(app.hostname) && ['http:', 'https:', 'ws:', 'wss:'].includes(target.protocol);
   } catch { return false; }
 }
-function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted = false }) {
+function requestAllowed(url, origin, webContentsId, owned) {
+  return owned.has(webContentsId) && sameOrigin(url, origin);
+}
+// browser: the Agent workbench, which has upstream's browser tab. Without it (the installed app, --synthetic) nothing
+// outside the app's own origin loads, as before.
+function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted = false, browser = false }) {
   const fromApp = initiatorOrigin === undefined || initiatorOrigin === '' || initiatorOrigin === origin;
   if (sameOrigin(url, origin)) return { allow: fromApp && !tainted, headers: fromApp && !tainted };
   if (appAddress(url, origin)) return { allow: fromApp && !tainted, headers: false };
+  if (!browser) return { allow: false, headers: false };
   let protocol;
   try { protocol = new URL(url).protocol; } catch { return { allow: false, headers: false }; }
   if (!['http:', 'https:', 'ws:', 'wss:'].includes(protocol) || resourceType === 'mainFrame') return { allow: false, headers: false };
@@ -117,4 +123,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, downloadAllowed, launchConfig };
+module.exports = { classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
