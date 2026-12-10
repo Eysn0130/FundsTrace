@@ -47,6 +47,7 @@ try {
     $Template = @'
 $ErrorActionPreference = 'Stop'
 $Report = __REPORT__
+trap { [Console]::Error.WriteLine('child: ' + $_.Exception.Message + ' at ' + $_.InvocationInfo.PositionMessage); exit 2 }
 $Principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $Facts = [ordered]@{ administrator = $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     profile = $env:LOCALAPPDATA; unicodeProfile = $env:LOCALAPPDATA -match '[^\x00-\x7F]' }
@@ -67,9 +68,11 @@ exit $Facts.pytest
         $Template = $Template.Replace($Pair[0], "'" + $Pair[1].Replace("'", "''") + "'")
     }
     [IO.File]::WriteAllText($ChildScript, $Template)
-    $Child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ChildScript + '"')) -Credential $Credential -LoadUserProfile -WorkingDirectory $ProjectRoot -PassThru
+    $Out = Join-Path $ReportDirectory 'child.out.txt'; $Err = Join-Path $ReportDirectory 'child.err.txt'
+    $Child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ChildScript + '"')) -Credential $Credential -LoadUserProfile -WorkingDirectory $ProjectRoot -RedirectStandardOutput $Out -RedirectStandardError $Err -PassThru
     if (-not $Child.WaitForExit(1200000)) { throw 'The standard-user review check timed out.' }
-    Get-Content -LiteralPath (Join-Path $ReportDirectory 'pytest.txt') | Select-Object -Last 40
+    foreach ($File in @($Out, $Err)) { if (Test-Path -LiteralPath $File) { Get-Content -LiteralPath $File | Select-Object -Last 40 } }
+    if (Test-Path -LiteralPath (Join-Path $ReportDirectory 'pytest.txt')) { Get-Content -LiteralPath (Join-Path $ReportDirectory 'pytest.txt') | Select-Object -Last 40 }
     $Facts = Get-Content -Raw -LiteralPath (Join-Path $ReportDirectory 'standard-user.json') | ConvertFrom-Json
     $Facts | ConvertTo-Json
     if ($Facts.administrator -or -not $Facts.unicodeProfile -or -not $Facts.staged) { throw 'The check did not run as a standard user under a Unicode profile.' }
