@@ -71,7 +71,9 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_row_naming_remarks_with_a_quantity_never_withhold_the_region(profile):
-    amounts, held = read(csv_bytes(records(["本行ATM存款2万元", "", "本行代发工资3笔共计5千元", ""])), profile)
+    """Every unit word counts a quantity the remark mentions, and nothing assigns a measure."""
+    notes = ["本行ATM存款2万元", "本笔金额为5万元", "本行代发工资3笔共计5千元", "扣除手续费5元"]
+    amounts, held = read(csv_bytes(records(notes)), profile)
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
 
 
@@ -101,6 +103,10 @@ DECLARATIONS = [
     # (high 2): 本行 is also "our bank"; words reaching beyond one record.
     "注：本行流水金额均以分计", "以下金额以分计（本行系统导出）", "说明：本行导出数据金额已乘100",
     "本行提示：本表金额均以万元计", "该行金额及以下各行均以万元计",
+    # Review of 8113721: assignments outside any closed wording, and scopes beyond one record.
+    "金额按照万元计", "金额按照万元列示", "金额依万元列示", "金额照万元计", "金额按10000元计", "金额以10000元计",
+    "金额单位见下：万元", "数额以萬計", "金额以分币计", "金额统一折万元后按此列示", "自本笔起金额按万元计",
+    "此笔及之后金额以万元计", "本笔开始按分计", "本行按万元计，后续同", "单位换算：1万元=10000元",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
