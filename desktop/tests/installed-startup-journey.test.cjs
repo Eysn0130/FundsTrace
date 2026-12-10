@@ -5,8 +5,9 @@ const { startupTarget, assertLayout, assertWaitingObservation, assertHandoffObse
   assertNativeWindowBounds, expectedStartupBounds, assertNativeClientGeometry, frameSummary, VIEWPORTS, DEVICE_SCALES } = require('./installed-startup-journey.cjs');
 
 function layout(width = 1440, height = 880, dpr = 1) {
-  const unscaledHeight = 351, scale = Math.min(1, (width - 48) / 380, (height - 48) / unscaledHeight);
-  const group = { x:(width - 380 * scale) / 2, y:(height - unscaledHeight * scale) / 2,
+  const unscaledHeight = 351, scale = Math.min(1.12, (width - 48) / 380, (height - 48) / unscaledHeight);
+  const lift = Math.max(0, height / 2 + (unscaledHeight - 66) * scale - (height - 24));
+  const group = { x:(width - 380 * scale) / 2, y:height / 2 - lift - 66 * scale,
     width:380 * scale, height:unscaledHeight * scale };
   const box = (w, h, y) => ({ x:width / 2 - w * scale / 2, y:group.y + y * scale,
     width:w * scale, height:h * scale });
@@ -171,13 +172,15 @@ test('all twenty logical viewport/DPR combinations retain proportional centered 
     count++;
   }
   assert.equal(count, 20);
-  assert.equal(layout(960, 580).scale, 1, 'normal minimum retains original Logo size');
+  assert.equal(layout(1440, 880).scale, 1.12, 'default window shows the slightly enlarged Logo');
+  assert.equal(layout(960, 580).scale, 1.12, 'normal minimum keeps the enlarged Logo and only rises');
   assert.ok(layout(683, 284).scale < 1, 'a short content area scales the entire group');
 });
 
 test('layout evidence rejects drift, clipped children, replaced Logo sizing and variable loading slots', () => {
   const cases = [
-    [value => { value.brand.x += 10; }, /STARTUP_GROUP_CENTER/],
+    [value => { value.brand.x += 10; }, /STARTUP_LOGO_CENTER/],
+    [value => { for (const box of [value.brand, ...Object.values(value.boxes)]) box.y -= 40; }, /STARTUP_LOGO_CENTER/],
     [value => { value.boxes.mark.width = 144; }, /STARTUP_ORIGINAL_LOGO_SIZE/],
     [value => { value.boxes.wordmark.x += 8; }, /STARTUP_CHILD_ALIGNMENT/],
     [value => { value.loadingSlot = 0; }, /STARTUP_FIXED_LOADING_SLOT/],
@@ -189,7 +192,7 @@ test('layout evidence rejects drift, clipped children, replaced Logo sizing and 
     const value = layout(); mutate(value);
     assert.throws(() => assertLayout(value, { width:1440, height:880, dpr:1 }), expected);
   }
-  const short = layout(683, 284); short.scale = 1;
+  const short = layout(683, 284); short.scale = 1.12;
   assert.throws(() => assertLayout(short, { width:683, height:284, dpr:1 }), /STARTUP_GROUP_SCALE/);
 });
 
