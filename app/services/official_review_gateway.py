@@ -338,8 +338,10 @@ class _ReviewExchange:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
             proof["mcp_versions"] = self.mcp_versions
-        if isolation := getattr(self.provider.host, "facts", None):
-            proof["isolation"] = deepcopy(isolation)
+        # What isolated this run travels with its result; a host shared by two
+        # reviews may already hold the next run's facts.
+        if isolation := getattr(result, "facts", None) or getattr(self.provider.host, "facts", None):
+            proof["isolation"] = dict(isolation)
         return proof
 
 
@@ -474,6 +476,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         session.failed = True
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            # A model turn left in flight ends on its own deadline. On Windows a shutdown
+            # does not wake its receive, so the review does not wait for that thread.
+            server.daemon_threads, server.block_on_close = True, False
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             ended = None
@@ -503,11 +508,18 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     models._shutdown(abandoned)
                 server.shutdown()
                 thread.join()
-                with guard:
+                # A request handler still forwarding an abandoned model turn holds the guard
+                # until that turn's own deadline (on Windows a shutdown does not wake it). The
+                # review has ended either way, so its stage is set without waiting for it.
+                held = guard.acquire(timeout=1)
+                try:
                     if ended is not None:
                         self.last_review_stage = ended
                     elif session.terminal_failure is not None:
                         self.last_review_stage = session.terminal_failure
+                finally:
+                    if held:
+                        guard.release()
         with guard:
             try:
                 self.official_review_receipt = session.receipt(result)
