@@ -1376,6 +1376,9 @@ _READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items
 _PAYMENT_ACCOUNT_HEADINGS = frozenset(_norm(word) for word in ("支付账号", "支付账户", "支付账户号"))
 _QUERY_OWNER_HEADINGS = {_norm("查询卡号"): "self_card", _norm("查询账号"): "self_account", _norm("查询帐号"): "self_account"}
 # A payment institution's fields mark a statement found by a bound card.
+# 支付帐号 spellings, read only by the same-class identity reading (review of af656bc1).
+_IDENTITY_PAYMENT_ACCOUNT_HEADINGS = _PAYMENT_ACCOUNT_HEADINGS | frozenset(
+    _norm(word) for word in ("支付帐号", "支付帐户", "支付帐户号"))
 _PAYMENT_LAYOUT_HEADINGS = _PAYMENT_ACCOUNT_HEADINGS | {_norm("商户名称"), _norm("商户号"), _norm("商户订单号"),
                                                        _norm("商家订单号")}
 _REGION_IDENTITIES = frozenset(("payer_account", "payee_account", "self_account", "self_card",
@@ -2119,9 +2122,15 @@ def _query_feedback_header(headers):
     """A bank's query-feedback header not registered as a family: two or more query annotations
     (…(查询条件)) and a counterparty account, card or account-card column (coordinator ruling of
     2026-12-10 after the replay of 178c29c0). Its merchant and terminal fields are empty extras."""
-    names = [_text(header) for header in headers]
-    return (sum(1 for name in names if table_source_roles.query_condition(name)) >= 2
-            and bool(_COUNTER_ACCOUNT_HEADINGS.intersection(_norm(name) for name in names)))
+    texts = [_text(header) for header in headers]
+    names = [_norm(text) for text in texts]
+    own = _QUERY_FEEDBACK_OWN_HEADINGS.intersection(names)
+    payment = any("支付" in name or any(word in name for word in ("用户", "钱包", "会员")) for name in names)
+    # Positively a bank query feedback (review of af656bc1): an own or query
+    # account column, a 交易对方 account column, and no payment-account names.
+    return (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
+            and bool(own) and not payment
+            and bool(_STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)))
 
 
 def _identity_family(headers, profile):
@@ -2188,6 +2197,10 @@ _NEAR_END_HEADINGS = frozenset(_norm(name) for name in ("本端账号", "本端�
 _FAR_END_HEADINGS = {_norm("对端账号"): "counter_account", _norm("对端帐号"): "counter_account",
                       _norm("对端卡号"): "counter_card", _norm("对端户名"): "counter_name",
                       _norm("对端名称"): "counter_name"}
+_STRICT_COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
+    "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号"))
+_QUERY_FEEDBACK_OWN_HEADINGS = frozenset(_norm(name) for name in (
+    "查询账号", "查询帐号", "本方账号", "本方帐号", "本端账号", "本端帐号", "交易账号", "交易帐号"))
 _COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
     "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号", "对方账号", "对方帐号", "对方卡号"))
 # Registered bank query-feedback families read by the same-class identity
@@ -2215,7 +2228,7 @@ def _same_class_roles(names, found, *, family=False):
     # (review of f5ba202a, Z-2): an ordinary table keeps the full guard.
     counterparty = family and bool(found.get("counter_account") or found.get("counter_card")
                                    or _COUNTER_ACCOUNT_HEADINGS.intersection(names))
-    if _PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
+    if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
             not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
         return False
     owners = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
@@ -2247,6 +2260,10 @@ def _same_class_roles(names, found, *, family=False):
                     **({"identity_kind": "card"} if field == "counter_card" else
                        {"identity_kind": "account"} if field == "counter_account" else {})})
     merchant = not counterparty and any("商户" in name or "终端" in name for name in names)
+    # In a query feedback the merchant and terminal fields are empty extras:
+    # a row that writes one lets tier 2 and 3 only mark it (review of af656bc1).
+    merchant_columns = tuple(index for index, name in enumerate(names)
+                             if counterparty and ("商户" in name or "终端" in name))
     if merchant and 1 not in tiers:
         # Only tiers 2 and 3: the former reading decides (B2).
         return False
@@ -2265,7 +2282,8 @@ def _same_class_roles(names, found, *, family=False):
             item = {"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                     "unit_currency": "", "basis": identity_complement.BASIS}
             found.setdefault("self_card" if kind == "card" else "self_account", []).append(item)
-        item.update(identity_kind=kind, identity_rank=tier, identity_fill=fill)
+        item.update(identity_kind=kind, identity_rank=tier, identity_fill=fill,
+                    **({"merchant_columns": merchant_columns} if merchant_columns and tier > 1 else {}))
     identity_complement.mark_used()
     return True
 
@@ -4772,6 +4790,13 @@ def _literal_identity(text):
     return _endpoint_state(text) == "原报实值" and not _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip())
 
 
+def _marks_only(item, row):
+    """Whether a same-class column only marks this row: by its header, or because the row
+    writes a merchant or terminal field of a query feedback (review of af656bc1)."""
+    return item.get("identity_fill") == "dot" or any(
+        index < len(row) and _text(row[index]) for index in item.get("merchant_columns", ()))
+
+
 def _ranked_identity(row, candidates, issues, trace):
     """(account, card) of a row read by tier (identity_complement); ``trace`` receives what was taken.
 
@@ -4792,14 +4817,14 @@ def _ranked_identity(row, candidates, issues, trace):
                 # the row (B-1 of the review of 95d5c5bb). A scientific one
                 # stays a last resort (F12, G-2).
                 conflicts.append(_identity_cite(item, kind="not_literal"))
-                if _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip()) and item.get("identity_fill") != "dot":
+                if _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip()) and not _marks_only(item, row):
                     scientific.append((kind, item, text))
                 text = ""
             read.append((item, text))
         value, picked = "", None
         for rank in sorted({item.get("identity_rank", 1) for item, _text_value in read}):
             tier = [(item, text) for item, text in read
-                    if item.get("identity_rank", 1) == rank and text and item.get("identity_fill") != "dot"]
+                    if item.get("identity_rank", 1) == rank and text and not _marks_only(item, row)]
             if tier:
                 picked, value = tier[0]
                 if any(not _same_identity(value, text) for _item, text in tier[1:]):
@@ -4810,7 +4835,7 @@ def _ranked_identity(row, candidates, issues, trace):
                 continue
             if picked is None:
                 conflicts.append(_identity_cite(item, kind="unfilled"))
-            elif item.get("identity_rank", 1) != picked.get("identity_rank", 1) or item.get("identity_fill") == "dot":
+            elif item.get("identity_rank", 1) != picked.get("identity_rank", 1) or _marks_only(item, row):
                 if not _same_identity(value, text):
                     conflicts.append(_identity_cite(item, kind="differs"))
         taken[kind] = (value, picked)
