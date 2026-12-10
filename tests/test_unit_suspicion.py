@@ -456,3 +456,30 @@ def test_a_pure_narrative_after_the_d8d2273_ruling_keeps_every_row(text, place):
 def test_an_object_outside_the_closed_list_is_no_phrase(text):
     from app import unit_suspicion
     assert not unit_suspicion.release(text)
+
+
+# Real-case review of 13b3a95: a slash between Chinese words, a camelCase parameter chain and a reference
+# number of hyphenated uppercase-and-digit segments are allowed; the rest of the purity rule is unchanged.
+HELD_13B = ["金额/100", "金额万元/abcdefgh=12345678@ijklmnop=12345678", "以账户余额为主/amountXy=12345678@abcdefgh=12345678",
+            "以实际为准/USD123-1000000-AB12", "以实际为准/1000000-1000-100", "以实际为准/AB12-1000000-1.5",
+            "金额/万元，以实际为准", "以实际为准/RMB1234-1000000-AB12"]
+RELEASED_13B = ["以账户余额为主，某某/某某",
+                "以账户余额为主，某某/abcdEfgh=123456789012345678@abcdefGhij=12345678ABC1AB12A1@abcdefGhij=12345678901",
+                "以账户余额为主，某某/某某123456-12-AB1234567-123456", "以账户余额为主，某某/某某123456-12-AB1234567-123456\t"]
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra", "footer"])
+@pytest.mark.parametrize("text", HELD_13B)
+def test_review_of_13b3a95_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)
+
+
+@pytest.mark.parametrize("place", ["note", "summary"])
+@pytest.mark.parametrize("text", RELEASED_13B)
+def test_a_separator_chain_or_reference_after_a_narrative_keeps_every_row(text, place):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", place)
+

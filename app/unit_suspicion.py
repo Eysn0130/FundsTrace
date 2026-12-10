@@ -82,22 +82,42 @@ _IMPURE = re.compile(
     r"[0-9０-９a-zA-Zａ-ｚＡ-Ｚ零〇一二两三四五六七八九十廿卅百千万亿半壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億兆"
     r"元圆圓块角分厘毛毫仙币幣$€£¥₩₹＄￥￡×÷*＊/／%％+＋=＝]"
     r"|倍|折|成|缩|扩|放大|小数|位|减|乘|除|单位|口径|计价|列示|表头|附注")
-# The one exception: a single whitespace-free parameter chain of two or more key=value links joined by
-# @, keys of six or more lowercase letters naming no measure, values of eight or more letters or digits
-# (no decimal point), after a slash, a space or the cell start and before a space or the end.
-_CHAIN = re.compile(r"(?:/|(?<=\s)|^)(?P<chain>[a-z]{6,}=[0-9A-Za-z]{8,}(?:@[a-z]{6,}=[0-9A-Za-z]{8,})+)(?=\s|$)")
+# Exceptions (advisor's rulings on d8d2273 and 13b3a95), each removed at most once:
+# - a whitespace-free parameter chain of two or more key=value links joined by @, keys of six or more
+#   letters starting lowercase and naming no measure (any case), values of eight or more letters or
+#   digits (no decimal point), after a slash, a space or the cell start and before a space or the end;
+# - a reference number: three or more uppercase-or-digit segments joined by -, twelve characters or
+#   more, one segment mixing uppercase and digits, one of six digits or more, no currency code inside,
+#   right after a Chinese character, a space or a slash and before a space or the end;
+# - a slash between two Chinese characters (某某/某某) is a separator, not division.
+_CHAIN = re.compile(r"(?:/|(?<=\s)|^)(?P<chain>[a-z][A-Za-z]{5,}=[0-9A-Za-z]{8,}(?:@[a-z][A-Za-z]{5,}=[0-9A-Za-z]{8,})+)"
+                    r"(?=\s|$)")
 _CHAIN_KEY_WORDS = ("amount", "unit", "scale", "factor", "rate", "ratio", "mult", "price", "fee", "balance",
                     "times", "denom", "base", "coef", "div", "per", "value", "sum", "yuan")
+_REFERENCE = re.compile(r"(?:(?<=[一-鿿])|(?<=\s)|/)(?P<ref>[0-9A-Z]+(?:-[0-9A-Z]+){2,})(?=\s|$)")
+_HAN_SLASH = re.compile(r"(?<=[一-鿿])[/／](?=[一-鿿])")
 
 
 def _plain_chain(match):
-    keys = [link.split("=", 1)[0] for link in match["chain"].split("@")]
+    keys = [link.split("=", 1)[0].lower() for link in match["chain"].split("@")]
     return " " if not any(word in key for key in keys for word in _CHAIN_KEY_WORDS) else match.group()
+
+
+def _plain_reference(match):
+    ref = match["ref"]
+    parts = ref.split("-")
+    plain = (len(ref) >= 12
+             and any(re.search("[A-Z]", part) and re.search("[0-9]", part) for part in parts)
+             and any(part.isdigit() and len(part) >= 6 for part in parts)
+             and not any(code in ref for code in (*source._ISO_CURRENCIES, "RMB", "CNY")))
+    return " " if plain else match.group()
 
 
 def pure(rest):
     """Whether what is left of a reading holds nothing that could state or change an amount."""
     rest = _CHAIN.sub(_plain_chain, rest, count=1)
+    rest = _REFERENCE.sub(_plain_reference, rest, count=1)
+    rest = _HAN_SLASH.sub(" ", rest)
     return not (_IMPURE.search(rest) or any(name in rest for name in _CURRENCY_NAMES))
 
 
