@@ -1377,3 +1377,43 @@ def test_stage_the_host_names_for_an_unfinished_review_is_kept():
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(PROMPT, {}, None, lambda: None, None)
     assert provider.last_review_stage == "review_interrupted"
+
+
+def test_nothing_reaches_the_model_server_before_the_source_is_found_current():
+    def stale():
+        raise models.ProviderError("source changed")
+
+    done = _review([says(ANSWER)], offers=ONE_PAGE, fresh=stale, window=8192)
+
+    assert (done.answer, done.receipt) == (None, None)
+    assert (list(done.seen), done.seen.tokenized) == ([], [])
+
+
+def test_nothing_reaches_the_model_server_while_the_host_is_unavailable():
+    class Away(Host):
+        def available(self):
+            return "review_isolation_unavailable"
+
+    with _model([says(ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Away(Session.review, context_window=8192),
+                                          wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(PROMPT, {}, None, lambda: None, None)
+    assert provider.last_review_stage == "review_isolation_unavailable"
+    assert (list(seen), seen.tokenized) == ([], [])
+
+
+def test_first_failure_the_gate_recorded_outlives_the_hosts_reason():
+    class Ended(models.ProviderError):
+        stage = "review_interrupted"
+
+    class Interrupting(Host):
+        def run(self, material, **kwargs):
+            self.script(Session(kwargs["gate_port"], kwargs["client_key"]))
+            raise Ended("synthetic")
+
+    with _model([asks("P1"), asks("P1", "call_2"), says(ANSWER)]) as (port, _seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Interrupting(Session.review), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(PROMPT, ONE_PAGE, Source().read, lambda: None, BINDING, tool_budget=1)
+    assert provider.last_review_stage == "tool_budget_exceeded"
