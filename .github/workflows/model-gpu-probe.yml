@@ -71,3 +71,24 @@ jobs:
               grep -E 'Image:|Version:|Visual Studio|vcvars|VCTools|MSVC|clang version|lld|Microsoft \(R\)|14\.[45][0-9]\.' log.txt | head -60
             done
           done
+  licenses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Licence texts of what the server links, at b12548
+        run: |
+          git clone -q --depth 1 --branch b12548 https://github.com/ggml-org/llama.cpp src
+          cd src; git rev-parse HEAD
+          ls vendor; ls tools/server 2>/dev/null | head -40
+          find . -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' | grep -v node_modules | sort
+          echo "== link lines"; grep -rn -E 'target_link_libraries|add_subdirectory|FetchContent|BORINGSSL|httplib|miniaudio|stb_image|subprocess|nlohmann|hash' tools/server/CMakeLists.txt common/CMakeLists.txt tools/mtmd/CMakeLists.txt vendor/*/CMakeLists.txt CMakeLists.txt 2>/dev/null | head -80
+          echo "== includes of vendor headers"; grep -rhn -o -E '#include [<"](miniaudio|stb_image|stb/[a-z_]+|subprocess|nlohmann/[a-z_]+|cpp-httplib/httplib|httplib|sheredom/[a-z_]+|hash/[a-z0-9_]+)[^>"]*' common tools/server tools/mtmd src ggml/src | sort | uniq -c | head -40
+          echo "== webui"; ls tools/server/public* tools/server/webui 2>/dev/null | head; 
+          echo "== boringssl"; grep -rn -i boringssl CMakeLists.txt vendor/cpp-httplib/CMakeLists.txt cmake/*.cmake 2>/dev/null | head -20
+          mkdir -p ../lic; for f in $(find . -iname 'LICENSE*' -o -iname 'COPYING*' | grep -v node_modules); do mkdir -p "../lic/$(dirname $f)"; cp "$f" "../lic/$f"; done
+          for f in vendor/*/*.h vendor/*/*.hpp; do head -40 "$f" > "../lic/$f.head" 2>/dev/null || true; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-licenses
+          path: lic
+          retention-days: 3
