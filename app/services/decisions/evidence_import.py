@@ -63,11 +63,11 @@ _NOT_LEDGER = frozenset({"blank_record", "repeated_header", "preamble", "auxilia
 _CHAIN_DISPOSITIONS = frozenset({"accepted", "unresolved", "non_monetary"})
 # A row the rules read as a transaction but whose time they could not read
 # may be a statement head (户名：..) misread as a row; it does not end a page.
-_TIME_FAILED = frozenset({"invalid_time", "missing_time", "unsupported_time_role", "unsupported_timezone",
-                          "conflicting_time"})
+_TIME_FAILED = frozenset({"invalid_time", "missing_time"})
 _SIGNED = re.compile(r"^[+\-]|[+\-]$|\.")
 # Where a statement stands: just above this region, after the table, or at the head of the sheet.
-NEAR, FOOTER, SHEET_HEAD = 0, 1, 2
+NEAR, FOOTER, SHEET_HEAD, WITHIN = 0, 1, 2, 3
+_PLACE_MARK = {FOOTER: "（表后）", SHEET_HEAD: "（表首）", WITHIN: "（表内）"}
 _STEP = {1: "up", -1: "down", 0: "flat"}
 _SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", None: "未证"}
 
@@ -81,8 +81,8 @@ class Region(NamedTuple):
     `numeric` counts the cells stored as numbers per column (a workbook number
     is shown in its stored decimal form). `outside` holds `(row, {column:
     text}, place)`: the rows just above this region (NEAR), its non-ledger rows
-    (FOOTER) and, for a later page, the sheet's head (SHEET_HEAD); a pair
-    without its place is NEAR. `decided` maps a column to the field the rules gave it in this
+    between ledger rows (WITHIN) and after them (FOOTER) and, for a later page,
+    the sheet's head (SHEET_HEAD); a pair without its place is NEAR. `decided` maps a column to the field the rules gave it in this
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments.
@@ -117,8 +117,9 @@ def _key(text):
     width-folded text without blanks. A signed or decimal value, wrapped or not, is never an account spelling."""
     text = str(text)
     bare = unicodedata.normalize("NFKC", text).strip()
-    key = None if _SIGNED.search(account_keys._unwrapped(text)) else account_keys.spelling_key(text)
-    return ("account", key) if key else ("text", re.sub(r"\s+", "", bare))
+    unwrapped = account_keys._unwrapped(text).strip()
+    key = None if _SIGNED.search(unwrapped) else account_keys.spelling_key(text)
+    return ("account", key) if key else ("text", re.sub(r"\s+", "", unwrapped))
 
 
 def _same(left, right):
@@ -287,8 +288,8 @@ def _statements(region):
 def declarations(region):
     """What the rows outside the table declare, and every column that repeats each declared value row by row."""
     found = _statements(region)
-    # Holder, account and currency first; then nearest the table: just above
-    # it, after it, the sheet's head; each in sheet order.
+    # Holder, account and currency first; then by place: just above the
+    # table, after it, the sheet's head, inside it; each in sheet order.
     found.sort(key=lambda item: (not any(word in item[4] for word in _DECLARED), item[0], item[1], item[2]))
     numbers = {"declared": len(found), "rows": len(region.rows)}
     if not found:
@@ -310,8 +311,7 @@ def declarations(region):
             listed += f"，另{len(columns) - 3}列也有相等"
         if len(shown) > _STATED_CHARS:
             shown = shown[:_STATED_CHARS] + f"…共{len(shown)}字"
-        mark = "（表首）" if place == SHEET_HEAD else "（表后）" if place == FOOTER else ""
-        parts.append(f"{'；' if index else ''}第{row}行{mark}{shown}"
+        parts.append(f"{'；' if index else ''}第{row}行{_PLACE_MARK.get(place, '')}{shown}"
                      f"（{listed or '无列相等'}）")
         cited.append(((region.member_path, row, label_cell),)
                      + (((region.member_path, row, value_cell),) if value_cell is not None else ()))
@@ -324,7 +324,7 @@ def declarations(region):
 
 
 # The columns the chain reads: amounts, balance and own account.
-_CHAIN_FIELDS = frozenset({"amount", "income_amt", "expense_amt", "balance", "self_account", "self_card"})
+_CHAIN_FIELDS = frozenset({"amount", "income_amt", "expense_amt", "balance", "self_account", "self_card", "currency"})
 _CHAIN_NOTES = {"no_balance_column": "本表区没有规则认定的余额列",
                 "no_own_account": "规则读不出各行的本方账号，余额链无法分账户",
                 "balance_not_post_book": "余额列不是交易后余额（如可用余额），不入余额链",
@@ -425,8 +425,11 @@ def _entries(plan, member_path, header_row, last):
         else:
             key, entry = balance_chain.pending_entry(details.get(balance_chain.PENDING_FIELD), record["disposition"])
             # The rules only compare a pending row; read as evidence it keeps
-            # its written time, so a balance is never read against the clock.
-            entry = balance_chain.Entry(entry.balance, entry.movements, _pending_clock(details))
+            # its written time, so a balance is never read against the clock,
+            # and a row whose time cannot be read for sure only breaks its stream.
+            clock = _pending_clock(details)
+            entry = (balance_chain.Entry(entry.balance, entry.movements, clock) if clock is not None
+                     else balance_chain.Entry(None, ()))
         if reversal:
             entry = balance_chain.Entry(None, ())
         entries.append((record["source_row"], key, entry))
@@ -434,24 +437,37 @@ def _entries(plan, member_path, header_row, last):
 
 
 def _pending_clock(details):
-    """The clock of a pending row from its recorded time evidence (one transaction time), or None."""
-    from ... import table_import
+    """The clock of a pending row from its recorded transaction time, or None when it cannot be read for sure.
+
+    One date-time value, or a date-only value beside a clock value, as the
+    rules write them; an explicit offset is read as its UTC instant without
+    zone, as the rules store it. Anything else (a day-first date, a format the
+    column declares) is not guessed: the caller then keeps the row out of any
+    proof, since a balance read against its clock would prove the wrong way.
+    """
+    from ... import table_financial, table_import
 
     try:
         evidence = json.loads(details.get("source_time_evidence") or "{}")
     except ValueError:
         return None
     values = [value for value in evidence.get("values") or () if value.get("role") in ("transaction", "unspecified")]
-    if len(values) != 1:
-        return None
-    [value] = values
-    if value.get("utc"):
+    if len(values) == 1 and values[0].get("utc"):
         try:
-            return balance_chain.clock(datetime.fromisoformat(value["utc"].replace("Z", "+00:00")), True)
+            instant = datetime.fromisoformat(values[0]["utc"].replace("Z", "+00:00"))
         except ValueError:
             return None
-    stamp = table_import._time(value.get("wall_clock") or "")
-    return balance_chain.clock(stamp) if isinstance(stamp, datetime) else None
+        return balance_chain.clock(instant.replace(tzinfo=None), True)
+    raws = [str(value.get("wall_clock") or "").strip() for value in values]
+    if len(raws) == 1:
+        stamp = table_import._time(raws[0])
+        return balance_chain.clock(stamp) if isinstance(stamp, datetime) else None
+    if len(raws) == 2:
+        for date_text, clock_text in (raws, raws[::-1]):
+            day, moment = table_import._time(date_text), table_financial.clock(clock_text)
+            if isinstance(day, datetime) and moment is not None and ":" not in date_text:
+                return balance_chain.clock(datetime.combine(day.date(), moment))
+    return None
 
 
 def _load(session, member_path, header_row, last):
@@ -528,7 +544,7 @@ def _load(session, member_path, header_row, last):
     rows = [(row, read.get(row, {})) for row in sorted(ledger)]
     # A non-ledger row inside the table is no footer; only one after its last ledger row is.
     end = max(ledger, default=header_row)
-    outside = tuple((row, cells, NEAR if place[row] == FOOTER and row < end else place[row])
+    outside = tuple((row, cells, WITHIN if place[row] == FOOTER and row < end else place[row])
                     for row, cells in sorted(read.items()) if row not in ledger)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
                   numeric=dict(numeric), steps=steps, chain=chain, segments=segments)

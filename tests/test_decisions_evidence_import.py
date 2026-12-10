@@ -100,9 +100,10 @@ def test_signed_values_and_accounts_split_elsewhere_are_not_the_same():
     found = compare_columns(region(_M, 1, {1: "甲", 2: "乙"}, [
         (2, {1: "-100", 2: "100"}), (3, {1: "100-", 2: "100"}), (4, {1: "SYN-A1-23", 2: "SYN-A12-3"}),
         (5, {1: "SYN-A1-23", 2: "SYNA123"}), (6, {1: "1.50", 2: "1.5"}), (7, {1: "'-100", 2: "100"}),
-        (8, {1: '="-100"', 2: "100"}), (9, {1: "'6222000011112222", 2: "6222000011112222"})]), 1, 2)
+        (8, {1: '="-100"', 2: "100"}), (9, {1: "'6222000011112222", 2: "6222000011112222"}),
+        (10, {1: "' -100", 2: "100"}), (11, {1: "'-100", 2: "-100"})]), 1, 2)
 
-    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (2, 6)
+    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (3, 7)
 
 
 def test_a_later_page_lists_its_own_statement_first_and_the_sheet_head_marked():
@@ -116,6 +117,14 @@ def test_the_rows_kept_out_of_the_table_are_reasons_the_rules_give():
     from app import table_import
 
     assert evidence_import._NOT_LEDGER <= table_import.REASON_CODES
+    assert evidence_import._TIME_FAILED <= table_import.REASON_CODES
+
+
+def test_statements_inside_and_after_the_table_are_marked():
+    found = declarations(region(_M, 3, {1: "本方账号"}, [(4, {1: "001"}), (6, {1: "001"})], outside=(
+        (5, {1: "备注：承前页"}, evidence_import.WITHIN), (8, {1: "打印人：乙"}, evidence_import.FOOTER))))
+
+    assert found.text == "表外声明2条：第8行（表后）「打印人：乙」（无列相等）；第5行（表内）「备注：承前页」（无列相等）。"
 
 
 def test_declarations_say_when_there_are_none():
@@ -418,3 +427,56 @@ def test_pending_rows_keep_their_time_so_a_balance_before_each_row_proves_nothin
     found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
 
     assert found.numbers["proven"] == 0
+
+
+
+def _direction_proven(client, make_case, original, name):
+    binding = _binding(preview(client, make_case(name), original, filename=f"{name}.csv"))
+    return evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
+
+
+@needs_reader
+def test_offset_times_of_accepted_and_pending_rows_read_together(client, make_case):
+    original = ("交易时间,交易金额,借贷标志,余额,本方账号\n"
+                "2026-01-01T10:00:00+08:00,10.00,贷,110.00,SYN-A\n"
+                "2026-01-01T10:01:00+08:00,5.00,X,105.00,SYN-A\n"
+                "2026-01-01T10:02:00+08:00,20.00,贷,125.00,SYN-A\n").encode()
+
+    found = _direction_proven(client, make_case, original, "SYN-offset")
+
+    assert found.text == ("列3「借贷标志」按余额链（已证2/3行，1段）：\"贷\" 增1 减0 平0 未证1；"
+                          "\"X\" 增0 减1 平0 未证0。")
+
+
+@needs_reader
+@pytest.mark.parametrize("original", [
+    ("交易日期,交易时刻,收付标志,交易金额,余额,本方账号\n"
+     "2026-01-01,10:00:00,X,10.00,100.00,SYN-A\n"
+     "2026-01-01,10:01:00,Y,5.00,110.00,SYN-A\n"
+     "2026-01-01,10:02:00,X,20.00,105.00,SYN-A\n"),
+    ("交易时间,交易金额,收付标志,余额,本方账号\n"
+     "13/01/2026 10:00:00,10.00,X,100.00,SYN-A\n"
+     "13/01/2026 10:01:00,5.00,Y,110.00,SYN-A\n"
+     "13/01/2026 10:02:00,20.00,X,105.00,SYN-A\n"),
+])
+def test_a_balance_before_each_row_is_never_proven_the_wrong_way(client, make_case, original):
+    binding = _binding(preview(client, make_case("SYN split"), original.encode(), filename="SYN-split.csv"))
+    column = 3
+
+    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": column})
+
+    assert found.numbers["proven"] == 0, found.text
+
+
+@needs_reader
+def test_a_date_beside_a_clock_is_one_time_and_proves_a_balance_after_each_row(client, make_case):
+    original = ("交易日期,交易时刻,收付标志,交易金额,余额,本方账号\n"
+                "2026-01-01,10:00:00,X,10.00,110.00,SYN-A\n"
+                "2026-01-01,10:01:00,Y,5.00,105.00,SYN-A\n"
+                "2026-01-01,10:02:00,X,20.00,125.00,SYN-A\n").encode()
+    binding = _binding(preview(client, make_case("SYN split after"), original, filename="SYN-after.csv"))
+
+    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
+
+    assert found.text == ("列3「收付标志」按余额链（已证2/3行，1段）：\"X\" 增1 减0 平0 未证1；"
+                          "\"Y\" 增0 减1 平0 未证0。")
