@@ -106,6 +106,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false  # the exit codes are checked here
           $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2022'
           docker pull -q $image | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'No clean Windows container image.' }
@@ -117,6 +118,7 @@ jobs:
           docker run --rm -v "${env:FUNDS_TRACE_LLAMA_DIR}:C:\llama:ro" $image C:\llama\funds-trace-llama-server.exe --version
           if ($LASTEXITCODE -ne 0) { throw "With its own runtime the server failed: $LASTEXITCODE" }
           docker run --rm -v "${bare}:C:\llama:ro" $image C:\llama\funds-trace-llama-server.exe --version
+          "Without its own runtime the server exited with $LASTEXITCODE."
           if ($LASTEXITCODE -ne -1073741515) { throw "Without its runtime the server should not load (0xC0000135), got $LASTEXITCODE" }
       - name: Run model runtime and backend exit-path tests
         shell: bash
