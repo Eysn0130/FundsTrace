@@ -10,6 +10,7 @@
   <script src="renderer.js" defer></script>
 </head>
 <body>
+  <div class="startup-drag" aria-hidden="true"></div>
   <main class="startup-surface" id="startup-surface" data-phase="waiting" aria-label="循迹 FundsTrace 正在启动">
     <div class="startup-backdrop" aria-hidden="true">
       <canvas class="startup-optical" id="startup-optical"></canvas>
@@ -25,15 +26,15 @@
         <div class="startup-wordmark">FundsTrace</div>
         <div class="startup-subtitle">资金流水追踪与关联分析</div>
       </div>
-      <div class="startup-wait" role="status">
-        <div class="startup-wait-track" aria-hidden="true">
+      <div class="startup-wait">
+        <div class="startup-wait-track" role="progressbar" aria-label="启动进度" aria-valuetext="正在启动">
           <canvas class="startup-psf" id="startup-psf" width="640" height="64"></canvas>
           <div class="startup-hc-rail"><span></span></div>
         </div>
         <div class="startup-wait-telemetry">
-          <span class="startup-wait-label">正在初始化本地分析引擎</span>
+          <span class="startup-wait-label" role="status">正在启动</span>
           <span class="startup-wait-sep" aria-hidden="true">·</span>
-          <span class="startup-wait-pct">00%</span>
+          <span class="startup-wait-pct" aria-hidden="true">00%</span>
         </div>
       </div>
     </div>

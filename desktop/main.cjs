@@ -342,6 +342,9 @@ else {
       // maximize() also shows a hidden window; wait for both local surfaces first.
       if (savedWindow?.maximized) primary.maximize();
       primary.show();
+      // A slow start (an upgraded case library can take minutes) must stay closable and movable.
+      const controlsTimer = setTimeout(() => shells.get(primary)?.revealControls(), 3000);
+      controlsTimer.unref?.();
       preparation = (async () => {
         const dataDir = trialRoot ? path.join(trialRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
@@ -349,12 +352,15 @@ else {
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial });
-        backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。') });
+        backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
+          onStarting: () => startup.stage('database') });
+        startup.stage('backend');
       })();
       await preparation;
       if (!backend || quitting || primary.isDestroyed()) return;
       ({ origin, token } = await backend.ready);
       if (quitting || primary.isDestroyed()) return;
+      startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       ipcMain.handle(sourceCopies.CHANNEL, (event, action, payload) => {
         if (!updates.allowed(event, origin, owned) || quitting) throw new Error('文件操作不可用');
@@ -430,7 +436,7 @@ else {
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {
         await Promise.all([
-          primaryContents.loadURL(`${origin}/`).then(() => workbench.navigated()),
+          primaryContents.loadURL(`${origin}/`).then(() => { startup.stage('data'); return workbench.navigated(); }),
           workbench.ready.then(ready => { if (!ready) throw new Error('Workbench initialization failed'); }),
         ]);
       }
@@ -443,7 +449,9 @@ else {
       }
       if (quitting || primary.isDestroyed()) return;
       startup.finish();
-      if (!await startup.finished || quitting || primary.isDestroyed()) return;
+      const finishedStartup = await startup.finished;
+      clearTimeout(controlsTimer);
+      if (!finishedStartup || quitting || primary.isDestroyed()) return;
       shells.get(primary)?.setChromeVisible(true);
       menuReady = true;
       if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(primary)));

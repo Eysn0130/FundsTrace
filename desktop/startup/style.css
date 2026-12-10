@@ -35,3 +35,4 @@ html:not([data-theme=light]) .startup-cn-name{background:linear-gradient(180deg,
   html:not([data-theme=light]) .startup-cn-name{background:none;-webkit-text-fill-color:CanvasText;color:CanvasText}
 }
 html[data-motion=reduce] .startup-original-light,html[data-motion=reduce] .startup-amber,html[data-motion=reduce] .startup-optical{display:none}
+.startup-drag{position:fixed;top:0;left:0;right:0;height:44px;z-index:2;-webkit-app-region:drag;app-region:drag}

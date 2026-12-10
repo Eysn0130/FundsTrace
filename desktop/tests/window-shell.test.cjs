@@ -151,6 +151,12 @@ test('startup chrome can start hidden and restore cleanly without leaking opaque
     const light = { version: 1, theme: 'light', accent: 'teal', translucency: false };
     assert.equal(shell.setAppearance(light), true);
     if (platform !== 'darwin') assert.deepEqual(shell.win.overlay, { color: '#00000000', symbolColor: '#00000000', height: 44 });
+    assert.equal(shell.revealControls(), true);
+    if (platform === 'darwin') assert.equal(shell.win.windowButtonVisibility, true);
+    else assert.deepEqual(shell.win.overlay, { color: '#00000000', symbolColor: '#292825', height: 44 });
+    assert.equal(shell.setAppearance({ ...light, accent: 'violet' }), true);
+    if (platform !== 'darwin') assert.equal(shell.win.overlay.color, '#00000000');
+    assert.equal(shell.revealControls(), false);
     assert.equal(shell.setChromeVisible('yes'), false);
     assert.equal(shell.setChromeVisible(true), true);
     if (platform === 'darwin') assert.equal(shell.win.windowButtonVisibility, true);

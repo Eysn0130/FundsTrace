@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const channel = 'funds-trace:startup';
 const listeners = new Set();
+const stageListeners = new Set();
+const STAGES = ['backend', 'database', 'workbench', 'data'];
+let stage = null;
 let ready = false;
 let completed = false;
 const appearanceListeners = new Set();
@@ -17,6 +20,11 @@ try { const arg = process.argv?.find(value => value.startsWith('--funds-appearan
 ipcRenderer.on('funds-trace:appearance', (_event, value) => acceptAppearance(value));
 // Buffer an early Main notification until the local document has subscribed.
 ipcRenderer.on(channel, (_event, value) => {
+  if (!ready && STAGES.includes(value) && STAGES.indexOf(value) > STAGES.indexOf(stage)) {
+    stage = value;
+    for (const callback of stageListeners) { try { callback(stage); } catch { /* Keep delivery independent. */ } }
+    return;
+  }
   if (value !== 'ready' || ready) return;
   ready = true;
   for (const callback of listeners) callback();
@@ -26,6 +34,12 @@ contextBridge.exposeInMainWorld('FundsTraceStartup', Object.freeze({
     if (typeof callback !== 'function') return () => {};
     appearanceListeners.add(callback); callback(appearance);
     return () => appearanceListeners.delete(callback);
+  },
+  onStage: callback => {
+    if (typeof callback !== 'function') return () => {};
+    stageListeners.add(callback);
+    if (stage) callback(stage);
+    return () => stageListeners.delete(callback);
   },
   onReady: callback => {
     if (typeof callback !== 'function') return () => {};

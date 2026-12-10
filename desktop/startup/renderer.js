@@ -6,6 +6,7 @@
   const psfCanvas = document.querySelector('#startup-psf');
   const statusLabel = document.querySelector('.startup-wait-label');
   const statusPct = document.querySelector('.startup-wait-pct');
+  const track = document.querySelector('.startup-wait-track');
   const opticalCtx = opticalCanvas?.getContext?.('2d') || null;
   const psfCtx = psfCanvas?.getContext?.('2d') || null;
   const media = matchMedia('(prefers-reduced-motion: reduce)');
@@ -77,7 +78,16 @@
   const FINISH_MS = 1650;
   const REDUCED_FINISH_MS = 140;
   const LOCKIN_MS = 180;
-  const REDUCED_WAIT_PROGRESS = 0.38;
+  // Real startup milestones from Main. The bar moves to each stage's mark and
+  // never runs ahead of the stage actually reached.
+  const STAGES = Object.freeze({
+    start: { mark: 0.06, text: '正在启动' },
+    backend: { mark: 0.2, text: '正在启动数据服务' },
+    database: { mark: 0.4, text: '正在准备案件库（升级后首次启动可能需要几分钟）' },
+    workbench: { mark: 0.65, text: '正在打开工作台' },
+    data: { mark: 0.85, text: '正在加载案件数据' },
+  });
+  const STAGE_EASE_MS = 600;
   const startedAt = performance.now();
   const rendered = new Map();
   const amber = document.querySelector('.startup-amber-light');
@@ -92,6 +102,11 @@
   for (const animation of animations) { animation.pause(); animation.currentTime = 0; }
 
   let phase = 'waiting';
+  let stage = 'start';
+  let stageFrom = 0;
+  let stageAt = 0;
+  let opticalDrawnAt = -Infinity;
+  let opticalDpr = 1;
   let reduced = media.matches;
   let handoffAt = 0;
   let handoffStartProgress = 0;
@@ -117,16 +132,13 @@
   }
 
   function waitingProgress(elapsed) {
-    if (reduced) return REDUCED_WAIT_PROGRESS;
-    return clamp(0.92 * (0.62 * (1 - Math.exp(-elapsed / 1400)) + 0.38 * (1 - Math.exp(-elapsed / 5200))));
+    const mark = STAGES[stage].mark;
+    if (reduced) return mark;
+    return clamp(stageFrom + (mark - stageFrom) * ease((elapsed - stageAt) / STAGE_EASE_MS));
   }
 
-  function statusFor(pct, isReady) {
-    if (isReady) return '工作区准备就绪';
-    if (reduced) return '正在加载工作区';
-    if (pct < 34) return '正在初始化本地分析引擎';
-    if (pct < 68) return '正在校准资金账本索引';
-    return '正在构建关系图谱工作区';
+  function statusFor(isReady) {
+    return isReady ? '工作区准备就绪' : STAGES[stage].text;
   }
 
   function drawPsfStar(c, x, y, intensity, amberBias, isLight, wingScale = 1) {
@@ -267,7 +279,7 @@
 
   function drawOpticalField(elapsed, progress, handoffP) {
     if (!opticalCtx || !opticalCanvas) return;
-    opticalCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    opticalCtx.setTransform(opticalDpr, 0, 0, opticalDpr, 0, 0);
     opticalCtx.clearRect(0, 0, vw, vh);
     if (reduced) return;
 
@@ -381,8 +393,10 @@
     const scale = Math.max(0, Math.min(1, (vw - 48) / bw, (vh - 48) / bh));
     property('brand-scale', scale);
     dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Soft light needs no high-DPI buffer; this keeps low-end GPUs and CPU raster cheap.
+    opticalDpr = 1;
     if (opticalCanvas) {
-      const ow = Math.round(vw * dpr), oh = Math.round(vh * dpr);
+      const ow = Math.round(vw * opticalDpr), oh = Math.round(vh * opticalDpr);
       if (opticalCanvas.width !== ow || opticalCanvas.height !== oh) {
         opticalCanvas.width = ow;
         opticalCanvas.height = oh;
@@ -420,13 +434,14 @@
   observer.observe(brand);
 
   function renderTelemetry(elapsed, progress, isReady) {
-    const pctInt = Math.round(progress * 100);
-    if (statusPct) statusPct.textContent = `${String(pctInt).padStart(2, '0')}%`;
-    const nextStage = statusFor(pctInt, isReady);
+    const pctText = `${String(Math.round(progress * 100)).padStart(2, '0')}%`;
+    if (statusPct && statusPct.textContent !== pctText) statusPct.textContent = pctText;
+    const nextStage = statusFor(isReady);
     if (nextStage !== displayedStageText) {
       const hadPrevious = displayedStageText !== '';
       displayedStageText = nextStage;
       if (statusLabel) statusLabel.textContent = nextStage;
+      track?.setAttribute('aria-valuetext', nextStage);
       if (hadPrevious) stageChangedAt = elapsed;
     }
     const fadeAge = elapsed - stageChangedAt;
@@ -499,7 +514,13 @@
   function renderVisuals(now) {
     const elapsed = Math.max(0, now - startedAt);
     if (!reduced) for (const animation of animations) animation.currentTime = elapsed;
-    drawOpticalField(elapsed, currentProgress, lastHandoffP);
+    // The light field runs at 30 fps, and at about 12 fps once a start is slow,
+    // so the curtain does not compete with the data service for CPU.
+    const interval = phase === 'waiting' && elapsed > 10_000 ? 80 : 33;
+    if (phase !== 'waiting' || now - opticalDrawnAt >= interval) {
+      opticalDrawnAt = now;
+      drawOpticalField(elapsed, currentProgress, lastHandoffP);
+    }
     drawPsfProgress(currentProgress, elapsed, lastHandoffP, lastIsReady);
   }
 
@@ -558,7 +579,15 @@
   renderWaiting(startedAt);
   renderVisuals(startedAt);
   media.addEventListener('change', motionChanged);
-  unsubscribe = bridge.onReady(beginHandoff);
+  const unsubscribeStage = bridge.onStage?.(name => {
+    if (phase !== 'waiting' || !Object.hasOwn(STAGES, name) || STAGES[name].mark <= STAGES[stage].mark) return;
+    const now = performance.now();
+    stageFrom = currentProgress;
+    stageAt = Math.max(0, now - startedAt);
+    stage = name;
+  }) || (() => {});
+  const unsubscribeReady = bridge.onReady(beginHandoff);
+  unsubscribe = () => { unsubscribeStage(); unsubscribeReady(); };
   window.addEventListener('pagehide', () => {
     if (phase === 'complete' || phase === 'disposed') return;
     phase = 'disposed';

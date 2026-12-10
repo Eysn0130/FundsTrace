@@ -13,8 +13,11 @@ const shellUrl = pathToFileURL(shellFile).href;
 const assetUrls = new Set(['titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'assets/icon.png']
   .map(name => pathToFileURL(path.join(__dirname, name)).href));
 
-function overlayFor(colors, visible) {
-  return visible ? { color: colors.caption, symbolColor: colors.foreground, height: HEIGHT } : { ...TRANSPARENT_OVERLAY };
+// Hidden chrome is transparent; `controls` keeps the native window buttons
+// drawn over the startup curtain so a slow start can still be closed or moved.
+function overlayFor(colors, visible, controls = false) {
+  if (visible) return { color: colors.caption, symbolColor: colors.foreground, height: HEIGHT };
+  return controls ? { ...TRANSPARENT_OVERLAY, symbolColor: colors.foreground } : { ...TRANSPARENT_OVERLAY };
 }
 
 // The root document owns only local caption chrome. The caller owns navigation,
@@ -23,6 +26,7 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
   { BrowserWindow, WebContentsView, session, platform = process.platform } = require('electron')) {
   let snapshot = appearance.resolveAppearance(initialAppearance);
   let chromeVisible = initialChromeVisible !== false;
+  let controlsVisible = chromeVisible;
   const palette = appearance.colors(snapshot);
   const local = session.fromPartition(`funds-trace-titlebar-${randomUUID()}`, { cache: false });
   const win = new BrowserWindow({
@@ -85,15 +89,24 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
     const colors = appearance.colors(snapshot);
     win.setBackgroundColor?.(colors.background);
     businessView.setBackgroundColor(colors.background);
-    if (platform !== 'darwin') win.setTitleBarOverlay?.(overlayFor(colors, chromeVisible));
+    if (platform !== 'darwin') win.setTitleBarOverlay?.(overlayFor(colors, chromeVisible, controlsVisible));
     sendAppearance();
     return true;
   }
   function setChromeVisible(visible) {
     if (disposed || win.isDestroyed() || typeof visible !== 'boolean') return false;
     chromeVisible = visible;
+    controlsVisible = visible;
     if (platform === 'darwin') win.setWindowButtonVisibility?.(visible);
     else win.setTitleBarOverlay?.(overlayFor(appearance.colors(snapshot), visible));
+    return true;
+  }
+  // Show only the native window buttons while the caption stays hidden.
+  function revealControls() {
+    if (disposed || win.isDestroyed() || chromeVisible || controlsVisible) return false;
+    controlsVisible = true;
+    if (platform === 'darwin') win.setWindowButtonVisibility?.(true);
+    else win.setTitleBarOverlay?.(overlayFor(appearance.colors(snapshot), false, true));
     return true;
   }
   function fit() {
@@ -127,7 +140,7 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
   contentView.addChildView(businessView);
   fit();
   const loaded = root.loadFile(shellFile).catch(error => { reportFailure(); throw error; });
-  return { win, contents, loaded, setAppearance, setChromeVisible };
+  return { win, contents, loaded, setAppearance, setChromeVisible, revealControls };
 }
 
 module.exports = { createWindowShell, HEIGHT };

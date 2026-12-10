@@ -228,11 +228,14 @@ test('backend timeout and kill fallback affect only the held child', async () =>
 
 test('starting reports extend the stall timer within the total startup limit', async () => {
   const child = fakeChild(); child.stdin.on('finish', () => child.emit('exit', 0));
-  const instance = startBackend(config, { spawnProcess: () => child, health: async () => {}, readyTimeout: 60, startupLimit: 2000 });
+  let starting = 0;
+  const instance = startBackend(config, { spawnProcess: () => child, health: async () => {}, readyTimeout: 60, startupLimit: 2000,
+    onStarting: () => { starting++; throw new Error('a display failure never affects startup'); } });
   // Five reports 40 ms apart outlast the 60 ms stall timer; one chunk may carry two lines.
   for (let n = 0; n < 5; n++) { await new Promise(resolve => setTimeout(resolve, 40)); child.stdout.write('{"protocol":1,"starting":true}\n'); }
   child.stdout.write('{"protocol":1,"starting":true}\n{"protocol":1,"port":54321}\n');
   assert.equal((await instance.ready).origin, origin);
+  assert.equal(starting, 6, 'each starting report reaches the startup curtain');
   await instance.stop();
 });
 
@@ -744,15 +747,15 @@ test('startup waits for initialized main workbench, rejects unrelated frames and
   harness.ipcMain.emit('funds-trace:startup', localEvent, 'complete');
   assert.equal(view.destroyed, undefined, 'an early completion must not dismiss the loading surface');
   harness.ready.resolve({ origin, token: 'main-only-test-token' }); await harness.flush();
-  assert.equal(view.messages.filter(item => item.channel === 'funds-trace:startup').length, 0, 'backend health and did-finish-load are not workbench readiness');
+  assert.equal(view.messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready').length, 0, 'backend health and did-finish-load are not workbench readiness');
   const valid = { sender: win.businessView.webContents, senderFrame: win.businessView.webContents.mainFrame };
   for (const event of [localEvent, { sender: win.webContents, senderFrame: win.webContents.mainFrame },
     { ...valid, senderFrame: { url: `${origin}/` } }, { ...valid, sender: {} }]) {
     harness.ipcMain.emit('funds-trace:workbench', event, 'ready');
   }
-  await harness.flush(); assert.equal(view.messages.filter(item => item.channel === 'funds-trace:startup').length, 0);
+  await harness.flush(); assert.equal(view.messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready').length, 0);
   harness.ipcMain.emit('funds-trace:workbench', valid, 'ready'); await harness.flush();
-  assert.deepEqual(view.messages.filter(item => item.channel === 'funds-trace:startup'), [{ channel: 'funds-trace:startup', value: 'ready' }]);
+  assert.deepEqual(view.messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready'), [{ channel: 'funds-trace:startup', value: 'ready' }]);
   assert.equal(view.destroyed, undefined, 'the real app remains covered until the renderer finishes fading');
   harness.ipcMain.emit('funds-trace:startup', valid, 'complete');
   harness.ipcMain.emit('funds-trace:startup', { ...localEvent, senderFrame: { url: view.webContents.getURL() } }, 'complete');
@@ -812,11 +815,13 @@ test('Main hides native caption chrome during full-window startup and restores t
     harness.ipcMain.emit('funds-trace:workbench', event, 'ready');
   }
   await harness.flush();
-  assert.deepEqual(startup.messages.filter(item => item.channel === 'funds-trace:startup'), [], 'only the current business main frame can unlock the handoff');
+  assert.deepEqual(startup.messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready'), [], 'only the current business main frame can unlock the handoff');
+  assert.deepEqual(startup.messages.filter(item => item.channel === 'funds-trace:startup').map(item => item.value), ['backend', 'workbench', 'data'],
+    'the curtain receives only real startup stages before readiness');
   const captionMessages = [...win.messages];
   harness.ipcMain.emit('funds-trace:workbench', { sender: business.webContents, senderFrame: business.webContents.mainFrame }, 'ready');
   await harness.flush();
-  assert.deepEqual(startup.messages.filter(item => item.channel === 'funds-trace:startup'), [{ channel: 'funds-trace:startup', value: 'ready' }]);
+  assert.deepEqual(startup.messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready'), [{ channel: 'funds-trace:startup', value: 'ready' }]);
   assert.deepEqual(win.messages, captionMessages, 'the caption does not receive business readiness or fade commands');
   assert.equal(win.overlay, undefined, 'native overlay stays hidden until startup finishes');
   harness.ipcMain.emit('funds-trace:startup', { sender: startup.webContents, senderFrame: startup.webContents.mainFrame }, 'complete');
@@ -999,7 +1004,7 @@ test('failed workbench initialization keeps the safe error path and stops the ow
   const win = harness.state.windows[0];
   harness.ipcMain.emit('funds-trace:workbench', { sender: win.businessView.webContents, senderFrame: win.businessView.webContents.mainFrame }, 'failed');
   await harness.flush();
-  assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup').length, 0);
+  assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready').length, 0);
   assert.equal(harness.state.backendStops, 1);
   assert.equal(harness.state.errors.length, 1);
   assert.ok(!harness.state.errors[0].includes('not-in-error-message'));
@@ -1015,7 +1020,7 @@ test('a missing workbench signal or a stalled fade fails safely instead of silen
     timer.callback(); await harness.flush();
     assert.equal(harness.state.errors.length, 1);
     assert.equal(harness.state.backendStops, 1);
-    assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup').length, workbenchReady ? 1 : 0);
+    assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready').length, workbenchReady ? 1 : 0);
     if (workbenchReady) assert.equal(harness.state.startupViews[0].destroyed, true);
     harness.state.windows[0].close(); await harness.flush();
   }
@@ -1031,7 +1036,7 @@ test('workbench deadline stops startup even while the document navigation remain
     try {
       assert.equal(harness.state.errors.length, 1);
       assert.equal(harness.state.backendStops, 1);
-      assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup').length, 0);
+      assert.equal(harness.state.startupViews[0].messages.filter(item => item.channel === 'funds-trace:startup' && item.value === 'ready').length, 0);
       assert.equal(harness.ipcMain.listenerCount('funds-trace:workbench'), 0);
     } finally { harness.state.windows[0].close(); await harness.flush(); }
   }
@@ -1057,7 +1062,7 @@ for (const [name, options] of [
     const win = harness.state.windows[0];
     assert.equal(win.businessView.loads.length, 1);
     assert.equal(harness.ipcMain.listenerCount('funds-trace:workbench'), 1);
-    assert.equal(harness.state.startupViews[0].messages.some(item => item.channel === 'funds-trace:startup'), false);
+    assert.equal(harness.state.startupViews[0].messages.some(item => item.channel === 'funds-trace:startup' && item.value === 'ready'), false);
     win.close(); await harness.flush();
     assert.deepEqual(harness.state.errors, []);
     assert.equal(harness.state.backendStops, 1);
@@ -1154,8 +1159,8 @@ test('Main applies saved appearance before startup and system changes never sign
   assert.equal(win.backgroundColor,'#333333');
   assert.deepEqual(win.overlay,{color:'#00000000',symbolColor:'#00000000',height:44});
   assert.equal(startup.messages.at(-1).value.theme,'dark');
-  assert.equal(startup.messages.filter(item=>item.channel==='funds-trace:startup').length,0);
-  assert.ok(startup.messages.every(item=>Object.keys(item.value).sort().join()==='accent,theme,translucency,version'));
+  assert.equal(startup.messages.filter(item=>item.channel==='funds-trace:startup'&&item.value==='ready').length,0);
+  assert.ok(startup.messages.filter(item=>item.channel!=='funds-trace:startup').every(item=>Object.keys(item.value).sort().join()==='accent,theme,translucency,version'));
   harness.ready.resolve({origin,token:'appearance-synthetic-token'});await harness.flush();
   harness.ipcMain.emit('funds-trace:workbench',{sender:business.webContents,senderFrame:business.webContents.mainFrame},'ready');
   await harness.flush();

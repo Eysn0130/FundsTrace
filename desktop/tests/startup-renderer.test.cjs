@@ -27,7 +27,7 @@ function canvasMock() {
 }
 
 function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
-  let now = 1000, nextFrame = 1, ready, completed = 0, unsubscribed = 0, layoutReads = 0;
+  let now = 1000, nextFrame = 1, ready, stageCallback, completed = 0, unsubscribed = 0, layoutReads = 0;
   const frames = new Map(), properties = new Map(), writes = [], animations = [], windowListeners = new Map();
   const surface = {
     clientWidth: 1200, clientHeight: 800, dataset: { phase: 'waiting' },
@@ -39,7 +39,8 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
   };
   const optical = canvasMock();
   const psf = canvasMock();
-  const label = { textContent: '正在初始化本地分析引擎' };
+  const label = { textContent: '正在启动' };
+  const track = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
   const pct = { textContent: '00%' };
   const animatedElement = { animate(keyframes, options) {
     const animation = { keyframes, options, currentTime: null, paused: false, canceled: false,
@@ -50,7 +51,7 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
   const elements = new Map([
     ['#startup-surface', surface], ['.startup-brand', brand],
     ['#startup-optical', optical], ['#startup-psf', psf],
-    ['.startup-wait-label', label], ['.startup-wait-pct', pct],
+    ['.startup-wait-label', label], ['.startup-wait-pct', pct], ['.startup-wait-track', track],
     ['.startup-original-sweep', animatedElement], ['.startup-amber-light', animatedElement],
   ]);
   const motionListeners = new Set();
@@ -76,6 +77,7 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
       devicePixelRatio: 2,
       FundsTraceStartup: {
         onAppearance: appearance ? callback => { callback(appearance); return () => {}; } : undefined,
+        onStage(callback) { stageCallback = callback; return () => { unsubscribed++; }; },
         onReady(callback) { ready = callback; if (earlyReady) ready(); return () => { unsubscribed++; }; },
         complete() { completed++; },
       },
@@ -83,7 +85,7 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
     },
   });
   return {
-    surface, document, animations, writes, properties, observer, optical, psf, label, pct,
+    surface, document, animations, writes, properties, observer, optical, psf, label, pct, track,
     get completed() { return completed; },
     get unsubscribed() { return unsubscribed; },
     get layoutReads() { return layoutReads; },
@@ -96,46 +98,72 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
       for (const callback of callbacks) callback(now);
     },
     ready(time = now) { now = time; ready(); },
+    stage(name, time = now) { now = time; stageCallback(name); },
     resize(width, height) { surface.clientWidth = width; surface.clientHeight = height; observer.callback(); },
     motion(value) { media.matches = value; for (const callback of motionListeners) callback(); },
     pagehide() { windowListeners.get('pagehide')(); },
   };
 }
 
-test('waiting holds a pure opaque curtain while advancing perceptual progress and stages without declaring readiness', () => {
+test('waiting holds a pure opaque curtain and moves only with the real startup stages Main reports', () => {
   const view = renderer();
   assert.equal(view.value('backdrop-opacity'), 1);
   assert.equal(view.raw('veil-mask'), 'none');
   assert.equal(view.value('brand-scale'), 1);
-  assert.equal(view.value('progress'), 0);
-  assert.equal(view.label.textContent, '正在初始化本地分析引擎');
-  assert.equal(view.pct.textContent, '00%');
-  assert.equal(view.optical.width, 2400);
-  assert.equal(view.optical.height, 1600);
-  assert.equal(view.psf.width, 640);
+  assert.equal(view.label.textContent, '正在启动');
+  assert.equal(view.optical.width, 1200, 'the soft light field keeps a 1x buffer');
+  assert.equal(view.optical.height, 800);
+  assert.equal(view.psf.width, 640, 'the progress rail keeps its 2x buffer');
   assert.equal(view.psf.height, 64);
 
-  view.frame(2400);
-  assert.equal(view.value('backdrop-opacity'), 1, 'curtain remains pure opaque during waiting');
-  assert.equal(view.raw('veil-mask'), 'none');
-  const p1400 = view.value('progress');
-  assert.ok(p1400 > 0.35 && p1400 < 0.6, `progress at 1400ms: ${p1400}`);
-  assert.equal(view.label.textContent, '正在校准资金账本索引');
+  view.frame(30000);
+  assert.ok(view.value('progress') <= 0.06001, 'time alone never advances the bar');
+  assert.equal(view.label.textContent, '正在启动');
 
-  view.frame(5000);
-  const p4000 = view.value('progress');
-  assert.ok(p4000 > p1400 && p4000 < 0.92);
-  assert.equal(view.label.textContent, '正在构建关系图谱工作区');
+  view.stage('backend', 30000);
+  view.frame(30300);
+  const easing = view.value('progress');
+  assert.ok(easing > 0.06 && easing < 0.2);
+  view.frame(30700);
+  assert.equal(view.value('progress'), 0.2);
+  assert.equal(view.label.textContent, '正在启动数据服务');
+  assert.equal(view.track.attributes['aria-valuetext'], '正在启动数据服务');
 
+  view.stage('database', 31000);
   view.frame(90000);
+  assert.equal(view.value('progress'), 0.4, 'a long database preparation holds its mark');
+  assert.match(view.label.textContent, /^正在准备案件库/);
+  view.stage('backend', 90000);
+  view.frame(91000);
+  assert.equal(view.value('progress'), 0.4, 'stages never move backward');
+
+  view.stage('workbench', 91000); view.frame(92000);
+  assert.equal(view.value('progress'), 0.65);
+  view.stage('data', 92000); view.frame(93000);
+  assert.equal(view.value('progress'), 0.85);
+  assert.equal(view.label.textContent, '正在加载案件数据');
   assert.equal(view.value('backdrop-opacity'), 1);
-  assert.ok(view.value('progress') <= 0.92001 && view.value('progress') >= 0.91);
   assert.equal(view.surface.dataset.phase, 'waiting');
   assert.equal(view.completed, 0);
   assert.ok(view.optical.draws > 0 && view.psf.draws > 0);
   assert.ok(view.animations.every(animation => animation.paused));
-  assert.ok(view.animations.every(animation => animation.currentTime === 89000), 'shine and breathing share the real clock');
+  assert.ok(view.animations.every(animation => animation.currentTime === 92000), 'shine and breathing share the real clock');
   assert.equal(view.layoutReads, 2, 'animation frames never measure layout');
+});
+
+test('the light field is throttled to 30 fps and slows further once a start is slow', () => {
+  const view = renderer();
+  view.optical.resetDraws();
+  view.frame(1016);
+  assert.equal(view.optical.draws, 0, 'no light-field draw within 33 ms');
+  view.frame(1034);
+  assert.ok(view.optical.draws > 0, 'draws again after 33 ms');
+  view.frame(12000);
+  view.optical.resetDraws();
+  view.frame(12040);
+  assert.equal(view.optical.draws, 0, 'after 10 s the field waits 80 ms between draws');
+  view.frame(12081);
+  assert.ok(view.optical.draws > 0);
 });
 
 test('startup appearance changes only presentation while keeping its readiness clock intact', () => {
@@ -154,6 +182,7 @@ test('startup appearance changes only presentation while keeping its readiness c
 
 test('readiness handoff locks to 100%, applies stationary farthest-corner edge-first dissolve for 1650ms and completes once', () => {
   const view = renderer();
+  view.stage('data', 1000);
   view.frame(1500);
   view.ready(1500);
   assert.equal(view.surface.dataset.phase, 'handoff');
@@ -189,7 +218,7 @@ test('readiness handoff locks to 100%, applies stationary farthest-corner edge-f
   assert.equal(view.completed, 1);
   assert.equal(view.value('exit-opacity'), 0);
   assert.equal(view.surface.dataset.phase, 'complete');
-  assert.equal(view.unsubscribed, 1);
+  assert.equal(view.unsubscribed, 2, 'stage and readiness subscriptions are both released');
   assert.equal(view.pendingFrames, 0);
   assert.equal(view.observer.disconnected, true);
   assert.ok(view.animations.every(animation => animation.canceled));
@@ -209,8 +238,8 @@ test('viewport changes only rescale the fixed brand and canvas buffers without r
   assert.equal(view.value('brand-scale'), Number(((300 - 48) / 351).toFixed(5)));
   assert.equal(view.value('content-opacity'), contentOpacity);
   assert.deepEqual(view.writes, ['--brand-scale']);
-  assert.equal(view.optical.width, 800);
-  assert.equal(view.optical.height, 600);
+  assert.equal(view.optical.width, 400);
+  assert.equal(view.optical.height, 300);
   view.resize(1200, 800);
   assert.equal(view.value('brand-scale'), 1);
   assert.equal(view.value('content-opacity'), contentOpacity);
@@ -239,7 +268,7 @@ test('closing the local document releases animation and subscriptions without re
   view.pagehide();
   assert.equal(view.pendingFrames, 0);
   assert.equal(view.observer.disconnected, true);
-  assert.equal(view.unsubscribed, 1);
+  assert.equal(view.unsubscribed, 2, 'stage and readiness subscriptions are both released');
   view.ready(2000);
   view.frame(9000);
   assert.equal(view.completed, 0);
@@ -258,7 +287,7 @@ test('startup preload exposes only its narrow bridge, buffers readiness and neve
     },
   });
   assert.equal(Object.isFrozen(api), true);
-  assert.deepEqual(Object.keys(api), ['onAppearance', 'onReady', 'complete']);
+  assert.deepEqual(Object.keys(api), ['onAppearance', 'onStage', 'onReady', 'complete']);
   api.complete();
   assert.deepEqual(sends, [], 'completion is unavailable until Main confirms readiness');
   const notify = listeners.get('funds-trace:startup');
@@ -274,6 +303,27 @@ test('startup preload exposes only its narrow bridge, buffers readiness and neve
   assert.equal(received, 1);
   api.complete(); api.complete();
   assert.deepEqual(sends, [['funds-trace:startup', 'complete']]);
+});
+
+test('startup preload forwards only known stages, in order, and replays the latest to late subscribers', () => {
+  const listeners = new Map();
+  let api;
+  vm.runInNewContext(fs.readFileSync(path.join(startupDirectory, 'preload.cjs'), 'utf8'), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld(_name, value) { api = value; } },
+      ipcRenderer: { on(channel, listener) { listeners.set(channel, listener); }, send() {} },
+    }),
+  });
+  const notify = listeners.get('funds-trace:startup');
+  const seen = [];
+  api.onStage(name => seen.push(name));
+  notify({}, 'database'); notify({}, 'backend'); notify({}, 'unknown'); notify({}, { stage: 'data' });
+  assert.deepEqual(seen, ['database']);
+  const late = [];
+  api.onStage((...args) => late.push(args));
+  assert.deepEqual(late, [['database']]);
+  notify({}, 'ready'); notify({}, 'data');
+  assert.deepEqual(seen, ['database'], 'no stage after readiness');
 });
 
 test('local surface has strict CSP, transparent document, untouched icon and zero CSS transitions or filters', () => {

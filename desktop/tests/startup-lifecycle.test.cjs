@@ -57,3 +57,41 @@ test('native closed releases the startup renderer and settles its handoff withou
   startup.dispose(); assert.equal(views[0].closeCount, 1);
   assert.deepEqual(failures, []);
 });
+
+test('startup stages reach the curtain only forward, survive a reload and stop once readiness is sent', async () => {
+  const win = new EventEmitter(), contentView = new EventEmitter(), ipcMain = new EventEmitter();
+  const sent = [];
+  contentView.addChildView = contentView.removeChildView = () => {};
+  win.contentView = contentView; win.webContents = { focus() {} };
+  win.isDestroyed = () => false; win.getContentBounds = () => ({ width: 960, height: 640 });
+  const local = new EventEmitter();
+  local.setPermissionRequestHandler = local.setPermissionCheckHandler = () => {};
+  local.webRequest = { onBeforeRequest() {}, onBeforeSendHeaders() {} };
+  let contents;
+  class View {
+    constructor() {
+      contents = this.webContents = new EventEmitter();
+      contents.id = 3; contents.mainFrame = { url: '' };
+      contents.isDestroyed = () => false; contents.close = () => {};
+      contents.setWindowOpenHandler = () => {};
+      contents.loadFile = async file => { contents.mainFrame.url = pathToFileURL(file).href; };
+      contents.getURL = () => contents.mainFrame.url;
+      contents.send = (channel, value) => { if (channel === CHANNEL) sent.push(value); };
+    }
+    setBackgroundColor() {}
+    setBounds() {}
+  }
+  const startup = createStartup(win, { onFailure() {} }, { WebContentsView: View, session: { fromPartition: () => local }, ipcMain,
+    setTimer: () => ({ unref() {} }), clearTimer() {} });
+  await startup.loaded;
+  assert.equal(startup.stage('database'), true);
+  assert.equal(startup.stage('backend'), false);
+  assert.equal(startup.stage('database'), false);
+  assert.equal(startup.stage('anything'), false);
+  contents.emit('did-finish-load');
+  assert.deepEqual(sent, ['database', 'database'], 'a reloaded curtain receives the current stage again');
+  startup.finish();
+  assert.equal(startup.stage('data'), false);
+  assert.deepEqual(sent, ['database', 'database', 'ready']);
+  startup.dispose();
+});

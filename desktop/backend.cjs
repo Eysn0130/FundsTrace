@@ -31,7 +31,7 @@ function isStartingReport(value) {
     && Object.keys(value).length === 2;
 }
 
-function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, startupLimit = 1200000, stopTimeout = 12000, onExit = () => {} } = {}) {
+function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, startupLimit = 1200000, stopTimeout = 12000, onExit = () => {}, onStarting = () => {} } = {}) {
   const token = randomBytes(32).toString('hex');
   const child = spawnProcess(config.command, config.args, { cwd: config.cwd, env: config.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let stopped = false, exited = false, stopPromise, exitResolve;
@@ -78,6 +78,7 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
         try { value = JSON.parse(line); } catch { fail('FundsTrace backend returned invalid readiness'); return; }
         if (isStartingReport(value)) {
           clearTimeout(timer); timer = setTimeout(() => fail('FundsTrace backend startup timed out'), readyTimeout);
+          try { onStarting(); } catch { /* Progress display never affects startup. */ }
           continue;
         }
         if (buffer.trim() || value === null || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || Object.keys(value).some(key => !['protocol', 'port'].includes(key))) { fail('FundsTrace backend returned invalid readiness'); return; }
