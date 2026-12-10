@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations, unit_statement_reading
+from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -204,9 +204,6 @@ _TIME_WHOLE = re.compile(r"(?:19|20)[0-9]{2}(?:[-/.年]?[01]?[0-9][-/.月]?[0-3]
                          r"|(?:19|20)[0-9]{12}")
 
 
-_WHOLE_SCOPE = re.compile(r"全部|所有|整个|全体|本行(?:出具|导出|提供|打印|生成|下载)")
-
-
 def _plain(text):
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().casefold()
 
@@ -243,7 +240,8 @@ def _record_row(row, columns):
         if isinstance(value, (int, float, Decimal, datetime.date)):
             return True
         text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
-        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
+        # A formula cell is read by its stored result (cell reading): a value.
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text) or text.startswith("="):
             return True
     return False
 
@@ -312,7 +310,12 @@ def unbound_workbook_units(sheets):
         for pos, row in enumerate(sheet["rows"], 1):
             for col, cell in enumerate(row or (), 1):
                 value = source._raw(cell)
-                if not isinstance(value, str) or not (claim := _statement(value)):
+                if not isinstance(value, str):
+                    continue
+                claim = _statement(value)
+                if not claim and unit_statement_reading.active() and unit_suspicion.suspect(value):
+                    claim = ("", "", "")  # the conservative ruling: the same test as collect
+                if not claim:
                     continue
                 scope, subject, _ = claim
                 if subject in {"手续费", "手续费率", "票据费率"}:
@@ -332,10 +335,16 @@ def unbound_workbook_units(sheets):
     return problems
 
 
+_TEXT_FIELDS = frozenset({"summary", "channel", "feedback_reason", "status"})
+_ROW_SUBJECTS = frozenset({"金额", "交易金额", "发生额", "交易发生额"})
+
+
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
     if first is None:
         return {}
+    active = unit_statement_reading.active()
     claims = []
+    cells = []
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -354,25 +363,33 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             # The closed transaction-time statement has its own row consumer.
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
+            if signed_contract and table_sign_declarations.parse(value):
+                continue
             claim = _statement(value)
             if not claim and col in note_columns and _note_unit_cue(value):
-                if (separate_effects and complete_event_statement(value)
+                if not (separate_effects and complete_event_statement(value)
                         or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
-                    continue
-                claim = ("", "", "")
-            if claim and not (signed_contract and table_sign_declarations.parse(value)):
+                    claim = ("", "", "")
+            if active:
+                # The conservative ruling reads every text cell (below).
+                cells.append((pos, col, claim, value))
+            elif claim:
                 claims.append((pos, col, claim, value))
-    if not claims:
+    if not claims and not (active and any(claim or unit_suspicion.prefilter(value) for _, _, claim, value in cells)):
         return {}
     boundaries = [first + 1]
     candidates = initial
     def unit_columns(mapping):
         return {item["index"] + 1 for field, items in mapping.items()
                 if field.endswith("_unit") for item in items}
-    scalar_columns = {first + 1: unit_columns(initial)}
+    def core_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items() if field not in _TEXT_FIELDS for item in items}
     def record_columns(mapping):
         return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ())}
+    scalar_columns = {first + 1: unit_columns(initial)}
     record_scopes = {first + 1: record_columns(initial)}
+    cores = {first + 1: core_columns(initial)}
+    mappings = {first + 1: initial}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -382,32 +399,31 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
+            cores[pos] = core_columns(candidates)
+            mappings[pos] = candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
-    for pos, col, (scope, subject, unit), value in claims:
-        region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
-        if pos in boundaries:
-            continue
+
+    def region_of(pos):
+        return boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
+
+    def unit_cell(pos, col, region):
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
-            if scalar in source._UNIT or scalar in MINOR_UNITS:
-                # This is the original row's unit cell. Its monetary role,
-                # factor and competing unit fields are checked together by
-                # _financial_candidates; it declares nothing about other rows.
-                continue
-        # R1 (unit_statement_reading): a cell of a valid record row that
-        # passes record_scope states no unit. Every other cue keeps the
-        # region's rule; a statement the former reading scopes to this row
-        # (本行, 本笔) is not touched and reads as before (review of c00dfb3).
-        if (unit_statement_reading.active() and scope in {"本行", "本笔"} and pos > region
-                and (_WHOLE_SCOPE.search(_plain(value)) or not _record_row(rows[pos - 1], record_scopes[region]))):
-            # 本行出具的全部流水…: the bank, or every record, is its subject; and
-            # a row-scoped statement on a line with no transaction (a footer)
-            # can only be the region's (external review of c00dfb3, item 4).
-            scope, subject = "", ""
-        if (unit_statement_reading.active() and pos > region and scope not in {"本行", "本笔", "另表", "本文件"}
-                and _record_row(rows[pos - 1], record_scopes[region]) and record_scope(value) == "none"):
-            continue
+            # This is the original row's unit cell. Its monetary role, factor
+            # and competing unit fields are checked together by
+            # _financial_candidates; it declares nothing about other rows.
+            return scalar in source._UNIT or scalar in MINOR_UNITS
+        return False
+
+    def place(pos, col, claim, value, region, every_region=False):
+        scope, subject, unit = claim
+        if every_region:
+            # A statement before the header (other than one verified 本表 line)
+            # or between tables reaches every region it may describe.
+            for possible in boundaries:
+                by_region[possible, 0].append((pos, col, "", "", unit, bool(signed_contract)))
+            return
         # A business field can carry a competing statement, but its
         # position alone does not make it an applicable scale ruling.
         headings = rows[region - 1]
@@ -427,15 +443,15 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if scope == "另表" and subject in {"金额", "交易金额", "发生额"} and unit in MINOR_UNITS:
             if len(boundaries) > 1:
                 raise source.TableImportError(f"原第 {pos} 行第 {col} 列未指明所称另一表区")
-            continue
-        if subject in {"手续费", "手续费率", "票据费率"} and unit and re.fullmatch(r"[a-z0-9.‰%\u4e00-\u9fff]+", unit):
+            return
+        if subject in {"手续费", "手续费率", "票据费率"} and unit and re.fullmatch(r"[a-z0-9.‰%一-鿿]+", unit):
             if _CUE.search(unit):
                 subject = ""  # a second assignment cannot be hidden in the RHS
             elif unit in MINOR_UNITS or unit in source._UNIT or unit in {"美元", "%", "‰"}:
-                continue
+                return
         if scope in {"本行", "本笔"}:
             if pos < region:
-                continue
+                return
             location = pos
         else:
             location = 0
@@ -446,8 +462,97 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                     bool(source._text(cell)) for cell in rows[pos-1]) == 1:
                 for possible in (region, boundaries[following]):
                     by_region[possible, 0].append((pos, col, "", subject, unit, bool(signed_contract)))
-                continue
+                return
         by_region[region, location].append((pos, col, scope, subject, unit, bool(signed_contract)))
+
+    if not active:
+        for pos, col, claim, value in claims:
+            region = region_of(pos)
+            if pos in boundaries or unit_cell(pos, col, region):
+                continue
+            place(pos, col, claim, value, region)
+        return by_region
+
+    # The conservative ruling (unit_suspicion): rule 1 is the former cue, rules
+    # 2 to 4 one cell's features, rule 5 two neighbouring cells. On a valid
+    # record row only WA and WB release a suspect cell; anywhere else a suspect
+    # cell keeps the region's rule (before the header: every region).
+    by_row = defaultdict(list)
+    for pos, col, claim, value in cells:
+        by_row[pos].append((col, claim, value))
+    kinds = {}
+    for pos in by_row:
+        region = region_of(pos)
+        if pos in boundaries:
+            kinds[pos] = "header"
+        elif pos < region:
+            kinds[pos] = "preamble"
+        elif _record_row(rows[pos - 1], record_scopes[region]):
+            kinds[pos] = "record"
+        else:
+            kinds[pos] = "note"
+    joined = defaultdict(list)
+    for pos, items in by_row.items():
+        kind = kinds[pos]
+        if kind == "header":
+            continue
+        region = region_of(pos)
+        wide = [(col, value) for col, _, value in sorted(items, key=lambda item: item[0])
+                if kind != "record" or col not in cores[region]]
+        for (left_col, left), (right_col, right) in zip(wide, wide[1:]):
+            if unit_suspicion.adjacent(left, right):
+                joined[pos, left_col].append(left + right)
+                joined[pos, right_col].append(left + right)
+        if kind != "record":
+            below = by_row.get(pos + 1, ())
+            if below and kinds.get(pos + 1) == kind:
+                under = dict((col, value) for col, _, value in below)
+                for col, value in wide:
+                    if col in under and unit_suspicion.adjacent(value, under[col]):
+                        joined[pos, col].append(value + under[col])
+                        joined[pos + 1, col].append(value + under[col])
+    for pos, items in sorted(by_row.items()):
+        kind = kinds[pos]
+        if kind == "header":
+            continue
+        region = region_of(pos)
+        for col, claim, value in items:
+            if unit_cell(pos, col, region):
+                continue
+            # A formula is read by its stored result, never as a statement.
+            wide = (kind != "record" or col not in cores[region]) and not value.lstrip().startswith("=")
+            texts = joined.get((pos, col), [])
+            suspected = bool(claim) or bool(texts) or wide and unit_suspicion.suspect(value)
+            if not suspected:
+                continue
+            scope = claim[0] if claim else ""
+            if kind == "record":
+                # 本笔 keeps the former row-scoped reading only with no scope
+                # word and a verifiable unit of the row's amount.
+                if (scope == "本笔" and "S" not in unit_suspicion.features(value)["R"]
+                        and claim[1] in _ROW_SUBJECTS and (claim[2] in source._UNIT or claim[2] in MINOR_UNITS)):
+                    place(pos, col, claim, value, region)
+                    continue
+                amounts = unit_suspicion.row_amounts(rows[pos - 1], mappings[region])
+                if scope not in {"另表", "本文件"} and all(
+                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) for text in (value, *texts)):
+                    continue
+            claim = claim or ("", "", "")
+            if claim[0] in {"本行", "本笔"}:
+                claim = ("", "", claim[2])
+            if kind == "preamble":
+                if preamble_cells == 1 and claim[0] in {"本表", "本表区"}:
+                    place(pos, col, claim, value, region)  # one verified 本表 line, converted as before
+                else:
+                    place(pos, col, claim, value, region, every_region=True)
+                continue
+            following = bisect_right(boundaries, pos)
+            if kind == "note" and following < len(boundaries):
+                # Between two tables: both may be meant.
+                for possible in (region, boundaries[following]):
+                    by_region[possible, 0].append((pos, col, "", "", claim[2], bool(signed_contract)))
+                continue
+            place(pos, col, claim, value, region)
     return by_region
 
 

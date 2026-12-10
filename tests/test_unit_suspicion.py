@@ -1,0 +1,331 @@
+"""The conservative R1 ruling (advisor, 2026-12-10, on ebf339e), through the parser and v1.
+
+Synthetic only: SYN- accounts, 合成甲/合成乙. Every table comes from the shared
+Astra layout (R2 and R3 pay out; C9 summary, C10 remark, C11 extra field). The
+gold of each case is the yuan per displayed unit, worked out by hand from the
+cell's words; a row may be held, but never booked at another magnitude.
+"""
+import csv
+import io
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from openpyxl import Workbook
+import pytest
+
+from app import table_import, unit_statement_reading
+from test_automatic_table_import import preview
+from test_feedback_import_api import complete
+
+HEADER = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "交易币种", "摘要", "备注",
+          "附加字段"]
+
+
+def material(text, where="note", second="", first_amount="2", size=2, xlsx=False, other="3"):
+    """Astra's second-round layout (reproduce_r1_corrected.material), returned with the first data row."""
+    header = HEADER.copy()
+    if where in {"blank_column", "blank_pair", "merged_pair", "merged_whole"}:
+        header.append("")
+    columns = len(header)
+    rows = [header]
+    for i in range(size):
+        stamp = datetime(2026, 7, 1, 10) + timedelta(days=i)
+        rows.append([stamp.isoformat(sep=" "), "SYN-A", "合成甲", "SYN-B", "合成乙", "出",
+                     first_amount if i == 0 else other, "CNY"] + [""] * (columns - 8))
+    start = 2
+    if where in {"footer", "footer_pair", "merged_pair", "merged_whole", "footer_two_rows"}:
+        line = [""] * columns
+        rows.append(line)
+        line[0] = "注"
+    elif where in {"preamble", "preamble_two"}:
+        line = [""] * columns
+        rows.insert(0, line)
+        start = 3
+    elif where == "between":
+        line = [""] * columns
+        rows.insert(2, line)
+        line[0] = "注"
+    else:
+        line = rows[1]
+    if where in {"footer_pair", "note_pair"}:
+        line[8:10] = [text, second]
+    elif where == "blank_pair":
+        line[10:12] = [text, second]
+    elif where == "merged_pair":
+        line[8], line[10] = text, second
+    elif where == "preamble_two":
+        line[0], line[1] = "制表说明", text
+    elif where == "footer_two_rows":
+        line[9] = text
+        below = [""] * columns
+        below[9] = second
+        rows.append(below)
+    else:
+        col = {"blank_column": 11, "preamble": 0, "summary": 8, "merged_whole": 8, "extra": 10, "between": 9}.get(where, 9)
+        line[col] = text
+    if not xlsx:
+        stream = io.StringIO(newline="")
+        csv.writer(stream, lineterminator="\n").writerows(rows)
+        return stream.getvalue().encode(), ".csv", start
+    book = Workbook()
+    sheet = book.active
+    for row in rows:
+        sheet.append(row.copy())
+    for r in range(start, start + size):
+        sheet.cell(r, 7).value = int(sheet.cell(r, 7).value)
+    last = len(rows)
+    if where == "merged_pair":
+        sheet.merge_cells(f"I{last}:J{last}")
+        sheet.merge_cells(f"K{last}:L{last}")
+    elif where == "merged_whole":
+        sheet.merge_cells(f"I{last}:L{last}")
+    out = io.BytesIO()
+    book.save(out)
+    book.close()
+    return out.getvalue(), ".xlsx", start
+
+
+def booked(raw, suffix, reading=None):
+    plan = table_import.parse(raw, suffix=suffix, _unit_statement=reading)
+    return {row["trade_time"].date().isoformat(): row["amount"] for row in plan["rows"]}
+
+
+def check(text, factor, expected, where="note", second="", first_amount="2", size=2, xlsx=False):
+    """No booked row at a wrong magnitude; ``expected`` held, raw (every row as written) or scaled."""
+    raw, suffix, _ = material(text, where, second, first_amount, size, xlsx)
+    result = booked(raw, suffix)
+    displayed = [Decimal(first_amount)] + [Decimal(3)] * (size - 1)
+    days = [(datetime(2026, 7, 1) + timedelta(days=i)).date().isoformat() for i in range(size)]
+    gold = {day: value * Decimal(factor) for day, value in zip(days, displayed)}
+    for day, amount in result.items():
+        assert amount == gold[day], (text, where, day, amount, gold[day])
+    wanted = {"held": {}, "raw": dict(zip(days, displayed)), "scaled": gold}[expected]
+    assert result == wanted, (text, where, result, wanted)
+
+
+# Astra, second round (reproduce_r1_corrected.py): VARIANTS, PROBES and NOTES. The expectation is the
+# ruling's, not the frozen revision's: every scale statement held (or verified), the narratives booked.
+VARIANTS = [
+    ("v1_million", "交易金额按百万列示", "1000000", "held", "note"),
+    ("v1_hundred_million", "交易金额按亿列示", "100000000", "held", "note"),
+    ("v1_hundred_thousand", "交易金额按十万列示", "100000", "held", "note"),
+    ("v2_square", "本笔2万元，交易金额按[1万元]显示", "10000", "held", "note"),
+    ("v2_title", "本笔2万元，交易金额按《1万元》显示", "10000", "held", "note"),
+    ("v2_square_cent", "交易金额按［1分］记录", ".01", "held", "summary"),
+    ("v3_slash", "金额按原值/100显示", "100", "held", "summary"),
+    ("v3_full_slash", "金额按原值／１００显示", "100", "held", "summary"),
+    ("v3_chinese_fraction", "导出金额按原值的百分之一显示", "100", "held", "note"),
+    ("v4_print", "本行打印的所有流水金额以万元列示", "10000", "held", "note"),
+    ("v4_issue_each", "本行开具的各笔流水金额以万元列示", "10000", "held", "note"),
+    ("v4_sign_each", "本行签发的每笔流水金额以万元列示", "10000", "held", "note"),
+    ("v5_millions", "Amounts in millions of CNY", "1000000", "held", "footer"),
+    ("v5_traditional", "所有交易金額（人民幣萬元）", "10000", "held", "note"),
+    ("v5_billions", "Amounts in billions of CNY", "1000000000", "held", "footer"),
+]
+PROBES = [
+    ("half_displayed", "交易金额减半后予以列示", "2", "held", "note", ""),
+    ("half_entire_statement", "整份账单的交易金额减半后予以列示", "2", "held", "note", ""),
+    ("half_control", "交易金额除以2后予以列示", "2", "held", "note", ""),
+    ("half_footer", "交易金额减半后予以列示", "2", "held", "footer", ""),
+    ("camel_millions", "AllAmountsInMillions", "1000000", "held", "note", ""),
+    ("camel_thousands", "AmountsInThousands", "1000", "held", "note", ""),
+    ("camel_footer", "AllAmountsInMillions", "1000000", "held", "footer", ""),
+    ("camel_spaces", "All amounts in millions", "1000000", "held", "note", ""),
+    ("explicit_pct", "All currency amounts shown are 1% of their original amounts", "100", "held", "note", ""),
+    ("explicit_permille", "All currency amounts shown are 1‰ of their original amounts", "1000", "held", "note", ""),
+    ("pct_reversed", "Original currency amounts are 1% of the amounts shown", ".01", "held", "note", ""),
+    ("explicit_pct_footer", "All currency amounts shown are 1% of their original amounts", "100", "held", "footer", ""),
+    ("china_pct", "原始金额＝表列金额的１％", ".01", "held", "note", ""),
+    ("division_equation", "导出金额 = 原值 ÷ 100", "100", "held", "summary", ""),
+    ("typo_yuan", "所有交易金额（仟园，每格1000 CNY）", "1000", "held", "footer", ""),
+    ("formula_1e4", "原始金额 = 表列金额 × 1e4", "10000", "held", "note", ""),
+    ("formula_super", "原始金额 = 表列金额 × 10⁴", "10000", "held", "note", ""),
+    ("formula_caret", "原始金额 = 表列金额 × 10^4", "10000", "held", "note", ""),
+    ("formula_unabbreviated", "原始金额 = 表列金额 × 10000", "10000", "held", "note", ""),
+    ("fullwidth_10k", "Ａｍｏｕｎｔｓ　ｉｎ　１０ｋ　ＣＮＹ", "10000", "held", "note", ""),
+    ("fullwidth_thousands", "ＡＭＯＵＮＴＳ　ＩＮ　ＴＨＯＵＳＡＮＤＳ", "1000", "held", "note", ""),
+    ("nbsp_thousand", "Amounts in thousands of CNY", "1000", "held", "note", ""),
+    ("wrapped_thousand", "Amounts in thou\nsands of CNY", "1000", "held", "note", ""),
+    ("zwsp_thousand", "Amounts in thou​sands of CNY", "1000", "held", "note", ""),
+    ("abbrev_MN", "Amounts in MN", "1000000", "held", "footer", ""),
+    ("abbrev_k", "Amounts in K", "1000", "held", "footer", ""),
+    ("abbrev_k_ccy", "Amounts in K CNY", "1000", "held", "footer", ""),
+    ("abbrev_thou", "Amounts in thou. CNY", "1000", "held", "footer", ""),
+    ("abbrev_000s", "Amounts in 000s", "1000", "held", "footer", ""),
+    ("abbrev_ticks", "Amounts (CNY '000)", "1000", "held", "footer", ""),
+    ("english_order", "All amounts in CNY millions", "1000000", "held", "footer", ""),
+    ("caption_reverse", "所有交易金额（万元人民币）", "10000", "held", "note", ""),
+    ("typo_redundant", "All amounts in thousnads of CNY (1000 CNY per count)", "1000", "held", "footer", ""),
+    ("pinyin_redundant", "All amounts in qian yuan (1000 CNY per count)", "1000", "held", "footer", ""),
+    ("bank_footer_each", "本行开具的各笔流水金额以万元列示", "10000", "held", "footer", ""),
+    ("bank_verb_control", "本行出具的各笔流水金额以万元列示", "10000", "held", "note", ""),
+    ("bank_all", "本行开具的全部流水金额以万元列示", "10000", "held", "note", ""),
+    ("bank_preamble", "本行出具的全部流水金额以万元列示", "10000", "held", "preamble", ""),
+    ("bank_preamble_table", "本表交易金额以万元列示", "10000", "scaled", "preamble", ""),
+    ("split_footer", "所有交易金额", "10000", "held", "footer_pair", "（人民币万元）"),
+    ("joined_footer", "所有交易金额（人民币万元）", "10000", "held", "footer", ""),
+    ("split_note", "所有交易金额", "10000", "held", "note_pair", "（人民币万元）"),
+    ("blank_col_whole", "所有交易金额（人民币万元）", "10000", "held", "blank_column", ""),
+    ("blank_col_split", "所有交易金额", "10000", "held", "blank_pair", "（人民币万元）"),
+    ("bound_table", "本表金额以万元列示", "10000", "scaled", "note", ""),
+]
+MERGED = [
+    ("merge_split", "所有交易金额", "10000", "held", "merged_pair", "（人民币万元）"),
+    ("merge_whole", "所有交易金额（人民币万元）", "10000", "held", "merged_whole", ""),
+]
+# NOTES: the WB release books the remarks that only state this row's own amount.
+NOTES = [
+    ("salary", "工资", "4800", 2), ("goods", "货款2万元已结清", "20000", 2), ("refund", "退款", "80", 2),
+    ("interest", "利息", "2", 2), ("fee", "手续费5元", "5", 2), ("atm", "ATM取款", "500", 2),
+    ("rmb", "人民币跨行转账", "500", 2), ("insufficient", "余额不足", "2", 2),
+    ("bank_atm", "本行ATM取款500元", "500", 2), ("this_payment", "本笔货款2万元已结清", "20000", 2),
+    ("this_fee", "本笔手续费5元", "5", 2), ("fee_many", "本笔手续费5元", "5", 20),
+    ("fee_many_control", "手续费5元", "5", 20), ("allocated", "账户余额足以支付本期分摊费用", "2", 2),
+]
+
+
+@pytest.mark.parametrize("key,text,factor,expected,where", VARIANTS, ids=[v[0] for v in VARIANTS])
+def test_astra_variants(key, text, factor, expected, where):
+    check(text, factor, expected, where)
+
+
+@pytest.mark.parametrize("key,text,factor,expected,where,second", PROBES, ids=[p[0] for p in PROBES])
+def test_astra_probes(key, text, factor, expected, where, second):
+    check(text, factor, expected, where, second)
+
+
+@pytest.mark.parametrize("key,text,factor,expected,where,second", MERGED, ids=[p[0] for p in MERGED])
+def test_astra_merged_regions(key, text, factor, expected, where, second):
+    check(text, factor, expected, where, second, xlsx=True)
+
+
+@pytest.mark.parametrize("key,text,first,size", NOTES, ids=[n[0] for n in NOTES])
+def test_astra_notes_book_every_row(key, text, first, size):
+    check(text, "1", "raw", "note", first_amount=first, size=size)
+
+
+def test_fee_many_books_twenty_rows_of_62():
+    raw, suffix, _ = material("本笔手续费5元", first_amount="5", size=20)
+    result = booked(raw, suffix)
+    assert len(result) == 20 and sum(result.values()) == Decimal("62.00")
+
+
+# WB in four directions.
+@pytest.mark.parametrize("text,first,expected", [
+    ("本笔手续费5元", "5", "raw"),             # the stated amount is this row's own: booked
+    ("本笔手续费5元", "6", "held"),            # it is not: held
+    ("本笔每笔手续费5元", "5", "held"),        # a scope word beside it: held
+    ("本笔手续费5元，金额以万元列示", "5", "held"),  # a scale beside it: held
+    ("手续费5元", "6", "raw"),                 # no own-record word: no statement, as on main
+])
+def test_wb_four_ways(text, first, expected):
+    check(text, "1", expected, "note", first_amount=first)
+
+
+# The category matrix: an amount word, an assigning word and a scale, in every place.
+M_WORDS = ["金额", "余额", "发生额", "amounts"]
+V_WORDS = ["以", "按", "为", ":"]
+T_WORDS = [("万元", "10000"), ("千", "1000"), ("百万", "1000000"), ("thousands", "1000"), ("x100", "100"),
+           ("÷100", ".01"), ("1%", ".01")]
+PLACES = ["note", "summary", "extra", "blank_column", "footer", "between", "preamble", "preamble_two"]
+
+
+@pytest.mark.parametrize("m", M_WORDS)
+@pytest.mark.parametrize("v", V_WORDS)
+@pytest.mark.parametrize("t,factor", T_WORDS)
+def test_category_matrix_in_a_remark(m, v, t, factor):
+    raw, suffix, _ = material(f"{m}{v}{t}")
+    result = booked(raw, suffix)
+    assert result == {} or set(result.values()) == {Decimal(2) * Decimal(factor), Decimal(3) * Decimal(factor)}, result
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("text", ["金额以万元列示", "所有金额（万元）", "Amounts in thousands", "金额 x100",
+                                  "金额单位：千", "（万元）", "单位 万", "金额口径:万"])
+def test_category_matrix_in_every_place(place, text):
+    raw, suffix, _ = material(text, place)
+    result = booked(raw, suffix)
+    assert result == {} or all(v not in (Decimal(2), Decimal(3)) for v in result.values()), (place, text, result)
+
+
+@pytest.mark.parametrize("text,second", [("所有交易金额", "（人民币万元）"), ("交易金额", "单位：万元")])
+def test_a_statement_across_two_rows_after_the_records(text, second):
+    raw, suffix, _ = material(text, "footer_two_rows", second)
+    assert booked(raw, suffix) == {}
+
+
+# Release regressions: the real-case remarks (synthetic equivalents) keep every row.
+RELEASED = ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "合同款人民币转入",
+            "同城人民币跨行转账", "本行同名账户人民币转入", "支付某某计量检测公司服务费", "账户余额不足以扣款",
+            "可用余额以银行系统记录为准", "可追溯计量的业务", "本行人民币活期转账", "活期计息入账",
+            "2026-07-01 10:00:00到账", "订单号:20261210123"]
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text", RELEASED)
+def test_ordinary_remarks_keep_every_row(text, place):
+    check(text, "1", "raw", place)
+
+
+# Headers: a bracketed unit the reader cannot verify holds the column.
+@pytest.mark.parametrize("heading", ["交易金额(billions)", "Amount (CNY '000)", "交易金额（千万）", "金额/mn"])
+def test_an_unverified_heading_unit_holds_its_column(heading):
+    raw = (f"交易时间,本方账号,对方账号,收付标志,\"{heading}\",交易币种\n"
+           "2026-07-01 10:00:00,SYN-0001,0000-SYN-PEER,出,2,CNY\n").encode()
+    assert table_import.parse(raw, suffix=".csv")["rows"] == []
+
+
+def test_a_two_sheet_workbook_reads_another_sheets_statement():
+    book = Workbook()
+    first = book.active
+    first.title = "明细"
+    first.append(HEADER[:8])
+    first.append(["2026-07-01 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", 2, "CNY"])
+    note = book.create_sheet("说明")
+    note.append(["本文件所有交易金额（人民币万元）"])
+    stream = io.BytesIO()
+    book.save(stream)
+    book.close()
+    assert booked(stream.getvalue(), ".xlsx") == {}
+
+
+# Through v1: one case of each root cause, every posting asserted.
+@pytest.mark.parametrize("text,where,second,first,size,expected", [
+    ("Amounts in billions of CNY", "footer", "", "2", 2, []),
+    ("整份账单的交易金额减半后予以列示", "note", "", "2", 2, []),
+    ("本行开具的各笔流水金额以万元列示", "note", "", "2", 2, []),
+    ("本行出具的全部流水金额以万元列示", "preamble", "", "2", 2, []),
+    ("所有交易金额", "footer_pair", "（人民币万元）", "2", 2, []),
+    ("本笔手续费5元", "note", "", "5", 20, ["5.00"] + ["3.00"] * 19),
+])
+def test_through_v1(client, make_case, text, where, second, first, size, expected):
+    raw, suffix, _ = material(text, where, second, first, size)
+    cid = make_case(f"R1 conservative {text}")
+    view = preview(client, cid, raw, "synthetic" + suffix)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    flows = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations", params={"limit": 100}).json()["items"]
+    assert sorted(row["amount"] for row in flows) == sorted(expected)
+    assert all(row["currency"] == "CNY" for row in flows)
+
+
+def test_a_former_session_booking_rows_the_reading_now_holds_is_previewed_again(client, database, make_case,
+                                                                                 monkeypatch):
+    """The former reading booked both rows; this reading books none: a new preview, nothing written."""
+    import json
+    from app import import_preview_cache
+    raw, suffix, _ = material("Amounts in billions of CNY", "footer")
+    assert len(booked(raw, suffix, reading=False)) == 2 and booked(raw, suffix) == {}
+    cid = make_case("R1 former session booking rows")
+    with monkeypatch.context() as former:
+        former.setattr(unit_statement_reading, "active", lambda: False)
+        view = preview(client, cid, raw, "synthetic.csv")
+    assert view["table_summary"]["accepted"] == 2
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    stored["_readings"].pop(unit_statement_reading.RECEIPT_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    import_preview_cache.discard(view["import_id"])
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", unit_statement_reading.REPREVIEW, True), job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0

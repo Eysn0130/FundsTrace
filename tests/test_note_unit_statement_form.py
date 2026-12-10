@@ -205,25 +205,21 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
         # A row-scoped statement on a line with no transaction is the region's (Astra item 4).
         assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
         return
-    assert current == former
+    # The conservative ruling (advisor, 2026-12-10) only adds holds: as before, or every row held.
+    assert current == former or current[0] == [], (current, former)
     if place in ("remark", "footer") and former[0] == []:
         assert {reason for _row, reason in current[1]} == {"unknown_unit"}, current
 
 
 @pytest.mark.parametrize("note,amounts", [
-    ("本行金额以万元列示", ["1.03", "2.03", "30300.00", "4.03"]),
-    ("本笔金额以万元计", None), ("本笔金额以美分计", None), ("本行金额以分计", None),
-    # A currency the former reading does not read, in a row-scoped wording: as on main (a known limit).
-    ("本行金额折合USDT入账", False), ("本笔金额USDT", False), ("本笔起按万元计", False)])
-def test_a_row_scoped_statement_reads_as_on_main(note, amounts):
-    """The former reading scopes these to their row: R1 leaves them alone."""
+    # 本笔 with no scope word and a unit the row's amount can take: the former row conversion.
+    ("本笔金额以万元列示", ["1.03", "2.03", "30300.00", "4.03"]),
+    # 本行 (also the bank) passes only WA or WB; an unverifiable 本笔 statement holds the region.
+    ("本行金额以万元列示", []), ("本笔金额以万元计", []), ("本笔金额以美分计", []), ("本行金额以分计", []),
+    ("本行金额折合USDT入账", []), ("本笔金额USDT", []), ("本笔起按万元计", [])])
+def test_a_row_scoped_statement_under_the_conservative_ruling(note, amounts):
     raw = csv_bytes(records(["", "", note, ""]))
-    current = read(raw)
-    assert current == read(raw, reading=False)
-    if amounts:
-        assert current[0] == amounts
-    elif amounts is None:
-        assert dict(current[1])[2] == dict(current[1])[3] == dict(current[1])[5] == "transaction_valid"
+    assert read(raw)[0] == amounts
 
 
 @pytest.mark.parametrize("note", ["金额以美刀计", "金额以10000核算", "金额以「USDT」计"])
@@ -579,10 +575,12 @@ def test_a_former_session_the_reading_cannot_read_is_previewed_again(client, dat
 
 
 @pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "交易金额（千牛订单）", "金额（十月）"])
-def test_a_bracket_holding_a_name_is_no_unit_caption(caption):
+def test_a_bracket_holding_a_name_is_no_collected_caption_but_a_suspect_cell(caption):
+    """Not collected as a caption; but a scale character after a bracket beside an amount word is a suspect
+    cell under the conservative ruling (T1 with M), so the region is held rather than read."""
     assert table_movement_units._statement(caption) is None
     raw = csv_bytes(records(["", caption, "", ""]))
-    assert read(raw)[0] == AMOUNTS
+    assert read(raw)[0] == [] and read(raw, reading=False)[0] == AMOUNTS
 
 
 @pytest.mark.parametrize("caption", ["所有交易金额（人民币万元）", "金额(万元)", "金额（分）"])
