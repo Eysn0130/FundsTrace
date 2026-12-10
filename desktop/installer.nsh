@@ -117,3 +117,103 @@ Var FundsTraceInstallerFailureMessage
     DeleteRegValue HKCU "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications" "funds-trace-llama-server.exe"
   ${endIf}
 !macroend
+
+; electron-builder 26.15.3 handleUninstallResult shows MessageBox "uninstallFailed" without /SD when the old
+; uninstaller keeps failing, so a silent install (including the in-app update) waits forever on a dialog no one
+; sees. Keep its result handling, but in silent mode leave with error level 2 and the old installation unchanged.
+!macro customUnInstallCheck
+  ${if} ${Errors}
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  ${elseif} $R0 != 0
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    ${ifNot} ${Silent}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    ${endif}
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend
+
+; The template removes the old files one by one with NSIS Rename (and RMDir /r), which cannot reach paths of
+; MAX_PATH or more. The Harness runtime's deepest files are 174 characters below resources\harness-runtime\, so an
+; update over 0.2.x could not rename them and the old uninstaller aborted. An update now moves the installation's
+; top-level entries, one rename each, into a folder inside it (same volume; the installer's or the app's working
+; directory being the installation folder itself does not matter). A file in use anywhere below refuses its
+; entry's rename: what moved goes back and nothing has changed. The moved entries, like a plain uninstall, are
+; deleted through a \\?\ path, which has no length limit.
+!macro customRemoveFiles
+  SetOutPath $TEMP
+  StrCpy $R1 "$INSTDIR\.removing"
+  ${if} ${FileExists} "$R1\*.*"
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$R1"`
+    Pop $R0
+    RMDir /r $R1
+  ${endif}
+  ${if} ${isUpdated}
+    CreateDirectory $R1
+    StrCpy $R4 ""
+    ${Do}
+      ; List again after every move: the folder is changing.
+      StrCpy $R3 ""
+      FindFirst $R2 $R5 "$INSTDIR\*.*"
+      ${DoWhile} $R5 != ""
+        ${if} $R5 != "."
+        ${andIf} $R5 != ".."
+        ${andIf} $R5 != ".removing"
+        ${andIf} $R5 != "${UNINSTALL_FILENAME}"
+          StrCpy $R3 $R5
+          ${ExitDo}
+        ${endif}
+        FindNext $R2 $R5
+      ${Loop}
+      FindClose $R2
+      ${if} $R3 == ""
+        ${ExitDo}
+      ${endif}
+      ClearErrors
+      Rename "$INSTDIR\$R3" "$R1\$R3"
+      ${if} ${Errors}
+        StrCpy $R4 $R3
+        ${ExitDo}
+      ${endif}
+    ${Loop}
+    ${if} $R4 != ""
+      DetailPrint "File is busy, aborting: $INSTDIR\$R4"
+      ${Do}
+        StrCpy $R3 ""
+        FindFirst $R2 $R5 "$R1\*.*"
+        ${DoWhile} $R5 != ""
+          ${if} $R5 != "."
+          ${andIf} $R5 != ".."
+            StrCpy $R3 $R5
+            ${ExitDo}
+          ${endif}
+          FindNext $R2 $R5
+        ${Loop}
+        FindClose $R2
+        ${if} $R3 == ""
+          ${ExitDo}
+        ${endif}
+        ClearErrors
+        Rename "$R1\$R3" "$INSTDIR\$R3"
+        ${if} ${Errors}
+          ${ExitDo}
+        ${endif}
+      ${Loop}
+      RMDir $R1
+      Abort `Can't move "$INSTDIR\$R4" aside.`
+    ${endif}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$R1"`
+    Pop $R0
+    RMDir /r $R1
+    ; As the template does: a copied old uninstaller leaves nothing behind when the update picked another
+    ; folder. Run in place, the uninstaller and the folder stay and the new installer overwrites them.
+    Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+    RMDir $INSTDIR
+  ${else}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$INSTDIR"`
+    Pop $R0
+    ; Anything rd could not remove (an uninstaller run in place with _?=) goes the template's way.
+    RMDir /r $INSTDIR
+  ${endif}
+!macroend

@@ -139,7 +139,9 @@ def test_document_number_columns_cannot_map_to_account_or_card_in_public_import(
     content = ("交易时间,本端账号,本端卡号,证件号,证件号,本端身份证件号码,证件编号,对方账号,交易金额,收付标志,交易币种\n"
                "2026-01-01 10:00:00,000SYN-A,SYN-CARD,SYN-ID1,SYN-ID2,SYN-ID3,SYN-ID4,SYN-B,100.00,出,CNY\n").encode()
     view = preview(client, cid, content)
-    assert view["table_summary"]["accepted"] == 0
+    # 本端账号 is an own account since the same-class identity reading (I1,
+    # ruling of 2026-12-10); before it the row had no own column.
+    assert view["table_summary"]["accepted"] == 1
     column = "证件号 [列4]"
     assert column in view["columns"]
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
@@ -516,7 +518,9 @@ def test_manual_mapping_provenance_is_preserved_through_public_commit(client, ma
     content = ("交易时间,本端账号,开户名称,对方账号,交易金额,收付标志,交易币种\n"
                "2026-01-01 10:00:00,000SYN-A,合成户名,SYN-B,100.00,出,CNY\n").encode()
     view = preview(client, cid, content)
-    assert view["table_summary"]["accepted"] == 0
+    # 本端账号 is read as the own account (I1); the manual choice below still
+    # records its own provenance.
+    assert view["table_summary"]["accepted"] == 1
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     mapping = {**view["mapping"], "self_account": "本端账号", "self_name": "开户名称"}
     recheck = client.post(path + "/preview", json={"mode": "B", "mapping": mapping})
@@ -527,7 +531,9 @@ def test_manual_mapping_provenance_is_preserved_through_public_commit(client, ma
     def basis(summary):
         return {(entry["field"], entry["column"]): entry["basis"] for entry in summary["mapping_evidence"]}
 
-    expected = {("self_account", "本端账号"): "manual_override",
+    # A manual choice equal to the automatic one keeps the automatic basis;
+    # 本端账号 is now chosen automatically (I1).
+    expected = {("self_account", "本端账号"): "same_class_identity",
                 ("self_name", "开户名称"): "manual_override",
                 ("counter_account", "对方账号"): "exact_header_alias",
                 ("amount", "交易金额"): "exact_header_alias"}

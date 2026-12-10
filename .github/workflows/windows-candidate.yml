@@ -177,7 +177,7 @@ jobs:
       contents: read
       actions: read
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
     defaults:
       run:
         shell: pwsh
@@ -341,7 +341,7 @@ jobs:
     needs: validate-inputs
     if: ${{ (inputs.published_target_sha256 != '' || inputs.published_target_bytes != '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
     defaults:
       run:
         shell: pwsh
@@ -428,7 +428,7 @@ jobs:
     needs: validate-inputs
     if: ${{ inputs.candidate_recheck_run_id != '' || inputs.candidate_recheck_sha256 != '' || inputs.candidate_recheck_bytes != '' }}
     runs-on: windows-2022
-    timeout-minutes: 50
+    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
     permissions:
       contents: read
       actions: read
