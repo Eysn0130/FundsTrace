@@ -53,7 +53,7 @@ class AgentModel:
         self._runtime = runtime
         self.key = secrets.token_urlsafe(32)
         self._lock = Lock()
-        self._upstreams = set()
+        self._flights = set()
         self._server = _Server(("127.0.0.1", 0), _handler(self))
         self.port = self._server.server_port
         self._hosts = {f"127.0.0.1:{self.port}".encode(), f"localhost:{self.port}".encode()}
@@ -61,25 +61,54 @@ class AgentModel:
         Thread(target=self._server.serve_forever, daemon=True, name="agent-model").start()
 
     def describe(self):
-        reason = self._runtime.front_reason()
-        if reason is not None:
-            return {"available": False, "reason": reason if reason in UNAVAILABLE else "runtime_failed"}
-        return {"available": True, "baseUrl": f"http://127.0.0.1:{self.port}/v1", "model": MODEL, "apiKey": self.key}
+        return _unavailable(self._runtime) or {"available": True, "baseUrl": f"http://127.0.0.1:{self.port}/v1",
+                                               "model": MODEL, "apiKey": self.key}
 
     def close(self):
         self._cut()
         self._server.shutdown()
         self._server.server_close()
 
+    # A foreground request is registered before it asks for Qwen, so a cut reaches it at any point:
+    # waiting, connecting, or streaming. Its socket is held here, not through http.client, which drops
+    # its own reference once a response is read to the connection's close.
+
+    def _begin(self):
+        flight = _Flight()
+        with self._lock:
+            self._flights.add(flight)
+        return flight
+
+    def _attach(self, flight, sock):
+        with self._lock:
+            flight.sock = sock
+            return flight.cut
+
+    def _end(self, flight):
+        with self._lock:
+            self._flights.discard(flight)
+
     def _cut(self):
         with self._lock:
-            upstreams = list(self._upstreams)
-        for connection in upstreams:
-            _abort(connection.sock)
+            for flight in self._flights:
+                flight.cut = True
+            sockets = [flight.sock for flight in self._flights]
+        for sock in sockets:
+            _abort(sock)
 
-    def _track(self, connection, add):
-        with self._lock:
-            (self._upstreams.add if add else self._upstreams.discard)(connection)
+
+class _Flight:
+    __slots__ = ("sock", "cut")
+
+    def __init__(self):
+        self.sock, self.cut = None, False
+
+
+def _unavailable(runtime):
+    reason = runtime.front_reason()
+    if reason is None:
+        return None
+    return {"available": False, "reason": reason if reason in UNAVAILABLE else "runtime_failed"}
 
 
 def _abort(sock):
@@ -95,6 +124,8 @@ def _handler(gateway):
         protocol_version = "HTTP/1.1"
         server_version = "FundsTrace"
         sys_version = ""
+        # A half-open local connection cannot hold a thread for long.
+        timeout = 60
 
         def log_message(self, *_args):
             # No request lines, paths or bodies in the backend's logs.
@@ -114,32 +145,46 @@ def _handler(gateway):
         def _error(self, status, kind, message, retry=None):
             self._reply(status, {"error": {"type": kind, "message": message}}, retry)
 
+        def _refuse(self, status, kind, message):
+            # Read a small body first, so the client sees the answer rather than a reset connection.
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = MAX_BODY + 1
+            if 0 < length <= 1024 * 1024 and self.headers.get("Transfer-Encoding") is None:
+                self.rfile.read(length)
+            else:
+                self.close_connection = True
+            self._error(status, kind, message)
+
+        def _not_found(self):
+            self._refuse(404, "not_found", "Not found")
+
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_found
+
         def _allowed(self):
             host = (self.headers.get("Host") or "").encode()
             key = self.headers.get("Authorization") or ""
             # A browser page has an Origin; the Harness does not. The key keeps other local programs out.
             if host not in gateway._hosts or self.headers.get("Origin") is not None:
-                self._error(403, "forbidden", "Forbidden")
+                self._refuse(403, "forbidden", "Forbidden")
                 return False
             if not hmac.compare_digest(key.encode(), f"Bearer {gateway.key}".encode()):
-                self._error(401, "invalid_api_key", "Invalid API key")
+                self._refuse(401, "invalid_api_key", "Invalid API key")
                 return False
             return True
 
         def do_GET(self):
             if self.path.split("?", 1)[0] != "/v1/models":
-                self.close_connection = True
-                return self._error(404, "not_found", "Not found")
+                return self._not_found()
             if self._allowed():
                 self._reply(200, {"object": "list", "data": [
                     {"id": MODEL, "object": "model", "owned_by": "fundstrace"}]})
 
         def do_POST(self):
             if self.path.split("?", 1)[0] != "/v1/chat/completions":
-                self.close_connection = True
-                return self._error(404, "not_found", "Not found")
+                return self._not_found()
             if not self._allowed():
-                self.close_connection = True
                 return
             if self.headers.get("Transfer-Encoding") is not None:
                 self.close_connection = True
@@ -152,9 +197,10 @@ def _handler(gateway):
                 self.close_connection = True
                 return self._error(413 if length > MAX_BODY else 400, "invalid_request", "Request body size")
             body = self.rfile.read(length)
+            flight = gateway._begin()
             try:
                 with gateway._runtime.front(LOAD_WAIT_SECONDS) as port:
-                    self._forward(port, body)
+                    self._forward(port, body, flight)
             except model_runtime.FrontBusy:
                 self._error(429, "rate_limit", "The local model is busy with a background review",
                             BUSY_RETRY_SECONDS)
@@ -162,14 +208,18 @@ def _handler(gateway):
                 self._error(503, "loading", "The local model is loading", LOADING_RETRY_SECONDS)
             except model_runtime.Unavailable as error:
                 self._error(503, "unavailable", error.reason)
+            finally:
+                gateway._end(flight)
 
-        def _forward(self, port, body):
+        def _forward(self, port, body, flight):
             upstream = HTTPConnection("127.0.0.1", port, timeout=UPSTREAM_TIMEOUT)
             headers = {"Content-Type": self.headers.get("Content-Type", "application/json"),
                        "Accept": self.headers.get("Accept", "*/*")}
-            gateway._track(upstream, True)
             started = False
             try:
+                upstream.connect()
+                if gateway._attach(flight, upstream.sock):
+                    raise ConnectionAbortedError("cut before the request")
                 upstream.request("POST", "/v1/chat/completions", body=body, headers=headers)
                 response = upstream.getresponse()
                 self.send_response(response.status)
@@ -183,6 +233,9 @@ def _handler(gateway):
                 while chunk := response.read1(65536):
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
+                # An end of data is a normal end only if nothing cut it and the response was complete.
+                if flight.cut or response.length:
+                    raise ConnectionAbortedError("cut")
                 self.wfile.write(b"0\r\n\r\n")
             except (OSError, HTTPException):
                 # Cut for the background, or the model went away: end the client's connection with no
@@ -197,7 +250,6 @@ def _handler(gateway):
                 else:
                     _abort(self.connection)
             finally:
-                gateway._track(upstream, False)
                 upstream.close()
 
     return Handler
@@ -214,9 +266,8 @@ def describe(app):
     with _LOCK:
         gateway = getattr(app.state, "agent_model", None)
         if gateway is None:
-            reason = runtime.front_reason()
-            if reason is not None:
-                return {"available": False, "reason": reason if reason in UNAVAILABLE else "runtime_failed"}
+            if unavailable := _unavailable(runtime):
+                return unavailable
             gateway = app.state.agent_model = AgentModel(runtime)
     return gateway.describe()
 

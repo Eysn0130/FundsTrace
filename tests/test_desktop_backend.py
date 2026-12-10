@@ -164,6 +164,9 @@ def test_desktop_front_door_rejects_missing_duplicate_cross_origin_and_wrong_hos
             "protocol": 1, "service": "FundsTrace", "ready": True}
         # The panel's default model is Main's alone: same front door, and without models it says why.
         assert client.get("/__desktop/agent-model", headers={}).status_code == 403
+        for fetch in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Mode": "cors"}, {"Sec-Fetch-Dest": "empty"}):
+            page = client.get("/__desktop/agent-model", headers={**HEADER, **fetch})
+            assert page.status_code == 403 and "apiKey" not in page.text
         assert client.get("/__desktop/agent-model", headers=HEADER).json() == {
             "available": False, "reason": "runtime_absent"}
 

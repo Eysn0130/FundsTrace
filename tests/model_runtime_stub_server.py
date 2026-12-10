@@ -69,19 +69,21 @@ def main():
                 if not body.get("stream"):
                     return self.reply(200, {"object": "chat.completion", "model": alias, "choices": [
                         {"index": 0, "message": {"role": "assistant", "content": "合成回答"}, "finish_reason": "stop"}]})
+                # close_delimited: no framing, the end of the stream is the connection's close.
+                framed = not mode.get("close_delimited")
+                frame = (lambda data: b"%x\r\n%s\r\n" % (len(data), data)) if framed else (lambda data: data)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Transfer-Encoding" if framed else "Connection", "chunked" if framed else "close")
                 self.end_headers()
+                self.close_connection = not framed
                 try:
                     for index in range(mode.get("stream_chunks", 3)):
                         event = json.dumps({"choices": [{"index": 0, "delta": {"content": f"片{index}"}}]})
-                        data = f"data: {event}\n\n".encode()
-                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                        self.wfile.write(frame(f"data: {event}\n\n".encode()))
                         self.wfile.flush()
                         time.sleep(mode.get("chunk_seconds", 0))
-                    done = b"data: [DONE]\n\n"
-                    self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(done), done))
+                    self.wfile.write(frame(b"data: [DONE]\n\n") + (b"0\r\n\r\n" if framed else b""))
                 except OSError:
                     # The client went away: stop generating, as llama-server does.
                     (HERE / f"cut-{os.getpid()}.json").write_text("{}")

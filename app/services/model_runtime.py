@@ -3,9 +3,10 @@
 The desktop host hands the backend one llama-server executable and three
 verified weight files. This module starts each model on demand, proves that the
 loopback port it talks to belongs to the process it started, and hands callers
-an `OfficialReviewProvider` bound to those processes. It never hands out an
-endpoint: the first answers use the provider's native requests, and a review
-goes only through the review host.
+an `OfficialReviewProvider` bound to those processes. The background never hands
+out an endpoint: the first answers use the provider's native requests, and a
+review goes only through the review host. The foreground agent reaches Qwen only
+through app.services.agent_model, and yields to the background (front()).
 """
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -475,8 +476,8 @@ class ModelRuntime:
                 endpoints.deadline = provider.deadline
                 yield provider
             finally:
-                self._lease = None
                 with self._state:
+                    self._lease = None
                     self._background_qwen = False
                     self._arm_idle()
         finally:
@@ -492,8 +493,12 @@ class ModelRuntime:
             self._idle.daemon = True
             self._idle.start()
 
-    def _claim_qwen(self):
+    def _claim_qwen(self, lease=None):
+        # The lease check and the claim are one step: a late provider thread cannot leave the claim
+        # set after its lease ended.
         with self._state:
+            if lease is not None and lease is not self._lease:
+                raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
             self._background_qwen = True
@@ -505,10 +510,10 @@ class ModelRuntime:
                 pass
 
     def _endpoint(self, role, lease, deadline):
-        if lease is not self._lease:
-            raise ProviderError("model lease ended")
         if role == RECHECK:
-            self._claim_qwen()
+            self._claim_qwen(lease)
+        elif lease is not self._lease:
+            raise ProviderError("model lease ended")
         return ("127.0.0.1", self._ensure(role, deadline))
 
     def _ensure(self, role, deadline=None):
@@ -610,10 +615,14 @@ class ModelRuntime:
             return
         try:
             with self._state:
+                # Taken in the same step as the foreground check, so no foreground request gets a port
+                # that is about to be stopped.
                 if self._front_active or self._front_loading is not None:
                     return
-            for role in ROLES:
-                self._stop(role)
+                processes = list(self._processes.values())
+                self._processes.clear()
+            for process in processes:
+                process.stop()
         finally:
             self._lease_lock.release()
 
