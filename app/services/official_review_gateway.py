@@ -503,6 +503,11 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 # The host is gone: a model turn still in flight has no reader.
                 if (abandoned := self._forwarding) is not None:
                     models._shutdown(abandoned)
+                    # On Windows a shutdown does not wake a receive under way in another thread; a close does.
+                    try:
+                        abandoned.close()
+                    except OSError:
+                        pass
                 server.shutdown()
                 thread.join()
                 with guard:
