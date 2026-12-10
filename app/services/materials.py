@@ -62,6 +62,11 @@ def register(case_id,source_id,group_id):
     return label
 
 
+def transfer(case_id,previous_source,source_id):
+    """A re-read source takes over its original's label, batch and number (no counter advances)."""
+    db.x('update import_materials set source_id=? where case_id=? and source_id=?',[source_id,case_id,previous_source])
+
+
 def source(case_id,source_id):
     rows=db.q_raw('select material_name,origin_name from import_materials where case_id=? and source_id=?',[case_id,source_id])
     return rows[0] if rows else {'material_name':None,'origin_name':None}

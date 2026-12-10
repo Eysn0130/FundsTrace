@@ -39,7 +39,7 @@ def _inside(path, folder):
     return os.path.normcase(str(path.resolve())).startswith(os.path.normcase(str(Path(folder).resolve())) + os.sep)
 
 
-def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
+def _weights(tmp_path):
     # Weights in a folder with Chinese characters and a space, as in a user's profile.
     models = tmp_path / "模型 目录"
     models.mkdir()
@@ -52,6 +52,11 @@ def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
         weights[role] = {"path": str(path), "bytes": len(data), "sha256": digest}
         files[path.name] = {"sha256": digest, "bytes": len(data), "mtimeMs": path.stat().st_mtime_ns / 1e6}
     (models / "verified.json").write_text(json.dumps({"version": 1, "files": files}))
+    return weights
+
+
+def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
+    weights = _weights(tmp_path)
     server = Path(LLAMA) / "funds-trace-llama-server.exe"
 
     # Like PyInstaller's bootloader for the frozen backend: a DLL directory holding an older Visual C++ runtime.
@@ -83,3 +88,56 @@ def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
     finally:
         kernel.SetDllDirectoryW(None)
     print(json.dumps({"modules": sorted(str(path) for path in modules)}, ensure_ascii=False, indent=1))
+
+
+def test_the_shipped_server_stops_a_foreground_stream_the_background_cuts(tmp_path):
+    # The foreground agent's stream through app.services.agent_model, cut when a lease takes Qwen: the
+    # client sees no normal end, and the server's single slot is free for the background at once.
+    from http.client import HTTPConnection, HTTPException
+    from types import SimpleNamespace
+    import time
+
+    from app.services import agent_model
+
+    weights = _weights(tmp_path)
+    runtime = mr.ModelRuntime({"server": str(Path(LLAMA) / "funds-trace-llama-server.exe"), "lowMemory": False,
+                               "weights": weights})
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    try:
+        described = agent_model.describe(app)
+        assert described["available"]
+        connection = HTTPConnection("127.0.0.1", app.state.agent_model.port, timeout=120)
+        body = {"model": described["model"], "stream": True, "max_tokens": 7000, "ignore_eos": True,
+                "temperature": 0, "messages": [{"role": "user", "content": "Once upon a time"}]}
+        connection.request("POST", "/v1/chat/completions", body=json.dumps(body), headers={
+            "Authorization": f"Bearer {described['apiKey']}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        assert response.status == 200
+        received = response.read1(65536)
+        while received.count(b"data:") < 3:
+            received += response.read1(65536)
+        started = time.perf_counter()
+        with runtime.lease(("qwen35-4b",)) as provider:
+            claimed = time.perf_counter() - started
+            try:
+                while chunk := response.read1(65536):
+                    received += chunk
+            except (HTTPException, OSError):
+                pass
+            cut = time.perf_counter() - started
+            host, port = provider.endpoints["qwen35-4b"]
+            served = time.perf_counter()
+            background = HTTPConnection(host, port, timeout=60)
+            background.request("POST", "/completion", body=json.dumps({"prompt": "Once", "n_predict": 4}),
+                               headers={"Content-Type": "application/json"})
+            answer = background.getresponse()
+            assert answer.status == 200 and json.loads(answer.read())["content"] is not None
+            served = time.perf_counter() - served
+        tokens = received.count(b"data:")
+        print(json.dumps({"tokens_before_cut": tokens, "claim_s": round(claimed, 3), "cut_s": round(cut, 3),
+                          "background_served_s": round(served, 3)}))
+        assert b"[DONE]" not in received and tokens < 7000
+        assert served < 2
+    finally:
+        agent_model.close(app)
+        runtime.close()
