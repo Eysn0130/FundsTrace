@@ -164,7 +164,7 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
+    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
 
@@ -200,7 +200,14 @@ def _bound_revision(session):
                 or session["expires_at"] <= imports._now()):
             return None
         return (request.get(import_ready_evidence._KEY) or {}).get("revision")
-    return request.get(COMMITTED_REVISION) if session["stage"] in _LIVE_STAGES else None
+    if session["stage"] not in _LIVE_STAGES:
+        return None
+    # An imported source withdrawn or replaced since takes no late answers.
+    if session["stage"] == "done" and not db.q_raw(
+            """select 1 from import_source_operations where case_id=? and source_id=? and active""",
+            [session["case_id"], session["import_id"]]):
+        return None
+    return request.get(COMMITTED_REVISION)
 
 
 def _live(case_id, import_id, revision):
