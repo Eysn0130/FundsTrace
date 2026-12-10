@@ -2109,10 +2109,19 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
     if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
         _paired_split_columns(headers, found, profile)
     if reading:
-        _reading_roles(headers, found, family=_identity_family(headers, profile))
+        _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
+
+
+def _query_feedback_header(headers):
+    """A bank's query-feedback header not registered as a family: two or more query annotations
+    (…(查询条件)) and a counterparty account, card or account-card column (coordinator ruling of
+    2026-12-10 after the replay of 178c29c0). Its merchant and terminal fields are empty extras."""
+    names = [_text(header) for header in headers]
+    return (sum(1 for name in names if table_source_roles.query_condition(name)) >= 2
+            and bool(_COUNTER_ACCOUNT_HEADINGS.intersection(_norm(name) for name in names)))
 
 
 def _identity_family(headers, profile):

@@ -613,3 +613,30 @@ def test_a_scientific_own_number_alone_is_still_booked_and_marked(client, make_c
     _job, flows, _stats = committed(client, case, view)
     [record] = records(client, case, view)
     assert details(record, identity_complement.CONFLICT_FIELD)[0]["kind"] == "not_literal"
+
+
+@pytest.mark.parametrize("variant", ["query_spelling", "extra_column", "missing_column"])
+def test_an_enterprise_query_feedback_outside_the_contract_is_still_read(client, make_case, variant):
+    """Replay of 178c29c0: the enterprise query feedback (two query annotations,
+    a counterparty account-card column, empty merchant and terminal fields)
+    whose header misses the uniform query contract by one word stayed an
+    unknown table. It is a bank query feedback, not a payment statement."""
+    head, rows = list(ENTERPRISE), [enterprise_row(1, "贷", "100.00", "1100.00"),
+                                    enterprise_row(2, "借", "20.00", "1080.00")]
+    if variant == "query_spelling":
+        head[head.index("查询帐号")] = "查询账号"
+    elif variant == "extra_column":
+        head.append("附加说明")
+        rows = [item + [""] for item in rows]
+    else:
+        drop = head.index("现金标志")
+        head = head[:drop] + head[drop + 1:]
+        rows = [item[:drop] + item[drop + 1:] for item in rows]
+    payload = lines(head, *rows)
+    assert {record["reason_code"] for record in parse(payload, enabled=False)["records"]} == {"unknown_table"}
+    case = make_case()
+    view = preview(client, case, payload)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    assert {item["raw_self_account"] for item in flows} == {"SYN-CORP"}
+
