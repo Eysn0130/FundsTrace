@@ -32,6 +32,7 @@ from .decisions import import_agreement, import_queue
 
 # The user's own decisions in an import's request that a plain preview does not
 # reproduce and this entry does not replay: the source then needs the user.
+# Every request key that records a user's own decision belongs here: the entry cannot replay one.
 _USER_DECISIONS = ("_source_column_edits_v1", "_owner_selected_posting_rows_v1", "_ordinary_book_direction_receipt",
                    "_confirmed_layout_v1", "_trial_layout_decision_v1", "reference_policy",
                    "_source_posting_holds_v1", "_manual_mapping_evidence_v1")
@@ -157,9 +158,9 @@ def apply_sync(cancelled, case_id, import_id, choices):
         return {"import_id": new_id, "committed": True, "preview": second, "changed": []}
     except BaseException:
         with db.transaction():
-            db.x("delete from import_column_decisions where import_id=?", [new_id])
-            # Only a session that never started its import: a started one is the import's own.
+            # Only a session that never started its import: a started one, and its decisions, are the import's own.
             if db.q_raw("select 1 from import_sessions where import_id=? and stage='ready'", [new_id]):
+                db.x("delete from import_column_decisions where import_id=?", [new_id])
                 upgrade_reread._retire(new_id)
         imports.purge_deleted_case_uploads()
         raise

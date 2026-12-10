@@ -120,8 +120,7 @@ def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, m
     assert import_queue.settle(client.app, 10)
     late = [item for item in staged(client, case, confirmed).json()["decisions"]
             if item["field"] == "counter_account" and item["status"] == "suggested"]
-    if not late:
-        return  # the rules decide the counterparty column for this original
+    assert late, "the original must leave the counterparty column to the models"
     job = complete(client, case, confirmed, ready=True)
     assert job["stage"] == "done"
     result = apply(client, case, confirmed, {"receipt_id": late[0]["position"], "confirmed_by_user": True})
