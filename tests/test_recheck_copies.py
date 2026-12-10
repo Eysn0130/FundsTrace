@@ -38,5 +38,3 @@ def test_a_list_uploaded_twice_counts_its_rows_once_in_every_carrier(client, mak
     assert _paid(client, case_id) == (1, "100.00", [])
     _, restored = export_import(client, case_id)
     assert _paid(client, restored) == (1, "100.00", [])
-
-
