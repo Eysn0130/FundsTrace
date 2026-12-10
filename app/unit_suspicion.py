@@ -1,38 +1,84 @@
 """Whether a unit cue the former reading found in a record row is only a closed narrative phrase (R1).
 
-Advisor's ruling of 2026-12-10 on 8b303ad: unit-statement-reading-v1 releases
-affirmatively, never by a list of what a statement must not hold. A cell's
-cue is released when, once every closed narrative phrase is removed from the
-text as written (以实际为准, 以账户余额为主, 不足以, 可以 …), the former
-reading's cues (table_movement_units._statement and _note_unit_cue, called
-unchanged) find nothing in what is left. The phrases hold neither digits nor
-letters. Anything else reads exactly as the former reading; no string is set
-aside and no further check is added.
+Advisor's rulings of 2026-12-10 on 8b303ad and 0fea448: unit-statement-reading-v1
+releases affirmatively. A cell's cue is released when the former reading's cues
+(table_movement_units._statement and _note_unit_cue, called unchanged) find
+nothing in either of two readings of the cell:
+
+- every closed narrative phrase removed whole (以实际为准, 不足以, 可以 …);
+- every phrase holding 以 other than 以X为准/主 cut back to that single 以
+  (予以列示 → 以列示), so a 以 the former cue reads is never taken away.
+
+以X为准 and 以X为主 count as phrases only when X passes an object probe: X holds
+no digit, letter, unit, scale or currency character or name, and the former
+reading recognises no unit in 金额以X计, 金额单位为X or 金额按X列示. Anything
+else reads exactly as the former reading; no string is set aside and no
+further check is added.
 
 Pure functions over text; no state, no configuration.
 """
 import re
+from decimal import Decimal
 from functools import lru_cache
 
+from . import table_import as source
+
 # The closed narrative phrases (advisor's list of 2026-12-10). Each is Chinese only.
-NARRATIVE_PHRASES = (
-    r"以[一-鿿]{1,8}为(?:准|主)",
-    r"不?足以",
-    r"可以", r"难以", r"予以", r"加以", r"用以", r"借以", r"据以", r"以便", r"以免", r"以及", r"所以", r"得以",
-)
-_PHRASES = re.compile("|".join(NARRATIVE_PHRASES))
+_OBJECT_PHRASE = re.compile(r"以(?P<object>[一-鿿]{1,8}?)为(?:准|主)")
+_YI_PHRASES = ("不足以", "足以", "可以", "难以", "予以", "加以", "用以", "借以", "据以", "以便", "以免", "以及", "所以", "得以")
+_YI = re.compile("|".join(_YI_PHRASES))
+NARRATIVE_PHRASES = (_OBJECT_PHRASE.pattern, *_YI_PHRASES)
+
+_OBJECT_FORBIDDEN = re.compile(r"[0-9a-zA-Z０-９Ａ-Ｚａ-ｚ元圆圓块角分厘毛毫仙十拾百佰千仟万萬亿億兆币幣]")
+# Currency names an object must not hold: the reader's, and common ones it does not read.
+_CURRENCY_NAMES = tuple(sorted({name for name in source._CURRENCY if not name.isascii()} | {
+    "卢比", "里拉", "里亚尔", "迪拉姆", "克朗", "林吉特", "雷亚尔", "第纳尔", "兹罗提", "谢克尔", "比索", "兰特", "卢布", "法郎",
+    "马克", "韩元", "台币", "泰铢", "越南盾", "美刀", "日圆", "円", "美金", "欧元", "英镑", "港币"}, key=len, reverse=True))
 
 
-def without_phrases(text):
-    """The text with every closed narrative phrase removed."""
-    return _PHRASES.sub("", text) if isinstance(text, str) else text
+def _units():
+    from . import table_movement_units
+    return table_movement_units
+
+
+def _recognised(claim):
+    """Whether a parsed statement names a unit the former reading knows (a scale, a minor unit, a currency)."""
+    if not claim or not claim[2]:
+        return False
+    unit = re.sub(r"(?:计|列示)$", "", claim[2])
+    return (unit in source._UNIT or unit in _units().MINOR_UNITS or unit in source._CURRENCY
+            or unit.upper() in source._ISO_CURRENCIES)
+
+
+@lru_cache(maxsize=4096)
+def narrative_object(object_text):
+    """The object probe: X of 以X为准/主 is a narrative object, never a unit or currency."""
+    if _OBJECT_FORBIDDEN.search(object_text) or any(name in object_text for name in _CURRENCY_NAMES):
+        return False
+    units = _units()
+    for probe in (f"金额以{object_text}计", f"金额单位为{object_text}", f"金额按{object_text}列示"):
+        if units._note_unit_cue(probe) or _recognised(units._statement(probe)):
+            return False
+    return True
+
+
+def _remove_objects(text):
+    return _OBJECT_PHRASE.sub(lambda m: "" if narrative_object(m["object"]) else m.group(), text)
+
+
+def readings(text):
+    """The two readings the cues are run on: phrases removed whole, and 以 phrases cut back to 以."""
+    removed = _remove_objects(text)
+    return _YI.sub("", removed), _YI.sub("以", removed)
 
 
 @lru_cache(maxsize=65536)
 def release(text):
-    """Whether the former cue finds nothing once the closed narrative phrases are removed."""
-    if not isinstance(text, str) or not _PHRASES.search(text):
+    """Whether the former cues find nothing in either reading of the cell (see the module)."""
+    if not isinstance(text, str):
         return False
-    from . import table_movement_units as units
-    rest = without_phrases(text)
-    return not (units._statement(rest) or units._note_unit_cue(rest))
+    whole, kept = readings(text)
+    if whole == text:
+        return False  # no closed phrase at all
+    units = _units()
+    return not any(units._statement(rest) or units._note_unit_cue(rest) for rest in (whole, kept))

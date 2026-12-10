@@ -58,7 +58,12 @@ NARRATIVES = ["账户余额不足以扣款", "可用余额以银行系统记录�
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("note", NARRATIVES)
 def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
+    """A closed narrative (以…为准) is released; one whose 以 the former cue reads (不足以) is held as main."""
+    from app import unit_suspicion
     raw = csv_bytes(records([note] * 4))
+    if not unit_suspicion.release(note):
+        assert read(raw, profile) == read(raw, profile, reading=False)
+        return
     amounts, held = read(raw, profile)
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
     # The former reading withheld the region: what the reading gate compares.
@@ -78,8 +83,8 @@ def test_a_remark_mentioning_a_quantity_reads_as_on_main(profile):
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
 # Closed narrative phrases (以…为准, 不足以, 可以 …): released in remark and summary cells; 对方户名, a mapped
 # column, reads as main.
-RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为准", "以账户余额为主", "备注：以账户余额为主核对",
-            "账户余额足以支付本期分摊费用", "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准", "可以正常使用"]
+RELEASED = ["可用余额以银行系统记录为准", "以账户余额为主", "备注：以账户余额为主核对",
+            "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准", "可以正常使用"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -185,9 +190,8 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
         # A label cell and a statement cell after the records: no transaction of its own.
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
-    from test_unit_suspicion import KNOWN_RELEASED_STATEMENTS
-    if statement in KNOWN_RELEASED_STATEMENTS:
-        # Pinned divergence from main, reported with the 8b303ad ruling's commit.
+    if statement == "2026-07-01 10:00:00到账，余额以实际为准":
+        # A closed narrative (以实际为准) beside a time: released, not a statement.
         assert unit_suspicion.release(statement)
         return
     assert not unit_suspicion.release(statement)
@@ -219,12 +223,12 @@ def test_a_scoped_declaration_in_a_remark_still_scales_every_row(note, profile):
 
 @pytest.mark.parametrize("cover", ["金额单位：万元", "以下金额以分计"])
 def test_a_declaration_above_the_header_still_withholds_rows_with_narratives(cover):
-    amounts, held = read(csv_bytes(records([NARRATIVES[0]] * 4), cover=cover), start=3)
+    amounts, held = read(csv_bytes(records([NARRATIVES[1]] * 4), cover=cover), start=3)
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
 
 
 def test_a_scaled_heading_still_scales_rows_with_narratives():
-    raw = csv_bytes(records([NARRATIVES[0]] * 4)).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
+    raw = csv_bytes(records([NARRATIVES[1]] * 4)).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
     assert read(raw)[0] == ["10300.00", "20300.00", "30300.00", "40300.00"]
 
 
@@ -279,7 +283,7 @@ def _carried(client, make_case, raw):
 
 
 @pytest.mark.parametrize("notes,expected", [
-    ([NARRATIVES[0]] * 4, AMOUNTS),
+    ([NARRATIVES[1]] * 4, AMOUNTS),
     (["本行ATM存款2万元", "", "此笔按万元列示", ""], []),
     (["", "", "金额单位：万元（下同）", ""], []),
 ])
@@ -306,7 +310,7 @@ def _former(database, view, *names):
 def test_a_ready_session_from_before_the_reading_needs_a_new_preview(client, database, make_case):
     """Its preview withheld every row; committing now would book rows it never showed."""
     cid = make_case("Synthetic former unit statement session")
-    raw = csv_bytes(records([NARRATIVES[0]] * 4))
+    raw = csv_bytes(records([NARRATIVES[1]] * 4))
     view = preview(client, cid, raw)
     _former(database, view)
     job = complete(client, cid, view)
@@ -338,7 +342,7 @@ def test_zero_scale_review_reads_a_committed_original_as_its_source_did(monkeypa
     from app import db, import_originals
     from app.services import trace_review
 
-    physical = [HEADER, *records([NARRATIVES[0], "", ""])]
+    physical = [HEADER, *records([NARRATIVES[1], "", ""])]
     physical[2][5] = "0.00"
 
     @contextlib.contextmanager
@@ -368,7 +372,7 @@ def _ledger(balances, notes):
 ])
 def test_balance_and_unit_readings_pending_together(client, database, make_case, balances, code):
     cid = make_case("Synthetic former balance and unit readings")
-    raw = _ledger(balances, [NARRATIVES[0]] * 2)
+    raw = _ledger(balances, [NARRATIVES[1]] * 2)
     view = preview(client, cid, raw)
     _former(database, view, unit_statement_reading.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY)
     job = complete(client, cid, view)

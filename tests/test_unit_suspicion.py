@@ -190,20 +190,8 @@ NOTES = [
 
 
 
-# Statements the closed-phrase release lets through although main holds them (reported to the
-# coordinator with the commit of the 8b303ad ruling; pending a decision, the divergence is pinned here so a
-# change in either direction is seen): removing 予以 or 可以 removes the 以 main's cue reads, and
-# 以…为准 swallows a scale or a currency between 以 and 为准.
-KNOWN_RELEASED_STATEMENTS = {"交易金额减半后予以列示", "整份账单的交易金额减半后予以列示", "这笔余额以万元为准",
-                             "金额以实际支付卢比为准", "金额可以卢比结算", "余额以千元为准",
-                             "2026-07-01 10:00:00到账，余额以实际为准"}
-
-
 def same_as_main(text, where="note", second="", first="2", size=2, xlsx=False):
     raw, suffix, _ = material(text, where, second, first, size, xlsx)
-    if text in KNOWN_RELEASED_STATEMENTS and where in ("note", "summary", "extra"):
-        assert len(booked(raw, suffix)) == size, (text, where)
-        return
     assert booked(raw, suffix) == booked(raw, suffix, reading=False), (text, where)
 
 
@@ -224,7 +212,7 @@ def test_astra_merged_regions_read_as_main(key, text, factor, expected, where, s
 
 @pytest.mark.parametrize("key,text,first,size,expected", NOTES, ids=[n[0] for n in NOTES])
 def test_astra_notes_read_as_main(key, text, first, size, expected):
-    """As main, except a pure narrative (账户余额足以支付本期分摊费用), which is released."""
+    """As main, except a closed narrative, which is released."""
     from app import unit_suspicion
     if unit_suspicion.release(text):
         check(text, "1", "raw", "note", first_amount=first, size=size)
@@ -302,8 +290,20 @@ def test_operators_with_numbers_are_never_released(text):
 
 # Release (advisor's ruling on 8b303ad): once the closed narrative phrases are removed, the former cue finds
 # nothing. Released in remark and summary cells; a mapped column (对方户名) reads as main.
-RELEASED = ["以实际为准", "以账户余额为主", "账户余额不足以扣款", "可以正常使用", "可用余额以银行系统记录为准",
-            "余额不足，以实际扣款为准"]
+RELEASED = ["以实际为准", "以账户余额为主", "可以正常使用", "可用余额以银行系统记录为准", "余额不足，以实际扣款为准",
+            "冲正后余额以次日对账单为准", "备注：以账户余额为主核对", "2026-07-01 10:00:00到账，余额以实际为准"]
+# Held as on main (advisor's ruling on 0fea448): a 以 phrase is also read cut back to 以, so a 以 the
+# former cue reads is never taken away; the object of 以X为准 must pass the probe.
+HELD_AS_MAIN = ["交易金额减半后予以列示", "整份账单的交易金额减半后予以列示", "这笔余额以万元为准", "金额以实际支付卢比为准",
+                "金额可以卢比结算", "余额以千元为准", "以万元为准", "账户余额不足以扣款", "账户余额足以支付本期分摊费用"]
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text", HELD_AS_MAIN)
+def test_a_phrase_hiding_a_cue_or_a_unit_object_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)
 
 
 @pytest.mark.parametrize("place", ["note", "summary"])
@@ -368,7 +368,7 @@ def test_an_unverified_heading_unit_holds_its_column(heading):
 
 
 # Through v1: a released narrative books every row; a statement stays held as on main.
-@pytest.mark.parametrize("text,expected", [("可用余额以银行系统记录为准", ["2.00", "3.00"]), ("账户余额不足以扣款", ["2.00", "3.00"]),
+@pytest.mark.parametrize("text,expected", [("可用余额以银行系统记录为准", ["2.00", "3.00"]), ("余额不足，以实际扣款为准", ["2.00", "3.00"]),
                                            ("金额×10000.00", []), ("本笔手续费5元", [])])
 def test_through_v1(client, make_case, text, expected):
     raw, suffix, _ = material(text, "note")
