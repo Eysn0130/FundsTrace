@@ -2768,6 +2768,8 @@ def delete_package_case(case_id):
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 trial_review_receipts.delete_case(case_id)
+                from .services.decisions import registry as decision_registry
+                decision_registry.delete_case(con, case_id)
                 con.execute("delete from cases where id=?", [case_id])
         except BaseException:
             if had_photos:
