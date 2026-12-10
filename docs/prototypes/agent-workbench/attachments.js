@@ -70,6 +70,11 @@ export function discardAttachment(item){
  if(item.url){URL.revokeObjectURL(item.url);item.url=null}
 }
 
+function upstreamTypes(){
+ try{for(const live of document.querySelectorAll('iframe.harness-live'))if(live.contentWindow?.FundsFileTypes)return live.contentWindow.FundsFileTypes}catch{}
+ return null;
+}
+
 export function attachmentStrip(container, remove){
  const template=document.getElementById('attachmentTemplate');
  const views=new WeakMap();
@@ -78,6 +83,9 @@ export function attachmentStrip(container, remove){
   const tile=template.content.firstElementChild.cloneNode(true);
   tile.title=item.file.name; tile.dataset.kind=item.kind;
   tile.querySelector('.file-glyph use').setAttribute('href','assets/attachment-kinds.svg#'+item.kind);
+  // Upstream's own file-type glyph (FileTypeIcon), as in its composer, once the live Harness frame offers it.
+  const types=upstreamTypes(),markup=types?.glyph(types.classify([item.file.name])[0]);
+  if(markup){const span=document.createElement('span');span.className='file-glyph upstream';span.setAttribute('aria-hidden','true');span.innerHTML=markup;tile.querySelector('svg.file-glyph').replaceWith(span)}
   tile.querySelector('.file-name').textContent=item.file.name;
   const button=tile.querySelector('button');
   button.setAttribute('aria-label','移除 '+item.file.name);button.title='移除 '+item.file.name;
