@@ -84,6 +84,8 @@ export function createImportWorkflow(options) {
   async function watchColumns(item, value) {
     const revision = readyRevision(value), same = () => alive() && items.includes(item) && item.preview === value;
     const deadline = performance.now() + (options.columnWaitMs ?? COLUMN_WAIT_MS);
+    const autos = () => (item.columnDecisions ?? []).filter(decision => decision.admission === 'auto');
+    const toConfirm = () => (item.columnDecisions ?? []).filter(decision => decision.admission !== 'auto');
     let failures = 0;
     update(item, { columnsPending: value.column_questions });
     while (same() && item.columnsPending > 0) {
@@ -101,13 +103,25 @@ export function createImportWorkflow(options) {
         if (++failures >= 3) update(item, { columnsPending: 0 });
       }
       if (!item.autoHeld) continue;
-      if (item.columnDecisions?.length) update(item, { autoHeld: false });
-      else if (!item.columnsPending || performance.now() >= deadline) {
-        // Nothing to confirm, or the wait is over: the rules' result goes in as it would have at once.
-        update(item, { autoHeld: false, autoSubmit: true });
-        void submitHeld();
-      }
+      // A suggestion to confirm waits for the user; nothing else holds the file past the answers or the wait.
+      if (toConfirm().length) update(item, { autoHeld: false });
+      // Past the wait the polling goes on: an answer that comes late is still shown.
+      else if (!item.columnsPending || performance.now() >= deadline) void finish(item, value, autos(), true);
     }
+    if (same() && autos().length && item.phase === 'ready') await finish(item, value, autos(), false);
+  }
+  // Columns all three models chose alike are read in by a repreview; a held automatic upload then goes in.
+  async function finish(item, value, adopted, submit) {
+    update(item, { autoHeld: false });
+    if (adopted.length) {
+      while (alive() && item.preview === value && (running || withdrawing || items.some(active))) await pause(lifetime.signal);
+      if (!alive() || item.preview !== value || item.dirty) return;
+      await repreview(item.id, undefined, undefined, adopted.map(decision => decision.position));
+      if (item.preview === value || item.phase !== 'ready' || item.dirty) return;
+    }
+    if (!submit) return;
+    update(item, { autoSubmit: true });
+    await submitHeld();
   }
   async function submitHeld() {
     if (!alive() || running || withdrawing || stopped || items.some(row => active(row) || row.phase === 'unknown')) return;
@@ -302,7 +316,7 @@ export function createImportWorkflow(options) {
     finally { if (alive()) { reading = false; publish(); } }
     await drain();
   }
-  async function repreview(id, confirmed) {
+  async function repreview(id, confirmed, rejected, adopted) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || item.phase === 'unknown' || item.phase === 'done') return;
     const token = ++item.request;
@@ -314,7 +328,9 @@ export function createImportWorkflow(options) {
       const body = { mode: item.preview?.feedback ? item.preview.mode : item.mode,
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}),
-        ...(confirmed ? { column_decisions: confirmed.map(receipt_id => ({ receipt_id, confirmed_by_user: true })) } : {}) };
+        ...(confirmed ? { column_decisions: confirmed.map(receipt_id => ({ receipt_id, confirmed_by_user: true })) } : {}),
+        ...(rejected ? { column_decisions: [{ receipt_id: rejected, rejected_by_user: true }] } : {}),
+        ...(adopted ? { column_decisions: adopted.map(receipt_id => ({ receipt_id })) } : {}) };
       const value = await options.client.repreview(item.importId, body, lifetime.signal);
       if (current(item, token)) accept(item, value);
     } catch (failure) { if (current(item, token)) update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message }); }
@@ -442,6 +458,12 @@ export function createImportWorkflow(options) {
       const item = items.find(row => row.id === id);
       if (!item || item.phase !== 'ready' || item.dirty || !item.columnDecisions?.length) return Promise.resolve();
       return repreview(id, item.columnDecisions.map(decision => decision.position));
+    },
+    // The user takes back one column the models' agreement mapped: the preview is read again without it.
+    rejectColumn(id, receipt) {
+      const item = items.find(row => row.id === id);
+      if (!item || item.phase !== 'ready' || item.dirty || !receipt) return Promise.resolve();
+      return repreview(id, undefined, receipt);
     },
     upload: (read, directory = false) => receive(read, directory, false),
     append: (read, directory = false) => receive(read, directory, true),

@@ -42,6 +42,7 @@ export interface ImportWorkflow {
   edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
   confirmColumns(id: string): Promise<void>;
+  rejectColumn(id: string, receipt: string): Promise<void>;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;
   resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;

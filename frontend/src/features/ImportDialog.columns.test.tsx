@@ -72,3 +72,21 @@ describe('columns the background models suggest', () => {
     expect(screen.queryByRole('button', { name: /全部确认/ })).toBeNull();
   });
 });
+
+describe('columns mapped by the models\' agreement', () => {
+  it('names them as such and takes one back in a repreview without it', async () => {
+    const adopted = { ...confirmed, table_summary: { ...confirmed.table_summary!, mapping_evidence: [
+      ...(confirmed.table_summary!.mapping_evidence ?? []).filter(entry => entry.field !== 'self_account'),
+      { member_path: 'table.csv', header_row: '1', field: 'self_account', column: columns[1], column_index: '2', basis: 'model_agreed',
+        candidate_count: '1', receipt_id: position }] } } as unknown as ImportPreview;
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => ({ ...adopted, column_questions: 0 }) as ImportPreview);
+    client.repreview = vi.fn(async () => preview);
+    show(client);
+    await waitFor(() => expect(row(columns[1]).textContent).toContain('智能映射'));
+    expect(row(columns[1]).textContent).not.toContain('待确认');
+    fireEvent.click(within(row(columns[1])).getByRole('button', { name: '撤回这项' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping,
+      column_decisions: [{ receipt_id: position, rejected_by_user: true }] }, expect.any(AbortSignal)));
+  });
+});
