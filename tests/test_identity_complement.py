@@ -669,3 +669,29 @@ def test_a_query_feedback_row_writing_a_merchant_only_marks(client, make_case):
     rows[1][ENTERPRISE.index("商户名称")] = "合成商户"
     summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
     assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+
+
+@pytest.mark.parametrize("columns,values", [
+    (["查询账号", "查询卡号", "收单机构"], ["", "SYN-QCARD", "合成收单"]),
+    (["财付通账号", "查询账号", "查询卡号", "商户号"], ["SYN-TENPAY", "", "SYN-QCARD", ""]),
+    (["查询账号", "查询卡号", "微信号", "商户单号"], ["", "SYN-QCARD", "SYN-WECHAT", ""])])
+def test_an_unknown_account_or_extra_column_keeps_a_query_card_from_owning_the_row(client, make_case, columns, values):
+    """Review of cb9d1dea: the query-feedback reading is closed; an account-like
+    column it does not know, or an unknown column written on the row, keeps the
+    query card from filling the row."""
+    head = ["姓名(查询条件)", "证件号码(查询条件)", *columns, "交易时间", "交易金额", "收付标志", "交易币种", "交易对方账号"]
+    rows = [["合成甲", "SYN-ID", *values, "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-PEER-1"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    flows = []
+    if view["table_summary"]["accepted"]:
+        _job, flows, _stats = committed(client, case, view)
+    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+
+
+def test_a_query_and_a_bare_account_that_differ_without_a_first_tier_hold_the_row(client, make_case):
+    head = ["交易时间", "账号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-WALLET", "SYN-BANK", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "SYN-BANK", "SYN-BANK", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
+    assert summary["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}

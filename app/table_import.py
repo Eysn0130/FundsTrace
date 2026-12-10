@@ -2128,9 +2128,26 @@ def _query_feedback_header(headers):
     payment = any("支付" in name or any(word in name for word in ("用户", "钱包", "会员")) for name in names)
     # Positively a bank query feedback (review of af656bc1): an own or query
     # account column, a 交易对方 account column, and no payment-account names.
+    # Closed (review of cb9d1dea): every column that looks like an account is
+    # an own, counterparty, query-annotation or known template column.
+    unknown_account = any(_account_like(name) and not (
+        name in _IDENTITY_TIERS or name in _COUNTER_ACCOUNT_HEADINGS or name in _STRICT_COUNTER_ACCOUNT_HEADINGS
+        or name in _QUERY_TEMPLATE_NAMES or table_source_roles.query_condition(text))
+        for text, name in zip(texts, names))
     return (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
-            and bool(own) and not payment
+            and bool(own) and not payment and not unknown_account
             and bool(_STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)))
+
+
+_NOT_ACCOUNT_WORDS = ("流水", "凭证", "传票", "日志", "柜员", "网点", "证件", "订单", "商户单")
+
+
+def _account_like(name):
+    """Whether a (normalized) heading looks like an account, card or user identifier."""
+    if any(word in name for word in _NOT_ACCOUNT_WORDS) or name.endswith("类型"):
+        return False
+    return (any(word in name for word in ("账号", "帐号", "账户", "帐户", "卡号"))
+            or name.endswith("号") or name.endswith("id"))
 
 
 def _identity_family(headers, profile):
@@ -2201,6 +2218,10 @@ _STRICT_COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
     "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号"))
 _QUERY_FEEDBACK_OWN_HEADINGS = frozenset(_norm(name) for name in (
     "查询账号", "查询帐号", "本方账号", "本方帐号", "本端账号", "本端帐号", "交易账号", "交易帐号"))
+# Every heading of the uniform query templates and the uniform-37 feedback.
+_QUERY_TEMPLATE_NAMES = frozenset(_norm(name) for name in (
+    *table_source_roles._TRANSACTION_QUERY_ONLY, *table_source_roles._TRANSACTION_EXPLICIT,
+    *(name for name in UNIFORM_FEEDBACK_37_COLUMNS if not name.startswith("Unnamed"))))
 _COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
     "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号", "对方账号", "对方帐号", "对方卡号"))
 # Registered bank query-feedback families read by the same-class identity
@@ -2262,8 +2283,13 @@ def _same_class_roles(names, found, *, family=False):
     merchant = not counterparty and any("商户" in name or "终端" in name for name in names)
     # In a query feedback the merchant and terminal fields are empty extras:
     # a row that writes one lets tier 2 and 3 only mark it (review of af656bc1).
-    merchant_columns = tuple(index for index, name in enumerate(names)
-                             if counterparty and ("商户" in name or "终端" in name))
+    # Every other column the template does not name and the rules did not
+    # map counts alike (review of cb9d1dea).
+    mapped = {item["index"] for items in found.values() for item in items if item.get("index") is not None}
+    merchant_columns = tuple(index for index, name in enumerate(names) if counterparty and (
+        "商户" in name or "终端" in name
+        or name and index not in mapped and index not in present and name not in _QUERY_TEMPLATE_NAMES
+        and not name.startswith("unnamed") and not table_source_roles.query_condition(name)))
     if merchant and 1 not in tiers:
         # Only tiers 2 and 3: the former reading decides (B2).
         return False
@@ -4828,6 +4854,12 @@ def _ranked_identity(row, candidates, issues, trace):
             if tier:
                 picked, value = tier[0]
                 if any(not _same_identity(value, text) for _item, text in tier[1:]):
+                    issues.append("conflicting_field")
+                if rank == 2 and not any(item.get("identity_rank", 1) == 1 for item, _text_value in read) and any(
+                        item.get("identity_rank", 1) == 3 and text and not _marks_only(item, row)
+                        and not _same_identity(value, text) for item, text in read):
+                    # Without a first tier a query value and a bare one that
+                    # differ hold the row; neither is taken (review of cb9d1dea).
                     issues.append("conflicting_field")
                 break
         for item, text in read:
