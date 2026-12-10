@@ -7,8 +7,8 @@ whole table region's units unknown. Since this reading (maintainer ruling of
 only: it states no unit when the cell passes every test of a narrow release
 (no scope word, no unit, scale or currency word beyond the quantities it
 mentions, no word that scales, no counting word beside a number), and it
-keeps the region's former rule otherwise. A cue scoped to this row (本行,
-本笔) in a record row is read for the region as well.
+keeps the region's former rule otherwise. A statement the former reading
+scopes to its own row (本行, 本笔) is not touched: it reads as before.
 
 A prepared session records the version of this reading in its readings
 (services.imports._READING_GATES under ``RECEIPT_KEY``; ``SESSION_KEY`` is

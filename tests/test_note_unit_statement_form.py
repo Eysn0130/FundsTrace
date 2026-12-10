@@ -142,6 +142,15 @@ DECLARATIONS = [
     "本笔与本表金额以分计",
     # Real-case review of 95ce8dd: 其他/其余 reaching other rows; letters counted in.
     "其他各笔按万元计", "其余同", "以USDT结算", "金额以ETH计", "本表币种:HKD", "金额以【USD】计", "金额以 U S D 计",
+    # Review of c00dfb3: a currency outside any list, a bare number, marks around the object.
+    "金额以卢比结算", "金额以卢比计", "金额按里拉计价", "金额以迪拉姆列示", "金额以克朗计", "金额以林吉特计价",
+    "金额以雷亚尔计", "金额以第纳尔计", "金额以兹罗提计", "金额以谢克尔计", "金额以円计", "金额以日円列示",
+    "金额以美刀计", "金额按美刀",
+    "金额以10000核算", "金额按100入账", "金额以0.01显示", "金额按10000登记", "金额以1000列报", "金额按1/100记账",
+    "金额按100取整", "金额以10000为基数", "金额以10000", "金额按100",
+    "金额以（1万）入账", "金额以(1万元)显示", "金额以（壹万元）标示", "金额以「1万」入账", "金额按[1000元]登记",
+    "金额以“1万元”为准", "金额以「USDT」计", "金额以『BTC』计价", "金额以｢USDT｣计", "金额以{USDT}计", "金额以·USDT·计",
+    "金额以 人民币计", "金额按 人民币列示", "金额以「人民币」计", "金额以 RMB 计", "金额以atm计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -150,9 +159,9 @@ DECLARATIONS = [
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
 @pytest.mark.parametrize("statement", DECLARATIONS)
 def test_every_declaration_wording_keeps_the_region(statement, place):
-    """No declaration wording passes the narrow release. Where the former reading's cue finds it, the
-    region reads as before; a wording the former reading scoped to this row (本笔金额以万元计) now
-    withholds the region too. A wording no cue finds (港币, 换算为万元) reads as before."""
+    """No declaration wording passes the narrow release, and every one reads exactly as the former
+    reading read it: the region where its cue reached the region, a row-scoped statement (本笔金额以万元计)
+    for its row, and a wording no cue finds (港币, 换算为万元) as before."""
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME, "footer": NOTE}[place]
     rows = records([""] * 4) if place == "footer" else records(["", "", statement, ""], column)
     if place == "footer":
@@ -161,15 +170,31 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
     raw = csv_bytes(rows)
     current, former = read(raw), read(raw, reading=False)
     assert table_movement_units.record_scope(statement) == "region"
-    claim = table_movement_units._statement(statement)
-    if place != "footer" and claim and claim[0] in {"本行", "本笔"}:
-        assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
-    elif claim and claim[0] in {"本行", "本笔"} and table_movement_units._REGION_WORDS.search(statement):
-        assert current[0] == [], current
-    else:
-        assert current == former
+    assert current == former
     if place in ("remark", "footer") and former[0] == []:
-        assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
+        assert {reason for _row, reason in current[1]} == {"unknown_unit"}, current
+
+
+@pytest.mark.parametrize("note,amounts", [
+    ("本行金额以万元列示", ["1.03", "2.03", "30300.00", "4.03"]),
+    ("本笔金额以万元计", None), ("本笔金额以美分计", None), ("本行金额以分计", None)])
+def test_a_row_scoped_statement_reads_as_on_main(note, amounts):
+    """The former reading scopes these to their row: R1 leaves them alone."""
+    raw = csv_bytes(records(["", "", note, ""]))
+    current = read(raw)
+    assert current == read(raw, reading=False)
+    if amounts:
+        assert current[0] == amounts
+    else:
+        assert dict(current[1])[2] == dict(current[1])[3] == dict(current[1])[5] == "transaction_valid"
+
+
+@pytest.mark.parametrize("note", ["金额以美刀计", "金额以10000核算", "金额以「USDT」计"])
+def test_a_scale_or_currency_remark_conflicts_with_a_heading_in_ten_thousands_and_a_usd_column(note):
+    raw = (csv_bytes(records(["", note, "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
+           .replace(",CNY,".encode(), ",USD,".encode()))
+    amounts, held = read(raw)
+    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
 
 
 @pytest.mark.parametrize("profile", PROFILES)
