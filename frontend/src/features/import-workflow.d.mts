@@ -1,5 +1,5 @@
 import type { ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
-import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
+import type { ColumnSuggestions, FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
 export type ImportPhase = 'queued' | 'uploading' | 'previewing' | 'ready' | 'committing' | 'polling' | 'done' | 'failed' | 'unknown' | 'skipped';
@@ -17,12 +17,19 @@ export interface ImportItem {
   rowsRead?: number;
   /** Why a first preview has not started reading yet (for example a startup redo holds the slot). */
   previewNote?: string;
+  /** Open columns of this preview the background models are still deciding. */
+  columnsPending?: number;
+  /** Their suggestions for this preview: shown to confirm, never a mapping by themselves. */
+  columnDecisions?: ColumnSuggestions['decisions'];
+  /** An automatic upload waiting for those answers before it is submitted. */
+  autoHeld?: boolean;
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
 /** Folder requests to send, or null when the folder is over one request's limits (ask for a ZIP). */
 export function folderBatches<T extends { size: number }>(files: T[]): T[][] | null;
 export const FOLDER_LIMIT_MESSAGE: string;
+export const COLUMN_WAIT_MS: number;
 export interface ImportWorkflow {
   snapshot(): ImportState; subscribe(listener: () => void): () => void; start(): Promise<void>;
   upload(read: (signal: AbortSignal) => File[] | Promise<File[]>, directory?: boolean): Promise<void>;
@@ -34,6 +41,7 @@ export interface ImportWorkflow {
   reviewReference(id: string): Promise<void>;
   edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
+  confirmColumns(id: string): Promise<void>;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;
-  resume?: ImportSession; surface?: 'v1' | 'legacy'; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;
+  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;

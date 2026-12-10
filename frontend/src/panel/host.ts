@@ -1,6 +1,6 @@
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
-import type { ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
@@ -12,6 +12,8 @@ export type FundsReportQueryV1 = FundsTrendSelectionV1 & Readonly<{ memberPath: 
 export type FundsReportRecordsQueryV1 = FundsReportQueryV1 & Readonly<{ expectedRevision: string; counterparty?: string; direction?: 'in' | 'out'; timeStart?: string; timeEnd?: string; timeBasis?: 'utc' | 'unqualified' }>;
 export type FundsReportAccountQueryV1 = Readonly<{ memberPath: string; expectedRevision: string; currency: string; account?: string; search?: string; page?: number }>;
 export type FundsReportDownloadV1 = FundsReportQueryV1 & Readonly<{ sourceId: string; filename: string; expectedRevision: string }>;
+
+export type ColumnSuggestions = ColumnUseDecisions & { pending?: number };
 
 /** Case-bound use cases. File is a browser pilot input, not an IPC contract. */
 export type ImportModelTrialRequest = ImportAssistanceRequest | ImportPostingRoleTrialRequest | ImportBalanceRoleTrialRequest;
@@ -28,6 +30,8 @@ export interface FundsCaseClientV1 {
   importModelTrial?(importId: string, body: ImportModelTrialRequest, signal?: AbortSignal): Promise<ModelTrialResult>;
   importReferenceTrial?(importId: string, body: ImportReferenceTrialRequest, signal?: AbortSignal): Promise<ModelTrialResult>;
   importColumnEvidence?(importId: string, body: ImportColumnEvidenceRequest, signal?: AbortSignal): Promise<ImportColumnEvidence>;
+  /** The background column suggestions staged for one ready preview and how many are still being decided. */
+  columnDecisions?(importId: string, revision: string, signal?: AbortSignal): Promise<ColumnSuggestions>;
   intakeStatus?(signal?: AbortSignal): Promise<ModelTrialStatus>;
   importIntake?(sourceId: string, signal?: AbortSignal): Promise<IntakeReceipt>;
   importIntakePage?(sourceId: string, member: string, page: number, signal?: AbortSignal): Promise<string>;

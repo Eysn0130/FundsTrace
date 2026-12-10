@@ -15,6 +15,13 @@ export function folderBatches(files) {
   return [...alone.map(file => [file]), ...(rest.length ? [rest] : [])];
 }
 
+// An automatic upload waits this long for the background answers on the columns
+// the rules left open before the rules' own result is submitted. Both first
+// models answered one measured question in 2.1 s (median), 4.0 s (nine in ten)
+// and 10.2 s (slowest); a table region asks at most five.
+export const COLUMN_WAIT_MS = 30_000;
+const readyRevision = preview => (preview?.ready_evidence ?? preview?.layout_review)?.revision;
+
 export function hasFixedPdfLayout(preview) {
   const profile = preview?.table_summary?.profile;
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
@@ -31,7 +38,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -69,7 +76,47 @@ export function createImportWorkflow(options) {
       const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, batch: batch.batch, materialGroupId: item.materialGroupId }));
       items.splice(items.indexOf(item) + 1, 0, ...batches);
     }
-    update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined });
+    update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined,
+      columnDecisions: undefined, columnsPending: 0, autoHeld: false, autoSubmit: false });
+    if (value.column_questions > 0 && options.client.columnDecisions && readyRevision(value)) void watchColumns(item, value);
+  }
+  // The background answers for one preview: suggestions to confirm, never a mapping by themselves.
+  async function watchColumns(item, value) {
+    const revision = readyRevision(value), same = () => alive() && items.includes(item) && item.preview === value;
+    const deadline = performance.now() + (options.columnWaitMs ?? COLUMN_WAIT_MS);
+    let failures = 0;
+    update(item, { columnsPending: value.column_questions });
+    while (same() && item.columnsPending > 0) {
+      await pause(lifetime.signal);
+      if (!same()) return;
+      try {
+        const answer = await options.client.columnDecisions(item.importId, revision, lifetime.signal);
+        if (!same()) return;
+        if (answer.revision !== revision) throw new Error('stale');
+        failures = 0;
+        update(item, { columnsPending: answer.pending ?? 0, columnDecisions: answer.decisions });
+      } catch {
+        if (!same()) return;
+        // Answers that cannot be read are not waited for.
+        if (++failures >= 3) update(item, { columnsPending: 0 });
+      }
+      if (!item.autoHeld) continue;
+      if (item.columnDecisions?.length) update(item, { autoHeld: false });
+      else if (!item.columnsPending || performance.now() >= deadline) {
+        // Nothing to confirm, or the wait is over: the rules' result goes in as it would have at once.
+        update(item, { autoHeld: false, autoSubmit: true });
+        void submitHeld();
+      }
+    }
+  }
+  async function submitHeld() {
+    if (!alive() || running || withdrawing || stopped || items.some(row => active(row) || row.phase === 'unknown')) return;
+    const item = items.find(row => row.autoSubmit && row.phase === 'ready' && !row.dirty);
+    if (!item) return;
+    item.autoSubmit = false; running = true; publish();
+    try { await followImport(item, ++item.request, true); }
+    finally { if (alive()) { running = false; publish(); } }
+    await drain();
   }
   function stop(message = '已停止后续文件；已提交任务继续处理') {
     intake++;
@@ -77,6 +124,7 @@ export function createImportWorkflow(options) {
     for (const item of items) {
       if (item.phase === 'queued') { item.files = []; item.phase = 'skipped'; item.error = message; }
       if (item.phase === 'uploading') item.autoCancelled = true;
+      item.autoHeld = item.autoSubmit = false;
     }
     publish();
   }
@@ -185,6 +233,10 @@ export function createImportWorkflow(options) {
     }
   }
   async function drain() {
+    await drainQueue();
+    await submitHeld();
+  }
+  async function drainQueue() {
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown') || !items.some(item => item.phase === 'queued')) return;
     running = true;
     try {
@@ -207,7 +259,11 @@ export function createImportWorkflow(options) {
           accept(item, value);
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) await followImport(item, token, true);
+          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+            // Open columns are being asked: this file waits for the answers while the next ones go on.
+            if (item.columnsPending > 0) update(item, { autoHeld: true });
+            else await followImport(item, token, true);
+          }
         } catch (failure) {
           if (!current(item, token)) return;
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
@@ -246,7 +302,7 @@ export function createImportWorkflow(options) {
     finally { if (alive()) { reading = false; publish(); } }
     await drain();
   }
-  async function repreview(id) {
+  async function repreview(id, confirmed) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || item.phase === 'unknown' || item.phase === 'done') return;
     const token = ++item.request;
@@ -257,7 +313,8 @@ export function createImportWorkflow(options) {
         && item.referencePolicy !== (item.preview.reference_policy === 'transaction-reference-v1');
       const body = { mode: item.preview?.feedback ? item.preview.mode : item.mode,
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
-        ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
+        ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}),
+        ...(confirmed ? { column_decisions: confirmed.map(receipt_id => ({ receipt_id, confirmed_by_user: true })) } : {}) };
       const value = await options.client.repreview(item.importId, body, lifetime.signal);
       if (current(item, token)) accept(item, value);
     } catch (failure) { if (current(item, token)) update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message }); }
@@ -378,7 +435,14 @@ export function createImportWorkflow(options) {
   return {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    start, stop, query, repreview, reviewReference, withdraw, dispose,
+    start, stop, query, reviewReference, withdraw, dispose,
+    repreview: id => repreview(id),
+    // The user confirms every suggestion shown for this preview at once.
+    confirmColumns(id) {
+      const item = items.find(row => row.id === id);
+      if (!item || item.phase !== 'ready' || item.dirty || !item.columnDecisions?.length) return Promise.resolve();
+      return repreview(id, item.columnDecisions.map(decision => decision.position));
+    },
     upload: (read, directory = false) => receive(read, directory, false),
     append: (read, directory = false) => receive(read, directory, true),
     remove(id) {
@@ -405,7 +469,7 @@ export function createImportWorkflow(options) {
       for (const key of ['mapping', 'mode', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'referencePolicy'].includes(key))) { item.dirty = true; item.autoHeld = item.autoSubmit = false; }
       if (item.dirty) item.referenceReview = undefined;
       publish();
     },
@@ -414,6 +478,7 @@ export function createImportWorkflow(options) {
       if (!item || !alive() || running || withdrawing || item.phase !== 'ready' || item.dirty || !item.preview
         || !item.preview.feedback && !item.preview.table_summary && item.preview.stats.ok === 0
         || items.some(row => active(row) || row.phase === 'unknown')) return;
+      item.autoHeld = item.autoSubmit = false;
       await followImport(item, ++item.request, true);
       await drain();
     },
