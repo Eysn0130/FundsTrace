@@ -688,3 +688,118 @@ def _mixed_context(case_id, account, anchor, count):
         rows = [{**anchor, "context_relation": "anchor"}, *rows[:2 * count]]
     return {"rows": rows, "total": kinds["total"], "pos": None,
             "ordering": {"status": "unknown", "reasons": ["mixed_time_basis"]}}
+
+
+# The two grades of a step the rule proves (I3, maintainer 2026-12-10; ruling of the same day on T-A).
+BALANCE_PROVEN, AMOUNT_MATCH = "balance_proven", "amount_match"
+GRADE_SCORES = {BALANCE_PROVEN: 100, AMOUNT_MATCH: 95}
+
+
+def _figure(units, currency):
+    """A program-computed amount for a sentence: grouped, two decimals, its currency."""
+    text = f"{units // 100:,}.{units % 100:02d}"
+    return f"{text}元" if currency in ("CNY", "RMB", "人民币") else f"{text} {currency}"
+
+
+def proof(case_id, account, anchor, decision, direction):
+    """The grade, score, basis and program sentence of a step ``proven`` decided (T-A, I3).
+
+    ``balance_proven`` (100): the account's own ledger is closed and gapless
+    from the record before the anchor to the last chosen record
+    (balance_chain.closed_rows), every balance there is a non-negative book
+    balance, and principal.allocate_ledger shows that more than nothing of
+    the chosen records must come from the anchor (a destination; for a
+    source, of the anchor from the chosen records). A run of several chosen
+    records (整进散出) counts as one, since separate lower bounds do not add
+    up to the joint one; a run the ledger interleaves with other records is
+    an amount match. ``amount_match`` (95) otherwise: the opening balance
+    alone could pay it (``balance_covers``), or the balances are not proved
+    there (``balance_unverified``: no balance column, a break, a date-only or
+    unordered record, a negative or liability book, an anchor that is not an
+    own-ledger record). Both grades are drawn; the grade changes no decision.
+    Every figure is computed here; nothing is stored. None for a step that is
+    not proven."""
+    from . import balance_chain, principal, principal_ledger
+    if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
+        return None
+    chosen = [int(row["id"]) for row in decision["rows"]]
+    before = direction == "source"
+    currency = anchor.get("currency") or ""
+    basis = "exact_amount_unique" if decision["rule"] == "exact_amount" else "exact_sum_run"
+    total = sum(principal_ledger.units(row["amount"]) for row in decision["rows"])
+    result = {"grade": AMOUNT_MATCH, "score": GRADE_SCORES[AMOUNT_MATCH], "basis": basis, "balance": "unverified",
+              "certain": None, "total": principal_ledger.money(total), "currency": currency}
+
+    def match(reason, opening=None):
+        if before:
+            what = "唯一等额入账" if len(chosen) == 1 else f"紧前{len(chosen)}笔入账合计"
+            head = f"{what}{_figure(total, currency)}按金额对应。"
+        else:
+            what = "唯一等额出账" if len(chosen) == 1 else f"紧随{len(chosen)}笔出账合计"
+            head = f"{what}{_figure(total, currency)}按金额对应。"
+        sentence = (f"余额未能逐笔核对，{head}" if reason == "unverified" else
+                    f"所选入账前余额{_figure(opening, currency)}不少于本笔出账，{head}" if before else
+                    f"入账前余额{_figure(opening, currency)}不少于本笔入账，{head}")
+        return {**result, "balance": reason, "sentence": sentence}
+
+    own = own_anchor(case_id, account, anchor)
+    if not own or own.get("self_account") != account or own.get("payer_account" if before else "payee_account") != account:
+        return match("unverified")
+    ids = [int(own["id"]), *chosen]
+    clocks = {int(row["id"]): row["trade_time"] for row in db.q_raw(
+        "select id,trade_time from effective_flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, ids])}
+    if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
+            {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
+        return match("unverified")
+    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    if rows is None:
+        return match("unverified")
+    try:
+        signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]
+        balances = [principal_ledger.units(row["balance"]) for row in rows]
+    except (TypeError, ValueError):
+        # No balance, a negative one or an amount past the cent: not a non-negative book here.
+        return match("unverified")
+    position = {int(row["id"]): index for index, row in enumerate(rows)}
+    if any(key not in position for key in ids) or any((row["payee_account"] == account) == (row["payer_account"] == account)
+                                                      for row in rows):
+        return match("unverified")
+    entries = [{"id": str(row["id"]), "direction": "in" if amount > 0 else "out", "amount": abs(amount),
+                "post_balance": balance} for row, amount, balance in zip(rows, signed, balances)]
+    # The earlier neighbour's balance opens the interval.
+    opening, entries = balances[0], entries[1:]
+    places = sorted(position[key] - 1 for key in chosen)
+    if before:
+        sources, target = {str(key) for key in chosen}, str(own["id"])
+    else:
+        if places != list(range(places[0], places[0] + len(places))):
+            return match("unverified")
+        # The run as one debit (its joint lower bound); the ledger moves the same.
+        run = entries[places[0]:places[-1] + 1]
+        entries[places[0]:places[-1] + 1] = [{"id": "run", "direction": "out", "amount": sum(e["amount"] for e in run),
+                                              "post_balance": run[-1]["post_balance"]}]
+        sources, target = {str(own["id"])}, "run"
+    try:
+        allocated = principal.allocate_ledger(opening, entries, sources, [target])
+    except ValueError:
+        return match("unverified")
+    if allocated["status"] != "ok":
+        return match("unverified")
+    certain = allocated["targets"][0]["min"]
+    index = position[int(own["id"])]
+    if certain <= 0:
+        # The balance that could pay it alone: before the anchor (a destination), before the first chosen
+        # record (a source).
+        first = index if not before else position[chosen[0]] if len(chosen) == 1 else min(position[key] for key in chosen)
+        return match("covers", balances[first] - signed[first])
+    whole = certain >= (total if not before else principal_ledger.units(own["amount"]))
+    if before:
+        sentence = f"出账后余额{_figure(balances[index], currency)}，本笔出账中至少{_figure(certain, currency)}来自所选入账。"
+    elif whole:
+        sentence = (f"入账前余额{_figure(balances[index] - signed[index], currency)}，"
+                    f"出账{_figure(total, currency)}全部来自本笔入账。")
+    else:
+        sentence = (f"入账前余额{_figure(balances[index] - signed[index], currency)}，"
+                    f"出账中至少{_figure(certain, currency)}来自本笔入账。")
+    return {**result, "grade": BALANCE_PROVEN, "score": GRADE_SCORES[BALANCE_PROVEN], "basis": "balance_certain",
+            "balance": "whole" if whole else "part", "certain": principal_ledger.money(certain), "sentence": sentence}

@@ -731,6 +731,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
         if decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+        if decision["status"] == "proven":
+            # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
+            step["proof"] = ledger_navigation.proof(case_id, account, rows[0], decision, direction)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"
             if requests[direction]["withdrawn"]:
