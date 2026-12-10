@@ -183,7 +183,7 @@ def test_a_label_followed_by_another_label_is_no_statement():
 def test_steps_against_the_written_direction_are_counted_apart():
     found = direction_balance(_LEDGER._replace(steps={5: "down", 6: evidence_import.CONFLICT, 7: "up"}), 2)
 
-    assert found.text == ("列2「借贷标志」按余额链（已证2/4行，1段，仅日期定序；另1行余额与规则已定方向相反或为余额断点，不计）：\"借\" 增0 减1 平0 反1 未证0；"
+    assert found.text == ("列2「借贷标志」按余额链（已证2/4行，1段，未按时刻定序；另1行余额与规则已定方向相反或为余额断点，不计）：\"借\" 增0 减1 平0 反1 未证0；"
                           "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
     assert (found.numbers["proven"], found.numbers["conflict"], found.numbers["value1_conflict"]) == (2, 1, 1)
 
@@ -197,7 +197,7 @@ def test_declarations_say_when_there_are_none():
 def test_direction_balance_counts_the_chain_steps_per_value():
     found = direction_balance(_LEDGER, 2)
 
-    assert found.text == ("列2「借贷标志」按余额链（已证3/4行，1段，仅日期定序）：\"借\" 增0 减2 平0 未证0；"
+    assert found.text == ("列2「借贷标志」按余额链（已证3/4行，1段，未按时刻定序）：\"借\" 增0 减2 平0 未证0；"
                           "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
     assert (found.numbers["proven"], found.numbers["value1_down"], found.numbers["rest_up"]) == (3, 2, 0)
     assert found.cited == ((_M, 3, 2), (_M, 3, 3), (_M, 3, 4), (_M, 5, 2), (_M, 4, 2), (_M, 7, 2))
@@ -282,7 +282,7 @@ def test_a_breakpoint_the_rules_record_is_never_a_proven_step():
 def test_a_ledger_ordered_by_dates_only_says_so():
     found = direction_balance(_LEDGER, 2)
 
-    assert "，仅日期定序）" in found.text and found.numbers["timed"] == 0
+    assert "，未按时刻定序）" in found.text and found.numbers["timed"] == 0
 
 
 def test_chain_steps_do_not_read_a_balance_against_its_clock():
@@ -407,8 +407,6 @@ def test_a_binding_without_its_region_is_refused():
         evidence_import.TOOLS["column_profile"].run({"case_id": 1}, {"column": 1})
 
 
-# The whole-region reader arrives with the import rules' I1 (PR #219); this
-# file is queued after it and the mark goes once I1 is on the main branch.
 def _binding(view, header=None):
     [stored] = db.q_raw("select case_id, sha256, request_json from import_sessions where import_id=?",
                         [view["import_id"]])
