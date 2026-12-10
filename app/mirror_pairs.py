@@ -115,12 +115,14 @@ def _reversals(case_id):
     return set(marked) - paired, paired
 
 
-def _reversal_competition(found, rows, reversals):
+def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset()):
     """Folds a rule chose while a marked reversal of the other ledger competes in that rule's own window.
 
     A reversal never folds by rule but still competes (review of daa92cb): when it is a candidate of a
     folded record (same ends, amount and currency, on the opposite ledger, inside the rule's window), the
-    fold is not made; its records wait with the reversal for judgment, with a dot (_pending)."""
+    fold is not made; its records wait with the reversal for judgment, with a dot (_pending). A same-side
+    payment judged one meets it on any relation of its records (``classes``), and a reversal stating only
+    its date lies in every window of its day (``dated``; external review of 2026-12-10, item 4)."""
     if not reversals:
         return set()
     by_key = defaultdict(list)
@@ -133,8 +135,11 @@ def _reversal_competition(found, rows, reversals):
         if None in two:
             continue
         for row, other in (two, two[::-1]):
-            if any(reversal["self_account"] == other["self_account"] and reversal["id"] != other["id"]
-                   and _Serials._within(rule, row, reversal) for reversal in by_key.get(_rule_key(row), ())):
+            members = [rows[flow_id] for flow_id in (classes.of(row["id"]) if classes else [row["id"]]) if flow_id in rows]
+            if any(reversal["self_account"] != member["self_account"] and reversal["id"] != other["id"]
+                   and (_Serials._within(rule, member, reversal)
+                        or rule != "three_day" and reversal["id"] in dated and _day(member) == _day(reversal))
+                   for member in members for reversal in by_key.get(_rule_key(member), ())):
                 contested.add((kept, folded, rule))
                 break
     return contested
@@ -149,6 +154,12 @@ def _serial(value):
     if not text or len(set(text)) == 1 or text in _PLACEHOLDER_SERIALS:
         return None
     return text
+
+
+def _evident_serial(value):
+    """_serial, unless a short all-digit one (a per-row counter): no evidence about a pair."""
+    serial = _serial(value)
+    return None if serial is None or serial.isdigit() and len(serial) < 6 else serial
 
 
 class _Serials:
@@ -317,6 +328,11 @@ _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account
                      "self_display_account", "payer_account", "payee_account")
 
 
+# A summary naming the other bank's serial of the same transfer: the payer bank's (on a receipt) or the
+# payee bank's (on a payment). Read only right after the label, as the order labels are.
+_NAMED_SERIAL = re.compile(r"(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+
+
 def _fold_text(value):
     return unicodedata.normalize("NFKC", value or "").upper()
 
@@ -360,6 +376,31 @@ def _order_numbers(rows):
                 shapes[(prefix, len(token))].add(token)
         if shapes:
             found[row["id"]] = shapes
+    # The other bank's serial a summary names (external review of 2026-12-10, item 6): a receipt naming
+    # the payer bank's serial is evidence for the payment writing it as its own serial, and against one
+    # writing another; likewise a payment naming the payee bank's. Read only on a pair key where some
+    # record names one, so other ledgers' serials stay no evidence.
+    # Only a named serial some record of the other side writes as its own counts (advisor, 2026-12-10):
+    # another numbering (a clearing number against a core serial) is no evidence either way.
+    own = defaultdict(set)
+    for row in rows:
+        side = "付款" if row["self_account"] == row["payer_account"] else "收款"
+        if (serial := _evident_serial(row.get("trade_no"))) is not None:
+            own[(row["payer_account"], row["payee_account"], side)].add(serial)
+    named = defaultdict(set)
+    for row in rows:
+        paying = row["self_account"] == row["payer_account"]
+        for side, token in _NAMED_SERIAL.findall(_fold_text(row.get("summary"))):
+            key = (row["payer_account"], row["payee_account"], side)
+            serial = _evident_serial(token)
+            if (side == "付款") != paying and serial is not None and any(map(str.isdigit, serial)) and serial in own[key]:
+                named[key].add(row["id"])
+                found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
+    for row in rows:
+        side = "付款" if row["self_account"] == row["payer_account"] else "收款"
+        serial = _evident_serial(row.get("trade_no"))
+        if serial is not None and named.get((row["payer_account"], row["payee_account"], side)):
+            found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
     return found
 
 
@@ -1104,7 +1145,7 @@ def _joint(buckets, allowed_of, classes, evidence, timed=True, estimate=None):
     return found, nodes
 
 
-def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
+def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=None):
     """Return [(kept_id, folded_id, rule)] for the current effective case.
 
     Records in ``held`` are locked by a user's "same" verdict and take no part.
@@ -1121,7 +1162,11 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
     each of its relations (``_Classes``); relations are settled in a fixed
     order and a payment paired on one is out of the others, so it pairs once,
     and the pair names the record kept for it. ``held`` and ``apart`` name
-    kept records."""
+    kept records. The payments of a window or day these rules withhold for
+    unequal counts, or for a date-only record whose numbers bear on it, are
+    added to ``withheld``: no later rule folds them either (external review
+    of 2026-12-10, item 5)."""
+    withheld = set() if withheld is None else withheld
     classes = classes or _Classes(case_id)
     rows = [row for row in classes.distinct(_candidates(case_id), _rule_key) if row["cls"] not in held]
     if not rows:
@@ -1152,11 +1197,32 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
     # Records written with their date only, by relation and day, per side: in the 120-second window of
     # every timed record of that relation and day (P0-M).
     undated = defaultdict(lambda: [0, 0])
+    undated_rows = defaultdict(list)
     for row in rows:
         if row["id"] not in dated:
             by_key[_rule_key(row)].append(row)
         elif row["trade_time"] is not None:
             undated[_window_key(row)][row["self_account"] != row["payer_account"]] += 1
+            undated_rows[_window_key(row)].append(row)
+
+    def dated_in(members):
+        """The date-only records of these records' relations and days: they lie in any window of them."""
+        return [row for key in {_window_key(row) for row in members} for row in undated_rows[key]]
+
+    deferred = set()
+
+    def bearing(members):
+        """Whether a date-only record of the window names a number one of its timed records of the other
+        ledger shares or contradicts (external review of 2026-12-10, item 3): the window's least gaps
+        would then choose against what the numbers say, so the window waits for the same-day rule."""
+        for row in dated_in(members):
+            for other in members:
+                if (row["self_account"] == row["payer_account"]) != (other["self_account"] == other["payer_account"]):
+                    if any(_shares(table, row["id"], other["id"]) or _numbers_contradict(table, row["id"], other["id"])
+                           for table in (references, orders)):
+                        deferred.update(member["id"] for member in members)
+                        return True
+        return False
 
     def unequal(left, right):
         """Whether one window holds unequal counts of the relation's records in the two ledgers (P0-M)."""
@@ -1190,8 +1256,12 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             if len(part) > 1:
                 # A same-side payment judged one, with records on several relations: each payment counts
                 # once whichever relations it stands on, and unequal counts fold nothing (P0-M).
-                if _unequal_payments(row for members in part.values() for row in members):
+                every = [row for members in part.values() for row in members]
+                if _unequal_payments([*every, *dated_in(every)]):
+                    withheld.update(row["cls"] for row in [*every, *dated_in(every)])
                     continue
+                if bearing(every):
+                    continue  # Left to the same-day rule with the date-only records of its day (item 3).
                 found, nodes = _joint(list(part.items()), window_allowed, classes, evidence,
                                       estimate=lambda members: _window_pairs(*sides(members)))
                 for payer, payee in found:
@@ -1200,10 +1270,15 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 continue
             [members] = part.values()
             left, right = sides(members)
-            if not left or not right or unequal(left, right):
+            if not left or not right:
+                continue
+            if unequal(left, right):
                 # One ledger lacks a record of this window, or holds one more: the least gap is no evidence
                 # of which record has no counterpart, so none of them folds by the rule (P0-M); they wait.
+                withheld.update(row["cls"] for row in [*members, *dated_in(members)])
                 continue
+            if bearing(members):
+                continue  # Left to the same-day rule with the date-only records of its day (item 3).
             by_id = {row["id"]: row for row in members}
             if len(left) + len(right) > GROUP_LIMIT and _unnumbered(left, right, rules):
                 found = _sequence(left, right, positions)
@@ -1230,10 +1305,18 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             if row["trade_time"] is not None:
                 days[(row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                       row["basis"], row["trade_time"].date())].append(row)
+        def day_pair(payer, payee):
+            """A date-only record of the day, or two timed records of one window naming one number (a window
+            left to this rule for its date-only records' numbers, item 3)."""
+            if payer["id"] in dated or payee["id"] in dated:
+                return True
+            return (payer["id"] in deferred and payee["id"] in deferred and payer["basis"] == payee["basis"] and abs(_stamp(payer) - _stamp(payee)) <= TOLERANCE
+                    and any(_shares(table, payer["id"], payee["id"]) for table in (references, orders)))
+
         def day_allowed(members):
             payers, payees = sides(members)
             return [(payer["id"], payee["id"]) for payer in payers for payee in payees
-                    if (payer["id"] in dated or payee["id"] in dated) and rules.allows(payer["id"], payee["id"])]
+                    if day_pair(payer, payee) and rules.allows(payer["id"], payee["id"])]
 
         eligible = []
         for key, members in sorted(days.items(), key=_key_order):
@@ -1249,6 +1332,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 # The payment's day is its component under the same-day rule; unequal counts of payments
                 # fold nothing (P0-M).
                 if _unequal_payments(row for _, members in group for row in members):
+                    withheld.update(row["cls"] for _, members in group for row in members)
                     continue
                 found, nodes = _joint(group, day_allowed, classes, evidence, timed=False,
                                       estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))
@@ -1262,13 +1346,19 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             members = [row for row in members if row["cls"] not in taken]
             payers, payees = sides(members)
             if len(payers) != len(payees):
-                continue  # Unequal counts on the day: none folds by the rule (P0-M).
+                # Unequal counts on the day: none folds by the rule (P0-M).
+                withheld.update(row["cls"] for row in members)
+                continue
+            if len(members) > GROUP_LIMIT and any(row["id"] in deferred for row in members):
+                # A window left here from a group too large to list pair by pair: it waits (item 3).
+                withheld.update(row["cls"] for row in members)
+                continue
             if len(members) > GROUP_LIMIT:
                 allowed = _listed(payers, payees, _same_day(dated),
                                   lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)
             else:
                 allowed = [(payer["id"], payee["id"]) for payer in payers for payee in payees
-                           if (payer["id"] in dated or payee["id"] in dated) and rules.allows(payer["id"], payee["id"])]
+                           if day_pair(payer, payee) and rules.allows(payer["id"], payee["id"])]
             found = [] if allowed is None else settle(payers, payees, allowed, timed=False, **evidence)
             by_id = {row["id"]: row for row in members}
             for payer, payee in found:
@@ -2013,7 +2103,7 @@ def _note_serials(case_id, groups, serials):
                 break
 
 
-def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None):
+def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset()):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
     ``pairs`` are given as _keeping takes them. The pairs _three_day folds
@@ -2056,6 +2146,9 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
     spans = _coverage(case_id, {row["self_account"] for sides in buckets for row in (*sides[0], *sides[1])})
     pairs = _three_day(buckets, rules, boundary, spans)
+    # A payment the 120-second or same-day rule withheld (unequal counts, numbers of a date-only record)
+    # still competes here but never folds: the reason it waits holds across days too (item 5).
+    pairs = [(payer, payee) for payer, payee in pairs if payer["cls"] not in withheld and payee["cls"] not in withheld]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
     # Each ledger must show it lacks no record between the two (P0-M): a
@@ -2604,7 +2697,8 @@ def rebuild(case_id):
         order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
-    found = pairs(case_id, frozenset(held), frozenset(apart), classes)
+    withheld = set()
+    found = pairs(case_id, frozenset(held), frozenset(apart), classes, withheld)
     # A pair the time rules chose against the bank serial evidence waits (_Serials).
     serials = _Serials(case_id)
     by_id = serials.rows
@@ -2619,10 +2713,11 @@ def rebuild(case_id):
         found = [fold for fold in found if not against(*fold)]
     # A pair a marked reversal competes for waits with it (_reversal_competition).
     reversals, _ = _reversals(case_id)
-    contested = _reversal_competition(found, by_id, reversals)
+    contested = _reversal_competition(found, by_id, reversals, classes,
+                                      _precision(case_id, list(by_id.values())) if reversals else frozenset())
     found = [fold for fold in found if fold not in contested]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials)
+    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld)
     _note_serials(case_id, groups, serials)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})

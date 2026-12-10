@@ -125,3 +125,24 @@ def test_a_source_paid_by_other_receipts_says_so(client, make_case):
     assert (step["status"], step["rule"]) == ("proven", "exact_amount")
     assert (step["proof"]["grade"], step["proof"]["balance"], step["proof"]["certain"]) == ("amount_match", "covers", None)
     assert step["proof"]["sentence"] == "其余资金已够支付本笔出账，唯一等额入账100.00元按金额对应。"
+
+
+def test_an_own_record_reached_through_an_event_on_the_wrong_side_is_unverified(client, make_case, database):
+    """The anchor is another ledger's record that a confirmed event ties to A's 09:00 receipt; the chosen
+    payment stands before that receipt in A's ledger, so the balances cannot prove it came from it."""
+    from app import ledger_navigation
+    rows = [("2026-05-01 08:00:00", D, "出", "100.00"), ("2026-05-01 09:00:00", B, "进", "100.00"),
+            ("2026-05-01 10:00:00", C, "出", "1.00")]
+    cid = _case(client, make_case, "bridge", ledger(10000, *rows))
+    imported(client, cid, (HEADER + f"\n2026-05-01 12:00:00,{C},{NAMES[C]},{E},{NAMES[E]},出,7.00,CNY,93.00,转账\n").encode(),
+             "c.csv")
+    ids = rows_by(client, cid)
+    anchor, own, chosen = ids[(C, E, "7.00")], ids[(B, A, "100.00")], ids[(A, D, "100.00")]
+    for flow_id in (anchor, own):
+        database.x("delete from event_members where case_id=? and flow_id=?", [cid, int(flow_id)])
+        database.x("insert into event_members(case_id,flow_id,event_id,status,reason) values (?,?,'SYN-EV','confirmed','synthetic')",
+                   [cid, int(flow_id)])
+    decision = {"status": "proven", "rule": "exact_amount", "rows": [{"id": chosen, "amount": "100.00"}]}
+    proof = ledger_navigation.proof(cid, A, {"id": int(anchor), "currency": "CNY"}, decision, "target")
+    assert (proof["grade"], proof["balance"]) == ("amount_match", "unverified")
+    assert proof["sentence"] == "余额未能逐笔核对，唯一等额出账100.00元按金额对应。"

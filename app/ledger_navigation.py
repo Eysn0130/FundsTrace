@@ -325,7 +325,8 @@ def proven(case_id, account, anchor, direction):
         return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
     currency = anchor.get("currency") or ""
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
+    if (currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None
+            or _mixed_basis(case_id, account)):
         return pending("order_unknown")
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
@@ -401,6 +402,7 @@ def proven(case_id, account, anchor, direction):
             if edge is not None and (clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date()):
                 return pending("order_unknown", rows)
             window.append(row)
+        window = _source_ordered(case_id, window, before)
         if len(window) > PROOF_WINDOW:
             return pending("window_limit", window)
         if not window:
@@ -427,7 +429,11 @@ def proven(case_id, account, anchor, direction):
                                                      else timedelta(days=1, microseconds=-1)) for row in chosen]
             last = min(reach) if before else max(reach)
             low, high = (last, at) if before else (at, last)
-            if _ledger_records(case_id, account, anchor, "any", ">=", low, until=high, other_currency=True):
+            # Another currency's record between: one that states only its date may stand anywhere in its day.
+            foreign = _ledger_records(case_id, account, anchor, "any", ">=", datetime.combine(low.date(), time.min),
+                                      until=datetime.combine(high.date(), time.max), other_currency=True)
+            foreign_dated = _dated(case_id, foreign)
+            if any(int(row["id"]) in foreign_dated or low <= transaction_time.clock(row) <= high for row in foreign):
                 return pending("no_exact_amount", window)
         if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
             return pending("reverse_ambiguous", window)
@@ -444,6 +450,36 @@ def proven(case_id, account, anchor, direction):
             if len({(item["status"], item["rule"], tuple(int(row["id"]) for row in item["rows"])) for item in decisions}) > 1:
                 return pending("order_unknown", [*today, *earlier])
     return decisions[0]
+
+
+def _mixed_basis(case_id, account):
+    """Whether the account's own ledger (as _ledger_records reads it) mixes clocks with a stated offset
+    and bare ones: no common clock places one kind among the other, so no window of it is proved."""
+    kinds = db.q_raw("""select bool_or(trade_time_utc is not null) zoned,
+        bool_or(trade_time_utc is null and trade_time is not null) bare from effective_flows
+        where case_id=? and (self_account=? or coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
+          and payer_account is distinct from payee_account""", [case_id, account, account, account])[0]
+    return bool(kinds["zoned"] and kinds["bare"])
+
+
+def _source_ordered(case_id, window, before):
+    """The window with each same-time group whose sources state its posting order in that order (reversed
+    for a source, read backwards): never the import order of a file exported newest first. Groups with no
+    stated order keep their place; _unordered_groups weighs them."""
+    if len({transaction_time.clock(row) for row in window}) == len(window):
+        return window
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
+    result = []
+    for _, group in groupby(window, key=transaction_time.clock):
+        group = list(group)
+        stated = principal_ledger.source_order([{**row, "id": str(row["id"])} for row in group], metadata)
+        if stated is None:
+            result.extend(group)
+            continue
+        by_id = {str(row["id"]): row for row in group}
+        ordered = [by_id[row["id"]] for row in stated]
+        result.extend(reversed(ordered) if before else ordered)
+    return result
 
 
 def _unordered_groups(case_id, window):

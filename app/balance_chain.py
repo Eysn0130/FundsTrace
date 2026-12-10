@@ -640,10 +640,11 @@ def closed_rows(case_id, account, currency, start, end, *, after=True):
 NEIGHBOUR_TIES = 64
 
 
-def _span_rows(case_id, account, currency, start, end, after=True):
+def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True):
     """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
-    ordered by the chain, never by ID."""
+    ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
+    crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
     from . import db
 
     columns = """select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
@@ -656,7 +657,7 @@ def _span_rows(case_id, account, currency, start, end, after=True):
         near = db.q_raw(columns + f""" and trade_time=(select {pick}(trade_time) from effective_flows where case_id=?
             and self_account=? and currency=? and trade_time {comparison} ?) limit ?""",
                         [*params, *params, bound, NEIGHBOUR_TIES + 1])
-        if not near or len(near) > NEIGHBOUR_TIES:
+        if whole and (not near or len(near) > NEIGHBOUR_TIES):
             return None
         rows.update((int(row["id"]), row) for row in near)
     return rows
@@ -690,7 +691,7 @@ def closed_spans(case_id, spans):
     for account, currency, start, end in spans:
         low, high = by_ledger.get((account, currency), (start, end))
         by_ledger[account, currency] = (min(low, start), max(high, end))
-    ledgers = {key: _span_rows(case_id, *key, low, high) for key, (low, high) in by_ledger.items()}
+    ledgers = {key: _span_rows(case_id, *key, low, high, whole=False) for key, (low, high) in by_ledger.items()}
     ids = {flow_id for rows in ledgers.values() if rows for flow_id in rows}
     evidence = ledger_evidence(case_id, ids) if ids else {}
     timelines = {}
@@ -708,9 +709,13 @@ def closed_spans(case_id, spans):
         if first == 0 or last == len(clocks):
             answers.append(False)
             continue
-        # Every record at the nearest earlier and later time, read whole.
-        first = bisect_left(clocks, clocks[first - 1])
-        last = bisect_right(clocks, clocks[last])
+        # Every record at the nearest earlier and later time, read whole; too many ties there is not closed.
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        if first - before > NEIGHBOUR_TIES or beyond - last > NEIGHBOUR_TIES:
+            answers.append(False)
+            continue
+        first, last = before, beyond
         rows = {int(row["id"]): row for row in ordered[first:last]}
         answers.append(_closed(rows, evidence) is not None)
     return answers
