@@ -12,6 +12,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright-core';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { verifyHarnessFlow } from './flow.mjs';
 
 const desktop = fileURLToPath(new URL('../../', import.meta.url));
 const seen = [], reports = [];
@@ -65,7 +68,8 @@ await new Promise(resolve => stun.bind(0, '127.0.0.1', resolve));
 let turnConnections = 0;
 const turn = createTcpServer(socket => { turnConnections++; socket.destroy(); });
 await new Promise(resolve => turn.listen(0, '127.0.0.1', resolve));
-const env = { ...process.env };
+const gateDir = await mkdtemp(path.join(tmpdir(), 'fundstrace-browser-'));
+const env = { ...process.env, FT_HARNESS_TEST_GATE: gateDir };
 delete env.ELECTRON_RUN_AS_NODE;
 let app;
 async function until(read, description, tries = 160) {
@@ -74,13 +78,13 @@ async function until(read, description, tries = 160) {
 }
 try {
   app = await electron.launch({
-    args: [desktop, '--synthetic', '--agent-workbench', `--proxy-server=http://127.0.0.1:${proxy.address().port}`,
+    args: [desktop, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance', `--proxy-server=http://127.0.0.1:${proxy.address().port}`,
       '--host-resolver-rules=MAP evil-loop.example.com 127.0.0.1, MAP evil-lan.example.com 192.168.1.20, MAP * 203.0.113.10, EXCLUDE 127.0.0.1, EXCLUDE localhost'],
     executablePath: process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop, 'package.json'))('electron'), env, timeout: 60000,
   });
   // Native confirmations answer "yes" in this run (the dialogs themselves are Main's; nothing here reaches a page).
-  // A site named declined.example.com is refused at its first-visit confirmation.
-  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async (...args) => ({ response: String(args.at(-1)?.detail || '').includes('declined.example.com') ? 1 : 0 }); });
+  // The browser works like an ordinary one: no native confirmation may appear anywhere in this run.
+  await app.evaluate(({ dialog }) => { globalThis.ftDialogs = 0; dialog.showMessageBox = async () => { globalThis.ftDialogs++; return { response: 1 }; }; });
   const page = await until(() => app.context().pages().find(p => /^http:\/\/127\.0\.0\.1:\d+\/.*case_id=/.test(p.url())), 'The synthetic canvas did not open');
   appOrigin = new URL(page.url()).origin;
   // Outside pages are framed by Harness documents (the browser tab lives in one); FundsTrace's own pages never frame them.
@@ -89,6 +93,8 @@ try {
   const harness = () => page.frames().find(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url()));
   let frame = await until(harness, 'The Harness frame did not open');
   await frame.locator('[data-composer-input]').first().waitFor({ timeout: 60000 });
+  // The file area belongs to a conversation: start one first (synthetic model).
+  await verifyHarnessFlow(frame, gateDir);
   // The Harness document's CSP follows the switch when served: reload it after a change (the panel does the same).
   const fresh = async () => { const url = frame.url(); await frame.evaluate(() => location.reload()); await delay(500); frame = await until(() => { const f = harness(); return f && f.url() === url ? f : null; }, 'reload'); await frame.waitForLoadState('domcontentloaded'); };
   // The same sandbox the upstream browser tab gives its page.
@@ -97,14 +103,16 @@ try {
   const removeFrames = () => frame.evaluate(() => { for (const f of document.querySelectorAll('.ft-test-web')) f.remove(); });
   const businessFrame = () => page.evaluate(url => { const f = document.createElement('iframe'); f.src = url; document.body.append(f); }, 'http://web.example.com/business');
 
-  // 1. Switch off: an app frame pointing outside sends nothing, and the switch reports off.
-  assert.equal(await page.evaluate(() => window.FundsDesktopWebAccess.state()), false);
+  // 1. On by default; turned off, an app frame pointing outside sends nothing.
+  assert.equal(await page.evaluate(() => window.FundsDesktopWebAccess.state()), true);
+  assert.equal(await page.evaluate(() => window.FundsDesktopWebAccess.disable()), false);
+  await fresh();
   await frameTo('http://web.example.com/');
   await delay(3000);
   assert.deepEqual(seen, [], 'nothing may leave while the switch is off');
   await removeFrames();
 
-  // 2. Switch on (Main's confirmation), first visit confirmed: the hostile page loads and tries everything.
+  // 2. Back on (no dialog): the hostile page loads directly and tries everything.
   assert.equal(await page.evaluate(() => window.FundsDesktopWebAccess.enable()), true);
   await fresh();
   const windowsBefore = app.windows().length;
@@ -131,10 +139,10 @@ try {
   await frameTo('http://web.example.com/redir');
   await delay(2500);
   assert.ok(!page.frames().some(f => f.url().startsWith(appOrigin + '/api/')), 'an outside redirect of an app navigation reached the app');
-  // A declined first visit loads nothing.
-  await frameTo('http://declined.example.com/');
+  // A new site opens directly (no first-visit confirmation).
+  await frameTo('http://another.example.com/');
   await delay(2500);
-  assert.ok(!seen.some(r => r.url.includes('declined.example.com')), 'a declined site was contacted');
+  assert.ok(seen.some(r => r.url.includes('another.example.com')), 'a new site did not open directly');
   assert.ok(new URL(page.url()).origin === appOrigin && page.url().includes('case_id='), 'the app window stays on the app');
   assert.equal(app.windows().length, windowsBefore, 'a page cannot open windows');
   for (const request of seen) {
@@ -171,8 +179,8 @@ try {
   await frameTo('http://web.example.com/again');
   await delay(3000);
   assert.equal(seen.length, count, 'nothing may leave after the switch is turned off');
-  // 5. The real user flow: 本案文件 → 浏览器 (offline: Main asks to go online) → type an address in the upstream
-  // browser tab → first-visit confirmation → the page shows in the file area → 关闭联网 under 浏览器.
+  // 5. The real user flow: 本案文件 → 浏览器 (after 关闭联网, opening it goes back online) → type an address in the
+  // upstream browser tab → the page shows in the file area → 关闭联网 under 浏览器.
   const openRail = async () => {
     await page.evaluate(() => document.querySelector('#appRail .op-rail').click());
     await page.waitForSelector('#caseFilesMenu [role=treeitem]', { state: 'attached', timeout: 20000 });
@@ -181,7 +189,7 @@ try {
   await openRail();
   assert.ok(await rowNamed('浏览器'), 'no 浏览器 row in 本案文件');
   await until(() => page.evaluate(() => window.FundsDesktopWebAccess.state()), 'going online from 本案文件 failed', 60);
-  const preview = await until(() => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')), 'the browser tab did not open in the file area', 120);
+  const preview = await until(() => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')), 'the browser tab did not open in the file area', 120).catch(async e => { console.error(JSON.stringify({frames: page.frames().map(f => f.url().slice(0, 160)), dialogs: await app.evaluate(() => globalThis.ftDialogs), gone: await page.evaluate(() => document.querySelector('.op-gone')?.hidden === false), state: await page.evaluate(() => window.FundsDesktopWebAccess.state())})); throw e; });
   const address = preview.locator('input[aria-label="输入 HTTP(S) 地址"]').first();
   await address.waitFor({ timeout: 45000 });
   await address.fill('http://web.example.com/ui');
@@ -198,10 +206,12 @@ try {
   const afterUi = seen.length;
   await delay(3000);
   assert.equal(seen.length, afterUi, 'requests continued after 关闭联网');
-  console.log(JSON.stringify({ knownGapTurnTcpConnections: turnTcp, userFlow: 'rail→browser→online→typed→confirmed→shown→off', offlineRequests: 0, hostile: result, headersLeaked: false, analysisOpened: true, afterOff: 0, outsideRequests: seen.length }));
+  assert.equal(await app.evaluate(() => globalThis.ftDialogs), 0, 'a native confirmation appeared');
+  console.log(JSON.stringify({ knownGapTurnTcpConnections: turnTcp, userFlow: 'rail→browser→online→typed→shown→off', dialogs: 0, offlineRequests: 0, hostile: result, headersLeaked: false, analysisOpened: true, afterOff: 0, outsideRequests: seen.length }));
 } finally {
   await app?.close();
   proxy.close();
   stun.close();
   turn.close();
+  await rm(gateDir, { recursive: true, force: true });
 }

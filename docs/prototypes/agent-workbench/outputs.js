@@ -59,7 +59,7 @@
   const BROWSER_POLICY = true;
   const webAccess = window.FundsDesktopWebAccess;
   const browserOffered = () => BROWSER_POLICY && Boolean(webAccess);
-  let webOn = false, staleFrame = false;
+  let webOn = Boolean(webAccess), staleFrame = false;
   if (webAccess) {
     void webAccess.state().then(on => { webOn = on === true; }, () => {});
     // The Harness document's CSP follows the switch when it is served: a change needs a fresh document.
@@ -454,7 +454,7 @@
     listFor?.removeAttribute('data-listing'); listFor = listKind = null;
   });
   function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
-  // Main asks the user in a native dialog before the browser may go online; off is immediate.
+  // The browser is online by default; after 关闭联网 opening it turns the network back on (no dialog).
   async function askNetwork(focus, extra = {}) {
     let on = false;
     try { on = await webAccess.enable(); } catch {}

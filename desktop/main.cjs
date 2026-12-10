@@ -117,14 +117,14 @@ else {
       const localSession = session.fromPartition(`funds-trace-${randomUUID()}`, { cache: false });
       localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       localSession.setPermissionCheckHandler(() => false);
-      // Built-in browser network switch (off by default; disposable profiles always start off). Requests are judged
+      // Built-in browser network switch: on by default like an ordinary browser (the user can turn it off). Requests are judged
       // by the origin that started them (host-policy classifyRequest), not by the window: the browser tab is an
       // iframe in the same window and session as the app.
-      const web = { on: false, confirmed: new Set(), asking: new Map(), tainted: new Set(), resolved: new Map() };
+      const web = { on: true, tainted: new Set(), resolved: new Map() };
       const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
       const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
-        resourceType: details.resourceType, network: web.on, confirmed: site => web.confirmed.has(site), tainted: web.tainted.has(details.id) });
-      // Every outside request (a page's own included, and confirmed sites again) must resolve only to public
+        resourceType: details.resourceType, network: web.on, confirmed: () => true, tainted: web.tainted.has(details.id) });
+      // Every outside request (a page's own included) must resolve only to public
       // addresses: names pointing at this computer or the local network are refused. Answers are kept briefly.
       async function publicName(url) {
         const host = resolvableHost(url);
@@ -141,23 +141,6 @@ else {
         if (!ok) web.resolved.set(host, Date.now() + 10000);
         return ok;
       }
-      // First visit to a site (scheme, host and port): Main shows the full address and asks.
-      async function confirmSite(details) {
-        const url = new URL(details.url), site = url.origin;
-        if (web.confirmed.has(site)) return true;
-        if (!web.asking.has(site)) web.asking.set(site, (async () => {
-          try {
-            const owner = [...windows].find(win => shells.get(win)?.contents?.id === details.webContentsId && !win.isDestroyed());
-            const options = { type: 'question', buttons: ['打开', '取消'], defaultId: 1, cancelId: 1,
-              title: '打开网页', message: '要在内置浏览器中打开这个网站吗？' + (url.protocol === 'http:' ? '（未加密的 http 连接）' : ''),
-              detail: '网站：' + site + '\n完整网址：' + url.href };
-            const choice = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
-            if (choice.response === 0 && web.on) web.confirmed.add(site);
-            return web.confirmed.has(site);
-          } finally { web.asking.delete(site); }
-        })());
-        return web.asking.get(site);
-      }
       // The app's own requests are answered at once; only outside ones wait for name resolution or a confirmation.
       function judgeNow(details) {
         if (!owned.has(details.webContentsId)) return false;
@@ -171,9 +154,7 @@ else {
       }
       async function judgeOutside(details) {
         if (!await publicName(details.url) || !web.on) return false;
-        if (decide(details).allow) return true;
-        if (fromApp(details) && details.resourceType === 'subFrame' && await confirmSite(details)) return decide(details).allow;
-        return false;
+        return decide(details).allow;
       }
       localSession.webRequest.onBeforeRequest((details, callback) => {
         let now;
@@ -584,8 +565,8 @@ else {
           if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
         }
       }
-      // Network switch for the built-in browser: turning it on needs a native confirmation (frames sharing the app's
-      // origin can reach the preload object, so a page alone cannot switch it on); off is immediate.
+      // Network switch for the built-in browser: on by default, the user can turn it off (and on again) from the
+      // app's own pages; outside pages never reach this (they cannot reach the app or its preload object).
       const webChannel = 'funds-trace:web-access';
       function broadcastWeb() {
         for (const host of shells.values()) if (!host.contents.isDestroyed() && pageAllowed(host.contents.getURL(), origin)) host.contents.send(webChannel, web.on);
@@ -594,7 +575,7 @@ else {
         if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');
         if (operation === 'state') return web.on;
         if (operation === 'off') {
-          web.on = false; web.confirmed.clear(); web.resolved.clear(); broadcastWeb();
+          web.on = false; web.resolved.clear(); broadcastWeb();
           // Unload any web page still loaded (the panel unloads its own first; this is the fallback), which ends its
           // connections. The conversation, the app's own requests and the case Host are left alone.
           for (const host of shells.values()) {
@@ -609,25 +590,15 @@ else {
           return false;
         }
         if (operation !== 'on') throw Error('不可用');
-        if (web.on) return true;
-        const owner = BrowserWindow.fromWebContents(event.sender);
-        const choice = await dialog.showMessageBox(owner, { type: 'warning', buttons: ['允许联网', '取消'], defaultId: 1, cancelId: 1,
-          title: '允许打开网页', message: '允许内置浏览器联网？',
-          detail: '开启后，内置浏览器可以打开你确认过的网站；每个网站第一次打开前会显示完整网址。对话、模型和案件数据仍不联网。关闭后立即恢复离线。' });
-        if (choice.response === 0 && !quitting) { web.on = true; web.confirmed.clear(); broadcastWeb(); }
+        if (!web.on && !quitting) { web.on = true; broadcastWeb(); }
         return web.on;
       });
       // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
       // while a web page is loaded (popups are refused then).
-      // 在系统浏览器中打开: only with the network on, only public http(s), after Main shows the full address.
+      // 在系统浏览器中打开 (the user's own click in the browser tab): only with the network on, only public http(s).
       ipcMain.handle('funds-trace:open-external', async (event, url) => {
         if (quitting || !updates.allowed(event, origin, owned) || !web.on || typeof url !== 'string' || !publicWebUrl(url)) return false;
-        const target = new URL(url);
-        const choice = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), { type: 'question', buttons: ['打开', '取消'],
-          defaultId: 1, cancelId: 1, title: '在系统浏览器中打开', message: '要在系统浏览器中打开这个网址吗？',
-          detail: '完整网址：' + target.href });
-        if (choice.response !== 0 || !web.on) return false;
-        await shell.openExternal(target.href);
+        await shell.openExternal(new URL(url).href);
         return true;
       });
       ipcMain.handle('funds-trace:open-page', (event, url) => {

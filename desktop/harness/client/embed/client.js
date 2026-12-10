@@ -238,15 +238,17 @@ window.__ModuleLoader__.load({
           const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px';
           const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制网址';
           copy.onclick = () => navigator.clipboard?.writeText(url).then(() => { copy.textContent = '已复制'; }, () => {});
-          const enable = document.createElement('button'); enable.type = 'button'; enable.textContent = '开启联网并打开';
+          const enable = document.createElement('button'); enable.type = 'button'; enable.textContent = '开启联网';
           enable.onclick = () => void webAccess?.enable();
           row.append(copy, enable); view.append(note, shown, row);
         };
-        const paintOffline = () => { for (const frame of browserFrames()) offlineView(frame); };
+        // Nothing is unloaded before Main has said whether the network is on.
+        let known = false;
+        const paintOffline = () => { if (!known) return; for (const frame of browserFrames()) offlineView(frame); };
         const offlineWatch = new MutationObserver(paintOffline);
         offlineWatch.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['src']});
-        const stopWeb = webAccess?.subscribe?.(on => { online = on; paintOffline(); }) || (() => {});
-        void webAccess?.state?.().then(on => { online = on === true; paintOffline(); }, () => {});
+        const stopWeb = webAccess?.subscribe?.(on => { online = on; known = true; paintOffline(); }) || (() => {});
+        void webAccess?.state?.().then(on => { online = on === true; known = true; paintOffline(); }, () => { known = true; paintOffline(); });
         ctx.effect(() => () => { window.removeEventListener('click', browserGuard, true); offlineWatch.disconnect(); stopWeb(); }, 'fundstrace: browser guard');
         const sandboxStyle = document.createElement('style');
         sandboxStyle.textContent = 'html[data-ft-embed] button[aria-label*="沙箱限制"]{display:none!important}';
