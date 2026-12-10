@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
         // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
-        ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
+        if (previewing) ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
@@ -741,7 +741,8 @@ const WORDING = new Map([
 function tabMotion() {
   const style = document.createElement('style');
   style.textContent = [
-    'html[data-ft-tab-drag] [data-dockkit-caret]::before{opacity:0!important}',
+    // Upstream's caret line gives way to the opened gap, only in the rows this layer is arranging.
+    'html[data-ft-tab-drag] [data-ft-tab-strip] [data-dockkit-caret]::before{opacity:0!important}',
     'html[data-ft-tab-drag] [data-ft-tab-lifted],html[data-ft-tab-drag] [data-ft-tab-lifted-slot]{opacity:0!important}',
     'html[data-ft-tab-drag] [data-ft-tab-shift]{transition:transform .2s cubic-bezier(.2,.8,.2,1)}',
     '.ft-tab-ghost{position:fixed!important;margin:0!important;z-index:2147483000;pointer-events:none;opacity:.82!important;'
@@ -766,7 +767,7 @@ function tabMotion() {
     const slot = children(strip).find(node => !node.hasAttribute('data-dockkit-tab') && node.getBoundingClientRect().width > 0);
     const ghost = chip.cloneNode(true);
     for (const node of [ghost, ...ghost.querySelectorAll('*')]) for (const name of [...node.getAttributeNames()]) if (name.startsWith('data-dockkit') || name === 'id' || name === 'tabindex') node.removeAttribute(name);
-    ghost.setAttribute('aria-hidden', 'true');
+    ghost.setAttribute('aria-hidden', 'true'); ghost.inert = true;
     // The copy is the tab as it looks at rest (upstream dims the dragged tab itself), on a solid ground.
     for (const name of [...ghost.classList]) if (name.endsWith('_tabDragging')) ghost.classList.remove(name);
     ghost.classList.add('ft-tab-ghost');
@@ -801,21 +802,43 @@ function tabMotion() {
     drag.frame = requestAnimationFrame(follow);
     arrange();
   }
-  // The others close the lifted tab's place and part where upstream's caret says it would go.
-  function arrange() {
-    if (!drag || drag.landing) return;
-    const caret = drag.strip.querySelector('[data-dockkit-caret]');
-    const to = caret ? Number(caret.getAttribute('data-dockkit-caret')) : NaN;
+  // The others close the lifted tab's place and part where upstream's caret says it would go: in the tab's own row,
+  // or in another pane's row (a split or floating pane) when the caret is there.
+  function shiftRow(strip, shiftOf) {
+    strip.setAttribute('data-ft-tab-strip', '');
     let index = -1;
-    for (const node of children(drag.strip)) {
+    for (const node of children(strip)) {
       if (node.hasAttribute('data-dockkit-tab')) index++;
       // A slot moves with the tab after it.
       const next = node.hasAttribute('data-dockkit-tab') ? index : index + 1;
       if (node === drag.chip || next < 0) continue;
-      const shift = (next > drag.from ? -drag.step : 0) + (Number.isFinite(to) && next >= to ? drag.step : 0);
+      const shift = shiftOf(next);
       node.setAttribute('data-ft-tab-shift', '');
       node.style.transform = shift ? 'translateX(' + shift + 'px)' : '';
     }
+  }
+  function arrange() {
+    if (!drag || drag.landing) return;
+    const caret = document.querySelector('[data-dockkit-caret]');
+    const target = caret?.closest('[data-dockkit-strip-tabs]') || null;
+    const to = caret ? Number(caret.getAttribute('data-dockkit-caret')) : NaN;
+    const rows = new Set([drag.strip, ...(target ? [target] : [])]);
+    // Rows no longer involved go back to rest.
+    for (const node of document.querySelectorAll('[data-ft-tab-strip]')) {
+      if (rows.has(node)) continue;
+      node.removeAttribute('data-ft-tab-strip');
+      for (const item of node.querySelectorAll('[data-ft-tab-shift]')) item.style.transform = '';
+    }
+    const here = target === drag.strip && Number.isFinite(to);
+    shiftRow(drag.strip, next => (next > drag.from ? -drag.step : 0) + (here && next >= to ? drag.step : 0));
+    if (target && target !== drag.strip && Number.isFinite(to)) shiftRow(target, next => (next >= to ? drag.step : 0));
+  }
+  // Back to rest: every row this layer arranged, its own marks and the tab it lifted.
+  function rest(instant) {
+    const reset = [...document.querySelectorAll('[data-ft-tab-shift]')];
+    for (const node of reset) { if (instant) node.style.transition = 'none'; node.style.transform = ''; node.removeAttribute('data-ft-tab-shift'); }
+    if (instant) requestAnimationFrame(() => { for (const node of reset) node.style.transition = ''; });
+    for (const node of document.querySelectorAll('[data-ft-tab-strip]')) node.removeAttribute('data-ft-tab-strip');
   }
   function settle() {
     if (!drag || drag.landing) return;
@@ -824,8 +847,7 @@ function tabMotion() {
     cancelAnimationFrame(current.frame);
     // Upstream moves the tab on release; two frames later its new place is laid out.
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      for (const node of document.querySelectorAll('[data-ft-tab-shift]')) { node.style.transition = 'none'; node.style.transform = ''; node.removeAttribute('data-ft-tab-shift'); }
-      requestAnimationFrame(() => { for (const node of document.querySelectorAll('[style*="transition: none"]')) node.style.transition = ''; });
+      rest(true);
       const landed = document.querySelector('[data-dockkit-tab="' + CSS.escape(current.id) + '"]');
       const at = landed?.getBoundingClientRect();
       const done = () => {
@@ -863,6 +885,8 @@ function tabMotion() {
     removeEventListener('pointerdown', onDown, true); removeEventListener('pointermove', onMove, true);
     removeEventListener('pointerup', end, true); removeEventListener('pointercancel', end, true);
     if (drag) { cancelAnimationFrame(drag.frame); drag.ghost.remove(); drag = null; }
+    rest(true);
+    for (const node of document.querySelectorAll('[data-ft-tab-lifted],[data-ft-tab-lifted-slot]')) { node.removeAttribute('data-ft-tab-lifted'); node.removeAttribute('data-ft-tab-lifted-slot'); }
     document.documentElement.removeAttribute('data-ft-tab-drag');
   };
 }
