@@ -7,57 +7,11 @@ import {
   applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, MarkerType,
 } from '@xyflow/react';
 import flowCss from '@xyflow/react/dist/style.css';
+import { SIDES, colourOf, newId, fromCanvas, toCanvas } from './format.js';
+export { fromCanvas, toCanvas };
 
 export const BODY_ID = '@fundstrace/canvas/board';
-const SIDES = ['top', 'right', 'bottom', 'left'];
 const POSITION = {top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left};
-// JSON Canvas preset colours 1–6 (red, orange, yellow, green, cyan, purple).
-const PRESET = {1: '#e5484d', 2: '#f76b15', 3: '#e2b203', 4: '#30a46c', 5: '#12a5b0', 6: '#8e4ec6'};
-const colourOf = value => (value ? PRESET[value] || value : null);
-let idSeed = 0;
-const newId = () => Date.now().toString(16) + (idSeed++).toString(16).padStart(4, '0');
-
-// ---- JSON Canvas ↔ React Flow ------------------------------------------------
-export function fromCanvas(doc) {
-  const nodes = (Array.isArray(doc?.nodes) ? doc.nodes : []).filter(n => n && typeof n.id === 'string').map(n => ({
-    id: n.id, type: ['text', 'file', 'link', 'group'].includes(n.type) ? 'ft-' + n.type : 'ft-text',
-    position: {x: Number(n.x) || 0, y: Number(n.y) || 0},
-    width: Math.max(40, Number(n.width) || 250), height: Math.max(30, Number(n.height) || 60),
-    zIndex: n.type === 'group' ? -1 : 0,
-    data: {...n},
-  }));
-  const ids = new Set(nodes.map(n => n.id));
-  const edges = (Array.isArray(doc?.edges) ? doc.edges : []).filter(e => e && ids.has(e.fromNode) && ids.has(e.toNode)).map(e => ({
-    id: typeof e.id === 'string' ? e.id : newId(), source: e.fromNode, target: e.toNode,
-    sourceHandle: SIDES.includes(e.fromSide) ? e.fromSide + '-s' : null, targetHandle: SIDES.includes(e.toSide) ? e.toSide + '-t' : null,
-    label: typeof e.label === 'string' ? e.label : undefined,
-    markerEnd: e.toEnd === 'none' ? undefined : {type: MarkerType.ArrowClosed},
-    markerStart: e.fromEnd === 'arrow' ? {type: MarkerType.ArrowClosed} : undefined,
-    style: colourOf(e.color) ? {stroke: colourOf(e.color)} : undefined,
-    data: {...e},
-  }));
-  return {nodes, edges};
-}
-export function toCanvas(nodes, edges, previous) {
-  const extra = previous && typeof previous === 'object' ? Object.fromEntries(Object.entries(previous).filter(([k]) => k !== 'nodes' && k !== 'edges')) : {};
-  return {
-    ...extra,
-    nodes: nodes.map(n => {
-      const {id: _id, x: _x, y: _y, width: _w, height: _h, ...rest} = n.data || {};
-      return {...rest, id: n.id, type: n.type.slice(3), x: Math.round(n.position.x), y: Math.round(n.position.y),
-        width: Math.round(n.width ?? n.measured?.width ?? 250), height: Math.round(n.height ?? n.measured?.height ?? 60)};
-    }),
-    edges: edges.map(e => {
-      const {id: _id, fromNode: _f, toNode: _t, fromSide: _fs, toSide: _ts, ...rest} = e.data || {};
-      const side = handle => (handle ? handle.replace(/-[st]$/, '') : undefined);
-      const out = {...rest, id: e.id, fromNode: e.source, toNode: e.target};
-      if (side(e.sourceHandle)) out.fromSide = side(e.sourceHandle);
-      if (side(e.targetHandle)) out.toSide = side(e.targetHandle);
-      if (typeof e.label === 'string' && e.label) out.label = e.label; else delete out.label;
-      return out;
-    }),
-  };
-}
 
 // ---- Cards -------------------------------------------------------------------
 function Sides() {
@@ -123,32 +77,108 @@ export function filePathOf(resourceAddress) {
   const match = /^dsh-resource:\/\/file\/session\/[^/]+\/(.+)$/.exec(String(resourceAddress || ''));
   return match ? match[1].split('/').map(decodeURIComponent).join('/') : null;
 }
+function AskText({title, value, onClose}) {
+  const [text, setText] = useState(value);
+  const field = useRef(null);
+  useEffect(() => { field.current?.focus(); field.current?.select(); }, []);
+  return (
+    <form className="ftc-ask" role="dialog" aria-label={title}
+      onSubmit={event => { event.preventDefault(); onClose(text); }}
+      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(null); } }}>
+      <label>{title}<input ref={field} value={text} onChange={event => setText(event.target.value)} /></label>
+      <span className="ftc-ask-actions">
+        <button type="button" onClick={() => onClose(null)}>取消</button>
+        <button type="submit">确定</button>
+      </span>
+    </form>
+  );
+}
+// Undo keeps this many steps; each is the whole board as text.
+const HISTORY_LIMIT = 100;
 function Board({initial, resourceAddress, host}) {
   const parsed = useMemo(() => fromCanvas(initial.doc), [initial]);
   const [nodes, setNodes] = useState(parsed.nodes);
   const [edges, setEdges] = useState(parsed.edges);
   const [state, setState] = useState('已保存');
+  const [ask, setAsk] = useState(null);
   const flow = useReactFlow();
+  // The JSON Canvas document last read or written: unknown fields carry over from it.
+  const doc = useRef(initial.doc);
   const history = useRef({past: [], future: [], last: JSON.stringify(toCanvas(parsed.nodes, parsed.edges, initial.doc))});
   const timer = useRef(0);
+  // The text waiting to be written, whether a write is under way, and the hash of the file as last read or written.
+  const pending = useRef(null), saving = useRef(false), base = useRef(null);
+  const board = useRef(null), active = useRef(false);
   const path = filePathOf(resourceAddress);
+
+  // A newer file (the Agent drew on it, another window saved) replaces what is shown; it becomes an undo step.
+  const adopt = useCallback(latest => {
+    let next;
+    try { next = JSON.parse(latest.text); } catch { return; }
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return;
+    const shown = fromCanvas(next);
+    doc.current = next; base.current = latest.hash;
+    const h = history.current, compact = JSON.stringify(toCanvas(shown.nodes, shown.edges, next));
+    if (compact !== h.last) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; h.last = compact; }
+    setNodes(shown.nodes); setEdges(shown.edges);
+  }, []);
+  const flush = useCallback(async () => {
+    const text = pending.current;
+    if (text === null || saving.current) return;
+    pending.current = null; saving.current = true;
+    const result = path ? await host.save(path, text, base.current) : {saved: false};
+    saving.current = false;
+    if (result.saved) { base.current = result.hash; if (pending.current === null) setState('已保存'); else flush(); return; }
+    if (result.conflict) {
+      pending.current = null;
+      const latest = await host.read(path);
+      if (latest) adopt(latest);
+      setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存');
+      return;
+    }
+    setState('未能保存');
+  }, [path, adopt]);
 
   // Saves are debounced; each one records an undo step.
   useEffect(() => {
-    const text = JSON.stringify(toCanvas(nodes, edges, initial.doc), null, '\t') + '\n';
-    const compact = JSON.stringify(toCanvas(nodes, edges, initial.doc));
+    const text = JSON.stringify(toCanvas(nodes, edges, doc.current), null, '\t') + '\n';
+    const compact = JSON.stringify(toCanvas(nodes, edges, doc.current));
     if (compact === history.current.last) return;
+    pending.current = text;
     clearTimeout(timer.current);
     setState('正在保存…');
-    timer.current = setTimeout(async () => {
-      if (!history.current.restoring) { history.current.past.push(history.current.last); history.current.future = []; }
-      history.current.restoring = false;
-      history.current.last = compact;
-      const ok = path ? await host.save(path, text) : false;
-      setState(ok ? '已保存' : '未能保存');
+    timer.current = setTimeout(() => {
+      const h = history.current;
+      if (!h.restoring) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; }
+      h.restoring = false;
+      h.last = compact;
+      flush();
     }, 500);
     return () => clearTimeout(timer.current);
   }, [nodes, edges]);
+
+  // Closing the tab or switching files right after a change still saves it.
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    if (pending.current !== null && path) host.save(path, pending.current, base.current, {keepalive: true});
+  }, [path]);
+
+  // The file as it is now: its hash is the base for saves; while nothing is waiting, changes made elsewhere show.
+  useEffect(() => {
+    if (!path) return undefined;
+    let stopped = false;
+    const check = async () => {
+      if (stopped || saving.current || pending.current !== null) return;
+      if (base.current !== null && (document.hidden || !board.current?.offsetParent)) return;
+      const latest = await host.read(path);
+      if (stopped || !latest || saving.current || pending.current !== null) return;
+      if (base.current === null) { base.current = latest.hash; if (latest.text.trim() && latest.text !== initial.text) adopt(latest); }
+      else if (latest.hash !== base.current) adopt(latest);
+    };
+    check();
+    const every = setInterval(check, 3000);
+    return () => { stopped = true; clearInterval(every); };
+  }, [path, adopt]);
 
   const restore = useCallback(serialized => {
     const next = fromCanvas(JSON.parse(serialized));
@@ -164,26 +194,40 @@ function Board({initial, resourceAddress, host}) {
     h.past.push(h.last); h.last = h.future.pop(); restore(h.last);
   }, [restore]);
   useEffect(() => {
+    // Undo keys belong to the board only while the user is working on it (last pointer inside, and it is shown).
+    const point = event => { active.current = Boolean(board.current?.contains(event.target)); };
     const key = event => {
+      if (!active.current || !board.current?.offsetParent || ask) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || event.target.closest?.('textarea,input')) return;
       event.preventDefault(); if (event.shiftKey) redo(); else undo();
     };
     const open = event => host.openFile(event.detail);
     const link = event => host.openLink(event.detail);
+    window.addEventListener('pointerdown', point, true);
     window.addEventListener('keydown', key); window.addEventListener('ftc-open-file', open); window.addEventListener('ftc-open-link', link);
-    return () => { window.removeEventListener('keydown', key); window.removeEventListener('ftc-open-file', open); window.removeEventListener('ftc-open-link', link); };
-  }, [undo, redo]);
+    return () => {
+      window.removeEventListener('pointerdown', point, true);
+      window.removeEventListener('keydown', key); window.removeEventListener('ftc-open-file', open); window.removeEventListener('ftc-open-link', link);
+    };
+  }, [undo, redo, ask]);
 
-  const add = type => {
+  // An in-page text field (the desktop app has no window.prompt).
+  const requestText = (title, value) => new Promise(done => setAsk({title, value, done}));
+  const add = async type => {
     const center = flow.screenToFlowPosition({x: window.innerWidth / 2, y: window.innerHeight / 2});
     const size = type === 'group' ? {width: 480, height: 320} : {width: 260, height: 120};
-    const data = type === 'text' ? {type, text: ''} : type === 'group' ? {type, label: '分组'} : type === 'link' ? {type, url: window.prompt('网址', 'https://') || ''} : {type};
-    if (type === 'link' && !/^https?:\/\//i.test(data.url)) return;
+    let data;
+    if (type === 'link') {
+      const url = (await requestText('网址', 'https://'))?.trim() || '';
+      if (!/^https?:\/\/\S+/i.test(url)) return;
+      data = {type, url};
+    } else data = type === 'text' ? {type, text: ''} : type === 'group' ? {type, label: '分组'} : {type};
     setNodes(list => [...list, {id: newId(), type: 'ft-' + type, position: {x: center.x - size.width / 2, y: center.y - size.height / 2},
       ...size, zIndex: type === 'group' ? -1 : 0, data}]);
   };
   return (
-    <div className="ftc-board">
+    <div className="ftc-board" ref={board}>
+      {ask ? <AskText {...ask} onClose={value => { ask.done(value); setAsk(null); }} /> : null}
       <div className="ftc-toolbar">
         <button type="button" onClick={() => add('text')}>文字卡</button>
         <button type="button" onClick={() => add('group')}>分组</button>
@@ -198,8 +242,8 @@ function Board({initial, resourceAddress, host}) {
         onNodesChange={changes => setNodes(list => applyNodeChanges(changes, list))}
         onEdgesChange={changes => setEdges(list => applyEdgeChanges(changes, list))}
         onConnect={connection => setEdges(list => addEdge({...connection, id: newId(), markerEnd: {type: MarkerType.ArrowClosed}, data: {}}, list))}
-        onEdgeDoubleClick={(_event, edge) => {
-          const label = window.prompt('连线文字', edge.label || '');
+        onEdgeDoubleClick={async (_event, edge) => {
+          const label = await requestText('连线文字', edge.label || '');
           if (label !== null) setEdges(list => list.map(e => (e.id === edge.id ? {...e, label: label || undefined} : e)));
         }}
         onPaneClick={event => { if (event.detail === 2) add('text'); }}
@@ -231,6 +275,11 @@ const BOARD_CSS = `
 .ftc-file-path,.ftc-link-url{font-size:11px;color:var(--dsw-alias-label-secondary,#888);word-break:break-all}
 .ftc-handle{width:8px;height:8px;background:var(--dsw-alias-brand-primary,#3b82f6);border:0;opacity:0}
 .ftc-card:hover .ftc-handle,.ftc-card.is-selected .ftc-handle{opacity:1}
+.ftc-ask{position:absolute;z-index:10;top:44px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;min-width:300px;padding:12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1,#ddd);background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 8px 24px rgb(0 0 0/.18);font:12px/1.4 system-ui}
+.ftc-ask label{display:flex;flex-direction:column;gap:6px;color:var(--dsw-alias-label-secondary,#666)}
+.ftc-ask input{font:13px system-ui;padding:6px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,#ccc);background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#222)}
+.ftc-ask-actions{display:flex;justify-content:flex-end;gap:6px}
+.ftc-ask button{border:1px solid var(--dsw-alias-border-l2,#ccc);background:var(--dsw-alias-bg-layer-2,#f5f5f5);color:inherit;border-radius:6px;padding:3px 12px;cursor:pointer;font:inherit}
 .ftc-failed{padding:16px;color:var(--dsw-alias-state-error-primary,#c00);font:13px system-ui}
 `;
 let styled = false;
@@ -248,7 +297,7 @@ export function makeBody(host) {
     const ready = content?.kind === 'text' && content.eof;
     const initial = useMemo(() => {
       if (!ready) return null;
-      try { return {doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { return {error: true}; }
+      try { return {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { return {error: true}; }
     }, [ready, resourceAddress]);
     if (!initial) return <div className="ftc-board" />;
     if (initial.error) return <div className="ftc-failed">这个白板文件不是有效的 JSON Canvas，未作改动。</div>;
@@ -260,16 +309,29 @@ export function apply(ctx) {
   const sessionOf = address => /^dsh-resource:\/\/file\/session\/([^/]+)\//.exec(String(address || ''))?.[1];
   let lastAddress = null;
   const host = {
-    async save(id, text) {
-      const response = await fetch('/__agent/outputs/save', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id, text})}).catch(() => null);
-      return Boolean(response?.ok && (await response.json().catch(() => null))?.saved);
+    async save(id, text, base, {keepalive = false} = {}) {
+      const body = JSON.stringify({id, text, ...(base ? {base} : {})});
+      // keepalive (a save as the tab closes) only carries small bodies; a large one goes as an ordinary request.
+      const response = await fetch('/__agent/outputs/save', {method: 'POST', headers: {'content-type': 'application/json'}, body, keepalive: keepalive && body.length < 60000}).catch(() => null);
+      const result = response?.ok ? await response.json().catch(() => null) : null;
+      return result && typeof result === 'object' ? result : {saved: false};
+    },
+    async read(id) {
+      const response = await fetch('/__agent/outputs/read?id=' + encodeURIComponent(id), {cache: 'no-store'}).catch(() => null);
+      const result = response?.ok ? await response.json().catch(() => null) : null;
+      return typeof result?.text === 'string' && typeof result.hash === 'string' ? result : null;
     },
     openFile(file) {
       const session = sessionOf(lastAddress);
       if (!session || !file) return;
       ctx.sidebarRight.openResource('dsh-resource://file/session/' + session + '/' + String(file).split('/').map(encodeURIComponent).join('/'), {revealIfOpened: true});
     },
-    openLink(url) { if (/^https?:\/\//i.test(String(url))) ctx.sidebarRight.openTab('browser', {params: {url}}); },
+    // Web pages open in the window's 浏览器 (which is not the case's); on its own, upstream's browser tab here.
+    openLink(url) {
+      if (!/^https?:\/\//i.test(String(url))) return;
+      if (window.parent !== window) window.parent.postMessage({type: 'fundstrace-preview:browser', url: String(url)}, location.origin);
+      else ctx.sidebarRight.openTab('browser', {params: {url}});
+    },
   };
   const Body = makeBody(host);
   const Tracked = props => { lastAddress = props.resourceAddress; return <Body {...props} />; };

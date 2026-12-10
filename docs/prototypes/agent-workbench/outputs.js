@@ -577,6 +577,8 @@
   window.addEventListener('message', event => {
     if (event.origin !== location.origin || (event.source !== caseFrame.contentWindow && event.source !== toolsFrame.contentWindow)) return;
     if (event.data?.type === 'fundstrace-preview:escape') leave();
+    // A board's web card: the page opens in the window's 浏览器.
+    else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
     else if (event.data?.type === 'fundstrace-preview:fullscreen') fullScreen(event.data.on === true);
     else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
   });

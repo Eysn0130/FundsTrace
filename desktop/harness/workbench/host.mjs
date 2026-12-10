@@ -69,9 +69,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
     const home=homeFor(await realpath(root),identity);
     await mkdir(home,{mode:0o700,recursive:true});
-    // The settings Host's home is never purged with closed cases (it holds settings and credentials).
-    // Only case homes are purged with closed cases; the settings and tools homes stay.
-    const record=homes.get(home) ?? {caseKey,running:0,keep:role!=='case'};
+    // The settings Host's home is never purged (it holds settings and credentials). A case home goes once its case is
+    // closed and nothing runs in it; a window's tools home goes the same way once its Host has stopped.
+    const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
@@ -111,12 +111,13 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       await rm(target,{recursive:true,force:true});
       await rename(incoming,target);
       const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
-      for (const name of ['.credentials.yaml','.env']) {
+      // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
+      for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
         await rm(path.join(home,'dsh',name),{force:true});
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
       // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
-      await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
+      if (role!=='tools') await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }

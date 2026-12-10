@@ -1,7 +1,8 @@
 // 本案文件 lists only the files in the case's private working folder and acts on
 // them for Main. Identifiers are workspace-relative paths; absolute paths stay
 // in Main. Hidden, temporary and linked entries are never listed or acted on.
-import { link, lstat, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { link, lstat, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 const LIMIT = 2000, DEPTH = 6;
@@ -113,15 +114,30 @@ async function writeWhole(file, text) {
   try { await rename(temp, file); } catch (error) { await unlink(temp).catch(() => {}); throw error; }
 }
 /** Save a board the user edited: an existing .canvas file in the case folder, with JSON Canvas content. */
-export async function saveCanvas(work, id, text) {
-  if (!canvasName(id) || typeof text !== 'string' || Buffer.byteLength(text) > CANVAS_LIMIT) return false;
+const digest = text => createHash('sha256').update(text).digest('hex');
+/**
+ * Replace a board whole. With `base` (the hash of the text the board last read or wrote), a file changed elsewhere
+ * since is left alone and reported as a conflict, so the Agent's or another window's change is never overwritten.
+ */
+export async function saveCanvas(work, id, text, base) {
+  if (!canvasName(id) || typeof text !== 'string' || Buffer.byteLength(text) > CANVAS_LIMIT) return {saved: false};
   let doc;
-  try { doc = JSON.parse(text); } catch { return false; }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+  try { doc = JSON.parse(text); } catch { return {saved: false}; }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return {saved: false};
   const file = await resolveOutput(work, id);
-  if (!file) return false;
+  if (!file) return {saved: false};
+  if (typeof base === 'string' && digest(await readFile(file)) !== base) return {saved: false, conflict: true};
   await writeWhole(file, text);
-  return true;
+  return {saved: true, hash: digest(Buffer.from(text))};
+}
+/** A board's current text and its hash (see saveCanvas). */
+export async function readCanvas(work, id) {
+  if (!canvasName(id)) return null;
+  const file = await resolveOutput(work, id);
+  if (!file) return null;
+  const bytes = await readFile(file);
+  if (bytes.length > CANVAS_LIMIT) return null;
+  return {text: bytes.toString('utf8'), hash: digest(bytes)};
 }
 /** Create an empty board in the case folder (新建白板); a name already taken gets a number. */
 export async function createCanvas(work, base = '白板') {
