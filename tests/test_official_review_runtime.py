@@ -29,8 +29,16 @@ import test_official_review_mcp as gate
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "desktop/review-runtime/profile"
 FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
-installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "darwin",
+installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
                                reason="needs the reviewed Harness installation on a supported host")
+windows = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "win32",
+                             reason="needs the reviewed Harness installation on Windows")
+
+
+@pytest.fixture(autouse=True)
+def windows_review_switched_on(monkeypatch):
+    """The Windows container ships switched off. These checks are its evidence, so they switch it on."""
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
 ONE_PAGE = {"P1": [17, 18]}
 
 
@@ -289,3 +297,63 @@ def test_harness_leaves_nothing_of_the_review_on_disk():
 
     assert seen["text"] == []
     assert not [name for name in seen["files"] if "/sessions/" in name or name.endswith(".jsonl")]
+
+
+def test_windows_layouts_match_the_sdk_sizes():
+    import ctypes
+
+    from app.services import review_isolation_win as isolation
+
+    assert {kind.__name__: ctypes.sizeof(kind) for kind in isolation.WIN64_SIZES} == {
+        kind.__name__: size for kind, size in isolation.WIN64_SIZES.items()}
+
+
+def test_support_files_in_the_repository_are_the_registered_ones():
+    for name, digest in runtime.SUPPORT_FILES.items():
+        assert sha256((PROFILE.parent / name).read_bytes()).hexdigest() == digest
+
+
+@windows
+def test_windows_review_is_refused_while_switched_off(monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", False)
+    review_host = host.ReviewHost(FILES, NODE, PROFILE)
+
+    assert review_host.available() == host.UNAVAILABLE
+    with pytest.raises(models.ProviderError):
+        review_host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
+                        before_request=None)
+
+
+@windows
+def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe():
+    done = _review([gate.asks("P1"), gate.says(gate.ANSWER)])
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1"])
+    facts = done.host.facts
+    assert facts["isolation"] == "windows-appcontainer" and facts["capabilities"] == 0
+    assert facts["container_sid"].startswith("S-1-15-2-")
+    # No listener of this process was reached from inside, and each address was tried.
+    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 2 and "connected" not in facts["probes"]
+    assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
+    assert facts["links"] == 0 and facts["timed_out"] is False
+    # Inside the container the native path answer is refused; the support module answered instead.
+    assert facts["realpath"]["calls"] > 0 and facts["realpath"]["passed_on"] == {}
+
+
+@windows
+def test_pipe_drops_a_client_outside_the_container():
+    from app.services import review_isolation_win as isolation
+
+    _sid, expected = isolation.container_sid()
+    relay = isolation._PipeRelay(1, expected)
+    try:
+        with open(relay.name, "r+b", buffering=0) as client:
+            client.write(b"GET /mcp HTTP/1.0\r\n\r\n")
+            try:
+                answer = client.read(1)
+            except OSError:
+                answer = b""
+        assert answer == b""
+        assert (relay.relayed, relay.dropped) == (0, 1)
+    finally:
+        relay.close()

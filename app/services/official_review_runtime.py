@@ -31,6 +31,12 @@ PROFILE_FILES = {
     "package.json": "547727d08919678c2b42adec0e3d7a591d0243797a90b6085a636e9ca252c10a",
     "cordis.patch.yml": "dfd0b6379546a26f90a26e899fbd62411d3b4e466ea84ff5c2baed404b87824f",
 }
+# FundsTrace's own files beside the profile. They run inside the Windows review
+# container, outside the Harness packages: the way out to the gate and the path answer.
+SUPPORT_FILES = {
+    "relay.mjs": "f0219c19d90a1b62ccf11bc86e4add61e3408f1dd427342280e512d5beb5593a",
+    "realpath.mjs": "3dbbae2fb8f60ccdd18a0bc16b608fde7c2a8206d6c3d0d6f606f7c39d4dd0cb",
+}
 # Every package a review run loads, and the packages whose manifests lead the
 # Harness from its command-line package to those.
 PACKAGES = (
@@ -107,6 +113,7 @@ def _inventory(root, name):
 def verify(root, node, profile):
     """Return the entry point once the review files, Node and the profile match their receipts.
 
+    On Windows the two support files beside the profile folder are checked as well.
     `root` is either the whole reviewed installation or the review subset made by `stage`;
     only the review packages' files are read. Links are refused: inside the Windows
     review container a path stands for itself.
@@ -121,9 +128,10 @@ def verify(root, node, profile):
             file = root.joinpath(*PurePosixPath(path).parts)
             if file.is_symlink() or _digest(file) != digest:
                 raise ProviderError("official review installation invalid")
-        for file, digest in PROFILE_FILES.items():
-            if (profile / file).is_symlink() or _digest(profile / file) != digest:
-                raise ProviderError("official review installation invalid")
+        for folder, files in ((profile, PROFILE_FILES), (profile.parent, SUPPORT_FILES if name.startswith("win32") else {})):
+            for file, digest in files.items():
+                if (folder / file).is_symlink() or _digest(folder / file) != digest:
+                    raise ProviderError("official review installation invalid")
     except OSError:
         raise ProviderError("official review installation invalid") from None
     return root.joinpath(*PurePosixPath(CLI).parts)

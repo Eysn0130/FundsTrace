@@ -51,3 +51,39 @@ jobs:
           echo "FUNDS_TRACE_REVIEW_FILES=$stage" >> "$GITHUB_ENV"
       - name: Review contract with the real Harness
         run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install the test environment
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Fetch the official Node the Harness receipts name
+        run: |
+          $reviewed = Get-Content desktop/harness/runtime/reviewed.json -Raw | ConvertFrom-Json
+          $archive = $reviewed.'win32-x64'.archive
+          $file = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v24.22.3/$archive" -OutFile $file
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $reviewed.'win32-x64'.archiveSha256) { throw 'Unexpected Node archive' }
+          Expand-Archive -LiteralPath $file -DestinationPath (Join-Path $env:RUNNER_TEMP 'node')
+          $node = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'node') -Recurse -Filter node.exe | Select-Object -First 1).FullName
+          "FUNDS_TRACE_REVIEW_NODE=$node" >> $env:GITHUB_ENV
+      - name: Stage the reviewed Harness installation and its review subset
+        run: |
+          $stage = python desktop/harness/runtime/stage.py --node $env:FUNDS_TRACE_REVIEW_NODE --target win32-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Harness staging failed' }
+          $subset = Join-Path $env:RUNNER_TEMP 'FundsTrace 复审 runtime'
+          python -m app.services.official_review_runtime $stage $subset win32-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Review subset staging failed' }
+          "FUNDS_TRACE_REVIEW_FILES=$subset" >> $env:GITHUB_ENV
+      - name: Review contract inside the Windows container
+        run: python -m pytest tests/test_official_review_runtime.py -q -x
