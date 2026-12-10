@@ -6,7 +6,6 @@
   const psfCanvas = document.querySelector('#startup-psf');
   const statusLabel = document.querySelector('.startup-wait-label');
   const statusPct = document.querySelector('.startup-wait-pct');
-  const track = document.querySelector('.startup-wait-track');
   const opticalCtx = opticalCanvas?.getContext?.('2d') || null;
   const psfCtx = psfCanvas?.getContext?.('2d') || null;
   const media = matchMedia('(prefers-reduced-motion: reduce)');
@@ -83,7 +82,7 @@
   const STAGES = Object.freeze({
     start: { mark: 0.06, text: '正在启动' },
     backend: { mark: 0.2, text: '正在启动数据服务' },
-    database: { mark: 0.4, text: '正在准备案件库（升级后首次启动可能需要几分钟）' },
+    database: { mark: 0.4, text: '正在准备案件库，升级后首次可能需几分钟' },
     workbench: { mark: 0.65, text: '正在打开工作台' },
     data: { mark: 0.85, text: '正在加载案件数据' },
   });
@@ -441,7 +440,6 @@
       const hadPrevious = displayedStageText !== '';
       displayedStageText = nextStage;
       if (statusLabel) statusLabel.textContent = nextStage;
-      track?.setAttribute('aria-valuetext', nextStage);
       if (hadPrevious) stageChangedAt = elapsed;
     }
     const fadeAge = elapsed - stageChangedAt;

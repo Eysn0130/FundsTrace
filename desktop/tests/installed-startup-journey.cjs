@@ -287,7 +287,7 @@ function assertWaitingObservation(value) {
   }
   const opaque = samples.every(sample => near(sample.backdropOpacity, 1, .001));
   assert.ok(samples.at(-1).time >= 2000, 'STARTUP_WAITING_OBSERVATION_TOO_SHORT');
-  if (!reduced) assert.ok(samples.at(-1).progress >= .05 && samples.at(-1).progress < .96, 'STARTUP_WAITING_PROGRESS_STALLED');
+  if (!reduced) assert.ok(samples.at(-1).progress >= .195 && samples.at(-1).progress < .96, 'STARTUP_WAITING_PROGRESS_STALLED');
   return { initialOpaqueObserved:opaque, initialOpaqueCoverage:value.installedAt <= 1200 ? 'early-attach' : 'late-attach',
     finalBackdropOpacity:samples.at(-1).backdropOpacity, finalProgress:samples.at(-1).progress, reducedMotion:reduced,
     frameIntervals:frameSummary(samples) };
@@ -406,7 +406,7 @@ async function createInstalledStartupProbe({ cdp, target, evaluate, until, scree
         const value = await read();
         const last = value?.samples.at(-1);
         return last?.time >= 2000 && near(last.backdropOpacity, 1, .001)
-          && (last.motion === 'reduce' || last.progress >= .05);
+          && (last.motion === 'reduce' || last.progress >= .195);
       }, 6000);
       let waiting;
       try { waiting = assertWaitingObservation(latest); }

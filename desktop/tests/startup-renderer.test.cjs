@@ -40,7 +40,6 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
   const optical = canvasMock();
   const psf = canvasMock();
   const label = { textContent: '正在启动' };
-  const track = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
   const pct = { textContent: '00%' };
   const animatedElement = { animate(keyframes, options) {
     const animation = { keyframes, options, currentTime: null, paused: false, canceled: false,
@@ -51,7 +50,7 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
   const elements = new Map([
     ['#startup-surface', surface], ['.startup-brand', brand],
     ['#startup-optical', optical], ['#startup-psf', psf],
-    ['.startup-wait-label', label], ['.startup-wait-pct', pct], ['.startup-wait-track', track],
+    ['.startup-wait-label', label], ['.startup-wait-pct', pct],
     ['.startup-original-sweep', animatedElement], ['.startup-amber-light', animatedElement],
   ]);
   const motionListeners = new Set();
@@ -85,7 +84,7 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
     },
   });
   return {
-    surface, document, animations, writes, properties, observer, optical, psf, label, pct, track,
+    surface, document, animations, writes, properties, observer, optical, psf, label, pct,
     get completed() { return completed; },
     get unsubscribed() { return unsubscribed; },
     get layoutReads() { return layoutReads; },
@@ -127,7 +126,6 @@ test('waiting holds a pure opaque curtain and moves only with the real startup s
   view.frame(30700);
   assert.equal(view.value('progress'), 0.2);
   assert.equal(view.label.textContent, '正在启动数据服务');
-  assert.equal(view.track.attributes['aria-valuetext'], '正在启动数据服务');
 
   view.stage('database', 31000);
   view.frame(90000);

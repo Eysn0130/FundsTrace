@@ -217,6 +217,7 @@ test('waiting rejects premature readiness, backdrop leaks, reversed progress and
     [value => { value.samples[2].backdropOpacity = .8; }, /STARTUP_WAITING_BACKDROP_ENDPOINT/],
     [value => { value.samples[2].progress = .2; }, /STARTUP_WAITING_PROGRESS_REVERSED/],
     [value => { value.samples.at(-1).progress = 1; }, /STARTUP_WAITING_PROGRESS_RANGE/],
+    [value => { for (const sample of value.samples) sample.progress = .06; }, /STARTUP_WAITING_PROGRESS_STALLED/],
     [value => { value.scriptErrors = 1; }, /STARTUP_SCRIPT_ERROR/],
     [value => { value.cspViolations = 1; }, /STARTUP_CSP_VIOLATION/],
   ]) {

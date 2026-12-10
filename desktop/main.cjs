@@ -448,9 +448,10 @@ else {
         throw error;
       }
       if (quitting || primary.isDestroyed()) return;
+      // Buttons must not appear midway through the reveal.
+      clearTimeout(controlsTimer);
       startup.finish();
       const finishedStartup = await startup.finished;
-      clearTimeout(controlsTimer);
       if (!finishedStartup || quitting || primary.isDestroyed()) return;
       shells.get(primary)?.setChromeVisible(true);
       menuReady = true;
