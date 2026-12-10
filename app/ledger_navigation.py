@@ -460,8 +460,9 @@ def proven(case_id, account, anchor, direction):
     return decisions[0]
 
 
-# A bare clock is some local time, from UTC-12 to UTC+14: against a UTC instant it may be off by 14 hours.
-_ZONE_SPREAD = timedelta(hours=14)
+# A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
+# [L - 14 h, L + 12 h].
+_AHEAD, _BEHIND = timedelta(hours=14), timedelta(hours=12)
 
 
 def _other_basis_between(case_id, account, zoned, low, high):
@@ -469,12 +470,14 @@ def _other_basis_between(case_id, account, zoned, low, high):
     (bare, for a ``zoned`` anchor; with a stated offset otherwise) that could lie between ``low`` and
     ``high`` (the anchor's clocks; None: unbounded) under some local zone."""
     clauses, params = [], [case_id, account, account, account]
+    # Bare bounds against offset instants, or offset bounds against bare clocks.
+    before, after = (_BEHIND, _AHEAD) if zoned else (_AHEAD, _BEHIND)
     if low is not None:
         clauses.append(f"{transaction_time.sql_clock()} >= cast(? as timestamp)")
-        params.append(transaction_time.text(low - _ZONE_SPREAD))
+        params.append(transaction_time.text(low - before))
     if high is not None:
         clauses.append(f"{transaction_time.sql_clock()} <= cast(? as timestamp)")
-        params.append(transaction_time.text(high + _ZONE_SPREAD))
+        params.append(transaction_time.text(high + after))
     return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
         and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}

@@ -425,16 +425,19 @@ def test_late_third_row_revokes_pair_outside_canvas_and_withdrawal_reassesses(cl
     assert client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]["total"] == "37.41"
     _, late = add_source(client, cid, encoded([third]), "late.csv")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    # The competing row revokes the pair proof; the tracked pair now waits for
-    # judgment and counts once (P0-2 pending group of 2 debits and 1 credit).
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, '37.41')
+    # The competing row revokes the pair proof. Two debits against one credit in
+    # one 120-second window: the least gap is no evidence of which debit has no
+    # counterpart, so the tracked pair is no longer folded by rule; each record
+    # counts and the edge waits for judgment with a dot (P0-M, ruling 2026-12-10).
+    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
+    assert len(graph["mirror_pending"]) == 1
     assert graph["funds"]["confirmed_event_count"] == 0
     for row in original:
         sources = client.get(f"/api/v1/cases/{cid}/flows/{row['id']}/sources").json()
         assert all("current_bank_posting_pair_proof" not in source["record_details"] for source in sources["items"])
         assert all(source["record_details"].get("current_bank_posting_pair_pending") for source in sources["items"])
-    # Not certain money: the pending pair's upper bound counts the transfer once.
-    assert graph["funds"]["totals"][0]["upper"] == "37.41" and graph["funds"]["totals"][0]["amount"] is None
+    # Not certain money: until judged, each record's amount counts toward the upper bound.
+    assert graph["funds"]["totals"][0]["upper"] == "74.82" and graph["funds"]["totals"][0]["amount"] is None
     response = client.delete(f"/api/batches/{late['result']['batch_id']}", params={"case_id": cid})
     assert response.status_code == 200, response.text
     graph = client.get("/api/graph", params={"case_id": cid}).json()
