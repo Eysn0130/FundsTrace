@@ -1018,7 +1018,7 @@ def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, ma
     again = again.json()
     assert again["table_summary"]["reason_counts"] == summary["reason_counts"]
     body = {"mode": again["mode"], "mapping": again["mapping"], "mark_accounts": [],
-            "ready_revision": (again.get("layout_review") or again["ready_evidence"])["revision"]}
+            "ready_revision": again["layout_review"]["revision"]}
     committed_response = client.post(base + "/commit", json=body)
     assert committed_response.status_code == 200, committed_response.text
     from test_reported_endpoint_refresh import poll

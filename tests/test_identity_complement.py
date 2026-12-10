@@ -706,3 +706,62 @@ def test_a_blank_first_tier_lets_differing_query_and_bare_accounts_hold_the_row(
     assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
     _job, flows, _stats = committed(client, case, view)
     assert edges(flows) == [("SYN-OWN", "SYN-PEER-2", "2.00")]
+
+
+# Review of 48caec55 (high 1, medium 2, medium 4) -----------------------------------
+
+def remap(client, case, view, **mapping):
+    base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+    response = client.post(base + "/preview", json={"mode": view["mode"], "mapping": {**view["mapping"], **mapping}})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("field,column,expected", [
+    ("self_account", "本方卡号", {"SYN-CARD-K"}),
+    ("self_card", "本方账号", {"SYN-ACC-A"}),
+    ("self_account", "查询卡号", {"SYN-QCARD"})])
+def test_a_cross_class_remap_reads_only_the_mapped_column(client, make_case, field, column, expected):
+    head = ["交易时间", "本方账号", "本方卡号", "查询卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-ACC-A", "SYN-CARD-K", "SYN-QCARD", "SYN-PEER-1", "收", "10.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    changed = remap(client, case, view, **{field: column})
+    assert changed["mapping"][field] == column
+    _job, flows, _stats = committed(client, case, changed)
+    [stored] = db.q_raw("select mapping_json from import_sessions where import_id=?", [view["import_id"]])
+    assert json.loads(stored["mapping_json"])[field] == column
+    if field == "self_account":
+        assert {item["raw_self_account"] for item in flows} == expected
+
+
+def test_after_a_remap_a_blank_query_account_is_not_filled_from_the_query_card(client, make_case):
+    head = ["交易时间", "本方账号", "查询账号", "查询卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-OWN", "SYN-QACC", "SYN-QCARD", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "SYN-OWN", "", "SYN-QCARD", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    changed = remap(client, case, view, self_account="查询账号")
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+    _job, flows, _stats = committed(client, case, changed)
+    assert {item["raw_self_account"] for item in flows} == {"SYN-QACC"}
+
+
+def test_identity_marks_are_counted_alike_in_every_carrier(client, make_case):
+    rows = [row(5, "SYN-OWN-1", "SYN-OTHER", "SYN-PEER-1", "收", "100.00", "1100.00"),
+            row(6, "SYN-OWN-1", "SYN-OWN-1", "SYN-PEER-2", "付", "20.00", "1080.00")]
+    payload = lines(HEAD, *rows)
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as target:
+        target.writestr("marks.csv", payload)
+    counts = {}
+    for carrier in ("alone", "zip", "directory"):
+        base = f"/api/v1/cases/{make_case(carrier)}/imports"
+        if carrier == "directory":
+            response = client.post(base + "/directory/preview", files=[("files", ("marks.csv", payload))])
+        else:
+            upload = ("marks.csv", payload) if carrier == "alone" else ("marks.zip", zipped.getvalue())
+            response = client.post(base + "/preview", files={"file": upload})
+        assert response.status_code == 200, response.text
+        counts[carrier] = response.json()["table_summary"].get("question_counts", {}).get(identity_complement.CONFLICT_FIELD)
+    assert counts == {"alone": 1, "zip": 1, "directory": 1}, counts

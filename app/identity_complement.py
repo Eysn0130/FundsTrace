@@ -45,6 +45,20 @@ Row reading (table_import._ranked_identity, advisor review of the I1 design):
 - only a tier 1 card is recorded as the row's own card, and not on a marked
   row, so a card a lower tier names never becomes a case-wide card alias (B1).
 
+Layout and mapping (reviews of 354e90df and 48caec55):
+
+- first-tier account and card columns alone keep the reported-endpoint layout
+  (table-v158), read by tier inside it; a query, bare or near-end column
+  leaves it for the ordinary layout;
+- a header whose own class names repeat (本方账号 written twice) is read by
+  the former reading as a whole: a repeated heading proves no owner;
+- a mapping naming the column the preview shows for a field keeps the tiers;
+  an explicit remap of self_account or self_card to any other column (of
+  either class) reads single columns as the former reading did: the mapped
+  column, and the other field's shown column unless it is a query column;
+- marks are counted per accepted row while parsing (QUESTION_COUNTS) and
+  summed over an archive's members.
+
 The reading is versioned on the prepared session (``SESSION_KEY`` through the
 import gate, services.imports._READING_GATES) like the long-number reading. A
 source records it (``RECEIPT_KEY``) when its header had a column this reading

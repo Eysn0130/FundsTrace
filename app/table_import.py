@@ -4816,6 +4816,37 @@ def _ranked(candidates):
     return any("identity_rank" in item for field in ("self_account", "self_card") for item in candidates.get(field, ()))
 
 
+_IDENTITY_KEYS = ("identity_rank", "identity_fill", "identity_tiers", "merchant_columns")
+
+
+def _identity_shown(candidates):
+    """{"self_account": item, "self_card": item} the preview shows: each class's first column of its highest tier."""
+    shown = {}
+    for field, items in zip(("self_account", "self_card"), _identity_columns(candidates, "self_account")):
+        shown[field] = next((item for item in items if item.get("index") is not None
+                             and item.get("identity_fill") == "primary"), None)
+    return shown
+
+
+def _explicit_identity(candidates, shown, remapped):
+    """After an explicit remap of an own field, read single columns as the former reading did:
+    the field(s) remapped by their mapped column, the other by its shown column unless that is
+    a query column (medium 2 of the review of 48caec55)."""
+    def plain(item):
+        return {key: value for key, value in item.items() if key not in _IDENTITY_KEYS}
+    for field in ("self_account", "self_card"):
+        if field in remapped:
+            candidates[field] = [plain(item) for item in candidates.get(field, ())
+                                 if item.get("index") is not None and "identity_rank" not in item] or [
+                plain(item) for item in candidates.get(field, ())]
+            continue
+        item = shown.get(field)
+        if item is not None and item.get("identity_rank", 1) != 2:
+            candidates[field] = [{**plain(item), "identity_kind": "card" if field == "self_card" else "account"}]
+        else:
+            candidates.pop(field, None)
+
+
 def _same_identity(left, right):
     """One number by its letters-and-digits key (F15), or by its text where either has none (B3)."""
     left_key, right_key = _spelling_key(left), _spelling_key(right)
@@ -7083,6 +7114,11 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     if proved_bank_roles:
         opening_bank_columns = {item["index"] for item in candidates.get("counter_bank", ())}
     pinned_mapping = {}
+    # The column the preview shows for each own field of a class read by tier
+    # (identity_complement); an explicit remap of either field reads only the
+    # columns mapped (reviews of 48caec55, high 1 and medium 2).
+    identity_shown = _identity_shown(candidates) if _ranked(candidates) else {}
+    identity_remapped = set()
     for field, column in (mapping or {}).items():
         if field not in (mapping_fields(profile) if profile in CONTRACT_PROFILES else FINANCIAL_MAPPING_FIELDS if profile == FINANCIAL_PROFILE else _ALIASES) or not isinstance(column, str):
             raise TableImportError("表格映射字段无效")
@@ -7146,16 +7182,17 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     raise TableImportError("所选币种原列与交易币种职责不符")
                 error = "region_mapping_conflict"
                 continue
-        if field in {"self_account", "self_card"} and _ranked(candidates) and index in {
-                next((item["index"] for item in items if item.get("index") is not None
-                      and item.get("identity_fill") == "primary"), None)
-                for items in _identity_columns(candidates, "self_account")}:
-            # Naming the column the preview shows for the class (as a repeated
-            # preview mapping does) keeps the class read by tier. Choosing any
-            # other column is an explicit remap: only that column is read
-            # (identity safety, full-ci of 354e90df).
-            pinned_mapping[field] = column
-            continue
+        if field in {"self_account", "self_card"} and identity_shown:
+            shown = identity_shown.get(field)
+            if shown is not None and shown["index"] == index:
+                # Naming the column the preview shows for this field (as a
+                # repeated preview mapping does) keeps the class read by tier,
+                # as the automatic choice it is.
+                pinned_mapping[field] = column
+                recognized[field] = (index, _mapping_basis(shown))
+                continue
+            # Any other column, of either class, is an explicit remap.
+            identity_remapped.add(field)
         if index in proved_columns:
             pinned_mapping[field] = column
             continue
@@ -7220,6 +7257,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             # additional same-role validators from the source contract.
         else:
             candidates[field] = [explicit]
+    if identity_remapped:
+        _explicit_identity(candidates, identity_shown, identity_remapped)
     if manual_mapping_evidence:
         for field, column in pinned_mapping.items():
             for item in candidates.get(field, ()):
