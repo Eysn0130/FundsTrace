@@ -17,7 +17,7 @@ param(
     [switch]$NoCapture,
     [switch]$KeepFirewallOn
 )
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 Set-StrictMode -Version 2
 $Kit = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RunId = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
@@ -93,14 +93,14 @@ public static class SaferLaunch {
 }
 '@
 
-function Invoke-AsNormalUser([string]$Label, [string[]]$Arguments, [int]$TimeoutMinutes = 30) {
-    # The child writes its own files; a wrapper records whoami and the exit code.
-    $Line = '"' + $Python + '" ' + (($Arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' ')
-    $Wrapper = Join-Path $Out ($Label + '.cmd')
-    $Log = Join-Path $Out ($Label + '.log')
-    [IO.File]::WriteAllText($Wrapper, "@echo off`r`nchcp 65001 >nul`r`nwhoami /groups /fo csv > `"$Out\$Label.whoami.csv`"`r`n$Line > `"$Log`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n", [Text.Encoding]::ASCII)
-    $Code = [SaferLaunch]::Run(('cmd.exe /d /c "' + $Wrapper + '"'), $Repo, [uint32]($TimeoutMinutes * 60000))
-    return $Code
+function Invoke-AsNormalUser([string]$Label, [string[]]$Arguments, [hashtable]$Environment = @{}, [int]$TimeoutMinutes = 30) {
+    # Every path goes through a UTF-8 JSON file: the command line carries only ASCII-safe quoting of that file.
+    $Spec = [ordered]@{ argv = @($Python) + $Arguments; cwd = $Repo; env = $Environment
+        log = (Join-Path $Out ($Label + '.log')); whoami = (Join-Path $Out ($Label + '.whoami.csv')) }
+    $SpecPath = Join-Path $Out ($Label + '.spec.json')
+    [IO.File]::WriteAllText($SpecPath, ($Spec | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    $Line = '"' + $Python + '" "' + (Join-Path $Kit 'w2_exec.py') + '" "' + $SpecPath + '"'
+    return [SaferLaunch]::Run($Line, $Repo, [uint32]($TimeoutMinutes * 60000))
 }
 
 # ---- item 1: baseline
@@ -153,15 +153,13 @@ try {
 }
 
 # ---- contract tests of the product against the installed runtime, normal-user token
-$env:FUNDS_TRACE_REVIEW_FILES = Join-Path $ReviewRoot 'files'
-$env:FUNDS_TRACE_REVIEW_NODE = Join-Path $ReviewRoot 'fundstrace-review-node.exe'
-$Wrapper = Join-Path $Out 'contract.cmd'
-[IO.File]::WriteAllText($Wrapper, ("@echo off`r`nset FUNDS_TRACE_REVIEW_FILES=$env:FUNDS_TRACE_REVIEW_FILES`r`nset FUNDS_TRACE_REVIEW_NODE=$env:FUNDS_TRACE_REVIEW_NODE`r`n" +
-    "`"$Python`" -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider -rA --junitxml=`"$Out\contract.xml`" > `"$Out\contract.log`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n"), [Text.Encoding]::ASCII)
-$Summary.contract_exit = [SaferLaunch]::Run(('cmd.exe /d /c "' + $Wrapper + '"'), $Repo, 1800000)
+$ReviewEnvironment = @{ FUNDS_TRACE_REVIEW_FILES = (Join-Path $ReviewRoot 'files'); FUNDS_TRACE_REVIEW_NODE = (Join-Path $ReviewRoot 'fundstrace-review-node.exe') }
+$Summary.contract_exit = Invoke-AsNormalUser 'contract' @('-m', 'pytest', 'tests/test_official_review_runtime.py', '-q', '-p', 'no:cacheprovider', '-rA',
+    ('--junitxml=' + (Join-Path $Out 'contract.xml'))) $ReviewEnvironment
 
 # ---- item 6: loopback exemption, administrator only
-& $Python -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider -rA -k loopback --junitxml=(Join-Path $Out 'loopback.xml') *> (Join-Path $Out 'loopback.log')
+foreach ($Pair in $ReviewEnvironment.GetEnumerator()) { Set-Item -Path ('env:' + $Pair.Key) -Value $Pair.Value }
+& $Python -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider -rA -k loopback ('--junitxml=' + (Join-Path $Out 'loopback.xml')) *> (Join-Path $Out 'loopback.log')
 $Summary.loopback_exit = $LASTEXITCODE
 & CheckNetIsolation.exe LoopbackExempt -s *> (Join-Path $Out 'loopback-exemptions-after.txt')
 
