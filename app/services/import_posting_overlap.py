@@ -1642,6 +1642,12 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     plan[NUMBER_CELLS] = read
 
 
+def _member_has_cells(case, source, member):
+    """Whether a registered member kept any number cell (``source_number_cells``)."""
+    return bool(db.q_raw("select 1 from source_number_cells where case_id=? and source_id=? and member_path=? limit 1",
+                         [case, source, member]))
+
+
 def _stored_numbers(case, keys):
     """``{(source, member, physical row): (header row, issued readings, ordinal readings, unnamed literals)}`` stored.
 
@@ -2023,6 +2029,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     peer_member != member and (mine or (peer_member, peer_number) in joined_here)
                     and _text_only_difference(item, peer)
                     for peer, peer_member, peer_number, _ in ordered[:place]):
+                held.add(item["_source_row"])
+                decided.add(item["_source_row"])
+                continue
+            # Two members of one upload stating the same real transaction
+            # number, apart only in their text (摘要, 说明): read as two uploads
+            # read them, the earlier member counts and the later row is held
+            # (coordinator ruling 2026-12-09 on the T3 merge, item 1). Rows
+            # without a stated number keep the alignment (DA-DZ: two payments).
+            stated = stated_trade_no(item)
+            if stated and any(peer_member != member and stated_trade_no(peer) == stated
+                              and _text_only_difference(item, peer)
+                              for peer, peer_member, _, _ in ordered[:place]):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
         source_notes = {}
@@ -2803,7 +2821,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     continue
                 held.add(item["_source_row"])
                 contested[item["_source_row"]]=(item,original,key,number,by_numbers,
-                                                by_numbers and (other is None or other[2] is None))
+                                                by_numbers and (other is None or other[2] is None),
+                                                (src, old_member))
                 if special_pair:
                     unproved_here.add(item["_source_row"])
                 elif other is None and registered_numbers((fid, prior, src, old_member, sha, old_number, alternate)) is None:
@@ -2922,7 +2941,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             note = plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
-        for pos,(item,original,key,number,by_numbers,unread) in contested.items():
+        for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
             fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
                                         by_numbers=by_numbers)
             if fid is not None:
@@ -2933,6 +2952,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     (pos, fid, number, history.get(key,())))
             elif reason == "short_reference":
                 plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
+            if fid is None and unread and pos not in hold_reasons and not _member_has_cells(case, *registered_member):
+                # The registered member was read whole but kept no number
+                # cell at all (a family table whose number columns are all
+                # mapped, F74): nothing tells, the numbers are unknown
+                # (coordinator ruling 2026-12-09 on the T3 merge, item 2).
+                hold_reasons[pos] = NUMBER_UNKNOWN_REASON
             if fid is None and unread and pos not in hold_reasons:
                 # A row held beside a registered row whose numbers were never
                 # recorded keeps overlap_number_unknown (#162, F74) above.

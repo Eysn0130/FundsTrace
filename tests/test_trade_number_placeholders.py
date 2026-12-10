@@ -157,3 +157,37 @@ def test_placeholder_spellings_never_prove_two_rows_apart_under_the_old_guard(cl
         assert _records(case_id) == [("imported", "transaction_valid"), ("imported", "transaction_valid"), held]
     _, restored = export_import(client, case_id)
     assert _paid(client, restored) == _paid(client, case_id)
+
+
+# Coordinator ruling 2026-12-09 on the T3 merge, item 1: two exports of one payment that state the
+# same real transaction number and differ only in their text (the second has a 交易说明 column read
+# into the summary) read alike whether they come in two uploads, one archive or one directory: the
+# first counts, the later rows are held (conflicting_field), never a second payment. Without a real
+# number (blank or a placeholder) the rows of one container keep the alignment (DA-DZ: two payments).
+TEXT_HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种", "交易流水号", "摘要"]
+
+
+def _texts(numbers, extra=False):
+    rows = [[f"2026-03-01 1{index}:00:00", "SYN-PAY-A", "SYN-PAY-B", f"{index + 1}0.00", "CNY", number, "货款",
+             *(["合成说明"] if extra else [])] for index, number in enumerate(numbers)]
+    return _table([[*TEXT_HEAD, *(["交易说明"] if extra else [])], *rows], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-one", "directory"])
+@pytest.mark.parametrize("numbers,expected,held", [
+    (("SYN-000001", "SYN-000002", "SYN-000003"), (3, "60.00", []), 3),
+    (("", "", ""), (6, "120.00", []), 0),
+    (("-", "-", "-"), (6, "120.00", []), 0),
+], ids=["real", "blank", "placeholder"])
+def test_one_upload_of_two_text_variants_reads_like_two_uploads(client, make_case, carrier, numbers, expected, held):
+    files = [("SYN-A.csv", _texts(numbers)), ("SYN-B.csv", _texts(numbers, extra=True))]
+    case_id = make_case(f"Synthetic text variants {carrier} {numbers!r}")
+    _carry(client, case_id, carrier, files)
+    if carrier == "table" and not held:
+        # Two uploads of number-less rows: the guard on alternate readings holds them (F62).
+        expected, held = (3, "60.00", []), 3
+    assert _paid(client, case_id) == expected
+    assert _records(case_id).count(("unresolved", "conflicting_field")) == held
+    _, restored = export_import(client, case_id)
+    assert _paid(client, restored) == expected
+    assert _records(restored) == _records(case_id)
