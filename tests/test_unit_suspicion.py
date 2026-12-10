@@ -530,4 +530,3 @@ def test_a_reference_with_two_plain_letters_is_released(text, place):
     from app import unit_suspicion
     assert unit_suspicion.release(text)
     check(text, "1", "raw", place)
-
