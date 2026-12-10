@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from app import db
+from app import analysis_snapshot, db
 from app.services.decisions import evidence, evidence_trace
 from app.services.decisions.evidence_pair import ArgumentError, Record
 from app.services.decisions.evidence_trace import Ledger, window_outflows
@@ -58,12 +58,16 @@ def test_a_bound_arrival_reads_its_ledger_from_the_case(client, make_case):
         "2026-01-05 11:00:00,SYN-B-0002,SYN-C-0003,借,1.00,499.00"]))
     rows = db.q_raw("select id,payee_account,self_account from effective_flows where case_id=? order by trade_time",
                     [cid])
-    binding = {"case_id": cid, "anchor_id": str(rows[0]["id"])}
+    revision = analysis_snapshot.revision(cid)
+    binding = {"case_id": cid, "anchor_id": str(rows[0]["id"]), "analysis_revision": revision}
 
     found = evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "3days"})
 
     assert found.numbers["outflows"] == 1 and found.numbers["equal_amount"] == 1, found.text
     assert found == evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "3days"})
     with pytest.raises(evidence.Unavailable) as raised:
-        evidence_trace.TOOLS["window_outflows"].run({"case_id": cid, "anchor_id": str(rows[1]["id"])}, {"window": "day"})
+        evidence_trace.TOOLS["window_outflows"].run({**binding, "anchor_id": str(rows[1]["id"])}, {"window": "day"})
     assert raised.value.args == ("not_an_arrival",)
+    with pytest.raises(evidence.Unavailable) as raised:
+        evidence_trace.TOOLS["window_outflows"].run({**binding, "analysis_revision": "0" * 32}, {"window": "day"})
+    assert raised.value.args == ("stale",)

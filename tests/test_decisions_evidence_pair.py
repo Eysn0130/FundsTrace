@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from app import db, mirror_pairs
+from app import analysis_snapshot, db, mirror_pairs
 from app.services.decisions import evidence, evidence_pair
 from app.services.decisions.evidence_pair import Group, Record, compare_numbers, group_list, same_time
 from test_ledger_mirror_pairs import ledger, pair_case
@@ -113,17 +113,23 @@ def _ids(cid):
         "select id from effective_flows where case_id=? order by coalesce(trade_time_utc,trade_time),id", [cid])]
 
 
+def _bind(cid, members, **changed):
+    return {"case_id": cid, "group_key": mirror_pairs.group_key(members), "member_ids": members,
+            "analysis_revision": analysis_snapshot.revision(cid), "policy": mirror_pairs.POLICY, **changed}
+
+
 def test_a_bound_group_reads_its_records_and_their_ledgers_from_the_case(client, make_case):
     cid, _sources = pair_case(client, make_case, ["2026-01-01 10:00:00", "2026-01-01 10:00:00"],
                               ["2026-01-01 10:09:00"])
     members = _ids(cid)
-    binding = {"case_id": cid, "group_key": mirror_pairs.group_key(members), "member_ids": members}
+    binding = _bind(cid, members)
 
     listed = evidence_pair.TOOLS["group_list"].run(binding, {})
     around = evidence_pair.TOOLS["same_time"].run(binding, {"record": 1})
 
     assert listed.text.startswith('待判组3笔：付方账本"SYN-A-0001"2笔，收方账本"SYN-B-0002"1笔。#1付方账本 '
-                                  '2026-01-01 10:00:00 出100.00CNY 余额900.00；#2付方账本'), listed.text
+                                  '2026-01-01 10:00:00 出100.00CNY 余额900.00；#2付方账本 2026-01-01 10:00:00 出100.00CNY 余额800.00'
+                                  '（与#1同刻，按原件位置排在后）；'), listed.text
     assert all(isinstance(source, tuple) and len(source) == 2 for source in listed.cited) and len(listed.cited) == 3
     assert around.numbers["same_instant"] == 1 and around.numbers["in_group"] == 1
     assert evidence_pair.TOOLS["group_list"].run(binding, {}) == listed
@@ -134,11 +140,13 @@ def test_a_moved_or_forged_binding_is_unavailable(client, make_case):
     members = _ids(cid)
 
     for binding, reason in (
-            ({"case_id": cid, "group_key": "0" * 32, "member_ids": members}, "binding_invalid"),
-            ({"case_id": cid, "group_key": mirror_pairs.group_key(members + ["999999"]),
-              "member_ids": members + ["999999"]}, "stale"),
-            ({"case_id": str(cid), "group_key": mirror_pairs.group_key(members), "member_ids": members},
-             "binding_invalid")):
+            (_bind(cid, members, group_key="0" * 32), "binding_invalid"),
+            (_bind(cid, members + ["999999"]), "stale"),
+            (_bind(cid, members, case_id=str(cid)), "binding_invalid"),
+            (_bind(cid, members, analysis_revision="0" * 32), "stale"),
+            (_bind(cid, members, policy="ledger-mirror-pairs-v0"), "stale"),
+            ({key: value for key, value in _bind(cid, members).items() if key != "policy"}, "binding_invalid"),
+            (_bind(cid, members, case_id=cid + 10_000), "stale")):
         with pytest.raises(evidence.Unavailable) as raised:
             evidence_pair.TOOLS["group_list"].run(binding, {})
         assert raised.value.args == (reason,)

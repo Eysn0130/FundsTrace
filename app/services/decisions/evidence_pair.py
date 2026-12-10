@@ -99,6 +99,18 @@ def _line(record):
             + (f" 摘要{_show(record.summary)}" if record.summary else ""))
 
 
+def _instant(record):
+    return (record.utc, record.time.date()) if record.day_only else (record.utc, record.time.replace(microsecond=0))
+
+
+def _tie(records, index):
+    """Where records share an instant (a day, for dates only), their numbers follow the original's positions; say so."""
+    if index and _instant(records[index - 1]) == _instant(records[index]) and \
+            records[index - 1].day_only == records[index].day_only:
+        return f"（与#{index}同{'日' if records[index].day_only else '刻'}，按原件位置排在后）"
+    return ""
+
+
 def group_list(group):
     """The group's records in time order, numbered, each with its own ledger's reading."""
     records = group.records
@@ -107,7 +119,7 @@ def group_list(group):
     head = (f"待判组{len(records)}笔：" + "，".join(
         f"{_SIDE[side]}{_show(accounts[side])}{sides[side]}笔" for side in ("payer", "payee", None) if sides[side])
             + "。")
-    parts = [f"{'；' if index else ''}#{index + 1}{_SIDE[record.side]} {_line(record)}"
+    parts = [f"{'；' if index else ''}#{index + 1}{_SIDE[record.side]} {_line(record)}{_tie(records, index)}"
              for index, record in enumerate(records)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"records": len(records), "payer_records": sides["payer"], "payee_records": sides["payee"],
@@ -220,7 +232,7 @@ class ArgumentError(ValueError):
 
 # --- reading a bound group from the case -----------------------------------
 
-_BOUND = {"case_id": int, "group_key": str, "member_ids": list}
+_BOUND = {"case_id": int, "group_key": str, "member_ids": list, "analysis_revision": str, "policy": str}
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.balance,
         f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
@@ -314,7 +326,19 @@ def _read(binding):
 
     if mirror_pairs.group_key(members) != binding["group_key"]:
         raise Unavailable("binding_invalid")
-    return load(binding["case_id"], members)
+    _current(binding)
+    group = load(binding["case_id"], members)
+    _current(binding)
+    return group
+
+
+def _current(binding):
+    """The case's analysis and the pairing policy are still the ones the question was asked under."""
+    from ... import mirror_pairs
+
+    if (binding["policy"] != mirror_pairs.POLICY
+            or _revision(binding["case_id"]) != binding["analysis_revision"]):
+        raise Unavailable("stale")
 
 
 # --- the two exits: the product's stepwise scheduler and the MCP tool list ---
@@ -366,3 +390,15 @@ def _run(name):
 
 
 TOOLS = {name: Tool(LIST, _run(name)) for name in _TARGETS}
+
+
+def _revision(case_id):
+    """The case's current analysis revision; a case gone is a stale question."""
+    from fastapi import HTTPException
+
+    from ... import analysis_snapshot
+
+    try:
+        return analysis_snapshot.revision(case_id)
+    except HTTPException:
+        raise Unavailable("stale") from None

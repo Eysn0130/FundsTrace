@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import Mapping, NamedTuple
 
 from .evidence import Finding, Tool, Unavailable
-from .evidence_pair import ArgumentError, _fit, _line, _order, _records, _show, _when, _ENDS
+from .evidence_pair import ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _when
 
 VERSION = "evidence-trace-v1"
 LIST = 1_500
@@ -102,11 +102,16 @@ def load(case_id, anchor_id):
 
 
 def _read(binding):
-    case_id, anchor = binding.get("case_id"), binding.get("anchor_id")
+    case_id, anchor, revision = binding.get("case_id"), binding.get("anchor_id"), binding.get("analysis_revision")
     if (not isinstance(case_id, int) or isinstance(case_id, bool) or not isinstance(anchor, str)
-            or not (anchor.isascii() and anchor.isdigit())):
+            or not (anchor.isascii() and anchor.isdigit()) or not isinstance(revision, str)):
         raise Unavailable("binding_invalid")
-    return load(case_id, anchor)
+    if _revision(case_id) != revision:
+        raise Unavailable("stale")
+    found = load(case_id, anchor)
+    if _revision(case_id) != revision:
+        raise Unavailable("stale")
+    return found
 
 
 # --- the two exits -----------------------------------------------------------
