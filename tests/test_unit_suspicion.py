@@ -291,11 +291,12 @@ def test_operators_with_numbers_are_never_released(text):
 # Release (advisor's ruling on 8b303ad): once the closed narrative phrases are removed, the former cue finds
 # nothing. Released in remark and summary cells; a mapped column (对方户名) reads as main.
 RELEASED = ["以实际为准", "以账户余额为主", "可以正常使用", "可用余额以银行系统记录为准", "余额不足，以实际扣款为准",
-            "冲正后余额以次日对账单为准", "备注：以账户余额为主核对", "2026-07-01 10:00:00到账，余额以实际为准"]
+            "冲正后余额以次日对账单为准", "备注：以账户余额为主核对"]
 # Held as on main (advisor's ruling on 0fea448): a 以 phrase is also read cut back to 以, so a 以 the
 # former cue reads is never taken away; the object of 以X为准 must pass the probe.
 HELD_AS_MAIN = ["交易金额减半后予以列示", "整份账单的交易金额减半后予以列示", "这笔余额以万元为准", "金额以实际支付卢比为准",
-                "金额可以卢比结算", "余额以千元为准", "以万元为准", "账户余额不足以扣款", "账户余额足以支付本期分摊费用"]
+                "金额可以卢比结算", "余额以千元为准", "以万元为准", "账户余额不足以扣款", "账户余额足以支付本期分摊费用",
+                "2026-07-01 10:00:00到账，余额以实际为准"]
 
 
 @pytest.mark.parametrize("place", ["note", "summary", "extra"])
@@ -420,3 +421,38 @@ def test_a_currency_or_measure_statement_reads_as_main(text, place):
     from app import unit_suspicion
     assert not unit_suspicion.release(text)
     same_as_main(text, place)
+
+
+# Advisor's ruling on d8d2273: 以X为准/主 with X from a closed list, and what is left of both readings must
+# be pure (no number, letter, unit, currency, operator or scale word); one plain parameter chain may stand.
+B1_D8 = ["金额（万元），以实际为准", "金额÷100，以实际为准", "金额美元，以实际为准", "Amounts (CNY '000)以实际为准",
+         "金额减半以实际为准"]
+B2_D8 = ["金额以先令为准", "金额以原值的一半为准", "金额以表头单位为准"]
+B3_D8 = ["本表人民币减半", "本表人民币ｋ", "金额计量口径：先令", "本表计量对半"]
+CHAIN_HELD = ["以账户余额为主/mul=10000000", "以账户余额为主/amountx=12345678@abcdef=12345678",
+              "以账户余额为主/abcdef=1000.0000@ghijkl=12345678", "金额万元/abcdef=12345678@ghijkl=12345678"]
+RELEASED_D8 = ["以账户余额为主/abcdefgh=123456789012345678@abcdefghij=12345678abc1ab12a1@abcdefghij=12345678901",
+               "本行人民币活期转账", "合同款人民币转入", "可追溯计量的业务", "项目：人民币结算、（某）-某金某银行",
+               "可用余额以银行系统记录为准"]
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra", "footer"])
+@pytest.mark.parametrize("text", B1_D8 + B2_D8 + B3_D8 + CHAIN_HELD)
+def test_review_of_d8d2273_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)
+
+
+@pytest.mark.parametrize("place", ["note", "summary"])
+@pytest.mark.parametrize("text", RELEASED_D8)
+def test_a_pure_narrative_after_the_d8d2273_ruling_keeps_every_row(text, place):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", place)
+
+
+@pytest.mark.parametrize("text", ["以实验为准", "以原值为准", "以表头为准", "以人民币为准", "以合同为主"])
+def test_an_object_outside_the_closed_list_is_no_phrase(text):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)

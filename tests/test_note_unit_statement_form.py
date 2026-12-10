@@ -190,10 +190,6 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
         # A label cell and a statement cell after the records: no transaction of its own.
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
-    if statement == "2026-07-01 10:00:00到账，余额以实际为准":
-        # A closed narrative (以实际为准) beside a time: released, not a statement.
-        assert unit_suspicion.release(statement)
-        return
     assert not unit_suspicion.release(statement)
     assert read(raw) == read(raw, reading=False)
 
