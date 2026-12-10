@@ -1,0 +1,92 @@
+"""Persistent receipts of 2+1 attempts (`model_attempts`).
+
+One terminal outcome per item and binding. A binding changes with the source
+revision, the analysis or preview revision, the evidence packet, the rule
+policy and the model runtime, so a changed question is asked again and an
+unchanged one is not. The table holds codes, booleans, counts and digests:
+never a cell value, header text or model reply.
+"""
+from datetime import datetime, timezone
+import json
+import re
+
+from ... import db
+
+
+DOMAINS = ("import", "pair", "trace")
+OUTCOMES = ("adopted", "undecided", "over_budget", "failed", "not_enabled", "stale")
+# An outcome the queue does not send again for the same binding even when the
+# user asks; a failed or disabled attempt is retried on the user's next trigger.
+SETTLED = frozenset({"adopted", "undecided", "over_budget"})
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_POSITION = re.compile(r"[a-z0-9][a-z0-9_.:/-]{0,199}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
+           runtime_revision):
+    if domain not in DOMAINS or type(position) is not str or not _POSITION.fullmatch(position):
+        raise ValueError("model attempt needs a registered domain and a coded position")
+    if type(binding_sha256) is not str or not _DIGEST.fullmatch(binding_sha256):
+        raise ValueError("model attempt binding must be a digest")
+    if outcome not in OUTCOMES or (outcome == "adopted") != (reason is None):
+        raise ValueError("model attempt needs an outcome, with a reason unless adopted")
+    if reason is not None and (type(reason) is not str or not _CODE.fullmatch(reason)):
+        raise ValueError("model attempt reason must be a code")
+    if gate_passed is not None and type(gate_passed) is not bool:
+        raise ValueError("model attempt gate must be a boolean")
+    if (type(counts) is not dict or not all(type(key) is str and _CODE.fullmatch(key) for key in counts)
+            or not all(type(value) is int and value >= 0 for value in counts.values())):
+        raise ValueError("model attempt counts must be named non-negative integers")
+    if material_sha256 is not None and (type(material_sha256) is not str or not _DIGEST.fullmatch(material_sha256)):
+        raise ValueError("model attempt material must be a digest")
+    if runtime_revision is not None and (type(runtime_revision) is not str
+                                         or not _REVISION.fullmatch(runtime_revision)):
+        raise ValueError("model attempt runtime revision must be a code")
+
+
+def record(case_id, domain, position, *, binding_sha256, outcome, reason=None, gate_passed=None, counts=None,
+           material_sha256=None, runtime_revision=None):
+    """Record the terminal outcome of one attempt; a later one for the same binding replaces it."""
+    counts = {} if counts is None else counts
+    _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
+           runtime_revision)
+    with db.transaction() as con:
+        # A deleted case keeps no receipts, even of an item that was running.
+        if not con.execute("select 1 from cases where id=?", [int(case_id)]).fetchall():
+            return
+        con.execute("""insert into model_attempts(case_id, domain, position, binding_sha256, outcome, reason, gate_passed,
+                counts_json, material_sha256, runtime_revision, recorded_at)
+            values (?,?,?,?,?,?,?,?,?,?,?)
+            on conflict (case_id, domain, position, binding_sha256) do update set
+                outcome=excluded.outcome, reason=excluded.reason, gate_passed=excluded.gate_passed,
+                counts_json=excluded.counts_json, material_sha256=excluded.material_sha256,
+                runtime_revision=excluded.runtime_revision, recorded_at=excluded.recorded_at""",
+            [int(case_id), domain, position, binding_sha256, outcome, reason, gate_passed,
+             json.dumps(counts, sort_keys=True, separators=(",", ":")), material_sha256, runtime_revision,
+             datetime.now(timezone.utc).replace(tzinfo=None)])
+
+
+def terminal(case_id, domain, position, binding_sha256):
+    """The recorded outcome for this exact binding, or None."""
+    rows = db.q_raw("""select outcome, reason, gate_passed, counts_json, material_sha256, runtime_revision
+                       from model_attempts where case_id=? and domain=? and position=? and binding_sha256=?""",
+                    [int(case_id), domain, position, binding_sha256])
+    if not rows:
+        return None
+    [row] = rows
+    row["counts"] = json.loads(row.pop("counts_json"))
+    return row
+
+
+def outcomes(case_id, domain):
+    """Count of the latest recorded outcomes per code for one case and domain."""
+    rows = db.q_raw("""select outcome, count(*) as n from model_attempts where case_id=? and domain=?
+                       group by outcome""", [int(case_id), domain])
+    return {row["outcome"]: row["n"] for row in rows}
+
+
+def delete_case(con, case_id):
+    """Inside the case deletion transaction."""
+    con.execute("delete from model_attempts where case_id=?", [int(case_id)])
