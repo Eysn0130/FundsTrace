@@ -65,7 +65,8 @@ class Choice(NamedTuple):
     confidence: float | None
 
 
-def _confidence(value):
+def normalized_confidence(value):
+    """A confidence in [0, 1] as float, or None (never passes a gate)."""
     if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
         return None
     return float(value)
@@ -549,7 +550,7 @@ class _LoopbackProvider:
             raise ValueError("single choice needs a first-answer model and labelled options")
         questions = {"choice": {"type": "choice", "instructions": question, "criteria": dict(options)}}
         answer = self._native_answers(tag, material, questions)["choice"]
-        return Choice(answer["choice"], _confidence(answer.get("confidence")))
+        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
 
     def first(self, tag, view):
         def choice(instructions, criteria):

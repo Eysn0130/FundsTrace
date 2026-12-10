@@ -1,0 +1,488 @@
+"""The background review runs the product's one reviewed Harness, from a subset of its files.
+
+The contract tests drive the real Harness and the real gate with a scripted model
+endpoint. They run where `FUNDS_TRACE_REVIEW_FILES` and `FUNDS_TRACE_REVIEW_NODE`
+name a reviewed installation (or its review subset) and its Node; every prompt,
+heading and cell is synthetic.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from threading import Event, Thread
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from app.services import desktop_model_trial as models, official_review_host as host
+from app.services import official_review_runtime as runtime, official_review_wire as wire
+from app.services import review_isolation_win as isolation
+from app.services.official_review_gateway import OfficialReviewProvider
+import test_official_review_mcp as gate
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / "desktop/review-runtime/profile"
+FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
+installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                               reason="needs the reviewed Harness installation on a supported host")
+windows = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "win32",
+                             reason="needs the reviewed Harness installation on Windows")
+# Time for a review to reach the model before it is ended. Starting the container takes longer.
+WAIT = 10 if sys.platform == "darwin" else 20
+
+
+@pytest.fixture(autouse=True)
+def windows_review_switched_on(monkeypatch):
+    """The Windows container ships switched off. These checks are its evidence, so they switch it on."""
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+ONE_PAGE = gate.ONE_PAGE
+ROWS = ["timer", "llm", "session-projection", "session", "session-data-persisted", "system-prompt", "tools",
+        "tool-registry-native", "agent", "agent-loop", "agent-default-model", "llm-pi-ai", "mcp-fundstrace",
+        "headless-startup", "headless-runner"]
+
+
+def test_receipts_are_the_product_harness_receipts():
+    reviewed = json.loads((ROOT / "desktop/harness/runtime/reviewed.json").read_text())
+    for name, (inventory, node) in runtime.RECEIPTS.items():
+        assert (reviewed[name]["manifestSha256"], reviewed[name]["nodeSha256"]) == (inventory, node)
+    package = json.loads((ROOT / "desktop/harness/runtime/package.json").read_text())
+    assert package["dependencies"]["@deepseek-ai/dsh"] == runtime.VERSION
+
+
+def test_profile_in_the_repository_is_the_registered_profile():
+    assert sorted(path.name for path in PROFILE.iterdir()) == sorted(runtime.PROFILE_FILES)
+    for name, digest in runtime.PROFILE_FILES.items():
+        assert sha256((PROFILE / name).read_bytes()).hexdigest() == digest
+    assert json.loads((PROFILE / "package.json").read_text())["dsh"]["profile"]["bundles"] == []
+    patch = (PROFILE / "cordis.patch.yml").read_text()
+    assert [line.split("id:")[1].strip() for line in patch.splitlines() if line.startswith("    - id:")] == ROWS
+    # The window and the answer allowance are the ones the gate and the direct path count with.
+    assert re.findall(r"contextWindow: (\d+)", patch) == [str(host.ReviewHost.context_window)] == [str(models._CONTEXT)]
+    assert re.findall(r"maxTokens: (\d+)", patch) == [str(models._PREDICT)]
+    assert re.findall(r"\bid: (qwen[\w-]+)", patch) == [models._RECHECK]
+
+
+def test_every_review_package_ships_on_each_supported_target():
+    shipped = {name: set() for name in runtime.RECEIPTS}
+    columns = {"darwin-arm64": 3, "win32-x64": 5}
+    for line in (ROOT / "desktop/harness/runtime/reviewed-packages.tsv").read_text().splitlines():
+        cells = line.split("\t")
+        for name, column in columns.items():
+            if len(cells) > column and cells[column].startswith("shipped"):
+                shipped[name].add(cells[0].removeprefix("node_modules/"))
+    for name in runtime.RECEIPTS:
+        assert {*runtime.PACKAGES, *runtime.NATIVE_PACKAGES[name]} <= shipped[name]
+    assert len(set(runtime.PACKAGES)) == len(runtime.PACKAGES)
+
+
+@pytest.fixture(scope="session")
+def subset(tmp_path_factory):
+    """The review subset. Every contract test runs on it alone, as the product does."""
+    try:
+        runtime.verify(FILES, NODE, PROFILE)
+        return Path(FILES)
+    except models.ProviderError:
+        folder = tmp_path_factory.mktemp("review") / "files"
+        runtime.stage(FILES, folder, runtime.target())
+        return folder
+
+
+@contextmanager
+def _silent_model():
+    """A model endpoint that takes a request and says nothing until the test ends."""
+    done, taken = Event(), []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/tokenize":
+                body = b'{"tokens":[1]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            taken.append(raw)
+            done.wait()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.daemon_threads = True
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, taken
+        finally:
+            done.set()
+            server.shutdown()
+            thread.join()
+
+
+def _review(files, replies, *, offers=ONE_PAGE, before=None, rows=gate.ROWS, rate=0.5, inspect=None, **options):
+    source = gate.Source(rows)
+    with (_silent_model() if replies is None else gate._model(replies, rate)) as (port, seen):
+        review_host = host.ReviewHost(files, NODE, PROFILE)
+        if inspect is not None:
+            run = review_host.run
+            review_host.run = lambda *args, **kwargs: run(*args, inspect_session=inspect, **kwargs)
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, review_host, wire.CHAT)
+        if before is not None:
+            before(provider, review_host)
+        started = time.monotonic()
+        try:
+            answer = provider.review_counterparty(gate.PROMPT, offers, source.read if offers else None,
+                                                  lambda: None, gate.BINDING, **options)
+        except models.ProviderError:
+            answer = None
+        seconds = time.monotonic() - started
+    return SimpleNamespace(answer=answer, receipt=provider.official_review_receipt, seconds=seconds,
+                           stage=provider.last_review_stage, seen=seen, reads=source.reads, host=review_host)
+
+
+@installed
+def test_host_accepts_only_the_exact_review_subset(subset, tmp_path):
+    assert host.ReviewHost(subset, NODE, PROFILE).available() is None
+
+    changed = tmp_path / "profile"
+    shutil.copytree(PROFILE, changed)
+    (changed / "cordis.patch.yml").write_text((PROFILE / "cordis.patch.yml").read_text() + "\n# changed\n")
+    assert host.ReviewHost(subset, NODE, changed).available() == host.UNAVAILABLE
+    assert host.ReviewHost(tmp_path, NODE, PROFILE).available() == host.UNAVAILABLE
+
+    copy = tmp_path / "files"
+    shutil.copytree(subset, copy)
+    assert host.ReviewHost(copy, NODE, PROFILE).available() is None
+    (copy / "node_modules/added.js").write_text("synthetic")
+    assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
+    (copy / "node_modules/added.js").unlink()
+    try:
+        os.symlink(copy / runtime.INVENTORY, copy / "node_modules/link")
+    except OSError:
+        # A standard Windows account may not create links; then none can be planted either.
+        pass
+    else:
+        assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
+        (copy / "node_modules/link").unlink()
+    package = copy / "node_modules/commander/package.json"
+    package.write_bytes(package.read_bytes() + b" ")
+    assert host.ReviewHost(copy, NODE, PROFILE).available() == host.UNAVAILABLE
+
+
+@contextmanager
+def _closed_gate():
+    """A gate that answers every request 405, as the review gate answers a GET."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _refuse(self):
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _refuse
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _composition(subset, tmp_path):
+    """The rows the Harness composes from the review profile, run as a review runs it."""
+    home = tmp_path / "home"
+    shutil.copytree(PROFILE, home / "profiles" / runtime.PROFILE)
+    cli = runtime.verify(subset, NODE, PROFILE)
+    arguments = [str(cli), "--profile", runtime.PROFILE, "--dump-config"]
+    env = {"DSH_HOME": str(home), "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_KEY": "k" * 48,
+           "FUNDS_TRACE_REVIEW_MS": "1000"}
+    if sys.platform == "win32":
+        support = tmp_path / "support"
+        support.mkdir()
+        for name in runtime.SUPPORT_FILES:
+            shutil.copyfile(PROFILE.parent / name, support / name)
+        start = [NODE, *host._NODE_FLAGS, (support / "realpath.mjs").as_uri()]
+        with _closed_gate() as port:
+            try:
+                done = isolation.Container().run(
+                    relay=[*start, str(support / "relay.mjs")], harness=[*start, *arguments], payload=b"",
+                    folder=str(tmp_path), readable=[str(Path(subset).absolute()), str(Path(NODE).absolute())],
+                    extra={**env, "HOME": str(tmp_path)}, gate_port=port, deadline=time.monotonic() + 60)
+            except isolation.Unavailable as stopped:
+                pytest.fail(f"{stopped.reason} {stopped.facts}")
+        return done.returncode, done.stdout
+    sandbox = tmp_path / "review.sb"
+    sandbox.write_text(host._SANDBOX)
+    done = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-f", str(sandbox), "-D", f"FUNDS_TRACE_REVIEW_DIR={tmp_path}",
+         "-D", "FUNDS_TRACE_REVIEW_GATE=localhost:9", NODE, *arguments], cwd=tmp_path, capture_output=True,
+        timeout=60, env={**env, "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+                         "FUNDS_TRACE_REVIEW_GATE": "9"})
+    return done.returncode, done.stdout
+
+
+@installed
+def test_harness_composes_exactly_the_registered_rows(subset, tmp_path):
+    code, output = _composition(subset, tmp_path)
+
+    assert code == 0
+    assert [line[6:] for line in output.decode().splitlines() if line.startswith("- id: ")] == ROWS
+
+
+@installed
+def test_real_harness_decides_directly(subset):
+    done = _review(subset, [gate.says(gate.ANSWER)])
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", [])
+    assert done.receipt["runtime_revision"] == runtime.UPSTREAM
+    if sys.platform == "darwin":
+        assert done.receipt["isolation"] == {"isolation": "macos-sandbox", "profile": runtime.PROFILE,
+                                             "harness": runtime.VERSION}
+    else:
+        assert done.receipt["isolation"]["isolation"] == "windows-appcontainer"
+    assert done.receipt["mcp_versions"] == gate.LANDING
+    assert done.receipt["mcp_methods"] == {"server/discover": 1, "initialize": 1, "notifications/initialized": 1,
+                                           "tools/list": 1}
+    # The model saw the gate's own bytes: one user turn and the one registered tool.
+    assert len(done.seen) == 1 and done.seen[0]["messages"] == [{"role": "user", "content": gate.PROMPT}]
+    assert [tool["function"]["name"] for tool in done.seen[0]["tools"]] == [gate.TOOL]
+
+
+@installed
+def test_real_harness_reads_one_page_then_decides(subset):
+    done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)])
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1"])
+    assert done.receipt["tool_count"] == 1 and done.receipt["witness"]["page"] == "P1"
+    assert done.receipt["mcp_methods"]["tools/call"] == 1
+    assert len(done.seen) == 2 and done.seen[1]["messages"][-1]["role"] == "tool"
+
+
+@installed
+def test_real_harness_review_without_a_registered_page_offers_no_tool(subset):
+    done = _review(subset, [gate.says(gate.ANSWER)], offers={})
+
+    assert (done.answer, done.stage) == (gate.ANSWER, "terminal_matched")
+    assert "tools" not in done.seen[0]
+
+
+@installed
+def test_real_harness_read_beyond_the_budget_closes_the_review(subset):
+    done = _review(subset, [gate.asks("P1"), gate.asks("P1", "call_2"), gate.says(gate.ANSWER)], tool_budget=1)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "tool_budget_exceeded")
+    assert done.reads == ["P1"]
+
+
+@installed
+@pytest.mark.parametrize("over", [0, 1])
+def test_real_model_client_keeps_its_answer_allowance_up_to_the_gates_limit(subset, over):
+    limit = 8192 - 256 - 4096
+    done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)], rows=gate._rows_for_estimate_of(limit + over),
+                   rate=0.1)
+
+    if over:
+        assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
+        assert len(done.seen) == 1
+    else:
+        assert (done.answer, done.stage) == (gate.ANSWER, "terminal_matched")
+        assert [request["max_tokens"] for request in done.seen] == [256, 256]
+
+
+@installed
+def test_real_model_client_keeps_its_answer_allowance_over_two_reads_at_the_limit(subset):
+    rows = gate._rows_for_estimate_of(2000)
+    while gate._client_estimate(rows, reads=2) > 8192 - 256 - 4096:
+        rows["R2"]["C17"][1] = rows["R2"]["C17"][1][:-16]
+    assert gate._client_estimate(rows, reads=2) > 8192 - 256 - 4096 - 12
+    done = _review(subset, [gate.asks("P1"), gate.asks("P1", "call_2"), gate.says(gate.ANSWER)], rows=rows, rate=0.1)
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1", "P1"])
+    assert [request["max_tokens"] for request in done.seen] == [256, 256, 256]
+
+
+@installed
+def test_real_harness_is_ended_at_the_deadline(subset):
+    def soon(provider, _host):
+        provider.deadline = time.monotonic() + WAIT
+
+    done = _review(subset, None, before=soon)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
+    assert WAIT - 1 < done.seconds < WAIT + 10
+    # The Harness was running and waiting for the model when its time ended.
+    assert len(done.seen) == 1
+
+
+@installed
+def test_cancel_ends_a_running_review_and_refuses_the_next(subset):
+    def later(_provider, review_host):
+        Thread(target=lambda: (time.sleep(WAIT), review_host.cancel()), daemon=True).start()
+
+    done = _review(subset, None, before=later)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
+    if not (WAIT - 1 < done.seconds < WAIT + 10 and len(done.seen) == 1):
+        pytest.fail(f"cancel took {done.seconds:.1f}s; host facts " + json.dumps(done.host.facts))
+    assert done.host.available() == host.UNAVAILABLE
+    with pytest.raises(models.ProviderError):
+        done.host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
+                      before_request=None)
+
+
+@installed
+def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
+    seen = {}
+    marker = "合成账号0017"
+
+    def inspect(workspace, _result):
+        files = [path for path in workspace.rglob("*") if path.is_file()]
+        seen["names"] = sorted(str(path.relative_to(workspace)) for path in files)
+        seen["text"] = [str(path.relative_to(workspace)) for path in files if path.stat().st_size < 1 << 20
+                        and any(text.encode() in path.read_bytes() for text in (gate.PROMPT, marker))]
+
+    done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)], inspect=inspect)
+
+    assert (done.answer, done.reads) == (gate.ANSWER, ["P1"])
+    assert marker in gate._witness_text("P1")
+    assert seen["text"] == []
+    assert not [name for name in seen["names"] if "/sessions/" in name or name.endswith(".jsonl")]
+
+
+def test_windows_layouts_match_the_sdk_sizes():
+    import ctypes
+
+    from app.services import review_isolation_win as isolation
+
+    assert {kind.__name__: ctypes.sizeof(kind) for kind in isolation.WIN64_SIZES} == {
+        kind.__name__: size for kind, size in isolation.WIN64_SIZES.items()}
+
+
+def test_support_files_in_the_repository_are_the_registered_ones():
+    assert sorted(path.name for path in PROFILE.parent.iterdir() if path.is_file()) == sorted(runtime.SUPPORT_FILES)
+    for name, digest in runtime.SUPPORT_FILES.items():
+        assert sha256((PROFILE.parent / name).read_bytes()).hexdigest() == digest
+
+
+def test_windows_review_ships_switched_off():
+    # Read from the source: the fixture above switches the loaded module on.
+    assert re.findall(r"^WINDOWS_REVIEW = (\w+)$", Path(host.__file__).read_text(), re.M) == ["False"]
+
+
+@windows
+def test_windows_review_is_refused_while_switched_off(subset, monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", False)
+    review_host = host.ReviewHost(subset, NODE, PROFILE)
+
+    assert review_host.available() == host.UNAVAILABLE
+    with pytest.raises(models.ProviderError):
+        review_host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
+                        before_request=None)
+
+
+@windows
+def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe(subset):
+    done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)])
+
+    assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1"]), done.host.facts
+    facts = done.receipt["isolation"]
+    assert facts["isolation"] == "windows-appcontainer" and facts["capabilities"] == 0
+    assert facts["container_sid"].startswith("S-1-15-2-")
+    # No listener of this process was reached from inside, and each address was tried.
+    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 3 and "connected" not in facts["probes"]
+    assert facts["dns"] != "resolved"
+    assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
+    assert facts["links"] == 0 and facts["timed_out"] is False
+    # Inside the container the native path answer is refused; the support module answered instead.
+    assert facts["realpath"]["calls"] > 0 and facts["realpath"]["passed_on"] == {}
+
+
+@windows
+def test_pipe_drops_a_client_outside_the_container():
+    from app.services import review_isolation_win as isolation
+
+    _sid, expected = isolation.container_sid()
+    relay = isolation._PipeRelay(1, expected)
+    try:
+        with open(relay.name, "r+b", buffering=0) as client:
+            client.write(b"GET /mcp HTTP/1.0\r\n\r\n")
+            try:
+                answer = client.read(1)
+            except OSError:
+                answer = b""
+        deadline = time.monotonic() + 5
+        while relay.dropped == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert answer == b""
+        assert (relay.relayed, relay.dropped) == (0, 1)
+    finally:
+        relay.close()
+
+
+def _is_administrator():
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+@windows
+def test_self_check_stops_a_container_that_was_let_out_to_loopback(subset):
+    """The positive control of the self-check: exempt this container from the loopback block.
+
+    Only an administrator can grant the exemption, as tools that open loopback for all apps do.
+    """
+    if not _is_administrator():
+        pytest.skip("granting a loopback exemption needs an administrator")
+    tool = Path(os.environ["SystemRoot"]) / "System32" / "CheckNetIsolation.exe"
+    subprocess.run([str(tool), "LoopbackExempt", "-a", f"-n={isolation.CONTAINER}"], check=True, capture_output=True)
+    try:
+        done = _review(subset, [gate.says(gate.ANSWER)])
+    finally:
+        subprocess.run([str(tool), "LoopbackExempt", "-d", f"-n={isolation.CONTAINER}"], check=True,
+                       capture_output=True)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "review_isolation_unavailable")
+    # The model never saw the prompt, and the host says why it stopped.
+    assert list(done.seen) == []
+    facts = done.host.facts
+    assert facts["stopped"] == "container_check", facts
+    # The self-check reached a listener of this process: that is what stopped the review.
+    assert "connected" in facts["probes"] and facts["canary_hits"] >= 1, facts
+
+
+@windows
+def test_the_hosts_own_control_connections_are_not_counted_as_the_containers():
+    canaries = isolation._Canaries()
+    try:
+        assert canaries.control == len(canaries.targets) and canaries.hits - canaries.control == 0
+    finally:
+        canaries.close()
+
+
+def test_count_line_of_the_support_module_is_taken_only_in_its_shape():
+    assert isolation._realpath_counts(b'{"calls":3,"native":0,"answered":3,"passed_on":{"ENOENT":1}}') == {
+        "calls": 3, "native": 0, "answered": 3, "passed_on": {"ENOENT": 1}}
+    for raw in (b"[]", b'{"calls":-1,"native":0,"answered":0,"passed_on":{}}', b"x" * 3000,
+                b'{"calls":1,"native":0,"answered":1,"passed_on":{"' + b"A" * 40 + b'":1}}'):
+        assert isolation._realpath_counts(raw) is None
+
+
+def test_runtime_factory_finds_the_profile_beside_the_review_subset(tmp_path):
+    review_host = host.create_review_host({"runtime": str(tmp_path / "review-runtime" / "files"), "node": "node"})
+
+    assert review_host._profile == tmp_path / "review-runtime" / "profile"
+    assert review_host.available() == host.UNAVAILABLE
