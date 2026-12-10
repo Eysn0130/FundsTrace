@@ -120,6 +120,7 @@ jobs:
           docker run --rm -v "${bare}:C:\llama:ro" $image C:\llama\funds-trace-llama-server.exe --version
           "Without its own runtime the server exited with $LASTEXITCODE."
           if ($LASTEXITCODE -ne -1073741515) { throw "Without its runtime the server should not load (0xC0000135), got $LASTEXITCODE" }
+          exit 0
       - name: Run model runtime and backend exit-path tests
         shell: bash
         env:
