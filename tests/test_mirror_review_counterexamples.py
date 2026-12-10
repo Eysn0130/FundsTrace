@@ -117,18 +117,17 @@ def test_a_window_withheld_for_unequal_counts_is_not_folded_three_days_on(client
     assert state(client, cid) == (7, "70.00", 1)
 
 
-def test_a_receipt_naming_the_payer_banks_serial_pairs_with_that_payment(client, make_case):
+def test_a_receipt_naming_the_payer_banks_serial_proves_no_pair(client, make_case):
     """Item 6: each receipt names the other payment's serial: they cross, and a canvas of one payment and
-    one receipt of different transfers shows both (2 records, 40.00), not one."""
+    one receipt of different transfers shows both (2 records, 40.00), not one. v20: a summary naming
+    another record's serial on the other side is no proof of any pairing: all four wait."""
     cid = make_case("SYN named payer serial")
     payer = register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-P001", "转账", ""]),
                                                        line("08:00:35", "P", ["80.00", "SYN-P002", "转账", ""])]))
     payee = register(client, cid, book("b.csv", HEAD, [
         line("08:00:10", "R", ["120.00", "SYN-R001", "转账", "付款行交易流水号 SYN-P002"]),
         line("08:00:36", "R", ["140.00", "SYN-R002", "转账", "付款行交易流水号 SYN-P001"])]))
-    assert state(client, cid) == (2, "40.00", 0)
-    rows = by_serial(client, cid)
-    assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R002"]["id"]
+    assert state(client, cid) == (4, "80.00", 1)
     chosen = [payer["rows"][2]["flow_id"], payee["rows"][2]["flow_id"]]
     canvas = client.post("/api/canvases/from-flows", json={"case_id": cid, "name": "SYN partial",
                                                            "flow_ids": list(map(int, chosen)), "snapshot": {}}).json()
@@ -162,14 +161,13 @@ def test_a_named_serial_no_record_writes_is_no_evidence(client, make_case):
     assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R001"]["id"]
 
 
-def test_a_payment_naming_the_payee_banks_serial_pairs_with_that_receipt(client, make_case):
-    """Item 6, the other direction: each payment names the payee bank's serial of the later receipt."""
+def test_a_payment_naming_the_payee_banks_serial_proves_no_pair(client, make_case):
+    """Item 6, the other direction: each payment names the payee bank's serial of the later receipt. v20: no
+    pairing is proven by a summary: all four wait."""
     cid = make_case("SYN named payee serial")
     register(client, cid, book("a.csv", HEAD, [
         line("08:00:09", "P", ["100.00", "SYN-P001", "转账", "收款行交易流水号 SYN-R002"]),
         line("08:00:35", "P", ["80.00", "SYN-P002", "转账", "收款行交易流水号 SYN-R001"])]))
     register(client, cid, book("b.csv", HEAD, [line("08:00:10", "R", ["120.00", "SYN-R001", "转账", ""]),
                                                line("08:00:36", "R", ["140.00", "SYN-R002", "转账", ""])]))
-    assert state(client, cid) == (2, "40.00", 0)
-    rows = by_serial(client, cid)
-    assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R002"]["id"]
+    assert state(client, cid) == (4, "80.00", 1)

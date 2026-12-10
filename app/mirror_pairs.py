@@ -1520,13 +1520,21 @@ def _plain_serial(row):
     return text
 
 
+def _clamped(stamp, delta):
+    """``stamp + delta``, held at the calendar's ends (records may sit on 0001-01-01 or 9999-12-31)."""
+    try:
+        return stamp + delta
+    except OverflowError:
+        return datetime.max if delta > timedelta(0) else datetime.min
+
+
 def _reach(row, dated):
     if row["basis"] == "utc":
         stamp = row["trade_time_utc"].replace(microsecond=0)
         return stamp, stamp
     if row["id"] in dated:
-        start = datetime.combine(row["trade_time"].date(), time.min)
-        return start, start + DAY - timedelta(seconds=1)
+        day = row["trade_time"].date()
+        return datetime.combine(day, time.min), datetime.combine(day, time(23, 59, 59))
     stamp = row["trade_time"].replace(microsecond=0)
     return stamp, stamp
 
@@ -1536,10 +1544,10 @@ def _may_meet(row, other, dated):
     (low, high), (other_low, other_high) = _reach(row, dated), _reach(other, dated)
     if row["basis"] != other["basis"]:
         if row["basis"] == "unqualified":
-            low, high = low - _BARE_AHEAD, high + _BARE_BEHIND
+            low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
         else:
-            other_low, other_high = other_low - _BARE_AHEAD, other_high + _BARE_BEHIND
-    return other_low - high <= TOLERANCE and low - other_high <= TOLERANCE
+            other_low, other_high = _clamped(other_low, -_BARE_AHEAD), _clamped(other_high, _BARE_BEHIND)
+    return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
 
 
 def _world(case_id):
@@ -1585,7 +1593,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     positions = _posting_positions(case_id, rows)
-    told = {flow_id for pair in classes.expand(apart) for flow_id in pair}
+    told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
     coverage = _coverage(case_id, {row["self_account"] for row in rows})
     by_key = defaultdict(list)
@@ -1620,14 +1628,21 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 cell = (row.get("summary") or "").strip()
                 if any(unicodedata.numeric(char, None) is not None for char in cell):
                     names["cell", cell][side].append(row["id"])
-        twins, unclear = defaultdict(set), set()
+        # A name several records of a side write is unclear: it may name any of them. Written by every
+        # record of a window group, though, it tells none of them apart and says nothing there.
+        twins, unclear = defaultdict(set), []
         for (left, right) in names.values():
             if len(left) == 1 and len(right) == 1:
                 twins[left[0]].add(right[0])
                 twins[right[0]].add(left[0])
             elif left and right:
-                unclear.update((*left, *right))
+                unclear.append({*left, *right})
         serial_of = {row["id"]: _plain_serial(row) for row in members}
+
+        def contradict(payer, payee):
+            """Both declare a reference of one scope and the references differ: two documents of one issuer."""
+            ours, theirs = references.get(payer["id"]) or {}, references.get(payee["id"]) or {}
+            return any(ours[scope] != theirs[scope] for scope in ours.keys() & theirs.keys())
 
         def names_another(row, partner):
             """The summary writes the serial of another record of the other ledger than its partner."""
@@ -1637,14 +1652,15 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
 
         for left, right in parts.values():
             every = [*left, *right]
+            ids = {row["id"] for row in every}
             if not left or not right:
                 continue
             if len(left) != len(right):
                 wait("counts_unequal", every)
                 continue
             for reason, hit in (("reversal", lambda row: row["id"] in reversals),
-                                ("told_apart", lambda row: row["id"] in told),
-                                ("number_shared", lambda row: row["id"] in unclear),
+                                ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
+                                ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
                 if any(hit(row) for row in every):
                     break
@@ -1661,6 +1677,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 wait("number_outside_window", every)
                 continue
             chosen = [(payer, by_id[next(iter(twins[payer["id"]]))]) for payer in left if twins[payer["id"]]]
+            if any(contradict(payer, payee) for payer, payee in chosen):
+                wait("number_conflict", every)
+                continue
             if not all(_silent(payer, payee) for payer, payee in chosen):
                 wait("text_gate", every)
                 continue
@@ -1700,6 +1719,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 why = "coverage_boundary"
             else:
                 presumed = [(left[0], right[0])]
+            if presumed and any(contradict(payer, payee) for payer, payee in presumed):
+                presumed, why = [], "number_conflict"
             if presumed and not all(_silent(payer, payee) for payer, payee in presumed):
                 presumed, why = [], "text_gate"
             if presumed and any(names_another(payer, payee) or names_another(payee, payer) for payer, payee in presumed):

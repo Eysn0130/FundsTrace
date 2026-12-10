@@ -137,11 +137,12 @@ def test_a_shared_order_number_outranks_the_posting_order(client, make_case, swa
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
 @pytest.mark.parametrize("receipts_at", ["10:00:00", "10:01:30"], ids=["same-second", "90-seconds"])
 def test_balances_that_chain_give_each_ledger_its_posting_order(client, make_case, receipts_at, swapped):
+    # v20: the four coded notes differ pair by pair, so no pairing is proven (text gate), whatever the
+    # balances say of each ledger's posting order: four records wait with a dot.
     payments, receipts = distinct_orders(["900.00", "800.00", "1100.00", "1200.00"])
     cid, label = plain_ledgers(client, make_case, receipts_at, swapped, payments, receipts)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
-    assert pairing(client, cid, label) == TRUTH
+    assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
@@ -150,12 +151,12 @@ def test_numbers_only_one_side_writes_never_tell_records_apart(client, make_case
     # number of a shape the other side never writes: like a number on one
     # side only (v6), it says nothing about which receipt books which
     # payment, so the four records fold as two interchangeable pairs (review
-    # of 143a228, item 4; 143a228 left them to the user).
+    # of 143a228, item 4; 143a228 left them to the user). v20: the coded
+    # notes differ, so no pair is proven (text gate): four records wait.
     payments, receipts = distinct_orders(["900.00", "500.00", "1100.00", "1600.00"])
     cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
-    assert len(pairing(client, cid, label)) == 2
+    assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
 
 # Review of 143a228, item 3: when the sides differ in size and clocks and
@@ -472,7 +473,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --
 
-def test_a_two_transfers_verdict_the_rule_works_around_can_still_be_seen_and_changed(client, make_case):
+def test_a_two_transfers_verdict_leaves_its_window_to_the_user(client, make_case):
     from test_mirror_pending_groups import decide
     cid = make_case("Synthetic verdict beside a new rule pair")
     # Two payments and two receipts in one window (equal counts, P0-M): by the least gaps P1-Q1 and P2-Q2.
@@ -487,17 +488,14 @@ def test_a_two_transfers_verdict_the_rule_works_around_can_still_be_seen_and_cha
     [rule] = modal_groups(client, cid, p)
     assert set(rule["member_ids"]) == {p, q1} and rule["facts"]["rule"] == "120s"
     assert decide(client, cid, rule, "separate").status_code == 200
-    # The rule now folds P1 with Q2 (and P2 with Q1); the user's answer about P1 and Q1 is still listed.
-    listed = {frozenset(group["member_ids"]): group for group in modal_groups(client, cid, p)}
-    assert set(listed) == {frozenset((p, q1)), frozenset((p, q2))}
-    assert listed[frozenset((p, q2))]["verdict"] == "same" and listed[frozenset((p, q2))]["facts"]["rule"] == "120s"
-    told = listed[frozenset((p, q1))]
-    assert told["verdict"] == "separate" and "rule" not in told["facts"]
-    # Changed back from that listing: P1 and Q1 are one transfer again, and the rule folds P2 with Q2.
-    assert decide(client, cid, told, "same").status_code == 200
+    # Through v19 the rule then folded P1 with Q2 and P2 with Q1 around the answer. From v20 a window
+    # holding a pair the user told apart has no proof of any other pairing: all four wait in one group,
+    # and nothing is folded against the user's answer.
+    [group] = modal_groups(client, cid, p)
+    assert set(group["member_ids"]) == {p, p2, q1, q2} and group.get("verdict") is None
     roles = {item["id"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {p: "kept", q1: "folded", p2: "kept", q2: "folded"}
-    assert edges(graph(client, cid)) == [(2, "200.00")]
+    assert set(roles.values()) == {None}
+    assert edges(graph(client, cid)) == [(4, "400.00")]
 
 
 # Review of 143a228, performance: work grows with records, not their pairs --

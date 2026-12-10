@@ -531,10 +531,18 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         if int(row["id"]) in dated:
             first, last = datetime.combine(first.date(), time.min), datetime.combine(first.date(), time.max)
         if (row["trade_time_utc"] is not None) != zoned:
-            first, last = (first - _AHEAD, last + _BEHIND) if zoned else (first - _BEHIND, last + _AHEAD)
-        if (high is None or first - _SKEW <= high) and (low is None or last + _SKEW >= low):
+            first, last = (_shift(first, -_AHEAD), _shift(last, _BEHIND)) if zoned else (_shift(first, -_BEHIND), _shift(last, _AHEAD))
+        if (high is None or _shift(first, -_SKEW) <= high) and (low is None or _shift(last, _SKEW) >= low):
             return True
     return False
+
+
+def _shift(stamp, delta):
+    """``stamp + delta``, held at the calendar's ends."""
+    try:
+        return stamp + delta
+    except OverflowError:
+        return datetime.max if delta > timedelta(0) else datetime.min
 
 
 _SKEW = timedelta(seconds=120)

@@ -678,8 +678,10 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     # card_present_as_account folds too, but the nearby row (B's card written as the account, 18.73 from
     # card_a one second later) is a record of the same ends and money inside 120 seconds: it competes, so the
     # comparison keeps its own question (review of 42f79ac, mirror_pairs.rule_conclusions).
+    # v20: both date-only rows write the very same serial (SYN-FEEDBACK-REF), one on each side of the
+    # relation: proof by the same number folds them; the coverage boundary only limits the same-day lone pair.
     folded = variant in {"verified", "third_reference", "third_reference_unresolved",
-                         "different_time", "reordered_header"}
+                         "different_time", "reordered_header", "date_only"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant != "verified":
         assert "observation_correspondence" not in response

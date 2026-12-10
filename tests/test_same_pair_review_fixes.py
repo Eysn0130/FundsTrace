@@ -499,14 +499,16 @@ def test_placeholder_serials_are_no_evidence(client, make_case):
 def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
     """Review of daa92cb: weekly transfers of 100 numbered by row. A's 1 January payment is 12, B's 8 January
     receipt is also 12. The 120-second rule chose 1 January with 1 January (0 s): the 12 a week later lies
-    outside that rule's window, no evidence. Two payments, 200, no dot (daa92cb: 4 records, 400, a dot)."""
+    outside that rule's window, no evidence. Two payments, 200, no dot (daa92cb: 4 records, 400, a dot).
+    v20: a serial written once on each side names one transfer; here it names records a week apart, against
+    the time of both windows: neither window is proven, 4 records, 400, waiting (as daa92cb)."""
     a = ("a.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,900.00,SYN-WEEK-0012\n"
                    "2041-01-08 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,800.00,SYN-WEEK-0013\n").encode())
     b = ("b.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,100.00,SYN-WEEK-0027\n"
                    "2041-01-08 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,200.00,SYN-WEEK-0012\n").encode())
     cid = _case(client, make_case, a, b, title="Synthetic weekly serials")
     count, totals, _, dots = _state(client, cid)
-    assert (count, totals, dots) == (2, [("CNY", "200.00")], 0)
+    assert (count, totals) == (4, [("CNY", "400.00")]) and dots >= 1
 
 
 def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_case):
@@ -533,4 +535,4 @@ def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
     count, _, _, dots = _state(client, cid)
     assert (count, dots) == (4, 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
-    assert group["facts"].get("serial_conflict")
+    assert len(group["member_ids"]) == 4  # v20: the serials cross both ledgers' time order (number_against_order)
