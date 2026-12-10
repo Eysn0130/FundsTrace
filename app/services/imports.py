@@ -4905,7 +4905,9 @@ _resume_worker = None
 def wait_resumed(timeout=None):
     """Until the imports redone at start have finished (the upgrade re-read runs after them)."""
     worker = _resume_worker
-    if worker is not None:
+    # Only a real thread is waited for: anything else (a stand-in left by a
+    # caller) has nothing to wait for and must not stop the caller.
+    if isinstance(worker, threading.Thread) and worker.ident is not None:
         worker.join(timeout)
 
 

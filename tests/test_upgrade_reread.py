@@ -23,7 +23,7 @@ import pytest
 from app import table_amount_sign, table_import
 from app.services import imports, upgrade_reread
 from test_api_v1 import poll
-from test_import_auto_resume import interrupted_commit
+from test_import_auto_resume import idle_thread, interrupted_commit
 from test_mirror_pending_groups import decide
 from test_mirror_verdict_durability import into, out
 
@@ -1117,7 +1117,7 @@ def test_a_reviewed_original_interrupted_by_a_stop_is_redone_at_start(client, da
     [item] = status(client, cid)["needs_review"]
     view, submission = review(client, cid, item["source_id"])
     with monkeypatch.context() as patch:
-        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        patch.setattr(imports.threading, "Thread", idle_thread)
         assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission).status_code == 200
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
     upgrade_reread.cleanup()  # the re-read's own start-up cleanup leaves the user's import alone
@@ -1833,3 +1833,23 @@ def test_under_the_amount_sign_reading_a_source_mapped_by_hand_waits_for_review(
     assert current["state"] == "none"
     [waiting] = current["needs_review"]
     assert (waiting["filename"], waiting["reason"]) == ("statement.csv", "reread_needs_review")
+
+
+# Integration run of #193: a stand-in left as the startup redo's worker (one with no join, or one whose
+# wait fails) never stops the re-read's background worker; it waits only for a real thread.
+@pytest.mark.parametrize("worker", ["no-join", "failing", "unstarted"])
+def test_the_re_read_runs_whatever_stands_in_for_the_redo_worker(client, database, old_case, monkeypatch, worker):
+    if worker == "no-join":
+        stand_in = type("Idle", (), {"start": lambda self: None})()
+    elif worker == "failing":
+        stand_in = type("Broken", (threading.Thread,), {"join": lambda self, timeout=None: 1 / 0})()
+        monkeypatch.setattr(imports, "wait_resumed", lambda timeout=None: 1 / 0)
+    else:
+        stand_in = threading.Thread(target=lambda: None)
+    monkeypatch.setattr(imports, "_resume_worker", stand_in)
+    imports.wait_resumed() if worker != "failing" else None
+    upgrade(monkeypatch)
+    assert upgrade_reread.start_background() is True
+    upgrade_reread.wait_idle(60)
+    assert upgrade_reread._running is None
+    assert status(client, old_case)["state"] == "current"

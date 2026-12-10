@@ -1220,7 +1220,11 @@ def run_pending():
     if REREAD_GENERATION <= 0:
         return {"reread": 0, "skipped": 0}
     from . import imports
-    imports.wait_resumed()  # interrupted imports are redone first (F45)
+    try:
+        imports.wait_resumed()  # interrupted imports are redone first (F45)
+    except Exception as error:  # noqa: BLE001 - the re-read still runs; each case checks for busy imports itself
+        from app import diagnostics
+        diagnostics.record("upgrade_reread_wait_failed", error=error)
     imports._await_first_screen()  # and the workbench's first screen is answered first
     cleanup()
     return _drain()

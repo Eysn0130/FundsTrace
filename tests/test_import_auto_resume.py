@@ -271,6 +271,24 @@ RESUMED_LINE = "该导入曾因程序关闭中断，重启后已用保存的原�
 UPDATED_LINE = "该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账"
 
 
+class _Idle:
+    """A worker that never runs: started, it is not alive, and joining it returns at once."""
+
+    def start(self):
+        return None
+
+    def join(self, timeout=None):
+        return None
+
+    def is_alive(self):
+        return False
+
+
+def idle_thread(**kwargs):
+    """A stand-in for threading.Thread whose worker never runs (a stopped process's request)."""
+    return _Idle()
+
+
 def interrupted_commit(database, monkeypatch, cid, content=None):
     """A frozen commit request whose worker never ran, as left by a stopped process."""
     if content is None:
@@ -278,7 +296,7 @@ def interrupted_commit(database, monkeypatch, cid, content=None):
     else:
         preview = asyncio.run(imports.upload(str(cid), UploadFile(filename="synthetic.csv", file=io.BytesIO(content))))
     with monkeypatch.context() as patch:
-        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        patch.setattr(imports.threading, "Thread", idle_thread)
         assert imports.commit(str(cid), preview["import_id"], body(preview))["started"]
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [preview["import_id"]])
     return preview["import_id"]
@@ -326,7 +344,7 @@ def test_the_notice_is_given_only_once_the_redo_is_done(database, make_case, mon
     cid = make_case()
     iid = interrupted_commit(database, monkeypatch, cid)
     with monkeypatch.context() as patch:
-        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        patch.setattr(imports.threading, "Thread", idle_thread)
         assert imports.recover_interrupted()["resumed"] == 1
     job = imports.progress(str(cid), iid)
     assert (job["stage"], job["resumed_after_restart"], job["resumed_notice"]) == ("parsing", True, None)
@@ -547,7 +565,7 @@ def test_after_an_update_a_mapping_the_user_chose_waits_for_the_user(database, m
     chosen = imports.repreview(str(cid), preview["import_id"], RepreviewRequest(mode=preview["mode"], mapping=chosen))["mapping"]
     assert chosen != preview["mapping"]
     with monkeypatch.context() as patch:
-        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        patch.setattr(imports.threading, "Thread", idle_thread)
         submitted = SimpleNamespace(mode=preview["mode"], mapping=chosen, self_accounts=[], mark_accounts=None)
         assert imports.commit(str(cid), preview["import_id"], submitted)["started"]
     iid = preview["import_id"]
