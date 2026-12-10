@@ -266,5 +266,5 @@ def test_a_committed_preview_has_no_readable_answers(client, make_case, models):
                 json={"mode": view["mode"], "mapping": view["mapping"]}).raise_for_status()
     poll(client, case, view["import_id"])
     assert staged(client, case, view).status_code == 409
-    assert client.get(f"/api/v1/cases/{case + 1000}/imports/{view['import_id']}/column-decisions",
+    assert client.get(f"/api/v1/cases/{make_case('Synthetic other')}/imports/{view['import_id']}/column-decisions",
                       params={"revision": view["ready_evidence"]["revision"]}).status_code == 404

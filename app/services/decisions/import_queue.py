@@ -57,6 +57,7 @@ registry.register_reasons({"too_many_columns", "no_open_columns", "column_alread
 _plans: dict[str, tuple[int, str, dict]] = {}
 _plans_lock = threading.Lock()
 _scheduled: list[threading.Thread] = []
+_scheduled_lock = threading.Lock()
 
 
 def _bucket(confidence):
@@ -228,7 +229,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
-            # The heading as the models were shown it.
+            # The whole original heading, without surrounding blanks (the models see at most its first 40 characters).
             "heading_sha256": sha256(headings[column].strip().encode()).hexdigest(),
             "basis": "model_header_choice",
             "proof": {"kind": "none"}, "admission": "confirm_required",
@@ -269,12 +270,15 @@ def enqueue(app, case_id, import_id, preview):
              for position, key, columns, scope, headings in asks}
     with _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
-        if _current(case_id, import_id, revision) is not None:
+        current = _current(case_id, import_id, revision) is not None
+        if current:
             if items:
                 _plans[import_id] = (int(case_id), revision, items)
             else:
                 _plans.pop(import_id, None)
     _prune(case_id)
+    if not current:
+        return 0
     return sum(queue.submit(item) for item in items.values())
 
 
@@ -291,7 +295,7 @@ def schedule(app, case_id, import_id, preview):
             _log.error("import 2+1 enqueue failed: %s", type(error).__name__)
 
     thread = threading.Thread(target=run, daemon=True, name="import-decisions")
-    with _plans_lock:
+    with _scheduled_lock:
         _scheduled[:] = [item for item in _scheduled if item.is_alive()]
         _scheduled.append(thread)
     thread.start()
@@ -300,7 +304,7 @@ def schedule(app, case_id, import_id, preview):
 
 def settle(app, timeout):
     """Tests: wait for scheduled enqueues and the queue."""
-    with _plans_lock:
+    with _scheduled_lock:
         threads = list(_scheduled)
     for thread in threads:
         thread.join(timeout)
