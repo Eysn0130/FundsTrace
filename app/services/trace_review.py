@@ -772,22 +772,31 @@ def _bank_csv_verified_zero(ledger_evidence, original_amount, account, currency,
             and row["trade_time_utc"] is None and row["trade_time"] == stamp.isoformat(sep=" "))
 
 
-def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons):
+def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons, case_id):
     if not zeros:
         return []
-    from .. import table_movement_units
+    from .. import table_movement_units, unit_statement_reading
 
     # A registered single table shares its declared scale unless an original
     # row has a documentary assignment. Recheck those with the importer's
     # actual scope rules, even if the normalized value in the journal is zero.
-    if not any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row):
+    # Read the original's unit statements as its source was committed: by the
+    # unit-statement reading only when the source records it (R1).
+    stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?",
+                      [case_id, locator["source_id"]])
+    readings = json.loads(stored[0]["readings_json"] or "{}") if stored else {}
+    read = readings.get(unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.POLICY
+    with unit_statement_reading.reading(read):
+        stated = any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row)
+    if not stated:
         return []
     stream.seek(0)
     with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
         physical = list(records)
     candidates = table_import._candidates(physical[0], locator["parser_version"])
-    claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
-                                         single_sheet=True, signed_contract=None, endpoint_notes={})
+    with unit_statement_reading.reading(read):
+        claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
+                                             single_sheet=True, signed_contract=None, endpoint_notes={})
 
     def factor(number, row):
         resolved, issue, _ = table_movement_units.apply(claims, 1, number, row, candidates)
@@ -802,7 +811,7 @@ def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons
 
 
 def _scan_bank_csv_destination(stream, locator, document, dispositions, columns, account, currency, anchor_clock, *,
-                               zero_evidence):
+                               zero_evidence, case_id):
     from . import trial_pair_comparison as bank
 
     position, last = locator["source_row"], document["source_rows"]
@@ -886,7 +895,7 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
     blockers = [n for clock, n in uncertain if clock is None or earliest is None or clock < first_end]
     relevant_zeros = {n: row for n, (clock, row) in zero_rows.items() if earliest is None or clock < first_end}
     blockers.extend(_bank_csv_zero_scale_conflicts(
-        stream, locator, document, relevant_zeros, {position: anchor_row, **nearest_rows}))
+        stream, locator, document, relevant_zeros, {position: anchor_row, **nearest_rows}, case_id))
     if earliest == since:
         blockers.append(position)
     spans = {n: ends - clock for clock, ends, n in later} | dict(day_tied)
@@ -963,7 +972,8 @@ def _bank_csv_source_destination(case_id, own, locator, rows):
                     return None
                 stream.seek(0)
             found = _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
-                                               account, currency, anchor_clock, zero_evidence=zero_evidence)
+                                               account, currency, anchor_clock, zero_evidence=zero_evidence,
+                                               case_id=case_id)
     except ServiceError as error:
         if error.status not in (404, 409):
             raise

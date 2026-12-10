@@ -1,11 +1,12 @@
 """Bind documentary unit assignments to the monetary columns in their source region."""
+import datetime
 import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations
+from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -112,6 +113,30 @@ def unbound_workbook_units(sheets):
     return problems
 
 
+_AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9, ]*(?:\.[0-9]+)?\s*\)?(?:元)?")
+_TIME_WHOLE = re.compile(r"(?:19|20)[0-9]{2}(?:[-/.年]?[01]?[0-9][-/.月]?[0-3]?[0-9]日?)"
+                         r"(?:[ t]*[0-2]?[0-9][:时][0-5][0-9](?:[:分][0-5][0-9](?:\.[0-9]+)?秒?)?)?"
+                         r"(?:\s*(?:z|[+-][0-9]{2}:?[0-9]{2}))?"
+                         r"|(?:19|20)[0-9]{12}")
+
+
+def _record_row(row, columns):
+    """Whether a physical row is itself a transaction record: a whole amount or a whole time in its region's columns."""
+    for index in columns:
+        cell = row[index] if index < len(row) else None
+        if isinstance(cell, source._WorkbookValue) and cell.formula:
+            return True  # a formula cell is read by its stored result (cell reading): a value
+        value = source._raw(cell)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float, Decimal, datetime.date)):
+            return True
+        text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
+            return True
+    return False
+
+
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
     if first is None:
         return {}
@@ -141,7 +166,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                     continue
                 claim = ("", "", "")
             if claim and not (signed_contract and table_sign_declarations.parse(value)):
-                claims.append((pos, col, claim))
+                claims.append((pos, col, claim, value))
     if not claims:
         return {}
     boundaries = [first + 1]
@@ -150,6 +175,14 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items()
                 if field.endswith("_unit") for item in items}
     scalar_columns = {first + 1: unit_columns(initial)}
+    def record_columns(mapping):
+        return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ())}
+    record_scopes = {first + 1: record_columns(initial)}
+    # R1 releases only in unmapped columns and in summary or remark columns;
+    # mapped identity, time, money and currency columns read as before.
+    def mapped_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items}
+    mapped = {first + 1: mapped_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -158,11 +191,21 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             boundaries.append(pos)
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
+            record_scopes[pos] = record_columns(candidates)
+            mapped[pos] = mapped_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
-    for pos, col, (scope, subject, unit) in claims:
+    release = unit_statement_reading.active()
+    for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
+            continue
+        # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
+        # record row, an unmapped or summary cell whose cue the former reading
+        # no longer finds once its closed narrative phrases are removed states
+        # no unit. Everything else reads exactly as the former reading.
+        if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
+                and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
             continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])

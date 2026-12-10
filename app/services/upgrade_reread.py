@@ -56,13 +56,18 @@ from .cases import ServiceError
 #      exports stating the same real transaction number, apart only in text,
 #      hold the later row across uploads too) are rules of the same duplicate
 #      reading v7 and ride on this generation.
-REREAD_GENERATION = 5
+#   6  unit-statement reading unit-statement-reading-v1 (R1): in a valid record
+#      row, a remark or summary cell the former unit cues read as a statement
+#      is released when it is only a closed narrative (以实际为准, 可以 …) and
+#      what is left is pure; it never holds more than before. Every table and
+#      archive parse records it, so sources recorded before it are read again.
+REREAD_GENERATION = 6
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {5: "ee23700ad72818b7046778522da4061a"}
+READINGS_PINNED = {6: "975ee91edbefb68ba811f3f737ad6621"}
 
 
 def readings_digest():
@@ -95,11 +100,14 @@ def current_readings(parser_version, *, amount_sign=None):
     duplicate reading for the profiles importer.reading_profiles names, whose
     commit always captures number members (held_rows, NUMBER_MEMBERS in the
     plan; a commit with no comparable row captures none, vacuously); the
+    unit-statement reading for the same profiles as the cell reading (every
+    table and archive parse sets it, R1); the
     amount-sign reading for the profiles that read own ledgers, while new
     sessions read by it (``imports.AMOUNT_SIGN_READING``; ``amount_sign``
     overrides, as the readings digest does).
     """
     from app import importer, table_amount_sign, table_archive, table_import, table_structure_reading
+    from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
     if parser_version in table_import.READING_PROFILES:
@@ -107,6 +115,7 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in importer.reading_profiles("posting_identity"):
         readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
+        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING

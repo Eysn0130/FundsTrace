@@ -821,6 +821,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "balance_meaning": frozenset({"balance-meaning-v3"}),
                    # long_number_reading.POLICY (F12).
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # unit_statement_reading.POLICY (R1): unit cues inside record rows.
+                   "unit_statement": frozenset({"unit-statement-reading-v1"}),
                    # The ordinary profile a table was decoded under before it was
                    # selected into a family that keeps its own reading (F74).
                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",

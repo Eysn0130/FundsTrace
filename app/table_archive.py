@@ -2279,7 +2279,8 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, **options):
+def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
+          **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2297,12 +2298,15 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     """
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
-    with table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers):
+    with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
+          table_import.unit_statement_reading.reading(unit_statement)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
+        unit_read = table_import.unit_statement_reading.active()
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
         plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
         plan[table_import.long_number_reading.PLAN_FLAG] = bool(long_numbers)
+        plan[table_import.unit_statement_reading.PLAN_FLAG] = unit_read
     return plan
 
 
