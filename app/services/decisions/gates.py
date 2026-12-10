@@ -13,6 +13,8 @@ from ..desktop_model_trial import Choice, normalized_confidence
 
 FIRST = ("d1-2b", "d3-nano")
 REASONS = frozenset({"first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate"})
+
+
 class Gate(NamedTuple):
     passed: bool
     choice: str | None
