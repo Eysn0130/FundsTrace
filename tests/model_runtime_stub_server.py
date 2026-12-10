@@ -1,0 +1,78 @@
+"""A stand-in llama-server for model runtime tests. Synthetic only.
+
+It reads its behaviour from `modes.json` beside itself (the runtime gives a
+server no environment to carry switches) and records its argv and environment
+in `started-<alias>-<pid>.json` there.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import socketserver
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+
+
+def main():
+    args = sys.argv[1:]
+    alias, port = args[args.index("--alias") + 1], int(args[args.index("--port") + 1])
+    try:
+        mode = json.loads((HERE / "modes.json").read_text()).get(alias, {})
+    except FileNotFoundError:
+        mode = {}
+    (HERE / f"started-{alias}-{os.getpid()}.json").write_text(json.dumps({"argv": args, "env": dict(os.environ)}))
+    if mode.get("fail"):
+        sys.exit(3)
+    ready_at = time.monotonic() + mode.get("load_seconds", 0)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, status, value):
+            data = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if time.monotonic() < ready_at:
+                return self.reply(503, {"error": "loading"})
+            if self.path == "/health":
+                return self.reply(200, {"status": "ok"})
+            if self.path == "/props":
+                return self.reply(200, {"model_alias": mode.get("alias", alias),
+                                        "build_info": mode.get("build", "b12548-f8caa5ea3"),
+                                        "total_slots": mode.get("slots", 1)})
+            self.reply(404, {})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if mode.get("hang"):
+                time.sleep(60)
+            if self.path == "/v1/systemone":
+                answers = {key: {"choice": next(iter(question["criteria"])), "confidence": 0.75,
+                                 "probabilities": {code: 0.5 for code in question["criteria"]}}
+                           for key, question in body["questions"].items()}
+                return self.reply(200, {"answers": answers, "usage": {"input_tokens": 9, "output_tokens": 0}})
+            self.reply(404, {})
+
+    class Server(ThreadingHTTPServer):
+        # HTTPServer.server_bind resolves the host name, which can take half a
+        # minute on a hosted macOS runner. The stub needs only the socket.
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+
+    server = Server(("127.0.0.1", port), Handler)
+    if "die_after" in mode:
+        threading.Timer(mode["die_after"], os._exit, args=(4,)).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
