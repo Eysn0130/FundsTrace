@@ -775,6 +775,10 @@ class ImportPreview(ContractModel):
     table_summary: TableSummary | None = None
     automatic: bool = False
     layout_model_assisted: bool = False
+    # Cells of this preview sent to the background 2+1 (asked, or offered from
+    # the user's earlier confirmation); left out when 0, as when the models
+    # cannot answer now.
+    column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None
@@ -855,6 +859,14 @@ class ImportSourceColumnEdit(ContractModel):
     primary: Literal["reported_transaction_place", "summary", "channel"] | None = None
 
 
+class ColumnDecisionChoice(ContractModel):
+    """Use one staged 2+1 column choice of this preview (`receipt_id` is its
+    position). An unproved choice needs the user's confirmation in its mapping
+    cell and is then the user's own choice."""
+    receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    confirmed_by_user: bool = False
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -864,6 +876,9 @@ class RepreviewRequest(ContractModel):
     reference_policy: Literal["transaction-reference-v1"] | None = None
     ready_revision: ReadyEvidenceRevision | None = None
     column_edits: list[ImportSourceColumnEdit] | None = Field(default=None, max_length=256)
+    # Repreview only: a commit uses what the preview froze. One batch, one
+    # preview revision: any choice that does not hold refuses the whole batch.
+    column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -906,6 +921,17 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+class ImportModelMapping(ContractModel):
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    member_path: str
+    header_row: int
+    column: int
+    basis: Literal["model_verified", "manual_override"]
+    model_suggested: bool
+    decided_by: Literal["two_plus_one", "user_memory"]
+    proof_kind: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -934,6 +960,8 @@ class ImportResult(ContractModel):
     member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
     readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
                                      description="Session-level readings this source was read by, name to version.")
+    # Column uses frozen from 2+1 into this import (codes only).
+    model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):
@@ -2013,7 +2041,10 @@ class ColumnUseDecision(ContractModel):
                    "counter_name"]
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    basis: Literal["model_header_choice"]
+    # remembered_confirmation: the column the user confirmed under the same
+    # whole heading row on this machine, offered again without a model.
+    basis: Literal["model_header_choice", "remembered_confirmation"]
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
     first: list[ColumnUseFirst]
@@ -2022,11 +2053,29 @@ class ColumnUseDecision(ContractModel):
     material_counts: dict[str, Any]
     runtime_revision: str | None
     gate: dict[str, str]
+    # suggested: staged beside this preview; frozen: in the import session
+    # (proved, or confirmed by the user); superseded: the user remapped since.
+    status: Literal["suggested", "frozen", "superseded"] = "suggested"
 
 
 class ColumnUseDecisions(ContractModel):
     revision: str
     decisions: list[ColumnUseDecision]
+    # Planned questions of this revision with no answer yet.
+    pending: int = 0
+
+
+class ColumnMemoryEntry(ContractModel):
+    header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    column: int
+    heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    confirmed_at: str
+
+
+class ColumnMemory(ContractModel):
+    """Column uses the user confirmed on this machine, by whole heading row (digests only)."""
+    entries: list[ColumnMemoryEntry]
 
 
 class ColumnUseAskRequest(ContractModel):

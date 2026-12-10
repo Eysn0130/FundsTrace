@@ -6957,7 +6957,7 @@ def _coded_bank_csv_columns(headers, candidates):
 
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
-            reported_bank_name_roles=False, direction_alternatives=False):
+            reported_bank_name_roles=False, direction_alternatives=False, model_columns=None):
     """Resolve labels against this region's positions, never an earlier region."""
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
@@ -7102,6 +7102,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             candidates["counter_bank"] = [item for item in candidates["counter_bank"] if item not in bank_names]
     if profile in ENDPOINT_COLUMN_PROFILES:
         _partition_endpoint_columns(candidates, headers)
+    if model_columns:
+        _inject_model_columns(candidates, headers, labels, model_columns, profile, query_owner)
     recognized = {}
     payer_roles = {item["index"]: item["identity_kind"] for item in candidates.get("payer_account", ())
                    if item.get("payer_bank_identifier")}
@@ -7467,6 +7469,87 @@ def _unmistakable_header(row, profile, layouts):
                         for item in resolved.get(field, []))):
             return False
     return True
+
+
+# Column uses a model proposed and the product froze into the import session
+# (app/services/import_column_decision.py). They fill only a field the rules
+# left without any candidate, in the one region they were decided for, and
+# then pass every guard a mapped column passes.
+MODEL_COLUMN_BASIS = "model_verified"
+MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
+_MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
+
+
+class ModelColumnError(TableImportError):
+    """A frozen model column use no longer fits its region."""
+
+
+@contextlib.contextmanager
+def model_columns(regions):
+    """Read with frozen column uses: {(member_path, header_row): {field: (column, basis)}}, columns from 1."""
+    token = _MODEL_COLUMNS.set(regions or None)
+    try:
+        yield
+    finally:
+        _MODEL_COLUMNS.reset(token)
+
+
+def _model_region(path, header_row):
+    regions = _MODEL_COLUMNS.get()
+    return regions.get((path, header_row)) if regions and header_row is not None else None
+
+
+# A field is not the model's to fill where a rule column covers it in any form
+# (the same coverage the import queue asks by).
+_MODEL_COVERS = {
+    "direction": frozenset({"direction", "income_amt", "expense_amt", "payer_account", "payee_account",
+                            "payer_name", "payee_name"}),
+    "self_account": frozenset({"self_account", "self_card"}),
+    "self_name": frozenset({"self_name"}),
+    "counter_account": frozenset({"counter_account", "counter_card", "payer_account", "payee_account"}),
+    "counter_name": frozenset({"counter_name", "payer_name", "payee_name"}),
+}
+# Own identity from a model only under a heading of exactly this shape: the own
+# side, an optional qualifier, then the account or the name itself.
+_MODEL_OWN_HEADINGS = {
+    "self_account": re.compile(r"^(?:本方|本端|我方|本人)(?:主体|客户|交易|结算)?(?:账号|帐号|账户|帐户|账户号|帐户号|账号号码|帐号号码)$"),
+    "self_name": re.compile(r"^(?:本方|本端|我方|本人)(?:主体|客户|交易|结算)?(?:户名|名称|姓名|账户名称|帐户名称|账户名|帐户名)$"),
+}
+
+
+def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
+    names = [_norm(_text(header)) for header in headers]
+    for field, (column, basis) in sorted(chosen.items()):
+        index = column - 1
+        if field not in MODEL_COLUMN_FIELDS or not 0 <= index < len(headers) or not labels[index]:
+            raise ModelColumnError("模型列用途超出本表区")
+        if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
+            raise ModelColumnError("模型列用途与规则已核的原列冲突")
+        if any(item["index"] == index for items in candidates.values() for item in items):
+            raise ModelColumnError("模型所选原列已有其他用途")
+        name = names[index]
+        if table_source_roles.query_condition(_text(headers[index])):
+            raise ModelColumnError("查询条件注记不是交易事实字段")
+        # Identity stays with the rules' tiers and guards (I1, B-1/B-2/Z-2):
+        # a heading they read as an own or query identity, and any card, are
+        # never assigned; an own identity only under a heading that names the
+        # own side, never in a query-owner, two-ended, contract-owned or
+        # payment layout, nor beside other identity headings the rules read.
+        if name in _IDENTITY_TIERS or name in _QUERY_OWNER_HEADINGS or name in _CARD_HEADERS:
+            raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
+        if field in {"self_account", "self_name"} and (
+                query_owner or not _MODEL_OWN_HEADINGS[field].match(name)
+                or _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
+                or any(other in _IDENTITY_TIERS or other in _QUERY_OWNER_HEADINGS for other in names)
+                or any(item.get("contract_owner") for items in candidates.values() for item in items)
+                or (candidates.get("payer_account") or candidates.get("payer_name"))
+                and (candidates.get("payee_account") or candidates.get("payee_name"))):
+            raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
+        base, factor, unit = _header_parts(headers[index], profile)
+        candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
+                              "source_name": _text(headers[index]),
+                              "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
+                              "basis": basis, "mapping_evidence_basis": basis}]
 
 
 def _mapping_basis(item):
@@ -9868,7 +9951,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             headers, region_mode, region_mapping, strict=True, reference_policy=reference_policy,
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
-            reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+            reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
+            model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None))
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -10158,7 +10242,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     headers, region_mode, region_mapping, strict=False, reference_policy=reference_policy,
                     voucher_reference=voucher_reference, profile=profile,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
-                    reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+                    reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
+                    model_columns=_model_region(sheet["path"], index))
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
