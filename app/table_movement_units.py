@@ -524,6 +524,13 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             wide = (kind != "record" or col not in cores[region]) and not value.lstrip().startswith("=")
             texts = joined.get((pos, col), [])
             suspected = bool(claim) or bool(texts) or wide and unit_suspicion.suspect(value)
+            scaled = False
+            if kind == "record" and wide and not suspected and unit_suspicion.prefilter(value):
+                # A quantity ten powers away from this row's amount (金额 2, 本行ATM存款2万元)
+                # suggests the column is shown at a scale: the region's rule.
+                scaled = unit_suspicion.scaled_quantity(
+                    value, unit_suspicion.row_amounts(rows[pos - 1], mappings[region]))
+                suspected = scaled
             if not suspected:
                 continue
             scope = claim[0] if claim else ""
@@ -535,8 +542,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                     place(pos, col, claim, value, region)
                     continue
                 amounts = unit_suspicion.row_amounts(rows[pos - 1], mappings[region])
-                if scope not in {"另表", "本文件"} and all(
-                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) or unit_suspicion.wc(text)
+                if not scaled and scope not in {"另表", "本文件"} and all(
+                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) or unit_suspicion.wc(text, amounts)
                         for text in (value, *texts)):
                     continue
             claim = claim or ("", "", "")

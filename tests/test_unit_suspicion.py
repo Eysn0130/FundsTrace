@@ -378,3 +378,17 @@ def test_address_columns_state_nothing():
     stream = io.StringIO(newline="")
     csv.writer(stream, lineterminator="\n").writerows(rows)
     assert booked(stream.getvalue().encode(), ".csv") == {"2026-07-01": Decimal(2), "2026-07-02": Decimal(3)}
+
+
+# WC's guard (before sending bc1ed0b for review): a quantity that is a row amount times a power of ten
+# suggests the column is shown at a scale (金额 2, 本行ATM存款2万元): the region is held.
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text,first,expected", [
+    ("本行ATM存款2万元", "2", "held"),       # 20000 = 2 × 10^4
+    ("本行ATM存款2万元", "20000", "raw"),    # equal: WB books it
+    ("费用9万", "3", "raw"),                 # 90000 / 3 is no power of ten: WC books it
+    ("费用9万", "9", "held"),                # 90000 = 9 × 10^4
+    ("费用9万", "0.09", "held"),             # 90000 = 0.09 × 10^6
+])
+def test_wc_holds_a_quantity_ten_powers_away_from_the_rows_amount(text, first, expected, place):
+    check(text, "1", expected, place, first_amount=first)

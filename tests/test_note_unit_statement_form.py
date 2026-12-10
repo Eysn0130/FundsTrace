@@ -473,7 +473,7 @@ ASTRA_CASES = [
     ("ordinary_control", "账户余额足以支付本期费用", "备注", "1"),
 ]
 # Scenarios the review expects booked: the only ones a narrow release or a verified scale may book.
-ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"], "ordinary": ["2.00", "3.00"],
+ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"],
                 "bound": ["20000.00", "30000.00"], "row_only": ["20000.00", "3.00"],
                 "scope_control": ["1200.00", "3.00"]}
 

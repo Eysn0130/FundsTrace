@@ -297,7 +297,7 @@ _COUNTED_QUANTITY = re.compile(r"[0-9零〇一二两三四五六七八九十壹�
 
 
 @lru_cache(maxsize=65536)
-def wc(text):
+def _wc_shape(text):
     spaced, compact = normalize(text)
     hit = features(text)
     if hit["R"] or hit["T"] != {"T1"} or "单位" in compact:
@@ -305,3 +305,59 @@ def wc(text):
     rest = _COUNTED_QUANTITY.sub(" ", _plain_numbers(spaced))
     rest = _NON_UNIT.sub(" ", rest)
     return not (_T1.search(rest) or re.search(f"[{_NUMERALS}]", rest) or _T4.search(_DEFAULT.sub(" ", rest)))
+
+
+_SCALE_VALUES = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10000, "萬": 10000,
+                 "亿": 100000000, "億": 100000000}
+_ARABIC_QUANTITY = re.compile(r"(?P<number>[0-9][0-9,]*(?:\.[0-9]+)?)(?P<scale>[十拾百佰千仟万萬亿億]+)")
+_POWERS = tuple(Decimal(10) ** k for k in range(-4, 9) if k)
+
+
+def wc(text, amounts=frozenset()):
+    """WC: the only scale is a quantity, and nothing names an amount, a scope or an assignment.
+
+    A quantity that is one of this row's amounts times a power of ten (金额 2 with
+    本行ATM存款2万元) suggests the column is shown at a scale: never released here.
+    One equal to a row amount is WB's to decide. A Chinese numeral or an over-long
+    number cannot be compared: never released here either.
+    """
+    if not _wc_shape(text):
+        return False
+    spaced, _ = normalize(text)
+    plain = _plain_numbers(spaced)
+    quantities = list(_COUNTED_QUANTITY.finditer(plain))
+    arabic = list(_ARABIC_QUANTITY.finditer(plain))
+    if len(arabic) != len(quantities):
+        return False  # a Chinese numeral: not comparable
+    for match in arabic:
+        try:
+            value = Decimal(match["number"].replace(",", ""))
+            for scale in match["scale"]:
+                value *= _SCALE_VALUES[scale]
+            for amount in amounts:
+                if not amount:
+                    continue
+                if value == amount:
+                    return wb(text, amounts)
+                if value / amount in _POWERS:
+                    return False
+        except (InvalidOperation, ArithmeticError):
+            return False
+    return True
+
+
+def scaled_quantity(text, amounts):
+    """A quantity (2万, 9万元) equal to one of the row's amounts times a power of ten other than one."""
+    if not isinstance(text, str) or not amounts:
+        return False
+    spaced, _ = normalize(text)
+    for match in _ARABIC_QUANTITY.finditer(_plain_numbers(spaced)):
+        try:
+            value = Decimal(match["number"].replace(",", ""))
+            for scale in match["scale"]:
+                value *= _SCALE_VALUES[scale]
+            if any(amount and value / amount in _POWERS for amount in amounts):
+                return True
+        except (InvalidOperation, ArithmeticError):
+            continue
+    return False
