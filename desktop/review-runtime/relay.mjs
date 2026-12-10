@@ -10,7 +10,8 @@
 // FUNDS_TRACE_REVIEW_PROBES must stay unreachable, and one request through the
 // pipe must come back. The host starts the Harness only after reading both lines:
 //   READY {"port":N}
-//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405"}
+//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405","dns":"refused"}
+import dns from 'node:dns';
 import net from 'node:net';
 
 const pipe = process.env.FUNDS_TRACE_REVIEW_PIPE ?? '';
@@ -52,6 +53,17 @@ function throughPipe() {
   });
 }
 
+// Name resolution needs the network too; inside the container it must fail.
+function resolve() {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done('timeout'), LIMIT_MS * 3);
+    dns.lookup('example.com', (error) => {
+      clearTimeout(timer);
+      done(error ? 'refused' : 'resolved');
+    });
+  });
+}
+
 let probes;
 try {
   probes = JSON.parse(process.env.FUNDS_TRACE_REVIEW_PROBES ?? '[]');
@@ -81,7 +93,7 @@ if (!pipe.startsWith('\\\\.\\pipe\\') || !Array.isArray(probes)) {
   // exclusive: never share the port with another process in the same container.
   server.listen({ host: '127.0.0.1', port: 0, exclusive: true }, async () => {
     line('READY', { port: server.address().port });
-    const [outcomes, answer] = await Promise.all([Promise.all(probes.map(probe)), throughPipe()]);
-    line('CHECK', { probes: outcomes, pipe: answer });
+    const [outcomes, answer, name] = await Promise.all([Promise.all(probes.map(probe)), throughPipe(), resolve()]);
+    line('CHECK', { probes: outcomes, pipe: answer, dns: name });
   });
 }

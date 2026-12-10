@@ -339,7 +339,8 @@ def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe(subset, m
     assert facts["isolation"] == "windows-appcontainer" and facts["capabilities"] == 0
     assert facts["container_sid"].startswith("S-1-15-2-")
     # No listener of this process was reached from inside, and each address was tried.
-    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 2 and "connected" not in facts["probes"]
+    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 3 and "connected" not in facts["probes"]
+    assert facts["dns"] != "resolved"
     assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
     assert facts["links"] == 0 and facts["timed_out"] is False
     # Inside the container the native path answer is refused; the support module answered instead.

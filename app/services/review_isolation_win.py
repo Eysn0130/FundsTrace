@@ -719,6 +719,8 @@ class _Canaries:
             raise Unavailable("canary")
         self.targets = [{"host": listener.getsockname()[0], "port": listener.getsockname()[1]}
                         for listener in self.sockets]
+        # An address outside this machine (documentation range): it must stay unreachable too.
+        self.outside = {"host": "203.0.113.7", "port": 443}
         # The control: from outside the container every canary answers.
         for target in self.targets:
             socket.create_connection((target["host"], target["port"]), timeout=5).close()
@@ -821,7 +823,7 @@ class Container:
             base = environment(folder, extra)
             side = _Process(relay, folder, _environment_block({
                 **base, "FUNDS_TRACE_REVIEW_PIPE": pipe.name,
-                "FUNDS_TRACE_REVIEW_PROBES": json.dumps(canaries.targets)}), sid, expected, job,
+                "FUNDS_TRACE_REVIEW_PROBES": json.dumps([*canaries.targets, canaries.outside])}), sid, expected, job,
                 prefixes=("READY", "CHECK", "ERROR"))
             processes.append(side)
             limit = min(deadline, time.monotonic() + _READY_SECONDS)
@@ -829,11 +831,13 @@ class Container:
                 port = json.loads(side.line("READY", limit) or "null")["port"]
                 check = json.loads(side.line("CHECK", limit) or "null")
                 outcomes = [probe["outcome"] for probe in check["probes"]]
-                answer = check["pipe"]
+                answer, resolved = check["pipe"], check["dns"]
             except (TypeError, KeyError, ValueError):
                 raise Unavailable("container relay") from None
-            facts.update(probes=outcomes, canary_hits=canaries.hits - canaries.control, pipe_check=answer[:16])
-            if (type(port) is not int or not 1 <= port <= 65535 or len(outcomes) != len(canaries.targets)
+            facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
+                         pipe_check=answer[:16])
+            if (type(port) is not int or not 1 <= port <= 65535 or len(outcomes) != len(canaries.targets) + 1
+                    or resolved == "resolved"
                     or "connected" in outcomes or facts["canary_hits"] != 0
                     or not isinstance(answer, str) or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
                 raise Unavailable("container check")
