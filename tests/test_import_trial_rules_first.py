@@ -35,9 +35,10 @@ def test_trial_prepares_explicit_side_alias_and_checks_split_time(client, make_c
     current, _, _ = upload(client, make_case("Identity reading attached table"), header, rows)
     assert current["table_summary"]["accepted"] == 1
     from app import identity_complement
-    monkeypatch.setattr(identity_complement, "active", lambda: False)
-    normal = make_case("Normal attached table")
-    old, _, _ = upload(client, normal, header, rows)
+    with monkeypatch.context() as former:
+        former.setattr(identity_complement, "active", lambda: False)
+        normal = make_case("Normal attached table")
+        old, _, _ = upload(client, normal, header, rows)
     assert old["table_summary"]["accepted"] == 0 and not old["layout_applied"]
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)

@@ -1018,7 +1018,7 @@ def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, ma
     again = again.json()
     assert again["table_summary"]["reason_counts"] == summary["reason_counts"]
     body = {"mode": again["mode"], "mapping": again["mapping"], "mark_accounts": [],
-            "ready_revision": (again.get("layout_review") or again["ready_evidence"])["revision"]}
+            "ready_revision": again["layout_review"]["revision"]}
     committed_response = client.post(base + "/commit", json=body)
     assert committed_response.status_code == 200, committed_response.text
     from test_reported_endpoint_refresh import poll
@@ -1261,10 +1261,13 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     case = make_case()
     view = preview(client, case, lines(HEAD, *ROWS))
     job = complete(client, case, view)
-    # Each reading the session used is recorded: the cell reading and the
-    # amount-sign reading share the readings layer.
+    # Each reading the session used is recorded: the cell reading and the amount-sign reading share
+    # the readings layer, and the duplicate reading of a table source is recorded beside them (review of
+    # 8fd8bad, L3, on ft-cx1).
+    from app.services import import_posting_overlap
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
+                "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
                 "amount_sign": "amount-sign-reading-v3",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING}
