@@ -398,3 +398,25 @@ def test_parse_time_stays_within_ten_percent_of_main():
     assert min(timings[None]) <= min(timings[False]) * 1.10, timings
 
 
+
+
+# Real-case review of 558d882: 人民币 and 计量 as conditional narrative words.
+CONDITIONAL_RELEASED = ["本行人民币活期转账", "合同款人民币转入", "可追溯计量的业务", "项目：人民币结算、（某）-某金某银行"]
+CONDITIONAL_HELD = ["金额以人民币计", "单位：人民币元", "人民币千元", "人民币万元", "以人民币为单位", "RMB'000", "计量单位：千元",
+                    "计量:10000", "人民币与美元", "金额按人民币计量"]
+
+
+@pytest.mark.parametrize("place", ["note", "summary"])
+@pytest.mark.parametrize("text", CONDITIONAL_RELEASED)
+def test_a_narrative_naming_the_default_currency_or_measurement_is_released(text, place):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", place)
+
+
+@pytest.mark.parametrize("place", ["note", "summary", "extra"])
+@pytest.mark.parametrize("text", CONDITIONAL_HELD)
+def test_a_currency_or_measure_statement_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)

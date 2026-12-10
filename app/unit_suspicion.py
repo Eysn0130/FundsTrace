@@ -66,9 +66,33 @@ def _remove_objects(text):
     return _OBJECT_PHRASE.sub(lambda m: "" if narrative_object(m["object"]) else m.group(), text)
 
 
+# Conditional narrative words (real-case review of 558d882): 人民币 (RMB, CNY) and 计量 are removed in both
+# readings, but only from a cell that holds no number, no unit or scale character, no other currency, no
+# letters but a standalone RMB or CNY, and where neither word touches 以, 按, 为, 是, 单位, 计价 or a
+# measure label's colon (金额以人民币计, 单位：人民币元, 计量:10000 keep the former rule).
+_CONDITIONAL = re.compile(r"人民币|(?<![a-zA-Z])(?:RMB|CNY|rmb|cny)(?![a-zA-Z])|计量")
+_ASSIGNING_BEFORE = re.compile(r"(?:以|按|为|是|单位|计价|(?:单位|计价|计量|金额|币种|货币|币别|口径)\s*[:：])\s*$")
+_ASSIGNING_AFTER = re.compile(r"^\s*(?:以|按|为|是|单位|计价|[:：])")
+_NUMERAL = re.compile(r"[0-9０-９零〇一二两三四五六七八九十壹贰貳叁參肆伍陆陸柒捌玖拾]")
+_UNIT_CHARS = re.compile(r"[元圆圓块角分厘毛毫仙十拾百佰千仟万萬亿億兆]")
+
+
+def _conditional_cell(text):
+    if _NUMERAL.search(text) or _UNIT_CHARS.search(text):
+        return False
+    rest = _CONDITIONAL.sub(" ", text)
+    if re.search(r"[币幣]", rest) or any(name in rest for name in _CURRENCY_NAMES) or re.search(r"[a-zA-Z]", rest):
+        return False
+    return all(not _ASSIGNING_BEFORE.search(text[:m.start()]) and not _ASSIGNING_AFTER.search(text[m.end():])
+               for m in _CONDITIONAL.finditer(text))
+
+
 def readings(text):
-    """The two readings the cues are run on: phrases removed whole, and 以 phrases cut back to 以."""
+    """The two readings the cues are run on: phrases removed whole, and 以 phrases cut back to 以;
+    in a cell that allows it, 人民币 and 计量 removed from both."""
     removed = _remove_objects(text)
+    if _CONDITIONAL.search(removed) and _conditional_cell(text):
+        removed = _CONDITIONAL.sub("", removed)
     return _YI.sub("", removed), _YI.sub("以", removed)
 
 
