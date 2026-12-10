@@ -539,3 +539,147 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             cells.append(cell)
         result[number] = cells
     return result
+
+
+# Whole-region reading for column statistics (services.import_column_values).
+# Not bounded by the page budget above; bounded by the parse limits and, for a
+# workbook's shared strings, by SHARED_STRING_BYTES (M4).
+SHARED_STRING_BYTES = 64 * 1024 * 1024
+
+
+def _xlsx_shared_strings(archive, budget):
+    if 'xl/sharedStrings.xml' not in archive.namelist():
+        return []
+    strings, size = [], 0
+    with archive.open('xl/sharedStrings.xml') as stream:
+        root = None
+        for event, node in ET.iterparse(stream, events=('start', 'end')):
+            if event == 'start':
+                if root is None:
+                    root = node
+                continue
+            if node.tag.rsplit('}', 1)[-1] != 'si':
+                continue
+            text = ''.join(n.text or '' for n in [*node.findall('{*}t'), *node.findall('{*}r/{*}t')])
+            size += len(text.encode('utf-8'))
+            if size > budget:
+                raise ValueError('工作簿共享字符串超出整列读取范围')
+            strings.append(text)
+            node.clear()
+            root.clear()
+    return strings
+
+
+def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
+    """Stream one worksheet's rows ``first..last`` as {column: (kind, text)}; shared strings read once, bounded."""
+    with zipfile.ZipFile(source) as archive:
+        infos = archive.infolist()
+        if len(infos) > 2048 or sum(info.file_size for info in infos) > 300 * 1024 * 1024:
+            raise ValueError('工作簿展开大小超出来源阅览范围')
+
+        def metadata(name):
+            if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
+                raise ValueError('工作簿元数据超出来源阅览范围')
+            return ET.fromstring(archive.read(name))
+        links = {item.attrib['Id']: item for item in metadata('xl/_rels/workbook.xml.rels')}
+        sheets = [sheet for sheet in metadata('xl/workbook.xml').findall('.//{*}sheet')
+                  if links[next(value for key, value in sheet.attrib.items() if key.endswith('}id'))].attrib.get('Type', '').endswith('/worksheet')]
+        sheet = sheets[sheet_index - 1]
+        if sheet_name and sheet.attrib['name'] != sheet_name:
+            raise ValueError('工作表与冻结来源不一致')
+        relation = links[next(value for key, value in sheet.attrib.items() if key.endswith('}id'))]
+        if relation.attrib.get('TargetMode') == 'External':
+            raise ValueError('不读取外部工作表')
+        target = relation.attrib['Target']
+        path = posixpath.normpath(target.lstrip('/') if target.startswith('/') else 'xl/' + target)
+        if not path.startswith('xl/') or '\\' in path:
+            raise ValueError('工作表来源位置无效')
+        shared = _xlsx_shared_strings(archive, budget)
+        kinds_of = {'s': 'text', 'str': 'text', 'inlineStr': 'text', 'd': 'date', 'b': 'boolean', 'e': 'error'}
+        with archive.open(path) as stream:
+            number, previous, cells, parent = None, 0, None, None
+            for event, node in ET.iterparse(stream, events=('start', 'end')):
+                tag = node.tag.rsplit('}', 1)[-1]
+                if event == 'start':
+                    if tag == 'sheetData':
+                        parent = node
+                    elif tag == 'row':
+                        number = int(node.attrib.get('r', previous + 1))
+                        previous = number
+                        cells = {} if first <= number <= last else None
+                    continue
+                if tag == 'c' and cells is not None:
+                    coordinate = re.fullmatch(r'([A-Z]+)([0-9]+)', node.attrib.get('r', ''))
+                    column = len(cells) + 1
+                    if coordinate is not None:
+                        column = 0
+                        for char in coordinate[1]:
+                            column = column * 26 + ord(char) - 64
+                    if not 1 <= column <= table_import.MAX_COLUMNS:
+                        raise ValueError('原始列数超出来源阅览范围')
+                    formula, value, kind = node.find('{*}f'), node.find('{*}v'), node.attrib.get('t')
+                    if kind == 'inlineStr':
+                        inline = node.find('{*}is')
+                        text = ''.join(n.text or '' for n in [*inline.findall('{*}t'), *inline.findall('{*}r/{*}t')]) if inline is not None else ''
+                    elif kind == 's' and value is not None:
+                        position = int(value.text)
+                        if not 0 <= position < len(shared):
+                            raise ValueError('共享字符串位置无效')
+                        text = shared[position]
+                    else:
+                        text = value.text or '' if value is not None else ''
+                    cells[column] = ('formula' if formula is not None else kinds_of.get(kind, 'number'), text)
+                    node.clear()
+                elif tag == 'row':
+                    if cells is not None:
+                        yield number, cells
+                    node.clear()
+                    if parent is not None:
+                        parent.clear()
+                    if number is not None and number >= last:
+                        return
+
+
+def iter_region_rows(source, suffix, member, document, profile, first, last, *,
+                     shared_string_bytes=SHARED_STRING_BYTES):
+    """Yield ``(row number, {column: (kind, text)})`` for every physical row ``first..last`` of one region.
+
+    Read-only, in source order, with no interpretation: a CSV cell is
+    ``("text", value)``; a workbook cell carries its stored type (number,
+    date, boolean, error, formula or text). Rows absent from a workbook are
+    not yielded. Raises ValueError (as read_cells) when the original cannot
+    be read back as registered.
+    """
+    path = member['member_path']
+    workbook = member['encoding'] in {'xlsx', 'xls'}
+    physical = path.rsplit('/worksheets/', 1)[0] if workbook and '/worksheets/' in path else path
+
+    def rows(stream):
+        if member['encoding'] == 'xlsx':
+            match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
+            if match is None:
+                raise ValueError('工作表坐标未登记')
+            yield from _xlsx_region(stream, int(match[1]), document.get('sheet', ''), first, last, shared_string_bytes)
+        elif member['encoding'] == 'xls':
+            match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
+            if match is None:
+                raise ValueError('工作表坐标未登记')
+            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)))
+            for number in sorted(found):
+                yield number, {column: (kinds.get((number, column), 'text'), value)
+                               for column, value in enumerate(found[number], 1)}
+        else:
+            with csv_original_records(stream, member['encoding'], document, profile) as records:
+                for number, values in enumerate(records, 1):
+                    if number > last:
+                        break
+                    if number >= first:
+                        if len(values) > table_import.MAX_COLUMNS:
+                            raise ValueError('原始列数超出来源阅览范围')
+                        yield number, {column: ('text', value) for column, value in enumerate(values, 1)}
+
+    if suffix in {'.zip', '.rar', '.7z'}:
+        with _member(source, physical) as stream:
+            yield from rows(stream)
+    else:
+        yield from rows(source)

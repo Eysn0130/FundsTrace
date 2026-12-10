@@ -1,0 +1,129 @@
+"""Same-class own identity columns read row by row (I1; identity-column-complement-v1).
+
+Maintainer ruling of 2026-12-10 04:07Z: 本方账号, 本端账号, 交易账号, 查询账号 and a
+bare 账号 are one kind of column, the own account; 本方卡号, 本端卡号, 交易卡号,
+查询卡号 and a bare 卡号 likewise the own card. A row whose own column is blank
+takes the same row's value from another column of the same class, so a blank
+own cell no longer leaves the row without an own identity.
+
+Before this reading a query column (查询账号, 查询卡号) was the own one only when
+the header had no own column at all and only one query column, and a query
+column holding several values was no own account (F48); both were decided for
+the whole header. Now, for a header of an ordinary table read by the structure
+reading, every column of a class is registered with a tier:
+
+======  ===================================  ===========  ==================
+class   tier 1                               tier 2       tier 3
+======  ===================================  ===========  ==================
+account 本方, 本端, 交易, 客户账号 and alike     查询账号      bare 账号, 帐号, 账户
+card    本方卡号, 本端卡号, 交易卡号             查询卡号      bare 卡号
+======  ===================================  ===========  ==================
+
+Row reading (table_import._ranked_identity, advisor review of the I1 design):
+
+- the highest tier present in the header is read as before; a lower tier only
+  fills a row whose higher tiers are all blank (H1);
+- two different values in one tier hold the row (``conflicting_field``); a
+  lower tier differing from the value taken only marks the row
+  (``identity_conflict``); values compare by their letters-and-digits key, or
+  by their text where either has none (B3);
+- a payment-institution layout (支付账号, 商户号 ...) keeps its own reading: its
+  tier 2 and 3 columns never join a class (B2); a header naming a merchant or
+  terminal (商户, 终端) lets tier 2 and 3 mark a row, never fill it; a header
+  with a counterparty name but no counterparty account lets a bare column mark
+  a row, never fill it (M2); a two-ended table (payer and payee columns)
+  keeps its reading (M6);
+- an own account stated above the header or in the file or sheet name fills
+  a row whose class columns are all blank, and marks a row it differs from
+  (M1);
+- only a tier 1 card is recorded as the row's own card, and not on a marked
+  row, so a card a lower tier names never becomes a case-wide card alias (B1).
+
+The reading is versioned on the prepared session (``SESSION_KEY`` through the
+import gate, services.imports._READING_GATES) like the long-number reading. A
+source records it (``RECEIPT_KEY``) when its header had a column this reading
+reads otherwise (``AFFECTED``, computed from headers only); a committed source
+is never re-read.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
+
+POLICY = "identity-column-complement-v1"
+SESSION_KEY = "_identity_column_complement"
+RECEIPT_KEY = "identity_complement"
+VERSION = 1
+REPREVIEW = "identity_complement_repreview"
+REPREVIEW_MESSAGE = ("本方账号、卡号同类列（本方、本端、查询、不带角色的账号或卡号）的读法已更新，"
+                     "旧预览中的行现在读法不同。请按同一原件重新预览后确认。")
+LABEL = "本方账号、卡号同类列的读法"
+BASIS = "same_class_identity"
+# Record details (table_import.DETAILS_FIELDS).
+COLUMNS_FIELD = "identity_columns"
+CONFLICT_FIELD = "identity_conflict"
+BALANCE_FIELD = "identity_balance_question"
+# Set on a parsed plan: read with this reading on, and a header it reads otherwise.
+PLAN_FLAG = "_identity_complement_read"
+AFFECTED = "_identity_complement_affected"
+# Balance alert thresholds (to be ruled; design section 3).
+ALERT_MIN_ROWS = 20
+ALERT_FLOOR = "0.5"
+ALERT_GAP = "0.2"
+ALERT_MAX_ROWS = 1_000_000
+
+_ENABLED = ContextVar("identity_complement_enabled", default=True)
+_USED = ContextVar("identity_complement_used", default=None)
+
+
+@contextmanager
+def reading(enabled):
+    """Apply this reading (or, off, the former reading) to the parse inside the block.
+
+    None keeps the reading of the enclosing block, so a nested parse never
+    turns it back on by default.
+    """
+    if enabled is None:
+        yield
+        return
+    token = _ENABLED.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _ENABLED.reset(token)
+
+
+def active():
+    return _ENABLED.get()
+
+
+@contextmanager
+def recording():
+    """Collect whether a parse inside the block met a header this reading reads otherwise."""
+    outer, holder = _USED.get(), [False]
+    token = _USED.set(holder)
+    try:
+        yield holder
+    finally:
+        _USED.reset(token)
+        if outer is not None and holder[0]:
+            outer[0] = True
+
+
+def mark_used():
+    holder = _USED.get()
+    if holder is not None:
+        holder[0] = True
+
+
+def applies(plan):
+    """Whether the reading read a header it reads otherwise (from headers only)."""
+    return bool((plan or {}).get(AFFECTED))
+
+
+def readings_of(plan):
+    """The receipt of a plan this reading read where it applies."""
+    return {RECEIPT_KEY: POLICY} if (plan or {}).get(PLAN_FLAG) and applies(plan) else {}
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

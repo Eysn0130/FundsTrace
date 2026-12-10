@@ -38,6 +38,8 @@ from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
 from . import long_number_reading
+from . import identity_complement
+from .account_keys import spelling_key as _spelling_key
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -1453,7 +1455,8 @@ _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
-                            table_structure_reading.TOTAL_QUESTION_FIELD})
+                            table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
+                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -2131,7 +2134,10 @@ def _reading_roles(headers, found):
             found["self_account"] = [item for item in owners if item not in cards]
             found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
     queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
-    if (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
+    if identity_complement.active() and _same_class_roles(names, found):
+        # I1: every column of a class is read row by row, by its tier.
+        pass
+    elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
             and not _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
         [index] = queried
         field = _QUERY_OWNER_HEADINGS[names[index]]
@@ -2144,6 +2150,68 @@ def _reading_roles(headers, found):
     if times and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in times):
         for item in times:
             item["posting_date_only"] = True
+
+
+_IDENTITY_TIERS = {
+    **{_norm(name): ("account", 1) for name in ("本方账号", "本方帐号", "本端账号", "本端帐号", "交易账号", "交易帐号")},
+    **{_norm(name): ("card", 1) for name in ("本方卡号", "本端卡号", "交易卡号")},
+    **{_norm(name): ("account", 2) for name in ("查询账号", "查询帐号")},
+    _norm("查询卡号"): ("card", 2),
+    **{_norm(name): ("account", 3) for name in ("账号", "帐号", "账户")},
+    _norm("卡号"): ("card", 3),
+}
+_NEAR_END_HEADINGS = frozenset(_norm(name) for name in ("本端账号", "本端帐号", "本端卡号"))
+_UNSORTED_RANK = 10 ** 9
+
+
+def _same_class_roles(names, found):
+    """Register every own account and card column with its tier (identity_complement); False keeps the former reading.
+
+    A payment-institution layout, a uniform transaction contract and a
+    two-ended table keep their own reading (B2, M6). A header with no column
+    this reading reads otherwise (a query, near-end or bare column beside
+    another tier) is left as it was.
+    """
+    if _PAYMENT_LAYOUT_HEADINGS.intersection(names):
+        return False
+    owners = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
+    if any(item.get("contract_owner") for item in owners):
+        return False
+    if ((found.get("payer_account") or found.get("payer_name"))
+            and (found.get("payee_account") or found.get("payee_name"))):
+        return False
+    present = {index: _IDENTITY_TIERS[name] for index, name in enumerate(names) if name in _IDENTITY_TIERS}
+    for field in ("self_account", "self_card"):
+        for item in found.get(field, ()):
+            if item.get("index") is not None and item["index"] not in present:
+                card = field == "self_card" or item.get("identity_kind") == "card" or names[item["index"]] in _CARD_HEADERS
+                present[item["index"]] = ("card" if card else "account", 1)
+    tiers = {tier for _kind, tier in present.values()}
+    if not present or not (2 in tiers or _NEAR_END_HEADINGS.intersection(names[index] for index in present)
+                           or 3 in tiers and len(tiers) > 1):
+        return False
+    merchant = any("商户" in name or "终端" in name for name in names)
+    if merchant and 1 not in tiers:
+        # Only tiers 2 and 3: the former reading decides (B2).
+        return False
+    counter_name_only = bool(found.get("counter_name")) and not found.get("counter_account") and not found.get("counter_card")
+    top = {}
+    for kind, tier in present.values():
+        top[kind] = min(top.get(kind, tier), tier)
+    known = {item["index"]: item for item in owners if item.get("index") is not None}
+    for index, (kind, tier) in sorted(present.items()):
+        fill = "primary" if tier == top[kind] else "fill"
+        if merchant and tier > 1 or counter_name_only and tier == 3 and fill == "fill":
+            # Marks a row, never fills it (B2, M2).
+            fill = "dot"
+        item = known.get(index)
+        if item is None:
+            item = {"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                    "unit_currency": "", "basis": identity_complement.BASIS}
+            found.setdefault("self_card" if kind == "card" else "self_account", []).append(item)
+        item.update(identity_kind=kind, identity_rank=tier, identity_fill=fill)
+    identity_complement.mark_used()
+    return True
 
 
 def _paired_split_columns(headers, found, profile):
@@ -4356,6 +4424,7 @@ def source_readings(plan):
         # A registered description's balance meaning was read by this extractor.
         readings[trial_trace_decision.MEANING_READING] = meaning
     readings.update(long_number_reading.readings_of(plan))
+    readings.update(identity_complement.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
     if table_amount_sign.AFFECTED in plan:
@@ -4614,11 +4683,77 @@ def _identity_columns(candidates, field):
          _norm(item.get("source_name", "")) in _CARD_HEADERS else accounts).append(item)
     for item in card_items:
         (accounts if item.get("identity_kind") == "account" else cards).append(item)
+    if any("identity_rank" in item for item in (*accounts, *cards)):
+        def rank(item):
+            return (item.get("identity_rank", 1), _UNSORTED_RANK if item.get("index") is None else item["index"])
+        accounts.sort(key=rank)
+        cards.sort(key=rank)
     return accounts, cards
 
 
-def _identity_pair(row, candidates, field, issues):
+def _ranked(candidates):
+    """Whether a region's own columns are read by tier (identity_complement)."""
+    return any("identity_rank" in item for field in ("self_account", "self_card") for item in candidates.get(field, ()))
+
+
+def _same_identity(left, right):
+    """One number by its letters-and-digits key (F15), or by its text where either has none (B3)."""
+    left_key, right_key = _spelling_key(left), _spelling_key(right)
+    return left_key == right_key if left_key is not None and right_key is not None else left == right
+
+
+def _identity_cite(item, **extra):
+    heading = item.get("source_name") or ""
+    return {"column": item["index"] + 1 if item.get("index") is not None else None,
+            "heading": heading[:40], "rank": item.get("identity_rank", 1), **extra}
+
+
+def _ranked_identity(row, candidates, issues, trace):
+    """(account, card) of a row read by tier (identity_complement); ``trace`` receives what was taken.
+
+    The highest tier with a value is taken; two values of that tier that differ
+    hold the row. A lower tier differing from it, or a marking-only column with
+    a value where nothing was taken, marks the row (H1). Only a tier 1 card on
+    an unmarked row is the row's own card (B1).
+    """
+    accounts, cards = _identity_columns(candidates, "self_account")
+    taken, conflicts = {}, []
+    for kind, items in (("account", accounts), ("card", cards)):
+        read = [(item, _field(row, {"self_account": [item]}, "self_account", issues)) for item in items]
+        value, picked = "", None
+        for rank in sorted({item.get("identity_rank", 1) for item, _text_value in read}):
+            tier = [(item, text) for item, text in read
+                    if item.get("identity_rank", 1) == rank and text and item.get("identity_fill") != "dot"]
+            if tier:
+                picked, value = tier[0]
+                if any(not _same_identity(value, text) for _item, text in tier[1:]):
+                    issues.append("conflicting_field")
+                break
+        for item, text in read:
+            if not text or item is picked:
+                continue
+            if picked is None:
+                conflicts.append(_identity_cite(item, kind="unfilled"))
+            elif item.get("identity_rank", 1) != picked.get("identity_rank", 1) or item.get("identity_fill") == "dot":
+                if not _same_identity(value, text):
+                    conflicts.append(_identity_cite(item, kind="differs"))
+        taken[kind] = (value, picked)
+    # Only a value a lower tier or the stated account supplied is cited: a row
+    # its first tier reads is read as before (H1).
+    trace["columns"] = {field: _identity_cite(picked) for field, (_value_text, picked) in
+                        (("self_account", taken["account"]), ("self_card", taken["card"]))
+                        if picked is not None and picked.get("identity_fill") == "fill"}
+    trace["conflicts"] = conflicts[:8]
+    card, card_item = taken["card"]
+    trace["own_card"] = card if card_item is not None and card_item.get("identity_rank", 1) == 1 and not conflicts else ""
+    trace["values"] = (taken["account"][0], card)
+    return taken["account"][0], card
+
+
+def _identity_pair(row, candidates, field, issues, trace=None):
     """Validate each identifier kind; new contracts retain typed overrides."""
+    if field == "self_account" and _ranked(candidates):
+        return _ranked_identity(row, candidates, issues, {} if trace is None else trace)
     accounts, cards = _identity_columns(candidates, field)
     return (_field(row, {field: accounts}, field, issues),
             _field(row, {field: cards}, field, issues))
@@ -4812,7 +4947,12 @@ def _pending_row_facts(row, candidates, headers, candidate):
     if candidate is not None:
         result = candidate["result"]
         return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance)
-    account = next((text for item in candidates.get("self_account", ()) if (text := _text(_value(row, item)))), None)
+    owners = candidates.get("self_account", ())
+    if _ranked(candidates):
+        # By tier, as the row's own identity is read (identity_complement).
+        owners = [item for items in _identity_columns(candidates, "self_account") for item in items
+                  if item.get("identity_fill") != "dot"]
+    account = next((text for item in owners if (text := _text(_value(row, item)))), None)
     currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
     written = [cell for cell in currency_cells if cell]
     currency = ("CNY" if not written else (code if len({_source_currency(cell) for cell in written}) == 1
@@ -4824,6 +4964,79 @@ def _pending_row_facts(row, candidates, headers, candidate):
     amount = (None if any(value is None for value in read) or len(amounts) > 1
               else next(iter(amounts)) if amounts else Decimal(0))
     return balance_chain.pending_facts(account, currency, amount, balance)
+
+
+def _identity_balance_alert(plan, identity_rows):
+    """Mark a member whose own-account grouping breaks its running balance (I1, section 3; H2).
+
+    Only a warning: rows stay counted. The grouped streams key each row by its
+    own account (one spelling key; a card the member states beside exactly
+    one account is that account); the whole reading keys by currency only.
+    The rate is the share of rows with a balance and a movement the shared
+    balance chain proves (balance_chain.analyse, its own posting order).
+    """
+    from . import balance_chain
+    by_record = {result["_source_row"]: result for result in plan["rows"]}
+    members = defaultdict(list)
+    for record in plan["records"]:
+        members[record["member_path"]].append(record)
+    floor, gap = Decimal(identity_complement.ALERT_FLOOR), Decimal(identity_complement.ALERT_GAP)
+    for member, records_of in members.items():
+        if not any((member, record["source_row"]) in identity_rows for record in records_of):
+            continue
+        cards = defaultdict(set)
+        for (path, _row), (account, card) in identity_rows.items():
+            if path == member and account and card:
+                account_key, card_key = balance_chain.account_key(account), balance_chain.account_key(card)
+                if account_key != card_key:
+                    cards[card_key].add(account_key)
+        merged = {card: next(iter(accounts)) for card, accounts in cards.items() if len(accounts) == 1}
+        grouped, whole, eligible, accounts = [], [], [], set()
+        for record in records_of:
+            result = by_record.get(record["record_no"]) if record["disposition"] == "accepted" else None
+            if result is None:
+                facts = (record.get("details") or {}).get(balance_chain.PENDING_FIELD)
+                if facts:
+                    key, entry = balance_chain.pending_entry(facts, record["disposition"])
+                    currency = key[1] if key else None
+                else:
+                    key, entry, currency = None, balance_chain.Entry(None, ()), None
+                grouped.append((key, record, entry))
+                whole.append((currency, record, entry))
+                continue
+            sign = _ledger_sign(result)
+            movements = (sign * result["amount"],) if sign else ()
+            stamp = result.get("trade_time_utc") or result["trade_time"]
+            entry = balance_chain.Entry(result.get("balance"), movements,
+                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
+            own = balance_chain.account_key(result["self_account"])
+            own = merged.get(own, own)
+            grouped.append(((own, result["currency"]), record, entry))
+            whole.append((result["currency"], record, entry))
+            if result.get("balance") is not None and movements:
+                eligible.append(record["record_no"])
+                accounts.add(own)
+        if len(eligible) < identity_complement.ALERT_MIN_ROWS or len(eligible) > identity_complement.ALERT_MAX_ROWS:
+            continue
+        if len(accounts) < 2:
+            continue
+        wanted = set(eligible)
+
+        def rate(rows):
+            proved = 0
+            for stream in balance_chain.streams(rows).values():
+                chain = balance_chain.analyse(entry for _, entry in stream)
+                proved += sum(1 for position, (record, _entry) in enumerate(stream)
+                              if record["record_no"] in wanted and chain.proved(position))
+            return (Decimal(proved) / Decimal(len(wanted))).quantize(Decimal("0.0001"))
+        grouped_rate, whole_rate = rate(grouped), rate(whole)
+        if not (grouped_rate < floor or whole_rate - grouped_rate > gap):
+            continue
+        question = identity_complement.dumps({"grouped": str(grouped_rate), "whole": str(whole_rate),
+                                              "rows": len(wanted), "accounts": len(accounts)})
+        for record in records_of:
+            if record["disposition"] == "accepted":
+                record["details"][identity_complement.BALANCE_FIELD] = question
 
 
 def _ledger_sign(result):
@@ -5618,12 +5831,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if mode is None:
         issues.append("unknown_table")
     fields, identities = {}, {}
+    identity_trace = {}
     has_reference_extension = False
     for field in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "counter_name", "counter_account", "counter_bank"):
         if field == "trade_no" and reference_policy == TRANSACTION_REFERENCE_POLICY:
             fields[field], notes["trade_no_basis"], has_reference_extension = _reference_field(row, candidates, issues)
         elif source_roles and field in {"payer_account", "payee_account", "self_account", "counter_account"}:
-            identities[field] = _identity_pair(row, candidates, field, issues)
+            identities[field] = _identity_pair(row, candidates, field, issues,
+                                               trace=identity_trace if field == "self_account" else None)
             fields[field] = identities[field][0] or identities[field][1]
         else:
             fields[field] = _field(row, candidates, field, issues)
@@ -5665,6 +5880,16 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                                    if item.get("identity_kind") == "card" or
                                                    _norm(item["source_name"]) in _CARD_HEADERS))
                         if _text(_value(row, item)))
+    if identity_trace:
+        # I1: the columns this row's own account and card were taken from,
+        # and the same-class columns that only mark it (identity_complement).
+        if identity_trace["columns"]:
+            notes[identity_complement.COLUMNS_FIELD] = identity_complement.dumps(identity_trace["columns"])
+            if fields["self_account"]:
+                taken = identity_trace["columns"].get("self_account") or identity_trace["columns"]["self_card"]
+                notes["source_account_column"] = taken["heading"]
+        if identity_trace["conflicts"]:
+            notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(identity_trace["conflicts"])
     if fields["self_account"] and "source_account_column" not in notes:
         owner_accounts = [item for item in candidates.get("self_account", ())
                           if item.get("contract_owner") and item.get("identity_kind") == "account"
@@ -5914,7 +6139,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             issues.append("missing_direction")
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
-            direction=explicit_direction, raw_direction=raw_direction, card=_field(row, candidates, "self_card", []),
+            direction=explicit_direction, raw_direction=raw_direction,
+            card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
             allow_source_observation=any(item.get("allow_source_observation") for item in candidates.get("direction", [])),
@@ -7851,6 +8077,10 @@ def _reported_endpoint_scope(rows):
     if any(_text(_value(row, {"index": col})) for col in note_columns for row in rows[1:]):
         return True
     sides = [_endpoint_groups(candidates, side) for side in ("self", "counter")]
+    if _ranked(candidates):
+        # Same-class own columns are read by tier (identity_complement), not
+        # as reported endpoint columns that compete.
+        sides[0] = {role: [] for role in sides[0]}
     counter = sides[1]
     if (any(kind in {"possible", "query", "history"} for kind in _counter_scope_from(candidates))
             or any(item.get("augmented_counter_role") for items in counter.values() for item in items)
@@ -8056,6 +8286,11 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
     conflicts = []
     missing = set()
     for side, label in (("self", "本方"), ("counter", "对手")):
+        if side == "self" and _ranked(candidates):
+            # Same-class own columns are read by tier, not as competing
+            # endpoint columns (identity_complement, I1).
+            evidence.append("本方账号、卡号按同类列逐行取值")
+            continue
         groups = _endpoint_groups(candidates, side)
         roles = [role for role, items in groups.items() if items]
         scope = _counter_scope_from(candidates) if side == "counter" else ()
@@ -9297,6 +9532,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
     precision_candidates, chain_rows, kept_readings = {}, {}, {}
+    # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
+    identity_rows = {}
     carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
@@ -9378,6 +9615,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
+        identity_fallback = None
         # A summary sheet never inherits an own account (B3).
         inherits = structure and not table_structure_reading.summary_sheet(sheet["name"])
         if inherits and preamble_end and not sections:
@@ -9401,6 +9639,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             actual_mode = region_mode or _shape(candidates, profile)
             own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                            "cells": queried}
+        if (inherits and identity_complement.active() and header_no is not None and not sections
+                and not own_account and _ranked(candidates)):
+            # M1: an own account stated above the header or in the file or
+            # sheet name fills a row whose same-class columns are all blank.
+            bare = {field: items for field, items in candidates.items() if field not in ("self_account", "self_card")}
+            stated = None
+            if preamble_end:
+                stated, _held = _own_account_above(raw_rows[:preamble_end], bare, profile, headers)
+            if stated is None:
+                stated, _held = _own_account_named(sheet["name"], raw_rows, header_no, bare, profile, headers)
+            if stated is not None:
+                identity_fallback = {**stated["candidates"]["self_account"][0], "identity_rank": 4,
+                                     "identity_fill": "fill"}
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -9743,6 +9994,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The own account stated above the header (F3), cited per row.
                     row_money_candidates = {**row_money_candidates, **own_account["candidates"]}
                     structure_notes["own_account"] = own_account["cell"]
+                if identity_fallback is not None:
+                    row_money_candidates = {**row_money_candidates, "self_account": [
+                        *row_money_candidates.get("self_account", ()), identity_fallback]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 sign_options = ({"off": sign_off, "card": sign_card,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
@@ -10105,6 +10359,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       if profile in QUERY_OWNER_PROFILES and any(
                                           item.get("contract_owner") for items in candidates.values()
                                           for item in items)
+                                      else "本方账号、卡号及同类列（本端、查询、不带角色的账号或卡号）本行均未提供可用的号码。"
+                                      if _ranked(candidates)
                                       else "缺少银行返回的本方账号或卡号；查询条件不证明本笔交易主体。")
                                      + "该笔未计入资金统计和节点关系，收支及关联分析可能不完整")
             identity_result = result
@@ -10165,6 +10421,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition != "accepted":
                 # A row downgraded after its total question was asked is not marked (F75).
                 details.pop(table_structure_reading.TOTAL_QUESTION_FIELD, None)
+            if result is not None and _ranked(candidates):
+                # The row's own account and its first-tier card, for the balance alert (H2).
+                accounts, cards = _identity_columns(candidates, "self_account")
+                written = lambda items: next((text for item in items if item.get("identity_rank", 1) == 1
+                                              and item.get("index") is not None
+                                              and (text := _text(_value(row, item)))), "")
+                identity_rows[(sheet["path"], index)] = (written(accounts) or result.get("self_account") or "",
+                                                         written(cards))
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             if posting_evidence is not None:
@@ -10377,6 +10641,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             and len(plan["documents"]) == len(sheets) == 1 and plan["documents"][0]["header_rows"] == [1]):
         from . import retained_directions
         retained_directions.retain_ordinary_codes(plan, sheets[0])
+    if identity_rows:
+        _identity_balance_alert(plan, identity_rows)
     refresh_stats(plan)
     if (prove_previous_money and plan["profile"] == VOUCHER_REFERENCE_PROFILE
             and len(plan["documents"]) == 1 and plan["documents"][0]["header_rows"] == [1]
