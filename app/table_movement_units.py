@@ -74,12 +74,13 @@ _QUANTITY = re.compile(
     r"(?:[0-9][0-9,]*(?:\.[0-9]+)?|[零〇一二两三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖][零〇一二两三四五六七八九十百千万亿壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]*)\s?"
     rf"(?:[{_SCALE_CHARS}]{{1,2}}(?:元|圆|块|{_CURRENCY_WORDS})?|(?:元|圆|块|角|分|厘|美分|欧分|{_CURRENCY_WORDS}|{_LATIN_UNIT}))"
     rf"(?:{_CURRENCY_WORDS})?")
-# Words that assign, convert or measure. The 计 of 共计, 合计, 总计, 累计 and
-# 小计 counts, and 计息, 计费, 计提, 计收, 统计, 会计, 设计, 计划, 计算机
-# measure nothing; 扣除 and 折扣 convert nothing.
-_ASSIGNING = re.compile(
-    r"(?<![共合总累小统會会设])计(?!息|费|提|收|划|算机)|計|列示|表示|记载|填列|为单位|单位|單位|折(?!扣)|换算|換算|"
-    r"乘|(?<!扣)除(?!外)|×|\*|倍|面额|计量|计价|缩小|放大|扩大|比例|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
+# Words that change a magnitude in themselves (real-case review of 0d16a3e):
+# a multiplier, divisor, ratio, denomination or 单位. Words that only count,
+# record or show (计, 列示, 表示, 记载, 填列, 计量, 计价, 换算, 折, 为单位)
+# state a unit only with a unit word (_UNIT_WORD): 可追溯计量的业务,
+# 按规定计价 and 已列示于对账单 state none. 扣除 and 除外 divide nothing.
+_SCALING = re.compile(
+    r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|倍|面额|缩小|放大|扩大|比例|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
     r"(?<![a-z])(?:cents?|units?|scaled?|denominat[a-z]*)(?![a-z])|(?<![a-z])in\s*(?:thousands?|millions?)(?![a-z])")
 # Words that reach beyond one record: a cell that assigns a unit and has any
 # of them governs its region (同 only as 下同, 同上, 同下; 起 only as 自…起,
@@ -121,7 +122,7 @@ def _counts_unit(value):
 def record_scope(text):
     """How far a cue in a valid record row reaches (R1): "none", "row" or "region"."""
     value = _plain(text)
-    if not _ASSIGNING.search(value) and not _counts_unit(value):
+    if not _SCALING.search(value) and not _counts_unit(value):
         return "none"
     if _OWN_RECORD.search(value) and not _REGION_WORDS.search(value) and "单位" not in value:
         return "row"

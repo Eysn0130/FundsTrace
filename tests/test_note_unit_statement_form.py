@@ -84,7 +84,9 @@ def test_a_remark_counting_a_quantity_without_an_amount_subject_keeps_every_row(
 
 
 RELEASED = ["本行人民币活期转账", "合同款人民币转入", "同城人民币跨行转账", "活期计息入账", "本行同名账户人民币转入",
-            "以上款项均已到账，余额以实际为准"]
+            "以上款项均已到账，余额以实际为准",
+            # A counting word with no unit word (real-case review of 0d16a3e).
+            "可追溯计量的业务", "按规定计价", "已列示于对账单"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -132,6 +134,8 @@ DECLARATIONS = [
     "数额按2万元一个数", "金额已按1:10000缩小",
     # Real-case replay of c2a9d4b: a currency counted in, 下同, a counting 计.
     "以人民币万元为单位", "金额以人民币计", "单位：人民币元", "以下同：单位万元", "本笔起按万元计",
+    # Real-case review of 0d16a3e: counting words with a unit word.
+    "金额以万元计", "以人民币计价", "按千元列示", "以分为单位", "换算为万元",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -139,6 +143,8 @@ DECLARATIONS = [
 
 # Read by the former reading as this row's only (its 本笔 scope); it reaches the rows after it.
 TIGHTENED = {"本笔起按万元计"}
+# No unit cue of the former reading finds it, so no reading of R1 meets it (outside R1; see the PR's limits).
+NO_CUE = {"换算为万元"}
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
@@ -153,7 +159,7 @@ def test_every_declaration_wording_reads_as_the_former_reading_did(statement, pl
     current = read(raw)
     if statement not in TIGHTENED:
         assert current == read(raw, reading=False)
-    if place in ("remark", "footer"):
+    if place in ("remark", "footer") and statement not in NO_CUE:
         assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
 
 
