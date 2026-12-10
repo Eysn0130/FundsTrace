@@ -118,8 +118,8 @@ _LATIN_COUNTED = re.compile(
 # scale unless a count follows (按3笔, 以2026年). One to ten characters and then
 # a counting verb (金额以卢比结算, 余额以林吉特顯示) name a measure unless the
 # object is made only of narrative words (_narrative). With an amount subject
-# (金额, 数额, 发生额) any other object does (金额按美刀); with 余额, 收入, 支出
-# or 手续费, one that ends the cell does (余额以卢比).
+# (金额, 数额, 发生额, 余额, 收入, 支出, 手续费) any other object does, whatever
+# follows (金额按美刀, 余额以卢比导出).
 _LEAD = re.compile(r"(?:按照|依照|依据|参照|(?<![足难可所予加得借用据])以|按|(?<![可使费作应采启信通适利引日占调挪运借享专公])用|"
                    rf"(?<![按依参对关执护拍牌观])照|(?<![皈相])依){_FILL}")
 _LEAD_NUMBER = re.compile(r"[0-9][0-9.,/]*\s*(?P<next>.?)")
@@ -158,9 +158,11 @@ _SUBJECT = r"(?:交易金额|金额|余额|收入|支出|手续费|数额|发生
 _PRICED_THING = ("检测", "检定", "校准", "测试", "技术", "服务", "器具", "仪器", "仪表", "设备", "公司", "中心",
                  "研究", "院", "所", "站", "局", "协会", "有限")
 _PRICED_BODY = re.compile(r"(?:计价|计量).{0,6}?(?:公司|中心|研究院|研究所|有限|集团|检测站)")
-_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])?\s*{_FILL}(?!的|方式|方法|标准|规则|依据|原则|"
-                           rf"{'|'.join(_PRICED_THING)})"
-                           rf"(?P<obj>[\u4e00-\u9fff]{{1,6}})|"
+# With 为, 是, a colon or an equals sign the object is named whatever follows
+# (计价:卢比（某某公司）); right after 计价 or 计量, a name skips it.
+_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])\s*{_FILL}(?P<obj>[\u4e00-\u9fff]{{1,6}})|"
+                           rf"(?:计价|计量)(?!的|方式|方法|标准|规则|依据|原则|{'|'.join(_PRICED_THING)})"
+                           rf"{_FILL}(?P<direct>[\u4e00-\u9fff]{{1,6}})|"
                            rf"{_SUBJECT}的?(?:计价|计量)(?:为|是)?{_FILL}(?P<obj2>[\u4e00-\u9fff]{{1,6}})")
 _PRICED_BEFORE = re.compile(rf"{_SUBJECT}{_FILL}(?:折合|以|按|为|是|用)?{_FILL}(?P<obj>[\u4e00-\u9fff]{{1,6}}?){_FILL}(?:计价|计量)")
 
@@ -185,13 +187,12 @@ def _counted_object(value):
                 return True
             continue
         word = _LEAD_WORD.match(rest)
-        if word and not _narrative(word.group()) and (
-                amounts or ending and not re.sub(_FILL, "", rest[word.end():])):
+        if word and not _narrative(word.group()) and (amounts or ending):
             return True
     for priced in _PRICED_AFTER.finditer(value):
-        if priced["obj"] and _PRICED_BODY.match(value, priced.start()):
+        if priced["direct"] and _PRICED_BODY.match(value, priced.start()):
             continue
-        if not _narrative(priced["obj"] or priced["obj2"]):
+        if not _narrative(priced["obj"] or priced["direct"] or priced["obj2"]):
             return True
     return any(not _narrative(priced["obj"]) for priced in _PRICED_BEFORE.finditer(value))
 

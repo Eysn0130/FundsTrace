@@ -178,6 +178,9 @@ DECLARATIONS = [
     # Review of 92f0aa8: an object holding a word outside the narrative and business words; 可以; 计价 right before.
     "金额以卢比记录", "金额以卢比交易", "支出按林吉特记录", "金额以卢比金额列示", "余额以里拉余额显示",
     "金额按克朗账户结算", "金额以卢比资金入账", "金额可以卢比结算", "计价卢比",
+    # Review of c3891c4: a name after a connector is still the object; any object after 以/按 with 余额 and the like.
+    "计价:卢比（某某公司）", "计价：克朗集团", "计量:卢比有限公司", "计价为里拉（集团结算）",
+    "余额以卢比导出", "收入以里拉标价", "支出以（卢比（某公司）计数",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
