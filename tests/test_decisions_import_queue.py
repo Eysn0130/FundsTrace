@@ -268,3 +268,15 @@ def test_a_committed_preview_has_no_readable_answers(client, make_case, models):
     assert staged(client, case, view).status_code == 409
     assert client.get(f"/api/v1/cases/{make_case('Synthetic other')}/imports/{view['import_id']}/column-decisions",
                       params={"revision": view["ready_evidence"]["revision"]}).status_code == 404
+
+
+def test_questions_past_the_limit_keep_a_receipt_and_read_nothing(client, make_case, models, monkeypatch):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    monkeypatch.setattr(import_queue, "MAX_ITEMS", 2)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    # One region with three open fields does not fit in two: all three are left out.
+    assert attempts(case) == {field: ("undecided", "question_limit")
+                              for field in ("direction", "counter_account", "counter_name")}

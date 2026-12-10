@@ -50,7 +50,8 @@ _NEEDS = {"direction": frozenset({"missing_direction", "invalid_direction"}),
 _BUCKETS = ((0.95, "ge_0_95"), (0.90, "0_90_0_95"), (import_columns.THRESHOLD, "0_75_0_90"))
 THRESHOLD_BASIS = "bank_bill_template_split_holdout"
 
-registry.register_reasons({"too_many_columns", "no_open_columns", "column_already_decided"})
+QUESTION_LIMIT = "question_limit"
+registry.register_reasons(import_columns.REASONS | {QUESTION_LIMIT})
 
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
@@ -118,7 +119,8 @@ def _columns(cells, header, unique):
     headings = {cell["column"]: cell["value"] for cell in cells.get(header, ())}
     sample, rows = [], []
     for row in sorted(number for number in cells if number > header):
-        values = {cell["column"]: cell["value"] for cell in cells[row]}
+        # The text the preview reads, as str; None only where the row has no such cell.
+        values = {cell["column"]: None if cell["value"] is None else str(cell["value"]) for cell in cells[row]}
         if any(value not in (None, "") for value in values.values()):
             sample.append(row)
             rows.append(values)
@@ -149,21 +151,21 @@ def _current(case_id, import_id, revision):
 
 
 def plan(case_id, import_id, preview):
-    """The asks for one ready preview, or [] when nothing is asked."""
+    """The asks for one ready preview and the positions left out past the question limit."""
     from .. import import_ready_evidence, imports
 
     summary = preview.get("table_summary") or {}
     ready = preview.get("ready_evidence") or {}
     revision = ready.get("revision")
     if not revision or not summary:
-        return []
+        return [], []
     current = _current(case_id, import_id, revision)
     if current is None:
-        return []
+        return [], []
     session, manifest = current
     request = json.loads(session["request_json"] or "{}")
     if request.get("_table_overrides"):
-        return []
+        return [], []
     profile = imports._table_profile(session)
     members = [member["member_path"] for member in summary.get("members", ())]
     regions = {(entry["scope"]["member_path"], entry["scope"]["header_row"]): entry
@@ -178,10 +180,14 @@ def plan(case_id, import_id, preview):
     # Reasons are placed among all of the file's regions, asked or not.
     every = [(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]]
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
-    asks = []
+    asks, skipped = [], []
     for (member, header), entry in sorted(regions.items(), key=lambda item: (members.index(item[0][0]), item[0][1])):
         fields = _open_fields(unique.get((member, header), {}), reasons[(member, header)])
-        if not fields or len(asks) >= MAX_ITEMS:
+        if not fields:
+            continue
+        if len(asks) + len(fields) > MAX_ITEMS:
+            # Past the limit nothing is read; each open field keeps a receipt with its reason.
+            skipped += [f"{revision[:12]}:{members.index(member)}:{header}:{field}" for field in fields]
             continue
         later = [row for (other, row) in regions if other == member and row > header]
         last = min(later) - 1 if later else extent.get(member, max(entry["scope"]["sample_rows"], default=header))
@@ -196,7 +202,7 @@ def plan(case_id, import_id, preview):
         for field in fields:
             position = f"{revision[:12]}:{members.index(member)}:{header}:{field}"
             asks.append((position, (member, header, field), columns, scope, headings))
-    return asks[:MAX_ITEMS]
+    return asks, skipped
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, field, columns, scope, headings, runtime):
@@ -211,15 +217,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return asked
         if _current(case_id, import_id, revision) is None:
             return "stale"
-        # The open columns are part of the question: the same text with another
-        # set of rule columns is another question.
-        digest = sha256(json.dumps([asked.sha256, sorted(asked.open_columns)]).encode()).hexdigest()
-        return Evidence(binding, digest)
+        # The material digest covers the open columns as well.
+        return Evidence(binding, asked.sha256)
 
     def answer(provider, _evidence):
         return import_columns.answer(provider, asked)
 
     def adopt(decision, _evidence):
+        if (refused := import_columns.refusal(asked, decision)) is not None:
+            return refused
         current = _current(case_id, import_id, revision)
         if current is None:
             return "stale"
@@ -259,7 +265,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
 
 def enqueue(app, case_id, import_id, preview):
     """Ask the open columns of one ready preview. Returns how many items were queued."""
-    asks = plan(case_id, import_id, preview)
+    asks, skipped = plan(case_id, import_id, preview)
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
     runtime = queue._runtime
@@ -279,6 +285,9 @@ def enqueue(app, case_id, import_id, preview):
     _prune(case_id)
     if not current:
         return 0
+    for position in skipped:
+        registry.record(case_id, DOMAIN, position, outcome="undecided", reason=QUESTION_LIMIT,
+                        binding_sha256=sha256(f"{DOMAIN}:{position}:{QUESTION_LIMIT}".encode()).hexdigest())
     return sum(queue.submit(item) for item in items.values())
 
 
