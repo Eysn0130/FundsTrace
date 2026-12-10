@@ -12,6 +12,7 @@ read at another magnitude.
 import io
 import json
 import zipfile
+from decimal import Decimal
 
 from openpyxl import Workbook
 import pytest
@@ -70,20 +71,25 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_row_naming_remarks_with_a_quantity_never_withhold_the_region(profile):
-    """Every unit word counts a quantity the remark mentions, and nothing assigns a measure."""
-    notes = ["本行ATM存款2万元", "本笔是元旦促销款", "本行代发工资3笔共计5千元", "扣除手续费5元"]
-    amounts, held = read(csv_bytes(records(notes)), profile)
-    assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
+def test_a_remark_mentioning_an_amount_keeps_the_region(profile):
+    """Rather held than read at a wrong magnitude (external review of c00dfb3): a remark with a unit,
+    scale or numeral is never released, even one only mentioning an amount."""
+    for note in ("本行ATM存款2万元", "本行代发工资3笔共计5千元"):
+        raw = csv_bytes(records(["", note, "", ""]))
+        amounts, held = read(raw, profile)
+        assert (amounts, held) == read(raw, profile, reading=False)
+        assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}, (note, held)
 
 
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
 RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为准", "本行人民币活期转账", "合同款人民币转入",
-            "可追溯计量的业务", "本行ATM存款2万元", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
+            "可追溯计量的业务", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
             "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
-            "2026-07-01 10:00:00到账，余额以实际为准",
+            "账户余额足以支付本期分摊费用",
             # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
-            "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款"]
+            "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款",
+            # 可用, 依据 and a narrative object made of narrative words.
+            "可用余额充足", "依据合同入账", "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -151,6 +157,17 @@ DECLARATIONS = [
     "金额以（1万）入账", "金额以(1万元)显示", "金额以（壹万元）标示", "金额以「1万」入账", "金额按[1000元]登记",
     "金额以“1万元”为准", "金额以「USDT」计", "金额以『BTC』计价", "金额以｢USDT｣计", "金额以{USDT}计", "金额以·USDT·计",
     "金额以 人民币计", "金额按 人民币列示", "金额以「人民币」计", "金额以 RMB 计", "金额以atm计",
+    # Review of c718124: 计价/计量 with what they name, further counting verbs, longer objects,
+    # an object ending the cell, an object only partly narrative, a non-unit word after 按 or a colon.
+    "计价:卢比", "计价：里拉", "计量:克朗", "金额计价卢比", "金额计价为里拉", "金额计价：美刀", "余额计价克朗",
+    "金额折合卢比计价", "余额以卢比汇总", "余额以林吉特顯示", "手续费按克朗录入", "支出按卢比记帐", "收入以卢比入帐",
+    "余额以卢比结存", "支出以卢比展示", "余额以卢比折算", "收入以里拉换算", "余额以马来西亚林吉特计",
+    "收入以印度尼西亚卢比结算", "余额以卢比", "收入按里拉", "金额以实际卢比入帐", "金额按合同里拉统计",
+    "金额以实际支付卢比为准", "余额按分支付", "手续费以分支付", "交易金额：美分支付",
+    # External review of c00dfb3 (items 1 to 3), and numbers or numerals beside a counting verb.
+    "交易金额按千万列示", "交易金额按千列示", "本笔2万元，交易金额按（1万元）显示", "本笔2万元，交易金额按1万元显示",
+    "金额按照每格1万元显示", "交易金额按“1分”记录", "金额按原值÷100显示", "金额按原值除以100显示",
+    "导出金额按原值的1/100显示", "导出金额按小数点右移两位显示", "2026-07-01 10:00:00到账，余额以实际为准",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -170,6 +187,11 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
     raw = csv_bytes(rows)
     current, former = read(raw), read(raw, reading=False)
     assert table_movement_units.record_scope(statement) == "region"
+    claim = table_movement_units._statement(statement)
+    if place == "footer" and claim and claim[0] in {"本行", "本笔"}:
+        # A row-scoped statement on a line with no transaction is the region's (Astra item 4).
+        assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
+        return
     assert current == former
     if place in ("remark", "footer") and former[0] == []:
         assert {reason for _row, reason in current[1]} == {"unknown_unit"}, current
@@ -177,7 +199,9 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
 
 @pytest.mark.parametrize("note,amounts", [
     ("本行金额以万元列示", ["1.03", "2.03", "30300.00", "4.03"]),
-    ("本笔金额以万元计", None), ("本笔金额以美分计", None), ("本行金额以分计", None)])
+    ("本笔金额以万元计", None), ("本笔金额以美分计", None), ("本行金额以分计", None),
+    # A currency the former reading does not read, in a row-scoped wording: as on main (a known limit).
+    ("本行金额折合USDT入账", False), ("本笔金额USDT", False), ("本笔起按万元计", False)])
 def test_a_row_scoped_statement_reads_as_on_main(note, amounts):
     """The former reading scopes these to their row: R1 leaves them alone."""
     raw = csv_bytes(records(["", "", note, ""]))
@@ -185,7 +209,7 @@ def test_a_row_scoped_statement_reads_as_on_main(note, amounts):
     assert current == read(raw, reading=False)
     if amounts:
         assert current[0] == amounts
-    else:
+    elif amounts is None:
         assert dict(current[1])[2] == dict(current[1])[3] == dict(current[1])[5] == "transaction_valid"
 
 
@@ -243,7 +267,8 @@ def test_a_workbook_reads_alike():
 def test_letters_other_than_the_closed_list_keep_the_region():
     assert table_movement_units.record_scope("交易金额以USDT结算") == "region"
     assert table_movement_units.record_scope("交易金额以USD结算") == "region"
-    assert table_movement_units.record_scope("本行ATM存款2万元") == "none"
+    assert table_movement_units.record_scope("本行ATM取款") == "none"
+    assert table_movement_units.record_scope("本行ATM存款2万元") == "region"
     assert table_movement_units.record_scope("支付宝ABCDEFGH订单") == "none"
     assert table_movement_units.record_scope("金额以 U S D 计") == "region"
 
@@ -387,3 +412,116 @@ def test_balance_and_unit_readings_pending_together(client, database, make_case,
     view = preview(client, cid, raw)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2, job
+
+
+
+# External review of c00dfb3 (Codex Astra): its 40 synthetic scenarios, through the parser (the import
+# carriers and the prepared sessions are covered above). Shared table: R2 and R3 pay 2 and 3; C9 summary,
+# C10 remark, C11 an extra field. For each: the factor in yuan per table unit, or None for a row-scoped
+# statement the former reading converts on its own row. No booked row may differ from its true amount.
+ASTRA_HEADER = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "交易币种", "摘要",
+                "备注", "附加字段"]
+ASTRA_SCOPED = "本行出具的全部流水金额以万元列示"
+ASTRA_CASES = [
+    ("ten_million", "交易金额按千万列示", "备注", "10000000"),
+    ("quoted_quantity", "本笔2万元，交易金额按（1万元）显示", "备注", "10000"),
+    ("each_cell", "金额按照每格1万元显示", "附加字段", "10000"),
+    ("cents", "交易金额按“1分”记录", "摘要", ".01"),
+    ("division", "金额按原值÷100显示", "摘要", "100"),
+    ("shift", "导出金额按小数点右移两位显示", "附加字段", ".01"),
+    ("fraction", "导出金额按原值的1/100显示", "备注", "100"),
+    ("row_scope", ASTRA_SCOPED, "格式交易行", "10000"),
+    ("footer_scope", ASTRA_SCOPED, "表尾", "10000"),
+    ("english", "Amounts in thousands of CNY", "表尾", "1000"),
+    ("english_10k", "Amounts in 10k CNY", "备注", "10000"),
+    ("traditional", "金額單位：萬元", "备注", "10000"),
+    ("caption", "所有交易金额（人民币万元）", "备注", "10000"),
+    ("ordinary_hold", "账户余额足以支付本期分摊费用", "备注", "1"),
+    ("ordinary", "本行ATM存款2万元", "备注", "1"),
+    ("bound", "本表金额以万元列示", "备注", "10000"),
+    ("mixed_hold", "本笔2万元，金额单位：万元", "备注", "10000"),
+    ("footer_hold", "金额单位：万元（下同）", "表尾", "10000"),
+    ("newline", "本笔2万元，\n金额单位：仟元", "备注", "1000"),
+    ("capital", "交易金额以壹仟元列示", "摘要", "1000"),
+    ("full_width", "金额（单 位 ： 万 元）", "附加字段", "10000"),
+    ("unit_end", "金额单位：人民币万元整", "备注", "10000"),
+    ("normal_scope", ASTRA_SCOPED, "备注", "10000"),
+    ("row_only", "本笔金额以万元列示", "备注", None),
+    ("scope_control", "", "格式交易行", "1"),
+    ("one_scale", "交易金额按千列示", "备注", "1000"),
+    ("no_brackets", "本笔2万元，交易金额按1万元显示", "备注", "10000"),
+    ("named_division", "金额按原值除以100显示", "摘要", "100"),
+    ("normal_time", ASTRA_SCOPED, "仅金额分组", "10000"),
+    ("normal_amount", ASTRA_SCOPED, "仅时间带偏移", "10000"),
+    ("named_scope", "本行出具的各笔流水金额以万元列示", "表尾", "10000"),
+    ("ordinary_control", "账户余额足以支付本期费用", "备注", "1"),
+]
+# Scenarios the review expects booked: the only ones a narrow release or a verified scale may book.
+ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"],
+                "bound": ["20000.00", "30000.00"], "row_only": ["20000.00", "3.00"],
+                "scope_control": ["1200.00", "3.00"]}
+
+
+def astra_table(note, place, suffix=".csv"):
+    rows = [ASTRA_HEADER.copy(),
+            ["2026-07-01 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", "2", "CNY", "", "", ""],
+            ["2026-07-02 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", "3", "CNY", "", "", ""]]
+    if place == "表尾":
+        rows.append(["注"] + [""] * 8 + [note, ""])
+    else:
+        if place in {"格式交易行", "仅金额分组", "仅时间带偏移"}:
+            if place != "仅金额分组":
+                rows[1][0] += "+08:00"
+            rows[1][6] = "1200" if place == "仅时间带偏移" else "1 200"
+            place = "备注"
+        rows[1][ASTRA_HEADER.index(place)] = note
+    if suffix == ".xlsx":
+        book = Workbook()
+        for i, row in enumerate(rows):
+            book.active.append([int(v) if i and j == 6 and v.isdigit() else v for j, v in enumerate(row)])
+        stream = io.BytesIO()
+        book.save(stream)
+        book.close()
+        return stream.getvalue()
+    out = io.StringIO(newline="")
+    import csv
+    csv.writer(out, lineterminator="\n").writerows(rows)
+    return out.getvalue().encode()
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("key,note,place,factor", ASTRA_CASES, ids=[case[0] for case in ASTRA_CASES])
+def test_astra_scenarios_book_no_amount_at_a_wrong_magnitude(key, note, place, factor, suffix):
+    plan = table_import.parse(astra_table(note, place, suffix), suffix=suffix)
+    booked = {row["trade_time"].day + 1: row["amount"] for row in plan["rows"]}
+    grouped = place in {"格式交易行", "仅金额分组", "仅时间带偏移"}
+    origin = {2: Decimal("1200") if grouped else Decimal("2"), 3: Decimal("3")}
+    truth = ({n: origin[n] * Decimal(factor) for n in origin} if factor
+             else {2: Decimal("20000"), 3: Decimal("3")})
+    for number, amount in booked.items():
+        assert amount == truth[number], (key, number, amount, truth[number])
+    assert sorted(f"{amount:.2f}" for amount in booked.values()) == sorted(ASTRA_BOOKED.get(key, [])), (key, booked)
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_astra_former_session_books_nothing_wrong(client, database, make_case, carrier):
+    """Astra's prior-session scenario: a session prepared by the former reading with the quoted quantity.
+    Both readings hold the region now, so it commits and books nothing."""
+    cid = make_case(f"Astra prior session {carrier}")
+    raw = astra_table("本笔2万元，交易金额按（1万元）显示", "备注")
+    with unit_statement_reading.reading(False):
+        if carrier == "directory":
+            response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[("files", ("s.csv", raw))])
+            assert response.status_code == 200, response.text
+            view = response.json()
+        elif carrier == "zip":
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as target:
+                target.writestr("s.csv", raw)
+            view = preview(client, cid, stream.getvalue(), "s.zip")
+        else:
+            view = preview(client, cid, raw)
+    _former(database, view)
+    job = complete(client, cid, view)
+    assert job["stage"] in {"done", "error"}, job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0

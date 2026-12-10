@@ -5,10 +5,13 @@ remark such as 账户余额不足以扣款, which names a balance and later 以)
 whole table region's units unknown. Since this reading (maintainer ruling of
 2026-12-10; table_movement_units.record_scope) such a cue has two outcomes
 only: it states no unit when the cell passes every test of a narrow release
-(no scope word, no unit, scale or currency word beyond the quantities it
-mentions, no word that scales, no counting word beside a number), and it
-keeps the region's former rule otherwise. A statement the former reading
-scopes to its own row (本行, 本笔) is not touched: it reads as before.
+(no scope word, no unit, scale, numeral or currency character, no word that
+scales, no counted letters or number, no counting verb beside a number), and
+it keeps the region's former rule otherwise. A statement the former reading
+scopes to its own row (本行, 本笔) reads as before, unless it names every record
+or the bank as its subject, or stands on a line with no transaction. Further
+unit statements (English, traditional characters, a bracketed caption) are
+collected as cues under this reading.
 
 A prepared session records the version of this reading in its readings
 (services.imports._READING_GATES under ``RECEIPT_KEY``; ``SESSION_KEY`` is
