@@ -706,4 +706,3 @@ def test_a_blank_first_tier_lets_differing_query_and_bare_accounts_hold_the_row(
     assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
     _job, flows, _stats = committed(client, case, view)
     assert edges(flows) == [("SYN-OWN", "SYN-PEER-2", "2.00")]
-
