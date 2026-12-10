@@ -36,8 +36,8 @@ DOMAIN = "import"
 MAX_ITEMS = 40
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
-_LEDGER_AMOUNTS = frozenset({"amount", "income", "expense", "debit", "credit"})
-# A field is open in a region when no single-candidate rule column covers it.
+_LEDGER_AMOUNTS = frozenset({"amount", "income_amt", "expense_amt", "income", "expense", "debit", "credit"})
+# A field is open in a region when no rule candidate covers it.
 _COVERS = {
     "direction": frozenset({"direction", "income", "expense", "debit", "credit", "income_amt", "expense_amt",
                             "payer_account", "payee_account", "payer_name", "payee_name"}),

@@ -7433,12 +7433,12 @@ _MODEL_COVERS = {
     "counter_account": frozenset({"counter_account", "counter_card", "payer_account", "payee_account"}),
     "counter_name": frozenset({"counter_name", "payer_name", "payee_name"}),
 }
-# Own identity from a model only under a heading that names the own side itself.
-_MODEL_OWN_WORDS = ("本方", "本端", "我方", "本人")
-_MODEL_OTHER_WORDS = ("查询", "对方", "对手", "对端", "收款", "付款", "交易对", "非", "他方", "转入", "转出",
-                      "收方", "付方", "来账", "往账")
-# And only under a heading that names an account or a name.
-_MODEL_OWN_OBJECTS = {"self_account": (("账", "帐"), ("号", "户")), "self_name": (("名",),)}
+# Own identity from a model only under a heading of exactly this shape: the own
+# side, an optional qualifier, then the account or the name itself.
+_MODEL_OWN_HEADINGS = {
+    "self_account": re.compile(r"^(?:本方|本端|我方|本人)(?:主体|客户|交易|结算)?(?:账号|帐号|账户|帐户|账户号|帐户号|账号号码|帐号号码)$"),
+    "self_name": re.compile(r"^(?:本方|本端|我方|本人)(?:主体|客户|交易|结算)?(?:户名|名称|姓名|账户名称|帐户名称|账户名|帐户名)$"),
+}
 
 
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
@@ -7462,9 +7462,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         if name in _IDENTITY_TIERS or name in _QUERY_OWNER_HEADINGS or name in _CARD_HEADERS:
             raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
         if field in {"self_account", "self_name"} and (
-                query_owner or "卡" in name or any(word in name for word in _MODEL_OTHER_WORDS)
-                or not any(word in name for word in _MODEL_OWN_WORDS)
-                or not all(any(word in name for word in words) for words in _MODEL_OWN_OBJECTS[field])
+                query_owner or not _MODEL_OWN_HEADINGS[field].match(name)
                 or _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
                 or any(other in _IDENTITY_TIERS or other in _QUERY_OWNER_HEADINGS for other in names)
                 or any(item.get("contract_owner") for items in candidates.values() for item in items)

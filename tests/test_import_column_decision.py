@@ -182,11 +182,17 @@ def test_the_parser_leaves_identity_to_the_rules():
                            ("本方卡片编号", "self_account"), ("付款方户名", "self_name"),
                            ("非本方账户", "self_account"), ("本人转入账户", "self_account"), ("本方余额", "self_account"),
                            ("本方开户行", "self_account"), ("本方交易流水号", "self_account"),
-                           ("本方证件号码", "self_account"), ("本方开户机构", "self_name")):
+                           ("本方证件号码", "self_account"), ("本方开户机构", "self_name"),
+                           ("本方账户余额", "self_account"), ("本方账户开户行", "self_account"),
+                           ("本方账户持有人证件号码", "self_account"), ("本方账户交易流水号", "self_account"),
+                           ("不是本方账户", "self_account"), ("本方及他行账号", "self_account"),
+                           ("本方开户行名称", "self_name"), ("本方开户机构名称", "self_name"),
+                           ("本方证件名称", "self_name"), ("本方经办人姓名", "self_name")):
         text = (f"交易时间,交易金额,{heading},标记\n2026-01-01 10:00:00,100.25,SYN-A,收\n").encode()
         assert refused({field: (3, "model_verified")}, text), heading
     # A heading that names the own side's account or name is the model's to propose.
-    for heading, field in (("本方主体账户", "self_account"), ("本方主体名称", "self_name")):
+    for heading, field in (("本方主体账户", "self_account"), ("本方主体名称", "self_name"),
+                           ("本端客户帐号", "self_account"), ("我方户名", "self_name")):
         text = (f"交易时间,交易金额,{heading},标记\n2026-01-01 10:00:00,100.25,SYN-A,收\n").encode()
         assert not refused({field: (3, "model_verified")}, text), heading
     # Nor in a two-ended table, where the rules read no own side.
