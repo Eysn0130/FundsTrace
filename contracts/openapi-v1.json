@@ -805,6 +805,100 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "DecisionModels": {
+        "additionalProperties": false,
+        "description": "The local models behind background 2+1 decisions. `reason` explains why\nthey are unavailable; the decisions then stay with rules and the user.",
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime_absent",
+                  "models_missing",
+                  "insufficient_memory",
+                  "runtime_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DecisionModels",
+        "type": "object"
+      },
+      "DecisionPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "import",
+              "pair",
+              "trace"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "position": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Position",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "position"
+        ],
+        "title": "DecisionPosition",
+        "type": "object"
+      },
+      "DecisionStatus": {
+        "additionalProperties": false,
+        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order.",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "busy": {
+            "title": "Busy",
+            "type": "boolean"
+          },
+          "models": {
+            "$ref": "#/components/schemas/DecisionModels"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionPosition"
+            },
+            "title": "Pending",
+            "type": "array"
+          }
+        },
+        "required": [
+          "analysis_revision",
+          "models",
+          "busy",
+          "pending"
+        ],
+        "title": "DecisionStatus",
+        "type": "object"
+      },
       "DetectedMainAccount": {
         "additionalProperties": false,
         "properties": {
@@ -11559,6 +11653,110 @@
           }
         },
         "summary": "Create Case",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/decisions/status": {
+      "get": {
+        "description": "Background 2+1 decisions of one case: whether models can answer, what is\nstill being decided and the analysis revision to reload the graph on.",
+        "operationId": "v1_decision_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Decision Status",
         "tags": [
           "v1"
         ]

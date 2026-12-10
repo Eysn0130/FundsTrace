@@ -1,0 +1,65 @@
+"""G1: 2+1 attempt receipts hold codes, booleans, counts and digests only. Synthetic only."""
+import pytest
+
+from app import db
+from app.services.decisions import registry
+
+
+BINDING = "a" * 64
+OTHER = "b" * 64
+
+
+def test_one_terminal_outcome_per_binding_and_a_new_binding_asks_again(make_case):
+    case = make_case("Synthetic attempts")
+    assert registry.terminal(case, "import", "m1:h2:c5", BINDING) is None
+    registry.record(case, "import", "m1:h2:c5", binding_sha256=BINDING, outcome="undecided",
+                    reason="first_disagree", gate_passed=False, counts={"sent_columns": 12, "truncated": 0},
+                    material_sha256="c" * 64, runtime_revision="rt-1")
+    assert registry.terminal(case, "import", "m1:h2:c5", BINDING) == {
+        "outcome": "undecided", "reason": "first_disagree", "gate_passed": False,
+        "counts": {"sent_columns": 12, "truncated": 0}, "material_sha256": "c" * 64, "runtime_revision": "rt-1"}
+    # The same binding is replaced, never duplicated.
+    registry.record(case, "import", "m1:h2:c5", binding_sha256=BINDING, outcome="adopted", gate_passed=True)
+    assert registry.terminal(case, "import", "m1:h2:c5", BINDING)["outcome"] == "adopted"
+    assert registry.terminal(case, "import", "m1:h2:c5", OTHER) is None
+    assert registry.terminal(case, "pair", "m1:h2:c5", BINDING) is None
+    assert registry.outcomes(case, "import") == {"adopted": 1}
+
+
+def test_attempts_stay_in_their_case_and_leave_with_it(make_case):
+    first, second = make_case("Synthetic attempts A"), make_case("Synthetic attempts B")
+    for case in (first, second):
+        registry.record(case, "pair", "g7", binding_sha256=BINDING, outcome="failed", reason="runtime_failed")
+    with db.transaction() as con:
+        registry.delete_case(con, first)
+    assert registry.terminal(first, "pair", "g7", BINDING) is None
+    assert registry.terminal(second, "pair", "g7", BINDING)["reason"] == "runtime_failed"
+
+
+@pytest.mark.parametrize("change", [
+    {"domain": "ledger"},
+    {"position": "第3列"},
+    {"position": "C5 本方账号"},
+    {"binding_sha256": "A" * 64},
+    {"outcome": "maybe"},
+    {"outcome": "adopted", "reason": "first_disagree"},
+    {"outcome": "undecided", "reason": None},
+    {"reason": "两首不一致"},
+    {"gate_passed": 1},
+    {"counts": {"rows": -1}},
+    {"counts": {"rows": 1.5}},
+    {"counts": {"rows": True}},
+    {"counts": {"样值": 1}},
+    {"counts": ["rows"]},
+    {"material_sha256": "SYN-ACCOUNT-0001"},
+    {"runtime_revision": "rev with space"},
+])
+def test_only_codes_booleans_counts_and_digests_are_recorded(make_case, change):
+    case = make_case("Synthetic attempt shapes")
+    values = {"domain": "import", "position": "m1:h2:c5", "binding_sha256": BINDING, "outcome": "undecided",
+              "reason": "first_disagree", "gate_passed": False, "counts": {"rows": 3},
+              "material_sha256": "c" * 64, "runtime_revision": "rt-1", **change}
+    domain, position = values.pop("domain"), values.pop("position")
+    with pytest.raises(ValueError):
+        registry.record(case, domain, position, **values)
+    assert db.q_raw("select count(*) as n from model_attempts")[0]["n"] == 0
