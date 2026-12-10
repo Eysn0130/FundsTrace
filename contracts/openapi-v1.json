@@ -664,7 +664,7 @@
       },
       "ColumnDecisionChoice": {
         "additionalProperties": false,
-        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice.",
+        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice. A choice staged with `admission`\n\"auto\" enters without it; `rejected_by_user` withdraws such a choice\ninstead (it is then only suggested again).",
         "properties": {
           "confirmed_by_user": {
             "default": false,
@@ -675,6 +675,11 @@
             "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
             "title": "Receipt Id",
             "type": "string"
+          },
+          "rejected_by_user": {
+            "default": false,
+            "title": "Rejected By User",
+            "type": "boolean"
           }
         },
         "required": [
@@ -803,7 +808,7 @@
       },
       "ColumnUseDecision": {
         "additionalProperties": false,
-        "description": "One staged background 2+1 answer for an import column (v0): the column\nboth first models named for a field the rules left open, before any program\nproof. `admission` stays `confirm_required` until the import's write entry\nproves the whole column; it is never a mapping by itself. Codes, positions,\ncounts and digests only.",
+        "description": "One staged background 2+1 answer for an import column (v0): the column\nboth first models named for a field the rules left open, before any program\nproof. `admission` is `auto` only where the three models named the column\nindependently in a field opened for it (or a program proof exists);\notherwise `confirm_required`. It is never a mapping by itself. Codes, positions,\ncounts and digests only.",
         "properties": {
           "admission": {
             "enum": [
@@ -812,6 +817,18 @@
             ],
             "title": "Admission",
             "type": "string"
+          },
+          "agreement": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement"
           },
           "basis": {
             "enum": [
@@ -925,7 +942,8 @@
             "enum": [
               "suggested",
               "frozen",
-              "superseded"
+              "superseded",
+              "rejected"
             ],
             "title": "Status",
             "type": "string"
@@ -3911,6 +3929,7 @@
           "basis": {
             "enum": [
               "model_verified",
+              "model_agreed",
               "manual_override"
             ],
             "title": "Basis",

@@ -862,9 +862,12 @@ class ImportSourceColumnEdit(ContractModel):
 class ColumnDecisionChoice(ContractModel):
     """Use one staged 2+1 column choice of this preview (`receipt_id` is its
     position). An unproved choice needs the user's confirmation in its mapping
-    cell and is then the user's own choice."""
+    cell and is then the user's own choice. A choice staged with `admission`
+    "auto" enters without it; `rejected_by_user` withdraws such a choice
+    instead (it is then only suggested again)."""
     receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
     confirmed_by_user: bool = False
+    rejected_by_user: bool = False
 
 
 class RepreviewRequest(ContractModel):
@@ -926,7 +929,7 @@ class ImportModelMapping(ContractModel):
     member_path: str
     header_row: int
     column: int
-    basis: Literal["model_verified", "manual_override"]
+    basis: Literal["model_verified", "model_agreed", "manual_override"]
     model_suggested: bool
     decided_by: Literal["two_plus_one", "user_memory"]
     proof_kind: str
@@ -1934,8 +1937,9 @@ class ColumnUseFirst(ContractModel):
 class ColumnUseDecision(ContractModel):
     """One staged background 2+1 answer for an import column (v0): the column
     both first models named for a field the rules left open, before any program
-    proof. `admission` stays `confirm_required` until the import's write entry
-    proves the whole column; it is never a mapping by itself. Codes, positions,
+    proof. `admission` is `auto` only where the three models named the column
+    independently in a field opened for it (or a program proof exists);
+    otherwise `confirm_required`. It is never a mapping by itself. Codes, positions,
     counts and digests only."""
     position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
     kind: Literal["column_use_decision"]
@@ -1951,6 +1955,9 @@ class ColumnUseDecision(ContractModel):
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
+    # Whether three votes of three admitted the column without the user, and if
+    # not, why (import_agreement.REASONS). Absent on remembered confirmations.
+    agreement: dict[str, Any] | None = None
     first: list[ColumnUseFirst]
     review: dict[str, Any] | None
     material_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -1959,7 +1966,8 @@ class ColumnUseDecision(ContractModel):
     gate: dict[str, str]
     # suggested: staged beside this preview; frozen: in the import session
     # (proved, or confirmed by the user); superseded: the user remapped since.
-    status: Literal["suggested", "frozen", "superseded"] = "suggested"
+    # rejected: the user withdrew the agreed column before the import.
+    status: Literal["suggested", "frozen", "superseded", "rejected"] = "suggested"
 
 
 class ColumnUseDecisions(ContractModel):
