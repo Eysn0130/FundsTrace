@@ -58,6 +58,8 @@ window.__ModuleLoader__.load({
         }
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
+        ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
@@ -731,6 +733,140 @@ function attachmentTiles() {
 const WORDING = new Map([
   ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
 ]);
+// Dragging a tab in upstream's dock (dockkit): a layer of motion over upstream's own gesture. Upstream still decides
+// where the tab goes (its caret, data-dockkit-caret) and moves it on release; this only draws: the pressed tab lifts
+// and comes away as a translucent copy that trails the pointer, the others close up and part where upstream would
+// insert it, and on release the copy is drawn into the tab's new place. Transforms only, so upstream's measurements are
+// untouched. Off when the person prefers reduced motion (upstream's own drag shows as before).
+function tabMotion() {
+  const style = document.createElement('style');
+  style.textContent = [
+    'html[data-ft-tab-drag] [data-dockkit-caret]::before{opacity:0!important}',
+    'html[data-ft-tab-drag] [data-ft-tab-lifted],html[data-ft-tab-drag] [data-ft-tab-lifted-slot]{opacity:0!important}',
+    'html[data-ft-tab-drag] [data-ft-tab-shift]{transition:transform .2s cubic-bezier(.2,.8,.2,1)}',
+    '.ft-tab-ghost{position:fixed!important;margin:0!important;z-index:2147483000;pointer-events:none;opacity:.82!important;'
+      + 'border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0 / .28),0 0 0 1px rgb(127 127 127 / .18);transition:scale .12s cubic-bezier(.2,.8,.2,1);will-change:translate}',
+  ].join('\n');
+  document.head.append(style);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let press = null, drag = null, pointer = {x: 0, y: 0};
+  const onDown = event => {
+    const chip = event.target?.closest?.('[data-dockkit-tab]');
+    press = chip && event.button === 0 ? {chip, x: event.clientX, rect: chip.getBoundingClientRect()} : null;
+    pointer = {x: event.clientX, y: event.clientY};
+  };
+  const onMove = event => { pointer = {x: event.clientX, y: event.clientY}; };
+  const dragging = chip => [...chip.classList].some(name => name.endsWith('_tabDragging'));
+  const children = strip => [...strip.children];
+  function start(chip) {
+    if (reduced.matches) return;
+    const strip = chip.closest('[data-dockkit-strip-tabs]');
+    if (!strip) return;
+    const rect = chip.getBoundingClientRect();
+    const slot = children(strip).find(node => !node.hasAttribute('data-dockkit-tab') && node.getBoundingClientRect().width > 0);
+    const ghost = chip.cloneNode(true);
+    for (const node of [ghost, ...ghost.querySelectorAll('*')]) for (const name of [...node.getAttributeNames()]) if (name.startsWith('data-dockkit') || name === 'id' || name === 'tabindex') node.removeAttribute(name);
+    ghost.setAttribute('aria-hidden', 'true');
+    // The copy is the tab as it looks at rest (upstream dims the dragged tab itself), on a solid ground.
+    for (const name of [...ghost.classList]) if (name.endsWith('_tabDragging')) ghost.classList.remove(name);
+    ghost.classList.add('ft-tab-ghost');
+    const look = getComputedStyle(chip);
+    let ground = 'Canvas';
+    for (let node = strip; node && node !== document.documentElement; node = node.parentElement) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color && !/rgba\([^)]*,\s*0\)$/.test(color) && color !== 'transparent') { ground = color; break; }
+    }
+    const tint = look.backgroundColor;
+    Object.assign(ghost.style, {left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+      background: 'linear-gradient(' + tint + ',' + tint + '),' + ground, color: look.color, translate: '0px 0px', scale: '1'});
+    document.body.append(ghost);
+    requestAnimationFrame(() => { ghost.style.scale = '1.02'; });
+    const tabs = children(strip).filter(node => node.hasAttribute('data-dockkit-tab'));
+    const from = tabs.indexOf(chip);
+    chip.setAttribute('data-ft-tab-lifted', '');
+    chip.previousElementSibling?.matches?.(':not([data-dockkit-tab])') && chip.previousElementSibling.setAttribute('data-ft-tab-lifted-slot', '');
+    document.documentElement.setAttribute('data-ft-tab-drag', '');
+    drag = {chip, id: chip.getAttribute('data-dockkit-tab'), strip, rect, from, step: rect.width + (slot?.getBoundingClientRect().width || 10),
+      offset: press?.chip === chip ? press.x - press.rect.left : rect.width / 2, x: rect.left, y: rect.top, frame: 0, landing: false};
+    const follow = () => {
+      if (!drag || drag.landing) return;
+      // Trails the pointer a little (the pull); along the row while near it, free once it leaves the row.
+      const tx = pointer.x - drag.offset, near = Math.abs(pointer.y - (rect.top + rect.height / 2)) < rect.height * 1.5;
+      const ty = near ? rect.top : pointer.y - rect.height / 2;
+      drag.x += (tx - drag.x) * 0.35; drag.y += (ty - drag.y) * 0.35;
+      ghost.style.translate = (drag.x - rect.left) + 'px ' + (drag.y - rect.top - 2) + 'px';
+      drag.frame = requestAnimationFrame(follow);
+    };
+    drag.ghost = ghost;
+    drag.frame = requestAnimationFrame(follow);
+    arrange();
+  }
+  // The others close the lifted tab's place and part where upstream's caret says it would go.
+  function arrange() {
+    if (!drag || drag.landing) return;
+    const caret = drag.strip.querySelector('[data-dockkit-caret]');
+    const to = caret ? Number(caret.getAttribute('data-dockkit-caret')) : NaN;
+    let index = -1;
+    for (const node of children(drag.strip)) {
+      if (node.hasAttribute('data-dockkit-tab')) index++;
+      // A slot moves with the tab after it.
+      const next = node.hasAttribute('data-dockkit-tab') ? index : index + 1;
+      if (node === drag.chip || next < 0) continue;
+      const shift = (next > drag.from ? -drag.step : 0) + (Number.isFinite(to) && next >= to ? drag.step : 0);
+      node.setAttribute('data-ft-tab-shift', '');
+      node.style.transform = shift ? 'translateX(' + shift + 'px)' : '';
+    }
+  }
+  function settle() {
+    if (!drag || drag.landing) return;
+    const current = drag;
+    current.landing = true;
+    cancelAnimationFrame(current.frame);
+    // Upstream moves the tab on release; two frames later its new place is laid out.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      for (const node of document.querySelectorAll('[data-ft-tab-shift]')) { node.style.transition = 'none'; node.style.transform = ''; node.removeAttribute('data-ft-tab-shift'); }
+      requestAnimationFrame(() => { for (const node of document.querySelectorAll('[style*="transition: none"]')) node.style.transition = ''; });
+      const landed = document.querySelector('[data-dockkit-tab="' + CSS.escape(current.id) + '"]');
+      const at = landed?.getBoundingClientRect();
+      const done = () => {
+        current.ghost.remove();
+        for (const node of document.querySelectorAll('[data-ft-tab-lifted],[data-ft-tab-lifted-slot]')) { node.removeAttribute('data-ft-tab-lifted'); node.removeAttribute('data-ft-tab-lifted-slot'); }
+        if (drag === current) { drag = null; document.documentElement.removeAttribute('data-ft-tab-drag'); }
+      };
+      const now = getComputedStyle(current.ghost).translate;
+      // Drawn in: fast at first, settling without overshoot or change of shape.
+      const motion = at && at.width
+        ? current.ghost.animate([{translate: now === 'none' ? '0px 0px' : now, scale: '1.02'}, {translate: (at.left - current.rect.left) + 'px ' + (at.top - current.rect.top) + 'px', scale: '1'}],
+          {duration: 220, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'forwards'})
+        : current.ghost.animate([{opacity: 0.9}, {opacity: 0}], {duration: 120, fill: 'forwards'});
+      motion.finished.then(done, done);
+    }));
+  }
+  const watch = new MutationObserver(records => {
+    for (const record of records) {
+      const node = record.target;
+      if (record.attributeName === 'class' && node.hasAttribute?.('data-dockkit-tab')) {
+        if (dragging(node) && !drag) start(node);
+        else if (drag && node === drag.chip && !dragging(node)) settle();
+      }
+    }
+    arrange();
+  });
+  watch.observe(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-dockkit-caret']});
+  addEventListener('pointerdown', onDown, true);
+  addEventListener('pointermove', onMove, {capture: true, passive: true});
+  const end = () => { if (drag) settle(); };
+  addEventListener('pointerup', end, true);
+  addEventListener('pointercancel', end, true);
+  return () => {
+    watch.disconnect(); style.remove();
+    removeEventListener('pointerdown', onDown, true); removeEventListener('pointermove', onMove, true);
+    removeEventListener('pointerup', end, true); removeEventListener('pointercancel', end, true);
+    if (drag) { cancelAnimationFrame(drag.frame); drag.ghost.remove(); drag = null; }
+    document.documentElement.removeAttribute('data-ft-tab-drag');
+  };
+}
+
 function plainWording() {
   const swap = root => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
