@@ -74,6 +74,14 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   let registryTurn=Promise.resolve();
   const withRegistry=work=>{const next=registryTurn.then(work);registryTurn=next.catch(()=>{});return next;};
   const sameFolder=(a,b)=>process.platform==='win32' ? String(a).toLowerCase()===String(b).toLowerCase() : a===b;
+  // A reservation counts as running until the start takes it over (or fails).
+  const reserve=home=>{const record=homes.get(home) ?? {running:0,keep:false}; homes.set(home,record); record.running++; record.reserved=(record.reserved||0)+1;};
+  const unreserve=home=>{const record=homes.get(home); if(record){record.running--; record.reserved--;}};
+  // Keys left in persistent homes by a run that crashed or was killed are removed before anything starts.
+  if (caseRoot) {
+    const {registry}=await loadRegistry(path.join(caseRoot,'registry.json')).catch(()=>({registry:{homes:{}}}));
+    for (const name of Object.keys(registry.homes)) await dropKeys(path.join(caseRoot,name)).catch(()=>{});
+  }
   const ownHome=(name,entry)=>withRegistry(async()=>{
     await mkdir(caseRoot,{mode:0o700,recursive:true});
     const {registry}=await loadRegistry(registryFile);
@@ -92,8 +100,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // its name follows from the case incarnation).
       const name=role==='tools' ? 't-'+String(identity).replace(/\D/g,'').slice(0,3) : caseHomeName(caseKey);
       if (role==='tools' && name==='t-') throw Error('Invalid tools slot');
-      await ownHome(name,role==='tools' ? {role,caseKey:String(identity)} : {role,caseKey,caseId:String(caseId)});
+      await mkdir(caseRoot,{mode:0o700,recursive:true});
       home=path.join(await realpath(caseRoot),name);
+      // Marked in use before anything else awaits, so another window's clean-up never takes it in between.
+      reserve(home);
+      await ownHome(name,role==='tools' ? {role,caseKey:String(identity)} : {role,caseKey,caseId:String(caseId)}).catch(error=>{unreserve(home);throw error;});
     } else {
       const root=role==='settings'&&settingsRoot ? settingsRoot : temporaryRoot;
       if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
@@ -103,7 +114,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // The settings Host's home is never purged (it holds settings and credentials). A case home goes once its case is
     // closed and nothing runs in it; a window's tools home goes the same way once its Host has stopped.
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
-    homes.set(home,record); record.running++;
+    homes.set(home,record); record.caseKey??=caseKey;
+    if (record.reserved) record.reserved--; else record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
@@ -219,12 +231,15 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await withRegistry(async()=>{
       const {registry,damaged}=await loadRegistry(registryFile);
       if (damaged) { console.warn('[agent-workbench] case registry was damaged and kept aside; nothing is removed'); return; }
-      const root=await realpath(caseRoot);
+      let root;
+      try { root=await realpath(caseRoot); } catch (error) { if (error?.code==='ENOENT') return; throw error; }
       const busy=new Set([...homes].filter(([,record])=>record.running).map(([home])=>path.basename(home)));
       const plan=purgePlan({registry:{...registry,dataDir:registry.dataDir&&sameFolder(registry.dataDir,dataDir)?dataDir:registry.dataDir},cases,dataDir,busy});
       if (plan.skipped) { if (plan.skipped!=='case list unavailable') console.warn('[agent-workbench] case homes kept: '+plan.skipped); return; }
       for (const name of plan.remove) {
         const home=path.join(root,name);
+        // A registered home already gone (removed by hand) only loses its entry.
+        if (!await lstat(home).then(()=>true,error=>{ if(error?.code==='ENOENT') return false; throw error; })) { delete registry.homes[name]; continue; }
         try {
           // What a start rebuilds goes first (keys, profile copy, policy patch): the Recycle Bin gets the conversations
           // and files, with shorter paths.

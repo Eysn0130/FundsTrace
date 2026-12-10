@@ -244,8 +244,12 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     },
     async open(id,caseId) {
       const view=acquireView(id);
-      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null};
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null,caseId};
+      // Another case: the old case's binding is revoked now (its requests fail from here on), whatever becomes of this
+      // open. Only the same case reopened keeps its binding until the new one is ready.
+      if (view.binding && view.binding.caseId!==caseId) closeBinding(view);
       // The newest open of a window wins; an earlier one still under way gives up when it finishes.
+      abandon(view);
       view.opening=binding;
       try {
         if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
@@ -257,11 +261,14 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         abort.signal.throwIfAborted();
         if (view.opening!==binding) throw Error('Superseded');
         const caseKey=caseId+'-'+selected.created_at;
-        await startHost.purge?.(cases);
+        // Clean-up never stands in the way of opening.
+        await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
         if (view.opening!==binding) throw Error('Superseded');
         // The new reference is taken before the old one goes: reopening the same case keeps its Host.
         binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal}));
         binding.host=await binding.entry.opening;
+        // A Host that exited as it started is not handed out.
+        if (binding.entry.stopping) throw Error('Case conversation ended');
         if (view.opening!==binding || binding.retired || owners.get(id)!==view) throw Error('Superseded');
         const old=view.binding;
         view.binding=binding; view.opening=null;
@@ -289,6 +296,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       })();
       try {
         binding.host=await binding.opening;
+        if (binding.entry.stopping) throw Error('Tools ended');
         if (view.tools!==binding) throw Error('Superseded');
         return binding.path;
       } catch(error) { if(view.tools===binding) closeBinding(view,'tools'); else retire(binding); throw error; }

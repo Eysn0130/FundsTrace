@@ -81,3 +81,27 @@ test('windows on the same case share one Host; it stops with the last of them an
     await api.close();
   }
 });
+
+test('switching to another case revokes the old binding at once, even if the new one fails; clean-up errors do not block', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const cases = { current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] };
+  const api = await backend(cases);
+  const stopped = [];
+  const startHost = async options => {
+    if (options.caseKey === '2-b') throw Error('synthetic start failure');
+    return { port: 1, peer: 'x', exited: new Promise(() => {}), stop: async () => { stopped.push(options.caseKey); } };
+  };
+  startHost.purge = async () => { throw Error('synthetic clean-up failure'); };
+  const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
+  try {
+    const first = await gateway.open(1, '1');
+    assert.ok(first, 'a failing clean-up does not stop the open');
+    await assert.rejects(gateway.open(1, '2'));
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(stopped, ['1-a'], 'case 1 is released although case 2 never opened');
+    assert.equal(gateway.allowsSocket(1, gateway.origin.replace('http:', 'ws:') + first + 'api/remote.mux'), false);
+  } finally {
+    await gateway.dispose();
+    await api.close();
+  }
+});

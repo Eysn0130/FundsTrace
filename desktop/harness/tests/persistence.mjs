@@ -24,6 +24,8 @@ try {
   await settings.request('read', undefined, () => true);
   await writeFile(path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', '.credentials.yaml'), 'refs:\n  SYNTHETIC_KEY: synthetic-not-a-key\n', {mode: 0o600});
 
+  // As Main and the gateway do on a new user folder: clean-up first (nothing exists yet), then the start.
+  await startHost.purge([{id: 1, created_at: '2026-12-01 08:00:00'}]);
   const caseKey = '1-2026-12-01 08:00:00', name = caseHomeName(caseKey), home = path.join(caseRoot, name);
   let host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(path.dirname(host.work), home, 'the case home is named for its case incarnation');
