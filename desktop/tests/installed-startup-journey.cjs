@@ -80,6 +80,9 @@ const INSTALL_OBSERVATION = `(() => {
     const style = getComputedStyle(surface);
     state.samples.push({ time:number(now), source, ...(source === 'raf' ? { rafTime:number(rafTime) } : {}), phase:surface.dataset.phase,
       motion:document.documentElement.dataset.motion,
+      progress:number(Number(style.getPropertyValue('--progress') || 0)),
+      contentOpacity:number(Number(style.getPropertyValue('--content-opacity') || 1)),
+      veilMasked:style.getPropertyValue('--veil-mask').includes('radial-gradient'),
       exitOpacity:number(Number(style.opacity)), backdropOpacity:number(Number(getComputedStyle(backdrop).opacity)),
       brandOpacity:number(Number(getComputedStyle(brand).opacity)),
       captionOpacity:number(Number(getComputedStyle(caption).opacity)),
@@ -116,7 +119,7 @@ const READ_LAYOUT = `(() => {
   const surface = document.querySelector('#startup-surface'), brand = document.querySelector('.startup-brand');
   const rect = element => { const r = element.getBoundingClientRect();
     return { x:r.x, y:r.y, width:r.width, height:r.height }; };
-  const elements = ['mark','caption','cn-name','wordmark','subtitle','wait','wait-track','wait-label'];
+  const elements = ['mark','caption','cn-name','wordmark','subtitle','wait','wait-track','wait-telemetry'];
   const boxes = Object.fromEntries(elements.map(name => [name, rect(document.querySelector('.startup-'+name))]));
   const icon = document.querySelector('.startup-icon');
   return { phase:surface.dataset.phase, motion:document.documentElement.dataset.motion,
@@ -142,7 +145,7 @@ function assertLayout(value, { width, height, dpr, reference } = {}) {
   assert.ok(value.resources.iconLoaded && value.resources.stylesheetLoaded && value.resources.rendererInitialized, 'STARTUP_RESOURCE_LOAD');
   assert.ok(near(value.surface.x, 0) && near(value.surface.y, 0)
     && near(value.surface.width, width) && near(value.surface.height, height), 'STARTUP_SURFACE_COVERAGE');
-  assert.equal(value.intrinsic.width, 360, 'STARTUP_FIXED_GROUP_WIDTH');
+  assert.equal(value.intrinsic.width, 380, 'STARTUP_FIXED_GROUP_WIDTH');
   assert.ok(value.intrinsic.height > 300 && value.intrinsic.height < 500, 'STARTUP_INTRINSIC_HEIGHT');
   const scale = Math.min(1, (width - 48) / value.intrinsic.width, (height - 48) / value.intrinsic.height);
   assert.ok(near(value.scale, scale, .00002), 'STARTUP_GROUP_SCALE');
@@ -152,12 +155,12 @@ function assertLayout(value, { width, height, dpr, reference } = {}) {
   assert.ok(value.brand.x >= 23.3 && value.brand.y >= 23.3
     && value.brand.x + value.brand.width <= width - 23.3
     && value.brand.y + value.brand.height <= height - 23.3, 'STARTUP_GROUP_MARGIN');
-  assert.ok(near(value.boxes.mark.width, 176 * scale, .25)
-    && near(value.boxes.mark.height, 176 * scale, .25), 'STARTUP_ORIGINAL_LOGO_SIZE');
-  assert.equal(value.fonts.cn, 46, 'STARTUP_CN_FONT');
-  assert.equal(value.fonts.en, 21, 'STARTUP_EN_FONT');
-  assert.equal(value.loadingSlot, 28, 'STARTUP_FIXED_LOADING_SLOT');
-  assert.ok(near(value.boxes.wait.height, 28 * scale, .3), 'STARTUP_LOADING_SLOT_SCALE');
+  assert.ok(near(value.boxes.mark.width, 132 * scale, .25)
+    && near(value.boxes.mark.height, 132 * scale, .25), 'STARTUP_ORIGINAL_LOGO_SIZE');
+  assert.equal(value.fonts.cn, 44, 'STARTUP_CN_FONT');
+  assert.ok(near(value.fonts.en, 17.5, .1), 'STARTUP_EN_FONT');
+  assert.equal(value.loadingSlot, 54, 'STARTUP_FIXED_LOADING_SLOT');
+  assert.ok(near(value.boxes.wait.height, 54 * scale, .4), 'STARTUP_LOADING_SLOT_SCALE');
   for (const box of Object.values(value.boxes)) {
     assert.ok(near(center(box).x, midpoint.x, .8), 'STARTUP_CHILD_ALIGNMENT');
     assert.ok(box.x >= -.5 && box.y >= -.5 && box.x + box.width <= width + .5
@@ -239,11 +242,10 @@ function assertNativeClientGeometry(native, viewport, priorInset) {
   const scale = native.scaleFactor;
   assert.ok(near(viewport.dpr, scale, .01), 'STARTUP_NATIVE_CLIENT_DPR');
   assert.ok(near(viewport.width, native.client.width / scale, 2), 'STARTUP_NATIVE_CLIENT_WIDTH');
-  // The persistent local caption owns exactly 44 DIP inside the Win32 client.
-  // OS resize borders stay outside this measurement; no native menu strip is
-  // allowed to introduce a second inset above either WebContentsView.
+  // The chromeless startup surface covers the entire Win32 client (0 DIP top
+  // inset); the 44 DIP caption is revealed only after startup finishes.
   const inset = native.client.height / scale - viewport.height;
-  assert.ok(viewport.height > 0 && near(inset, 44, 2), 'STARTUP_NATIVE_CLIENT_CHROME');
+  assert.ok(viewport.height > 0 && near(inset, 0, 2), 'STARTUP_NATIVE_CLIENT_CHROME');
   if (priorInset !== undefined) assert.ok(near(inset, priorInset, 2), 'STARTUP_NATIVE_CLIENT_CHROME_CHANGED');
   return inset;
 }
@@ -278,15 +280,16 @@ function assertWaitingObservation(value) {
   assert.ok(samples.every(sample => sample.phase === 'waiting'), 'STARTUP_LEFT_WAITING_BEFORE_RELEASE');
   assert.ok(samples.every(sample => near(sample.exitOpacity, 1, .0001) && sample.brandPresent && sample.brandVisible), 'STARTUP_WAITING_GROUP_MISSING');
   const reduced = samples.at(-1).motion === 'reduce';
-  for (let i = 1; i < samples.length; i++) {
-    assert.ok(samples[i].backdropOpacity <= samples[i - 1].backdropOpacity + .001, 'STARTUP_WAITING_BACKDROP_REVERSED');
+  for (let i = 0; i < samples.length; i++) {
+    assert.ok(near(samples[i].backdropOpacity, 1, .001), 'STARTUP_WAITING_BACKDROP_ENDPOINT');
+    assert.ok(Number.isFinite(samples[i].progress) && samples[i].progress >= 0 && samples[i].progress < 1, 'STARTUP_WAITING_PROGRESS_RANGE');
+    if (i) assert.ok(samples[i].progress >= samples[i - 1].progress - .001, 'STARTUP_WAITING_PROGRESS_REVERSED');
   }
-  const opaque = samples.some(sample => near(sample.backdropOpacity, 1, .001));
-  if (value.installedAt <= 1200) assert.ok(opaque, 'STARTUP_INITIAL_OPAQUE_MISSING');
-  assert.ok(samples.at(-1).time >= 7000, 'STARTUP_WAITING_OBSERVATION_TOO_SHORT');
-  assert.ok(near(samples.at(-1).backdropOpacity, reduced ? 1 : .6, .001), 'STARTUP_WAITING_BACKDROP_ENDPOINT');
+  const opaque = samples.every(sample => near(sample.backdropOpacity, 1, .001));
+  assert.ok(samples.at(-1).time >= 2000, 'STARTUP_WAITING_OBSERVATION_TOO_SHORT');
+  if (!reduced) assert.ok(samples.at(-1).progress > .3 && samples.at(-1).progress < .96, 'STARTUP_WAITING_PROGRESS_STALLED');
   return { initialOpaqueObserved:opaque, initialOpaqueCoverage:value.installedAt <= 1200 ? 'early-attach' : 'late-attach',
-    finalBackdropOpacity:samples.at(-1).backdropOpacity, reducedMotion:reduced,
+    finalBackdropOpacity:samples.at(-1).backdropOpacity, finalProgress:samples.at(-1).progress, reducedMotion:reduced,
     frameIntervals:frameSummary(samples) };
 }
 
@@ -296,44 +299,59 @@ function assertHandoffObservation(value, { targetGone } = {}) {
   assert.ok(targetGone, 'STARTUP_TARGET_NOT_DISPOSED');
   assert.ok(samples.length >= 4, 'STARTUP_HANDOFF_INSUFFICIENT_SAMPLES');
   const first = samples[0], last = samples.at(-1), reduced = first.motion === 'reduce';
-  const expectedDurationMs = reduced ? 140 : 1100;
-  assert.ok(first.phase === 'handoff' && first.exitOpacity >= .9, 'STARTUP_HANDOFF_INITIAL_JUMP');
-  let reachedMidpoint = false;
+  const expectedDurationMs = reduced ? 140 : 1650;
+  assert.ok(first.phase === 'handoff' && first.exitOpacity >= .9 && (first.contentOpacity ?? 1) >= .9, 'STARTUP_HANDOFF_INITIAL_JUMP');
+  let reachedMidpoint = false, sawVeilMask = false;
   for (let i = 0; i < samples.length; i++) {
     const sample = samples[i];
+    const contentOpacity = sample.contentOpacity ?? sample.brandOpacity;
     assert.ok(sample.motion === first.motion, 'STARTUP_HANDOFF_MOTION_CHANGED');
     assert.ok(near(sample.backdropOpacity, first.backdropOpacity, .001), 'STARTUP_HANDOFF_BACKDROP_CHANGED');
+    if (sample.veilMasked) sawVeilMask = true;
     if (sample.phase === 'handoff') {
       assert.ok(sample.brandPresent && sample.brandVisible, 'STARTUP_HANDOFF_GROUP_REMOVED_EARLY');
-      assert.ok(near(sample.brandOpacity, 1, .001) && near(sample.captionOpacity, 1, .001)
+      assert.ok(near(sample.brandOpacity, reduced ? 1 : contentOpacity, .005)
+        && near(sample.captionOpacity, 1, .001)
         && near(sample.waitOpacity, first.waitOpacity, .001), 'STARTUP_HANDOFF_CHILD_FADE_DIVERGED');
       assert.ok(near(sample.brand.x + sample.brand.width / 2, sample.width / 2, .8)
         && near(sample.brand.y + sample.brand.height / 2, sample.height / 2, .8), 'STARTUP_HANDOFF_GROUP_JUMP');
       for (const box of [sample.mark, sample.caption, sample.wait]) {
         assert.ok(near(box.x + box.width / 2, sample.width / 2, .8), 'STARTUP_HANDOFF_ALIGNMENT_JUMP');
       }
-      assert.ok(near(sample.mark.width / sample.brand.width, 176 / 360, .002)
+      assert.ok(near(sample.mark.width / sample.brand.width, 132 / 380, .002)
         && near((sample.wait.y - sample.brand.y) / sample.brand.width,
           (first.wait.y - first.brand.y) / first.brand.width, .004), 'STARTUP_HANDOFF_GEOMETRY_CHANGED');
     }
-    if (i) assert.ok(sample.exitOpacity <= samples[i - 1].exitOpacity + .001, 'STARTUP_HANDOFF_OPACITY_REVERSED');
-    if (sample.exitOpacity >= .2 && sample.exitOpacity <= .8) reachedMidpoint = true;
+    if (i) {
+      assert.ok(sample.exitOpacity <= samples[i - 1].exitOpacity + .001, 'STARTUP_HANDOFF_OPACITY_REVERSED');
+      const prevContent = samples[i - 1].contentOpacity ?? samples[i - 1].brandOpacity;
+      assert.ok(contentOpacity <= prevContent + .001, 'STARTUP_HANDOFF_OPACITY_REVERSED');
+    }
+    const activeOpacity = reduced ? sample.exitOpacity : contentOpacity;
+    if (activeOpacity >= .2 && activeOpacity <= .8) reachedMidpoint = true;
   }
   assert.ok(reachedMidpoint, 'STARTUP_HANDOFF_SKIPPED_FADE');
+  if (!reduced) assert.ok(sawVeilMask, 'STARTUP_HANDOFF_VEIL_MASK_MISSING');
   // The shipped renderer computes opacity from rAF's frame timestamp. A busy
   // runner can execute that callback later; its performance.now() is not the
   // animation clock. The mutation sample still anchors the real phase change.
   const animationTime = sample => sample.source === 'raf' && Number.isFinite(sample.rafTime) ? sample.rafTime : sample.time;
   const observedSpanMs = animationTime(last) - first.time;
-  assert.ok(observedSpanMs >= expectedDurationMs * .7 && observedSpanMs <= expectedDurationMs + 250,
+  assert.ok(observedSpanMs >= expectedDurationMs * .7 && observedSpanMs <= expectedDurationMs + 300,
     'STARTUP_HANDOFF_DURATION');
   assert.ok(last.exitOpacity < .2, 'STARTUP_HANDOFF_DISAPPEARED_OPAQUE');
   const quintic = value => { const x = Math.max(0, Math.min(1, value)); return x*x*x*(x*(x*6-15)+10); };
-  // Phase mutation records the real beginning without replacing the bridge.
-  // Small scheduling offsets are allowed; a 140ms fade cannot pass as 1100ms.
-  for (const sample of samples) {
-    const progress = ((animationTime(sample) - first.time) / expectedDurationMs - .04) / .92;
-    assert.ok(near(sample.exitOpacity, 1 - quintic(progress), .1), 'STARTUP_HANDOFF_CURVE');
+  if (reduced) {
+    for (const sample of samples) {
+      const progress = ((animationTime(sample) - first.time) / expectedDurationMs - .04) / .92;
+      assert.ok(near(sample.exitOpacity, 1 - quintic(progress), .1), 'STARTUP_HANDOFF_CURVE');
+    }
+  } else {
+    for (const sample of samples) {
+      const p = Math.max(0, Math.min(1, (animationTime(sample) - first.time - 180) / (expectedDurationMs - 180)));
+      const expectedContent = 1 - quintic((p - .26) / .6);
+      assert.ok(near(sample.contentOpacity ?? sample.brandOpacity, expectedContent, .12), 'STARTUP_HANDOFF_CURVE');
+    }
   }
   return { reducedMotion:reduced, expectedDurationMs, observedSpanMs, targetDisposed:true,
     lastObservedOpacity:last.exitOpacity, completePhaseObserved:last.phase === 'complete',
@@ -387,8 +405,9 @@ async function createInstalledStartupProbe({ cdp, target, evaluate, until, scree
       await until(async () => {
         const value = await read();
         const last = value?.samples.at(-1);
-        return last?.time >= 7000 && near(last.backdropOpacity, last.motion === 'reduce' ? 1 : .6, .001);
-      }, 9000);
+        return last?.time >= 2000 && near(last.backdropOpacity, 1, .001)
+          && (last.motion === 'reduce' || last.progress > .3);
+      }, 6000);
       let waiting;
       try { waiting = assertWaitingObservation(latest); }
       catch (error) { error.startupObservation = latest; throw error; }

@@ -172,7 +172,7 @@ else {
         host.contents.focus();
         Menu.buildFromTemplate(menuTemplate(win)).popup({ window: win, x: 8, y: TITLEBAR_HEIGHT });
       }
-      function createWindow(remember = false) {
+      function createWindow(remember = false, { chromeVisible = true } = {}) {
         const owner = [...windows][0];
         const savedBounds = remember ? savedWindow?.bounds : null;
         const display = savedBounds ? screen.getDisplayMatching(savedBounds)
@@ -181,7 +181,7 @@ else {
         const host = createWindowShell({
           windowOptions: { title: modelTrial ? '循迹 FundsTrace · 隔离试用' : '循迹 FundsTrace', backgroundColor: '#10171f', icon: appIcon, ...initialBounds, show: false },
           webPreferences: { preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
-          onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(),
+          onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(), chromeVisible,
         });
         const { win, contents } = host;
         const captionContents = win.webContents;
@@ -333,9 +333,9 @@ else {
         { label: '显示', enabled: false, submenu: [] },
         { label: '帮助', enabled: false, submenu: [] },
       ]) : null);
-      const primary = createWindow(true);
+      const primary = createWindow(true, { chromeVisible: false });
       const primaryContents = windowContents(primary);
-      startup = createStartup(primary, { contentInset: TITLEBAR_HEIGHT, focusContents: primaryContents, appearance: resolvedAppearance(),
+      startup = createStartup(primary, { contentInset: 0, focusContents: primaryContents, appearance: resolvedAppearance(),
         onFailure: () => void fail('循迹启动页面无法显示，请关闭后重新打开应用。') });
       await Promise.all([shells.get(primary).loaded, startup.loaded]);
       if (quitting || primary.isDestroyed()) return;
@@ -444,6 +444,7 @@ else {
       if (quitting || primary.isDestroyed()) return;
       startup.finish();
       if (!await startup.finished || quitting || primary.isDestroyed()) return;
+      shells.get(primary)?.setChromeVisible(true);
       menuReady = true;
       if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(primary)));
       // Background model download is considered only once the workbench is shown.
