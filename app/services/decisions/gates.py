@@ -40,3 +40,30 @@ def first_agreement(first: Mapping[str, Choice], *, threshold: float, abstain: C
     if min(confidences) < threshold:
         return Gate(False, None, "confidence_below_gate")
     return Gate(True, choice, None)
+
+
+def _grounded(answer, threshold, abstain):
+    """A first answer that names an option and passes the confidence gate on its own."""
+    confidence = normalized_confidence(answer.confidence)
+    return answer.choice not in abstain and confidence is not None and confidence >= threshold
+
+
+def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = ()) -> bool:
+    """The first round of review is asked only where the two first answers
+    differ and at least one of them is a grounded choice (AGENTS: a decidable
+    split, or one side grounded and the other pending)."""
+    return gate.reason == "first_disagree" and any(_grounded(answer, threshold, abstain) for answer in first.values())
+
+
+def review_vote(first: Mapping[str, Choice], review: str | None, *, threshold: float,
+                abstain: Collection[str] = ()) -> Gate:
+    """Two votes of three: the review's independent choice equals a first
+    choice that is grounded on its own. The review reports no confidence; its
+    reply only has to be one of the options. Two votes never replace the proof."""
+    if type(review) is not str:
+        return Gate(False, None, "review_invalid")
+    if review in abstain:
+        return Gate(False, None, "review_abstained")
+    if not any(answer.choice == review and _grounded(answer, threshold, abstain) for answer in first.values()):
+        return Gate(False, None, "review_disagree")
+    return Gate(True, review, None)
