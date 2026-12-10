@@ -41,19 +41,27 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
     assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"], nearest["id"], imported["SYN-B-FARTHER"]["id"]}
 
 
+@pytest.mark.parametrize("closed", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_unknown_context_boundary_never_selects_an_import_id(client, make_case, reverse):
+def test_unknown_context_boundary_never_selects_an_import_id(client, make_case, reverse, closed):
     cid = make_case("Synthetic unknown context boundary")
+    # Balance chain (D4): 100.00 → 50.00 → 0.00 closes, so ONE posts before TWO.
+    # Blank balances leave the tie unordered; no import ID may cut it then.
+    one, two = ("50.00", "0.00") if closed else ("", "")
     rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, "", "ANCHOR"),
-            book_row("B", "B", "C", "50.00", "50.00", 1, "", "ONE"),
-            book_row("B", "B", "D", "50.00", "0.00", 1, "", "TWO")]
+            book_row("B", "B", "C", "50.00", one, 1, "", "ONE"),
+            book_row("B", "B", "D", "50.00", two, 1, "", "TWO")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    anchor = imported["SYN-B-ANCHOR"]
-    for count, size in [(1, 1), (2, 3)]:
+    anchor, first = imported["SYN-B-ANCHOR"], imported["SYN-B-ONE"]
+    for count, size in [(1, 2 if closed else 1), (2, 3)]:
         body = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": count}).json()
         assert len(body["rows"]) == size
-        assert body["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 else [])
-        if count == 1:
+        assert body["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 and not closed else [])
+        if count == 1 and closed:
+            assert {str(row["id"]) for row in body["rows"]} == {anchor["id"], first["id"]}
+            assert {str(i) for item in body["suggestions"]["targets"] for i in item["ids"]} == {first["id"]}
+            assert {str(t["id"]) for t in body["principal"]["targets"]} == {first["id"]}
+        elif count == 1:
             assert body["suggestions"]["targets"] == []
             assert body["principal"]["targets"] == []
 
