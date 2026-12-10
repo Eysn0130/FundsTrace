@@ -147,11 +147,12 @@ function assertLayout(value, { width, height, dpr, reference } = {}) {
     && near(value.surface.width, width) && near(value.surface.height, height), 'STARTUP_SURFACE_COVERAGE');
   assert.equal(value.intrinsic.width, 380, 'STARTUP_FIXED_GROUP_WIDTH');
   assert.ok(value.intrinsic.height > 300 && value.intrinsic.height < 500, 'STARTUP_INTRINSIC_HEIGHT');
-  const scale = Math.min(1, (width - 48) / value.intrinsic.width, (height - 48) / value.intrinsic.height);
+  const scale = Math.min(1.12, (width - 48) / value.intrinsic.width, (height - 48) / value.intrinsic.height);
   assert.ok(near(value.scale, scale, .00002), 'STARTUP_GROUP_SCALE');
   const center = box => ({ x:box.x + box.width / 2, y:box.y + box.height / 2 });
   const midpoint = center(value.brand);
-  assert.ok(near(midpoint.x, width / 2, .6) && near(midpoint.y, height / 2, .6), 'STARTUP_GROUP_CENTER');
+  const lift = Math.max(0, height / 2 + (value.intrinsic.height - 66) * scale - (height - 24));
+  assert.ok(near(midpoint.x, width / 2, .6) && near(center(value.boxes.mark).y, height / 2 - lift, .8), 'STARTUP_LOGO_CENTER');
   assert.ok(value.brand.x >= 23.3 && value.brand.y >= 23.3
     && value.brand.x + value.brand.width <= width - 23.3
     && value.brand.y + value.brand.height <= height - 23.3, 'STARTUP_GROUP_MARGIN');
@@ -314,7 +315,7 @@ function assertHandoffObservation(value, { targetGone } = {}) {
         && near(sample.captionOpacity, 1, .001)
         && near(sample.waitOpacity, first.waitOpacity, .001), 'STARTUP_HANDOFF_CHILD_FADE_DIVERGED');
       assert.ok(near(sample.brand.x + sample.brand.width / 2, sample.width / 2, .8)
-        && near(sample.brand.y + sample.brand.height / 2, sample.height / 2, .8), 'STARTUP_HANDOFF_GROUP_JUMP');
+        && near(sample.mark.y + sample.mark.height / 2, first.mark.y + first.mark.height / 2, .8), 'STARTUP_HANDOFF_GROUP_JUMP');
       for (const box of [sample.mark, sample.caption, sample.wait]) {
         assert.ok(near(box.x + box.width / 2, sample.width / 2, .8), 'STARTUP_HANDOFF_ALIGNMENT_JUMP');
       }

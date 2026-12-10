@@ -117,7 +117,10 @@
   let displayedStageText = '';
   let stageChangedAt = -1000;
   let vw = 1200, vh = 800, dpr = 1;
-  let logoAnchor = { x: 600, y: 310, size: 132 };
+  // The approved 132px mark is drawn slightly larger; layout stays in 132px units.
+  const BRAND_SCALE = 1.12;
+  const LOGO_HALF = 66;
+  let logoAnchor = { x: 600, y: 400, size: 132 * BRAND_SCALE };
   let raf = 0;
   let unsubscribe = () => {};
 
@@ -372,14 +375,17 @@
 
     // 4. Typography & Progress Sanctuary Mask behind title & rail
     opticalCtx.save();
-    const sancY = cy + logoAnchor.size * 0.5 + 114;
-    const sancGrad = opticalCtx.createRadialGradient(cx, sancY, 45, cx, sancY, 240);
+    const sancY = cy + logoAnchor.size * 0.5 + 114 * logoAnchor.size / 132;
+    // Unit circle squashed into a 260x150 ellipse so the fade has no straight edge.
+    opticalCtx.translate(cx, sancY);
+    opticalCtx.scale(1, 150 / 260);
+    const sancGrad = opticalCtx.createRadialGradient(0, 0, 45, 0, 0, 260);
     const bgRgb = isLight ? '247,246,242' : '5,9,16';
     sancGrad.addColorStop(0, `rgba(${bgRgb},${(0.86 * dimOnHandoff).toFixed(4)})`);
     sancGrad.addColorStop(0.55, `rgba(${bgRgb},${(0.52 * dimOnHandoff).toFixed(4)})`);
     sancGrad.addColorStop(1, `rgba(${bgRgb},0)`);
     opticalCtx.fillStyle = sancGrad;
-    opticalCtx.fillRect(cx - 260, sancY - 140, 520, 280);
+    opticalCtx.fillRect(-260, -260, 520, 520);
     opticalCtx.restore();
   }
 
@@ -389,8 +395,13 @@
     vh = Math.max(1, surface.clientHeight);
     const bw = Math.max(1, brand.offsetWidth);
     const bh = Math.max(1, brand.offsetHeight);
-    const scale = Math.max(0, Math.min(1, (vw - 48) / bw, (vh - 48) / bh));
+    // The mark's centre sits at the window centre and the caption and progress
+    // hang below it. In a short window the group first rises (never past the
+    // 24px margin) and only shrinks when the whole group no longer fits.
+    const scale = Math.max(0, Math.min(BRAND_SCALE, (vw - 48) / bw, (vh - 48) / bh));
+    const lift = Math.max(0, vh * 0.5 + (bh - LOGO_HALF) * scale - (vh - 24));
     property('brand-scale', scale);
+    property('brand-lift', lift, 'px');
     dpr = Math.min(2, window.devicePixelRatio || 1);
     // Soft light needs no high-DPI buffer; this keeps low-end GPUs and CPU raster cheap.
     opticalDpr = 1;
@@ -410,7 +421,7 @@
     }
     logoAnchor = {
       x: vw * 0.5,
-      y: vh * 0.5 + (66 - bh * 0.5) * scale,
+      y: vh * 0.5 - lift,
       size: 132 * scale,
     };
     drawOpticalField(lastElapsed, currentProgress, lastHandoffP);
