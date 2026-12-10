@@ -18,7 +18,6 @@ from datetime import datetime, timezone
 import re
 
 from ... import db, table_import
-from . import import_columns
 
 
 AGREED = "model_agreed"
@@ -40,6 +39,8 @@ NEVER_BY_VOTES = frozenset({"direction", "self_account"})
 
 
 def _opened(field):
+    # Here, not at import: the write entry loads this module before the model stack.
+    from . import import_columns
     entry = AUTO_FIELDS.get(field)
     return (entry is not None and field in table_import.MODEL_COLUMN_FIELDS and field not in NEVER_BY_VOTES
             and type(entry.get("wrong")) is int and entry["wrong"] == 0
