@@ -338,7 +338,9 @@ class _ReviewExchange:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
             proof["mcp_versions"] = self.mcp_versions
-        if isolation := getattr(self.provider.host, "facts", None):
+        # What isolated this run travels with its result; a host shared by two
+        # reviews may already hold the next run's facts.
+        if isolation := getattr(result, "facts", None) or getattr(self.provider.host, "facts", None):
             proof["isolation"] = deepcopy(isolation)
         return proof
 

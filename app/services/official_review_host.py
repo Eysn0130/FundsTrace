@@ -279,7 +279,8 @@ class ReviewHost:
             except OSError:
                 raise ProviderError("official review runtime unavailable") from None
             result = subprocess.CompletedProcess(command, process.returncode, output, errors)
-            self.facts = {"isolation": "macos-sandbox", "profile": runtime.PROFILE, "harness": runtime.VERSION}
+            self.facts = result.facts = {"isolation": "macos-sandbox", "profile": runtime.PROFILE,
+                                         "harness": runtime.VERSION}
             if inspect_session is not None:
                 inspect_session(workspace, result)
             return result
@@ -323,8 +324,9 @@ class ReviewHost:
                 self._running = None
         if done.returncode is None or self._cancelled:
             raise ReviewEnded("review_interrupted")
-        self.facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
-        return subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
+        result = subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
+        self.facts = result.facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
+        return result
 
 
 def _end(process):
