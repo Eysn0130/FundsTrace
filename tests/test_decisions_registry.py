@@ -45,6 +45,7 @@ def test_attempts_stay_in_their_case_and_leave_with_it(make_case):
     {"outcome": "adopted", "reason": "first_disagree"},
     {"outcome": "undecided", "reason": None},
     {"reason": "两首不一致"},
+    {"reason": "synthetic_unregistered_code"},
     {"gate_passed": 1},
     {"counts": {"rows": -1}},
     {"counts": {"rows": 1.5}},
@@ -73,3 +74,17 @@ def test_deleting_a_case_through_the_product_removes_its_attempts(make_case):
     case_packages.delete_package_case(first)
     assert db.q_raw("select count(*) as n from model_attempts where case_id=?", [first])[0]["n"] == 0
     assert registry.terminal(second, "import", "m1:h2:c5", BINDING)["reason"] == "first_disagree"
+
+
+def test_a_domain_registers_its_own_pending_reasons(make_case, monkeypatch):
+    monkeypatch.setattr(registry, "_REASONS", set(registry._REASONS))
+    case = make_case("Synthetic registered reason")
+    with pytest.raises(ValueError):
+        registry.record(case, "import", "m1:h2:c5", binding_sha256=BINDING, outcome="undecided",
+                        reason="synthetic_column_proof_failed")
+    registry.register_reasons({"synthetic_column_proof_failed"})
+    registry.record(case, "import", "m1:h2:c5", binding_sha256=BINDING, outcome="undecided",
+                    reason="synthetic_column_proof_failed")
+    assert registry.terminal(case, "import", "m1:h2:c5", BINDING)["reason"] == "synthetic_column_proof_failed"
+    with pytest.raises(ValueError):
+        registry.register_reasons({"Not A Code"})

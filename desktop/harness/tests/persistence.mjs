@@ -1,0 +1,60 @@
+// The installed app's case homes (synthetic data only): a case's conversations and files persist across Host starts
+// in one registered home; a stopped Host leaves no copy of the model keys; a deleted case's home goes to the Recycle
+// Bin (a stand-in folder here) without its rebuilt parts, and only once the case list confirms the deletion.
+// Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> node desktop/harness/tests/persistence.mjs
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {prepareHosts, homeFor} from '../workbench/host.mjs';
+import {workbenchSettings, SETTINGS_IDENTITY} from '../workbench/settings.mjs';
+import {caseHomeName} from '../workbench/registry.mjs';
+
+const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fundstrace-persist-')));
+const exists = file => stat(file).then(() => true, () => false);
+let settings;
+try {
+  const settingsRoot = path.join(root, 'settings'), caseRoot = path.join(root, 'cases'), dataDir = path.join(root, 'data'), bin = path.join(root, 'bin');
+  await Promise.all([settingsRoot, dataDir, bin].map(dir => mkdir(dir, {recursive: true})));
+  const trashed = [];
+  const trash = async file => { trashed.push(path.basename(file)); await rename(file, path.join(bin, path.basename(file))); };
+  const startHost = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
+    settingsRoot, settingsProfile: () => settings.profile(), caseRoot, dataDir, trash});
+  settings = workbenchSettings({startHost, settingsHome: homeFor(settingsRoot, SETTINGS_IDENTITY), idleMs: 600000});
+  await settings.request('read', undefined, () => true);
+  await writeFile(path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', '.credentials.yaml'), 'refs:\n  SYNTHETIC_KEY: synthetic-not-a-key\n', {mode: 0o600});
+
+  // As Main and the gateway do on a new user folder: clean-up first (nothing exists yet), then the start.
+  await startHost.purge([{id: 1, created_at: '2026-12-01 08:00:00'}]);
+  const caseKey = '1-2026-12-01 08:00:00', name = caseHomeName(caseKey), home = path.join(caseRoot, name);
+  let host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(path.dirname(host.work), home, 'the case home is named for its case incarnation');
+  assert.ok(await exists(path.join(home, 'dsh', '.credentials.yaml')), 'a running Host has the keys');
+  await writeFile(path.join(host.work, '合成小结.md'), '# synthetic\n');
+  await host.stop();
+  assert.equal(await exists(path.join(home, 'dsh', '.credentials.yaml')), false, 'a stopped Host leaves no copy of the keys');
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(await readFile(path.join(host.work, '合成小结.md'), 'utf8'), '# synthetic\n', 'files persist across starts');
+  const registry = JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8'));
+  assert.equal(registry.dataDir, dataDir);
+  assert.equal(registry.homes[name].caseKey, caseKey);
+
+  // While its Host runs, a deleted case's home stays; an unreadable or scoped list removes nothing either.
+  await startHost.purge([{id: 2, created_at: 'x'}]);
+  await startHost.purge(null);
+  await startHost.purge([{id: 2, created_at: 'x', scoped_canvas_id: 3}]);
+  assert.deepEqual(trashed, []);
+  await host.stop();
+  await startHost.purge([{id: 1, created_at: '2026-12-01 08:00:00'}]);
+  assert.deepEqual(trashed, [], 'a live case keeps its home');
+  await startHost.purge([{id: 2, created_at: 'x'}]);
+  assert.deepEqual(trashed, [name], 'the deleted case\'s home goes to the Recycle Bin');
+  const kept = await readdir(path.join(bin, name, 'workspace'));
+  assert.deepEqual(kept, ['合成小结.md'], 'with its conversations and files');
+  assert.equal(await exists(path.join(bin, name, 'dsh', 'profiles')), false, 'without the rebuilt profile copy');
+  assert.deepEqual(JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8')).homes, {});
+  console.log('case homes: persist, drop keys on stop, go to the Recycle Bin only when confirmed deleted');
+} finally {
+  await settings?.dispose().catch(() => {});
+  await rm(root, {recursive: true, force: true});
+}

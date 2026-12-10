@@ -288,7 +288,14 @@ def create_case(body: CaseIn):
 
 @app.delete("/api/cases/{case_id}")
 def delete_case(case_id: int):
-    return delete_package_case(case_id)
+    # Its background decisions stop first; a running one is refused on return.
+    queue = getattr(app.state, "decision_queue", None)
+    if queue is not None:
+        queue.drop_case(case_id)
+    result = delete_package_case(case_id)
+    if queue is not None:
+        queue.drop_case(case_id)  # anything queued while the case was being deleted
+    return result
 
 
 # ---------------- 演示数据 ----------------
