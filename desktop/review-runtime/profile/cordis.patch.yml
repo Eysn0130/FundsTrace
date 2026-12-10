@@ -1,0 +1,116 @@
+# Background review profile for DeepSeek Harness 0.2.3-alpha.4.
+#
+# package.json selects no bundle, so the composed tree holds exactly the rows
+# inserted here. Built-in tools, subagents, skills, workflows, web providers,
+# the official model routes, session logging, persistence and telemetry rows
+# are absent rather than disabled, and a row upstream adds to its default
+# bundles later does not mount by itself.
+#
+# The host passes three values in the environment and nothing else of its own:
+#   FUNDS_TRACE_REVIEW_GATE  loopback port of this review's gate
+#   FUNDS_TRACE_REVIEW_KEY   this review's Bearer key
+#   FUNDS_TRACE_REVIEW_MS    time left for this review, in milliseconds
+#
+# The task arrives on stdin and the final answer leaves on stdout through the
+# official headless entry. No FundsTrace code runs inside the Harness.
+
+- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+
+    - id: session
+      name: '@deepseek-ai/dsh-session-store'
+
+    # No persistence backend is mounted: the one review session stays in memory.
+    - id: session-data-persisted
+      name: '@deepseek-ai/dsh-session-data-persisted'
+
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        includeHarnessIdentity: false
+        includeRuntimeContext: false
+
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+
+    - id: tool-registry-native
+      name: '@deepseek-ai/dsh-tool-registry-native'
+
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+      config:
+        agents: []
+        maxParallelToolCalls: 1
+
+    - id: agent-default-model
+      name: '@deepseek-ai/dsh-agent-default-model'
+      config:
+        provider: fundstrace-gate
+        model: qwen35-4b
+
+    # The model is reached only through the gate, as openai-completions.
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          fundstrace-gate:
+            api: openai-completions
+            baseURL: !!js "'http://127.0.0.1:' + Number(process.env.FUNDS_TRACE_REVIEW_GATE) + '/v1'"
+            apiKeyEnv: FUNDS_TRACE_REVIEW_KEY
+            cacheRetention: none
+            transport: sse
+            timeoutMs: !!js "Number(process.env.FUNDS_TRACE_REVIEW_MS)"
+            streamIdleTimeoutMs: !!js "Number(process.env.FUNDS_TRACE_REVIEW_MS)"
+            retryPolicy:
+              mode: normal
+              maxRetries: 0
+            compat:
+              supportsDeveloperRole: false
+              supportsStore: true
+              supportsUsageInStreaming: true
+              maxTokensField: max_tokens
+              # The gate compares each tool key for key and lists no `strict` field.
+              supportsStrictMode: false
+            models:
+              - id: qwen35-4b
+                input: [text]
+                contextWindow: 8192
+                maxTokens: 256
+                reasoningEfforts: false
+
+    # One MCP row. Its tools reach the model as mcp__fundstrace__<tool>.
+    - id: mcp-fundstrace
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: fundstrace
+        transport: streamable-http
+        url: !!js "'http://127.0.0.1:' + Number(process.env.FUNDS_TRACE_REVIEW_GATE) + '/mcp'"
+        headers:
+          Authorization: !!js "'Bearer ' + process.env.FUNDS_TRACE_REVIEW_KEY"
+        startupTimeoutMs: 15000
+        toolCallTimeoutMs: !!js "Number(process.env.FUNDS_TRACE_REVIEW_MS)"
+        failOnStartupError: true
+        reconnect:
+          enabled: false
+
+    # The official one-shot entry.
+    - id: headless-startup
+      name: '@deepseek-ai/dsh-headless/startup'
+
+    - id: headless-runner
+      name: '@deepseek-ai/dsh-headless'
+      inject: [headlessStartup]
+      config:
+        task: !!js ctx.headlessStartup.task
+        sessionId: !!js ctx.headlessStartup.sessionId
+        json: !!js ctx.headlessStartup.json

@@ -8,7 +8,7 @@ each domain checks its own program proof before adopting.
 from collections.abc import Collection, Mapping
 from typing import NamedTuple
 
-from ..desktop_model_trial import Choice
+from ..desktop_model_trial import Choice, normalized_confidence
 
 
 FIRST = ("d1-2b", "d3-nano")
@@ -27,15 +27,16 @@ def first_agreement(first: Mapping[str, Choice], *, threshold: float, abstain: C
     if len(first) != 2 or set(first) != set(FIRST) or not all(
             isinstance(answer, Choice) for answer in first.values()):
         raise ValueError("gate needs the two first answers")
+    # An incomplete reply is retried; only complete replies can disagree for good.
+    confidences = [normalized_confidence(answer.confidence) for answer in first.values()]
+    if any(value is None for value in confidences):
+        return Gate(False, None, "confidence_invalid")
     choices = {answer.choice for answer in first.values()}
     if len(choices) != 1:
         return Gate(False, None, "first_disagree")
     [choice] = choices
     if choice in abstain:
         return Gate(False, None, "first_abstained")
-    confidences = [answer.confidence for answer in first.values()]
-    if any(value is None for value in confidences):
-        return Gate(False, None, "confidence_invalid")
     if min(confidences) < threshold:
         return Gate(False, None, "confidence_below_gate")
     return Gate(True, choice, None)

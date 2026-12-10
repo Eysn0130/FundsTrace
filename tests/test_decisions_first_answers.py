@@ -140,3 +140,9 @@ def test_product_cards_follow_the_model_runtime_and_the_source_trial(runtime, tr
     state = SimpleNamespace(model_runtime=runtime, desktop_model_trial=trial_config)
     assert decisions.product_cards(state) is product
     assert decisions.runtime_present(SimpleNamespace()) is False
+
+
+@pytest.mark.parametrize("value", [math.nan, True, 1.1, -0.1, "0.9"])
+def test_the_gate_itself_rejects_a_confidence_a_provider_would_not_give(value):
+    first = {"d1-2b": Choice("C6", 0.8), "d3-nano": Choice("C6", value)}
+    assert gates.first_agreement(first, threshold=0.75) == gates.Gate(False, None, "confidence_invalid")
