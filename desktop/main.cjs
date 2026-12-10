@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -361,7 +361,7 @@ else {
         }
         contents.setWindowOpenHandler(({ url }) => {
           // Outside web addresses (links, the browser tab's 在系统浏览器中打开) open in the system browser, as upstream's.
-          if (/^https?:\/\//i.test(url) && !pageAllowed(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+          if (/^https?:\/\//i.test(url) && !sameOrigin(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
           // An app page or download is opened only by the app itself: the opener cannot be told apart, so not while a
           // web page is loaded (the app's own links go through the page-open request below instead).
           let foreign = false;

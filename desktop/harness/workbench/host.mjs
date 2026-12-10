@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { cp, lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -57,7 +57,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   }
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
-  // role 'settings' starts the one settings Host: same runtime, sandbox and policy, plus the settings bridge plugin.
+  // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
     const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
@@ -73,13 +73,13 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
     try {
-    const work=path.join(home,'workspace'),temp=path.join(home,'tmp'),agents=path.join(home,'agents');
-    await Promise.all([work,temp,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
+    const work=path.join(home,'workspace'),agents=path.join(home,'agents');
+    await Promise.all([work,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
     // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
     await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
     // The Host writes inside these folders: before trusting them again, each must still be a real folder at its own
     // place, and Main never follows a link planted inside them.
-    for (const folder of [work,temp,path.join(home,'dsh'),agents]) {
+    for (const folder of [work,path.join(home,'dsh'),agents]) {
       const info=await lstat(folder);
       if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
     }
@@ -94,12 +94,26 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
     const env={...inherited,HOME:homedir(),DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
       PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
-    // Every case starts from the user's settings (the settings Host's profile, copied whole).
+    // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
+    // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
     if (role==='case' && settingsProfile) {
       const source=await settingsProfile();
-      const target=path.join(home,'dsh','profiles','web');
+      if (!source) throw Error('Settings unavailable');
+      const sourceDsh=path.dirname(path.dirname(source)), sourceHome=path.dirname(sourceDsh);
+      const target=path.join(home,'dsh','profiles','web'), incoming=target+'.incoming';
+      await mkdir(path.dirname(target),{mode:0o700,recursive:true});
+      await rm(incoming,{recursive:true,force:true});
+      await cp(source,incoming,{recursive:true,verbatimSymlinks:true});
       await rm(target,{recursive:true,force:true});
-      if (source) await cp(source,target,{recursive:true,verbatimSymlinks:true});
+      await rename(incoming,target);
+      const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
+      for (const name of ['.credentials.yaml','.env']) {
+        await rm(path.join(home,'dsh',name),{force:true});
+        await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
+      }
+      await rm(agents,{recursive:true,force:true});
+      await mkdir(agents,{mode:0o700});
+      await cp(path.join(sourceHome,'agents'),agents,{recursive:true,verbatimSymlinks:true}).catch(absent);
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
@@ -146,7 +160,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
         deadline.addEventListener('abort',()=>{child.off('message',onMessage);reject(deadline.reason);},{once:true});
       });
       const first=await Promise.race([ready,exited.then(()=>[])]);
-      if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
+      if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
       mark('hostReady',phase);
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify(timings));
       return {timings,port,peer,work,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};

@@ -19,15 +19,15 @@
 
 ## 各案件怎样拿到用户设置
 
-设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去，所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。
+设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。
 
 ## 保留的底线
 
 1. 不经用户操作就外发的上报默认关（见上表）。
 2. 后台 2+1 复核用的 Harness（`app/services/official_review_host.py`）照旧本机隔离、只放本机模型端口，与本目录无关。
-3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。
+3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源（含 ws:、localhost 写法）发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。这条防的是网页和外发请求；前台 Agent 与用户同权限、无沙箱，本机文件和进程本来就在它的能力范围内。
 4. 案件之间互相隔离：会话、工作区、数据接口按案件分开；完全权限下的文件访问不另加路径拦截，与上游一致。
-5. 全产品一个 Harness 版本（运行包回执 `runtime/reviewed.json`）。
+5. 全产品一个 Harness 版本：目前只在 Agent 工作台模式内成立（设置 Host 与案件 Host 共用 0.2.3-alpha.4 运行包，回执 `runtime/reviewed.json`）；安装版的设置运行时仍是 0.2.2-rc.5（`managed-runtime.mjs`），在打包统一（第⑦步）时收敛；后台 2+1 用 `official_review_host.py` 里另行固定的版本。
 
 ## 读回与检查
 

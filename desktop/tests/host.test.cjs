@@ -8,7 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const vm = require('node:vm');
-const { launchConfig, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
+const { launchConfig, sameOrigin, pageAllowed, popupKind, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
 const { startBackend, verifyHealth } = require('../backend.cjs');
 
 test('the staged Harness Node distribution rejects files outside its two-file inventory', async t => {
@@ -67,11 +67,7 @@ test('host denies remote/credential origins, documents and arbitrary popups', ()
   assert.equal(popupKind(`${origin}/api/cases`, origin), 'deny');
 });
 
-test('requests require an owned renderer and exact backend origin; blob downloads stay local', () => {
-  const owned = new Set([7]);
-  assert.equal(requestAllowed(`${origin}/static/graph-layout.js`, origin, 7, owned), true);
-  for (const id of [-1, 0, 8, undefined]) assert.equal(requestAllowed(`${origin}/`, origin, id, owned), false);
-  assert.equal(requestAllowed('https://example.com/', origin, 7, owned), false);
+test('blob downloads stay local', () => {
   assert.equal(downloadAllowed(`blob:${origin}/a-b`, origin), true);
   assert.equal(downloadAllowed('blob:https://example.com/a', origin), false);
 });

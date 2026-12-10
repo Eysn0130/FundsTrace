@@ -13,6 +13,10 @@ test('the app keeps its own requests and headers; pages never reach the app', ()
   for (const initiatorOrigin of ['https://web.example.com', 'null', 'http://192.168.1.2']) {
     assert.deepEqual(classifyRequest({ url: origin + '/api/cases', origin, initiatorOrigin }), { allow: false, headers: false }, initiatorOrigin);
   }
+  // The app's address spelled another way (ws:, localhost) is the app too.
+  for (const url of [origin.replace('http:', 'ws:') + '/__agent/x/api/remote.mux', 'http://localhost:41000/api/cases']) {
+    assert.deepEqual(classifyRequest({ url, origin, initiatorOrigin: 'https://web.example.com' }), { allow: false, headers: false }, url);
+  }
   // An outside redirect back to the app (same request id) is refused even though the app started the navigation.
   assert.deepEqual(classifyRequest({ url: origin + '/', origin, initiatorOrigin: origin, tainted: true }), { allow: false, headers: false });
 });

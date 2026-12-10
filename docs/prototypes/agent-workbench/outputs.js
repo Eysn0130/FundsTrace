@@ -231,7 +231,7 @@
     if (list.matches(':popover-open') && !list.contains(event.target) && !menu.contains(event.target) && !actions.contains(event.target) && !event.target.closest?.('.cf-pin')) closeList();
   }, true);
 
-  function row(label, {level, icon, count, expandedState, unread, lock, pin, role = 'treeitem', onOpen} = {}) {
+  function row(label, {level, icon, count, expandedState, unread, pin, role = 'treeitem', onOpen} = {}) {
     const item = el('div', 'cf-row'); item.setAttribute('role', role); item.tabIndex = -1;
     if (level) item.setAttribute('aria-level', String(level));
     if (expandedState !== undefined) item.setAttribute('aria-expanded', String(expandedState));
@@ -239,7 +239,6 @@
     item.append(el('span', 'cf-label', label));
     if (unread) { const d = el('span', 'cf-unread'); d.setAttribute('aria-label', '新文件'); item.append(d); }
     if (count != null) item.append(el('span', 'cf-count', String(count)));
-    if (lock) { const l = el('span', 'cf-lock'); l.title = '联网已关闭'; l.setAttribute('aria-label', '联网已关闭'); item.append(l); }
     if (pin) item.append(pin);
     item.addEventListener('click', event => { if (!event.target.closest('.cf-pin-toggle')) onOpen?.(item); });
     item.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); onOpen?.(item); } });
@@ -287,7 +286,7 @@
     }
     if (groups.notes?.length) items.push(kindRow('notes', 1));
     const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
-    // The browser row appears once the offline policy offers the upstream browser tab (desktop only).
+    // Upstream's own pages: the user's terminal, the built-in browser and every file.
     for (const key of ['terminal', 'browser', 'files']) {
       const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
       r.addEventListener('pointerenter', closeList);

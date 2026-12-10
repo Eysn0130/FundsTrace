@@ -36,17 +36,23 @@ function popupKind(url, origin) {
       || /^\/api\/cases\/[1-9]\d*\/export$/.test(pathname)) return 'download';
   return PAGES.has(pathname) ? 'page' : 'deny';
 }
-function requestAllowed(url, origin, webContentsId, owned) {
-  return owned.has(webContentsId) && sameOrigin(url, origin);
-}
 // ---- Built-in browser: who may reach the app ------------------------------
 // The browser tab is an iframe in the same window and session as the app, so requests are told apart by the origin
 // that started them. The app's own origin admits only the app's own requests (with FundsTrace's headers); a request a
 // web page starts, or an outside redirect back to the app (tainted), never reaches it. Outside web requests load as in
 // an ordinary browser, without FundsTrace's headers; the app window's own document is never an outside page.
+// The app's own address spelled another way (ws:, localhost) is the app too.
+function appAddress(url, origin) {
+  try {
+    const target = new URL(url), app = new URL(origin);
+    const host = name => (name === 'localhost' || name === '[::1]' ? '127.0.0.1' : name);
+    return target.port === app.port && host(target.hostname) === host(app.hostname) && ['http:', 'https:', 'ws:', 'wss:'].includes(target.protocol);
+  } catch { return false; }
+}
 function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted = false }) {
   const fromApp = initiatorOrigin === undefined || initiatorOrigin === '' || initiatorOrigin === origin;
   if (sameOrigin(url, origin)) return { allow: fromApp && !tainted, headers: fromApp && !tainted };
+  if (appAddress(url, origin)) return { allow: fromApp && !tainted, headers: false };
   let protocol;
   try { protocol = new URL(url).protocol; } catch { return { allow: false, headers: false }; }
   if (!['http:', 'https:', 'ws:', 'wss:'].includes(protocol) || resourceType === 'mainFrame') return { allow: false, headers: false };
@@ -111,4 +117,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, downloadAllowed, launchConfig };

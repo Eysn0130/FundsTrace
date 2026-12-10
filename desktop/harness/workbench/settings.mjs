@@ -1,7 +1,7 @@
 // The Agent workbench's settings Host: the same Harness runtime and composition as the case Hosts, with the settings
 // bridge plugin added. Its profile (upstream's user layer: plugins, providers, permission and every other setting)
 // is what each case Host starts from, so the settings page edits what conversations actually run with.
-import {access, open, unlink} from 'node:fs/promises';
+import {access, open} from 'node:fs/promises';
 import path from 'node:path';
 import {startHarnessSettings} from '../settings-service.mjs';
 
@@ -16,19 +16,18 @@ export async function seedDefaults(home, service) {
   let seeded = false;
   for (const seed of SEEDS) {
     const marker = path.join(home, seed.marker);
-    let handle;
-    try { handle = await open(marker, 'wx', 0o600); } catch (error) { if (error?.code === 'EEXIST') continue; throw error; }
-    try {
-      const view = await service.read();
-      const field = view?.fields?.[seed.id];
-      if (field && field.value !== seed.value) await service.change({type: 'set', id: seed.id, value: seed.value, revision: field.revision,
-        ...(seed.confirmed ? {confirmed: true} : {})});
-      seeded = true;
-    } catch (error) {
-      await handle.close(); handle = null;
-      await unlink(marker).catch(() => {});
-      throw error;
-    } finally { await handle?.close(); }
+    if (await access(marker).then(() => true, () => false)) continue;
+    // The value first, read back; the marker only once it holds (a start interrupted in between seeds again).
+    let field = (await service.read())?.fields?.[seed.id];
+    if (!field) throw Error('Missing setting ' + seed.id);
+    if (field.value !== seed.value) {
+      await service.change({type: 'set', id: seed.id, value: seed.value, revision: field.revision, ...(seed.confirmed ? {confirmed: true} : {})});
+      field = (await service.read())?.fields?.[seed.id];
+      if (field?.value !== seed.value) throw Error('Setting not written: ' + seed.id);
+    }
+    const handle = await open(marker, 'a', 0o600);
+    await handle.close();
+    seeded = true;
   }
   return seeded;
 }
@@ -81,7 +80,10 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     // The profile a case Host starts from (the settings Host runs once first if the defaults are not written yet).
     async profile() {
       if (retired) throw Error('Harness stopped');
+      // A settings Host still starting may be writing the defaults: wait for it.
+      if (opening) await opening.catch(() => {});
       if (!await seededIn(settingsHome)) await using(async () => {});
+      if (!await seededIn(settingsHome)) throw Error('Settings unavailable');
       return path.join(settingsHome, 'dsh', 'profiles', 'web');
     },
     async request(action, value, isCurrent) {

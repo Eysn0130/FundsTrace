@@ -147,3 +147,23 @@ The Agent workbench ships the upstream DeepSeek Harness installation for its tar
 - The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
 
 Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
+
+The following packages of that installation declare their licence in package.json only (darwin-arm64 stage; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
+
+- @aws-sdk/credential-provider-http 3.972.90 — Apache-2.0
+- @aws-sdk/credential-provider-login 3.972.95 — Apache-2.0
+- @aws-sdk/nested-clients 3.998.6 — Apache-2.0
+- @earendil-works/pi-ai 1.8.0 — MIT
+- @earendil-works/pi-telemetry 1.8.0 — MIT
+- @img/sharp-libvips-darwin-arm64 1.3.4 — LGPL-3.0-or-later
+- @koromix/koffi-darwin-arm64 3.1.1 — MIT
+- @xterm/addon-serialize 0.14.0 — MIT
+- @xterm/headless 6.0.0 — MIT
+- brotli 1.3.3 — MIT
+- data-uri-to-buffer 4.0.1 — MIT
+- dfa 1.2.0 — MIT
+- fontkit 2.0.4 — MIT
+- proxy-agent-negotiate 1.1.0 — MIT
+- saxes 6.0.0 — ISC
+- sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
+- sherpa-onnx-node 1.13.8 — Apache-2.0

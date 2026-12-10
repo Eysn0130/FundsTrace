@@ -55,7 +55,7 @@ def forbidden(name):
     return "claude-agent-sdk" in value
 
 
-def excluded(name, target=None):
+def excluded(name):
     # Everything upstream installs ships, as in upstream's own desktop app (optional bundles stay switched off until the
     # user turns them on in the plugin manager). Only the restricted package family stays out (its own terms).
     if forbidden(name):
@@ -68,11 +68,6 @@ def excluded(name, target=None):
 def license_ok(name, license):
     return license in LICENSES or (name.startswith("@img/sharp-libvips-") and license == "LGPL-3.0-or-later") \
         or (name == "@img/sharp-win32-x64" and license == "Apache-2.0 AND LGPL-3.0-or-later")
-
-
-def permitted_binary(name, rel, platform, arch):
-    # npm installs only this target's optional platform packages (--os/--cpu); their binaries ship as upstream ships them.
-    return True
 
 
 def package_dirs(modules):
@@ -91,7 +86,6 @@ def package_dirs(modules):
 
 
 def inventory(source, dest, target):
-    platform, arch, *_ = target.split("-")
     lock = read_json(LOCK)["packages"]
     packages = {}
     files = {}
@@ -114,7 +108,7 @@ def inventory(source, dest, target):
                     (name, entry["version"], entry.get("license")), f"npm identity or license drift: {loc}")
             require(entry["integrity"].startswith("sha512-") and
                     entry["resolved"].startswith("https://registry.npmjs.org/"), f"unverified origin: {loc}")
-            reason = "inside excluded npm package" if blocked_parent else excluded(name, target)
+            reason = "inside excluded npm package" if blocked_parent else excluded(name)
             row = {"version": meta["version"], "license": meta["license"], "integrity": entry["integrity"]}
             packages[loc] = row
             if reason:
@@ -153,9 +147,6 @@ def inventory(source, dest, target):
                             # separately from packages installed under node_modules.
                             embedded[key] = {"name": nested["name"], "license": nested.get("license")}
                     binary = data.startswith(NATIVE_HEADERS) or path.suffix.lower() in NATIVE_SUFFIXES
-                    if binary and not permitted_binary(name, rel, platform, arch):
-                        omissions[key] = digest(data)
-                        continue
                     if is_notice:
                         row["notices"].append(rel)
                     if binary:
