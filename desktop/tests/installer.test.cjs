@@ -76,6 +76,17 @@ test('a failed old uninstaller ends a silent install with an error instead of an
   assert.doesNotMatch(hook.split('${ifNot} ${Silent}')[0], /MessageBox/);
 });
 
+test('old files leave in one rename on update and are deleted without the MAX_PATH limit', () => {
+  const uninstall = fs.readFileSync(path.join(templates, 'uninstaller.nsh'), 'utf8');
+  assert.match(uninstall, /!ifmacrodef customRemoveFiles\s+!insertmacro customRemoveFiles\s+!else/);
+  const hook = installer.split('!macro customRemoveFiles\n')[1].split('!macroend')[0];
+  const [before, updated] = hook.split('${if} ${isUpdated}');
+  assert.match(before, /^\s*SetOutPath \$TEMP/, 'leave the installation directory before moving it');
+  assert.match(updated, /Rename "\$INSTDIR" "\$R1"\s+\$\{if\} \$\{Errors\}[\s\S]*Abort/);
+  assert.equal((hook.match(/rd \/s \/q "\\\\\?\\\$(R1|INSTDIR)"/g) || []).length, 3);
+  assert.doesNotMatch(hook, /atomicRMDir/);
+});
+
 test('process gate requires a directory boundary and requests normal closure without name killing', () => {
   assert.match(processes, /\$prefix = \$root \+ \[System\.IO\.Path\]::DirectorySeparatorChar/);
   assert.match(processes, /\.StartsWith\(\$prefix, \[System\.StringComparison\]::OrdinalIgnoreCase\)/);

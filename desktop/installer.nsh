@@ -133,3 +133,32 @@ Var FundsTraceInstallerFailureMessage
     Quit
   ${endif}
 !macroend
+
+; The template removes the old files one by one with NSIS Rename (and RMDir /r), which cannot reach paths of
+; MAX_PATH or more. The Harness runtime's deepest files are ~200 characters below resources\, so an update over
+; 0.2.x failed to rename them and the uninstaller aborted. An update now moves the whole installation aside in
+; one rename on the same volume (any file in use inside makes it fail, and then nothing has changed), and the
+; moved tree, like a plain uninstall, is deleted through a \\?\ path that has no length limit.
+!macro customRemoveFiles
+  SetOutPath $TEMP
+  StrCpy $R1 "$INSTDIR.previous"
+  ${if} ${FileExists} "$R1\*.*"
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$R1"`
+    Pop $R0
+  ${endif}
+  ${if} ${isUpdated}
+    ClearErrors
+    Rename "$INSTDIR" "$R1"
+    ${if} ${Errors}
+      DetailPrint "File is busy, aborting: $INSTDIR"
+      Abort `Can't rename "$INSTDIR" to "$R1".`
+    ${endif}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$R1"`
+    Pop $R0
+  ${else}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$INSTDIR"`
+    Pop $R0
+    ; Anything rd could not remove (the running uninstaller itself) goes the template's way.
+    RMDir /r $INSTDIR
+  ${endif}
+!macroend

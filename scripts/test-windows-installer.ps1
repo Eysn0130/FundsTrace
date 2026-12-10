@@ -282,11 +282,18 @@ function Invoke-Native {
         return $Text
     } finally { if (-not $TimedOut) { $Process.Dispose() } }
 }
+function Invoke-Nsis([string]$Label, [string]$FileName, [string]$RawArguments) {
+    # 0.2.x installs, upgrades and reinstalls write ~44k files (the Harness runtime): about 4 minutes on the
+    # GitHub Windows machines. Print each measured duration (no paths or data).
+    $Watch = [Diagnostics.Stopwatch]::StartNew()
+    try { [void](Invoke-Native -FileName $FileName -RawArguments $RawArguments -TimeoutSeconds 600) }
+    finally { Write-Host ("NSIS {0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds) }
+}
 function Invoke-Uninstall {
     $Uninstaller = Join-Path $InstallRoot 'Uninstall FundsTrace.exe'
     if (-not (Test-Path -LiteralPath $Uninstaller -PathType Leaf)) { throw 'Owned uninstaller is missing.' }
     # _?= keeps the real uninstaller in the waited process; NSIS requires this last and unquoted.
-    [void](Invoke-Native -FileName $Uninstaller -RawArguments "/S _?=$InstallRoot" -TimeoutSeconds 180)
+    Invoke-Nsis 'uninstall' $Uninstaller "/S _?=$InstallRoot"
     Wait-Removed
 }
 function Assert-Sentinel {
@@ -445,7 +452,7 @@ try {
     if ($FreshInstallOnly) {
         $Stage = 'freshInstalled'
         $MayHaveInstalled = $true
-        [void](Invoke-Native -FileName $InstallerPath -RawArguments "/S /D=$InstallRoot" -TimeoutSeconds 240)
+        Invoke-Nsis 'fresh install' $InstallerPath "/S /D=$InstallRoot"
         Assert-Installed $CurrentVersion
         Assert-InstalledResources
         $Report.currentVersion = $CurrentVersion
@@ -508,7 +515,7 @@ try {
     $Stage = 'priorInstalled'
     $MayHaveInstalled = $true
     # /D is NSIS syntax: absolute path, last argument, deliberately no quotes even with spaces.
-    [void](Invoke-Native -FileName $PriorInstaller -RawArguments "/S /D=$InstallRoot" -TimeoutSeconds 240)
+    Invoke-Nsis 'prior install' $PriorInstaller "/S /D=$InstallRoot"
     Assert-Installed $Baseline.prior.version
     $Report.priorVersion = $Baseline.prior.version; $Report.checks.priorInstalled = 'passed'
     $ObsoleteFile = Join-Path $InstallRoot 'fundstrace-upgrade-obsolete-sentinel.txt'
@@ -808,7 +815,7 @@ public static class FundsTraceUpdateWindowState {
         $Report.checks.productionUpdateRelaunchClose = 'passed'
     } else {
         # Let NSIS find the existing custom directory from its registered identity.
-        [void](Invoke-Native -FileName $InstallerPath -RawArguments '/S' -TimeoutSeconds 240)
+        Invoke-Nsis 'upgrade' $InstallerPath '/S'
     }
     Assert-Installed $CurrentVersion
     Assert-Sentinel
@@ -869,9 +876,26 @@ public static class FundsTraceUpdateWindowState {
         $Report.checks.upgradedAnalysisAndAtomicCanvas = 'passed'
     }
 
+    $Stage = 'busyReplacementRefused'
+    # The in-app update runs this same silent replacement. A file held open inside the installation (by a
+    # process outside it, so the process gate passes) makes the old uninstaller refuse: the silent installer
+    # must then end with an error, promptly and without a dialog, and leave the installation unchanged.
+    $Held = [IO.File]::Open((Join-Path $InstallRoot 'resources/app.asar'), 'Open', 'Read', 'Read')
+    try {
+        $Busy = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = $InstallerPath; Arguments = '/S'; UseShellExecute = $false })
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $Ended = $Busy.WaitForExit(240000)
+        Write-Host ("NSIS busy replacement: {0:N1} s" -f $Watch.Elapsed.TotalSeconds)
+        if (-not $Ended) { [void]$Busy.CloseMainWindow(); throw 'A refused silent replacement did not end.' }
+        if ($Busy.ExitCode -eq 0) { throw 'A silent replacement over a busy installation reported success.' }
+    } finally { $Held.Dispose() }
+    Assert-Installed $CurrentVersion
+    Assert-InstalledResources
+    Assert-Sentinel
+
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
-    [void](Invoke-Native -FileName $InstallerPath -RawArguments '/S' -TimeoutSeconds 240)
+    Invoke-Nsis 'reinstall' $InstallerPath '/S'
     Assert-Installed $CurrentVersion
     Assert-Sentinel
     $Report.checks.sameVersionReinstalled = 'passed'
@@ -1009,6 +1033,8 @@ public static class FundsTraceUpdateWindowState {
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
     Invoke-Uninstall
+    # Every file goes, including the Harness runtime's paths beyond MAX_PATH.
+    if (Test-Path -LiteralPath (Join-Path $InstallRoot 'resources')) { throw 'Uninstall left installed resources behind.' }
     if ($null -ne (Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue)) {
         throw 'Uninstall left the model server''s error-reporting exclusion.'
     }
