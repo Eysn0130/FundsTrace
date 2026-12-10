@@ -1,6 +1,8 @@
 #Requires -Version 7.0
 param([switch]$Installer, [switch]$VerifyInstallerLifecycle, [switch]$VerifyInAppUpdate,
-    [string]$PriorVersion = '')
+    [string]$PriorVersion = '',
+    # The Visual C++ runtime collected by scripts/harvest-vc-runtime.ps1 (on a Visual Studio 2026 machine).
+    [string]$VcRuntime = '')
 if ($VerifyInstallerLifecycle -and -not $Installer) { throw "Installer lifecycle verification requires -Installer." }
 if ($VerifyInAppUpdate -and -not $VerifyInstallerLifecycle) { throw 'In-app update verification requires installer lifecycle verification.' }
 $ErrorActionPreference = "Stop"
@@ -51,6 +53,12 @@ try {
     Copy-Item -LiteralPath $StageDir -Destination (Join-Path $HarnessRoot "stage") -Recurse
     Remove-Item -LiteralPath $StageDir -Recurse -Force
     Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
+    # The local review models' llama.cpp server: the pinned upstream files (desktop/llama-runtime.json) and the
+    # Visual C++ runtime they import, app-local beside them. electron-builder packs build/desktop/llama; afterPack and
+    # the installed-app check verify it against the pin and build/desktop/llama-receipt.json.
+    if (-not $VcRuntime) { $VcRuntime = Join-Path $ProjectRoot 'build/desktop/vc-runtime' }
+    if (-not (Test-Path -LiteralPath (Join-Path $VcRuntime 'crt-receipt.json') -PathType Leaf)) { throw 'Collect the Visual C++ runtime first (scripts/harvest-vc-runtime.ps1).' }
+    Invoke-Checked { & $PythonExe scripts/llama_runtime.py stage build/desktop/llama --crt $VcRuntime --receipt build/desktop/llama-receipt.json }
     Push-Location desktop
     try {
         Invoke-Checked { npm.cmd ci }
@@ -161,6 +169,7 @@ try {
         lockSha256 = $Locks
         nativeManifestSha256 = Get-Sha256 $NativeManifest
         hostResourcesReportSha256 = Get-Sha256 $HostResourceReport
+        llamaRuntimeReceiptSha256 = Get-Sha256 (Join-Path $EvidenceRoot 'llama-receipt.json')
         iconResourcesReportSha256 = Get-Sha256 $IconReportPath
         smokeReportSha256 = Get-Sha256 $SmokeReport
         checks = [ordered]@{ desktopNodeTests = "passed"; nativeBackendSmoke = "passed"; nativeIconResources = 'passed'; installerLifecycle = $(if ($VerifyInstallerLifecycle) { "passed" } else { "not-run" }) }

@@ -75,6 +75,9 @@ function readManifest(value, { allowLoopback = false } = {}) {
 }
 
 // Parsed lazily by the service, so a damaged manifest disables models, not startup.
+// The one memory verdict: the download service and the backend's model runtime both use it.
+function belowMemoryFloor(totalMemory) { return !(Number(totalMemory) >= MEMORY_FLOOR); }
+
 function loadManifest(file = path.join(__dirname, 'model-manifest.json')) {
   return readManifest(JSON.parse(fs.readFileSync(file, 'utf8')));
 }
@@ -202,7 +205,7 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
   statfs = fsp.statfs, notify = () => {}, options = {}, allowLoopback = false, now = () => performance.now() } = {}) {
   const config = { ...DEFAULTS, ...options };
   config.connections = Math.max(1, Math.min(config.maxConnections, Math.floor(config.connections) || 1));
-  const lowMemory = !(Number(totalMemory) >= MEMORY_FLOOR);
+  const lowMemory = belowMemoryFloor(totalMemory);
   let list = null;
   if (enabled && !lowMemory) {
     try { list = manifest || loadManifest(manifestFile); } catch { enabled = false; }
@@ -773,5 +776,5 @@ function downloadSession(session) {
   return ses;
 }
 
-module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, UNSUPPORTED, DEFAULTS, loadManifest,
+module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, belowMemoryFloor, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, UNSUPPORTED, DEFAULTS, loadManifest,
   readManifest, sourceUrl, parseContentRange, retryDelay, transfer, modelService, downloadSession, modelDirectory };

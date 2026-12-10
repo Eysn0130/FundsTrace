@@ -402,13 +402,17 @@ else {
       // A slow start (an upgraded case library can take minutes) must stay closable and movable.
       const controlsTimer = setTimeout(() => shells.get(primary)?.revealControls(), 3000);
       controlsTimer.unref?.();
+      // Read once: the download service and the backend's model runtime use the same folder.
+      const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
+        userData: app.getPath('userData'), appData: app.getPath('appData') });
       preparation = (async () => {
         const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
-        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial });
+        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
+          localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
           onStarting: () => startup.stage('database') });
         startup.stage('backend');
@@ -517,8 +521,7 @@ else {
       let modelSession;
       modelService = models.modelService({
         enabled: app.isPackaged && !synthetic && !modelTrial,
-        directory: models.modelDirectory({ platform: process.platform, env: process.env,
-          userData: app.getPath('userData'), appData: app.getPath('appData') }),
+        directory: modelDirectory,
         totalMemory: os.totalmem(), preferences,
         fetch: (url, init) => (modelSession ||= models.downloadSession(session)).fetch(url, init),
         chooseFiles: async owner => {

@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "release": "b12548",
+  "archive": {
+    "name": "llama-b12548-bin-win-cpu-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-cpu-x64.zip",
+    "bytes": 24813620,
+    "sha256": "4d4e589064776e744bfb0edfa153b6f402ac665d9688db4efd587b20f623cab0"
+  },
+  "server": "funds-trace-llama-server.exe",
+  "files": {
+    "funds-trace-llama-server.exe": {
+      "bytes": 9728,
+      "sha256": "b1819626d53ce1377b6a04903ffe8ee2f7f4327b1b01b46e2c262c23b28f80a9",
+      "from": "llama-server.exe"
+    },
+    "llama-server-impl.dll": {
+      "bytes": 9607168,
+      "sha256": "21c2bf58d0b559cadcfef263ef2434e9a6e0f6317e783f7b1cfb8d40a501dee8"
+    },
+    "llama-common.dll": {
+      "bytes": 8630272,
+      "sha256": "67f0c16fd36e82b5c07d1e3e305dd3d1963cf23025289ecbc3dbd35e3ba9ab54"
+    },
+    "llama.dll": {
+      "bytes": 3950592,
+      "sha256": "d577f06fce3ae9a0c4f1f9878db4803ffe65ecd6d9fb6598e209780224c7d0b1"
+    },
+    "mtmd.dll": {
+      "bytes": 2980864,
+      "sha256": "ba869ccb6b2a52b6665c54ea8aac8c2c29b6ee6a380aaf3eb465248a641f3fb2"
+    },
+    "ggml.dll": {
+      "bytes": 78336,
+      "sha256": "47da5d9841ae778e24e522d887165ca4f0159ab92cb7f1623bf00606f0e080c2"
+    },
+    "ggml-base.dll": {
+      "bytes": 840192,
+      "sha256": "3fb1017e22ef5177ea6c2312b06a4d847cf0346671239e6acee22bca25500f14"
+    },
+    "libomp.dll": {
+      "bytes": 856064,
+      "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+    },
+    "ggml-cpu-alderlake.dll": {
+      "bytes": 1485824,
+      "sha256": "1132de2a546892db7a6a8b1c3556f981c9acf38dba77f8b30e598ef195f8d08e"
+    },
+    "ggml-cpu-cannonlake.dll": {
+      "bytes": 1718272,
+      "sha256": "d9c2167d8a5ff4e8d4ee3d71c843b9a95a2cb557d9bdebc67a21fed489290e5a"
+    },
+    "ggml-cpu-cascadelake.dll": {
+      "bytes": 1688064,
+      "sha256": "3591c28ef09085c72e328e4187cd440d54504c89d036c301d2ec597aa1931c7e"
+    },
+    "ggml-cpu-cooperlake.dll": {
+      "bytes": 1697280,
+      "sha256": "0f4e7f7b594ff5702b5b33ab60798010002dbfe02320167150ecf1e8c078ff62"
+    },
+    "ggml-cpu-haswell.dll": {
+      "bytes": 1491968,
+      "sha256": "30a1406739822200d6c7849abe00ae6478e4606c775191c3c7cefac54a76da60"
+    },
+    "ggml-cpu-icelake.dll": {
+      "bytes": 1696256,
+      "sha256": "6a2a4a3e53021a78d2408f5a82aa59d1377849849545fa821385e5570bceeace"
+    },
+    "ggml-cpu-ivybridge.dll": {
+      "bytes": 1359360,
+      "sha256": "b355077ba384909d6a9528d48726151dbe1f31d3ba719b321be53aa4e52b249e"
+    },
+    "ggml-cpu-piledriver.dll": {
+      "bytes": 1353728,
+      "sha256": "4dfde6fd3236a7e2874aa4423db04dba19d16901289a64d36987d92599589903"
+    },
+    "ggml-cpu-sandybridge.dll": {
+      "bytes": 1329152,
+      "sha256": "b70169ae1033135ea6a8e59436bba78811fa86783d5c6250bf7196b39d62552a"
+    },
+    "ggml-cpu-sapphirerapids.dll": {
+      "bytes": 1975808,
+      "sha256": "5fe485f53bcbdeced94d11690924d0768824f4707a50af78c2234420e7dd49ce"
+    },
+    "ggml-cpu-skylakex.dll": {
+      "bytes": 1710080,
+      "sha256": "2bcfaecee3fe5c5dd91fe3372020504e9996ad1a6b5ee0b3a2db48bdb5859bad"
+    },
+    "ggml-cpu-sse42.dll": {
+      "bytes": 952320,
+      "sha256": "fcb87de3448e826d6cb68f3aa219398a3bda18c1d7269d14da81ff328dc5c329"
+    },
+    "ggml-cpu-x64.dll": {
+      "bytes": 945664,
+      "sha256": "9ebb376dc426b784ee4fbece64f43071f3191bf7326670f5d986129249ebbde5"
+    },
+    "ggml-cpu-zen4.dll": {
+      "bytes": 1705472,
+      "sha256": "6fa887db28a8a540ad59332f74f31544d1bab59b15aa38bf7ee28dc85e7d1d78"
+    },
+    "LICENSE-LLVM-OpenMP.txt": {
+      "bytes": 19741,
+      "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4",
+      "from": "LICENSE-LLVM-OpenMP"
+    },
+    "NOTICE.txt": {
+      "bytes": 12,
+      "sha256": "2f73349cfc4630255319c6c8dfc1b46a8996ace9d14d8e07563b165915918ec2",
+      "repo": "desktop/licenses/llama-runtime-NOTICE.txt"
+    }
+  },
+  "crt": {
+    "files": [
+      "msvcp140.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "minVersion": "14.51.36247.0",
+    "basis": "b12548 windows-cpu x64 was built on GitHub runner image windows-2025-vs2026 20261103.298.1 (Visual Studio 2026 18.11.3, MSVC 14.51); that image's Visual C++ runtime is 14.51.36247 (actions/runner-images win25-vs2026/20261103.298 readme). Re-derive on every llama.cpp upgrade."
+  }
+}

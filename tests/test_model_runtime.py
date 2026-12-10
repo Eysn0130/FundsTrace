@@ -109,10 +109,13 @@ def test_parameter_table_is_pinned():
     assert value(common, "--host") == "127.0.0.1" and value(common, "--parallel") == "1"
     assert "--no-cache-prompt" in common and "--no-webui" in common and "--no-slots" in common
     assert "--offline" in common and value(common, "--gpu-layers") == "0"
+    # Without it a usable GPU would still take host operations (--op-offload is on by default).
+    assert value(common, "--device") == "none"
     # A first-answer batch below the context rejects wide tables on /v1/systemone.
     assert int(value(first, "--batch-size")) >= int(value(common, "--ctx-size")) == mr.CONTEXT
     assert int(value(first, "--ubatch-size")) >= mr.CONTEXT
-    for forbidden in ("--hf-repo", "--model-url", "--tools", "--agent", "--props", "--metrics", "--api-key"):
+    for forbidden in ("--hf-repo", "--model-url", "--tools", "--agent", "--props", "--metrics", "--api-key",
+                      "--connect", "--rpc"):
         assert forbidden not in common + first
 
 
@@ -152,6 +155,31 @@ def test_unverified_weights_are_missing_models(lab, damage):
         with runtime.lease(mr.FIRST):
             pass
     assert lab.started() == []
+
+
+def test_no_model_starts_when_crash_reports_cannot_be_kept_local(lab):
+    asked = []
+    runtime = mr.ModelRuntime(lab.config(), owner_check=REAL_OWNER_CHECK or (lambda port, pid: True),
+                              launcher=(STUB_PYTHON,), exclude_from_error_reporting=lambda name: asked.append(name))
+    lab.runtimes.append(runtime)
+    assert asked == ["llama-server.py"]
+    assert runtime.status()["reason"] == "runtime_failed"
+    with pytest.raises(mr.Unavailable, match="runtime_failed"):
+        with runtime.lease(("d1-2b",)):
+            pass
+    assert lab.started() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Error Reporting")
+def test_windows_excludes_the_server_from_error_reporting_for_this_user(lab):
+    import winreg
+
+    runtime = lab.runtime()
+    assert runtime.status()["state"] == "ready"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                        r"Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications") as key:
+        value, kind = winreg.QueryValueEx(key, "llama-server.py")
+    assert (value, kind) == (1, winreg.REG_DWORD)
 
 
 def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):

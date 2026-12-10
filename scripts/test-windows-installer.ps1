@@ -317,6 +317,9 @@ function Assert-InstalledResources {
             throw 'Installed resource differs from the native manifest.'
         }
     }
+    # The local model server: the pinned files and the Visual C++ runtime by this build's receipt and Microsoft signature.
+    & node (Join-Path $ProjectRoot 'desktop/llama-runtime.cjs') (Join-Path $InstallRoot 'resources/llama') (Join-Path $ProjectRoot 'build/desktop/llama-receipt.json') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Installed llama runtime differs from its pin or receipt.' }
 }
 function Assert-PresentationPreferences {
     Assert-Sentinel
