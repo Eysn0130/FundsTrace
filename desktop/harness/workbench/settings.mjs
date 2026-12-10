@@ -97,7 +97,9 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
       // deleted) and the settings start fresh, so the settings page and the case conversations still work.
       if (retired || !await access(path.join(settingsHome, UNVERIFIED)).then(() => true, () => false)) throw error;
       const profile = path.join(settingsHome, 'dsh', 'profiles', 'web');
-      await rename(profile, profile + '.earlier-' + new Date().toISOString().replace(/[:.]/g, '-')).catch(() => {});
+      // If it cannot be moved (a file held open), nothing is cleared: the next start tries again.
+      try { await rename(profile, profile + '.earlier-' + new Date().toISOString().replace(/[:.]/g, '-')); }
+      catch { throw error; }
       for (const seed of SEEDS) await rm(path.join(settingsHome, seed.marker), {force: true});
       await rm(path.join(settingsHome, UNVERIFIED), {force: true});
       console.warn('[agent-workbench] earlier settings could not start and were set aside:', error?.message);
