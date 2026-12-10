@@ -48,6 +48,11 @@ try {
 $ErrorActionPreference = 'Stop'
 $Report = __REPORT__
 trap { [Console]::Error.WriteLine('child: ' + $_.Exception.Message + ' at ' + $_.InvocationInfo.PositionMessage); exit 2 }
+# Start-Process -Credential passes the caller's environment on; take this user's own folders.
+$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+$env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $Principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $Facts = [ordered]@{ administrator = $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     profile = $env:LOCALAPPDATA; unicodeProfile = $env:LOCALAPPDATA -match '[^\x00-\x7F]' }
