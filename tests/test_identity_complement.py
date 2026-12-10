@@ -188,10 +188,12 @@ def test_two_different_values_of_one_tier_hold_the_row(client, make_case):
     rows = [["2024-01-05 09:00:00", "SYN-A-1", "SYN-A-2", "SYN-PEER-1", "收", "10.00", "CNY"],
             # One number written with spaces and hyphens is the same number (F15).
             ["2024-01-06 09:00:00", "6222 0000 1111", "6222-0000-1111", "SYN-PEER-2", "付", "2.00", "CNY"],
-            # A masked number has no key: compared by its text, it differs (B3).
-            ["2024-01-07 09:00:00", "6222****1111", "622200001111", "SYN-PEER-3", "付", "3.00", "CNY"]]
+            # A masked number is no value (B-1): the full one is taken.
+            ["2024-01-07 09:00:00", "6222****1111", "622200001111", "SYN-PEER-3", "付", "3.00", "CNY"],
+            # Two numbers without a letters-and-digits key compare by their text (B3).
+            ["2024-01-08 09:00:00", "合成甲号", "合成乙号", "SYN-PEER-4", "付", "4.00", "CNY"]]
     summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
-    assert summary["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 2}
+    assert summary["reason_counts"] == {"transaction_valid": 2, "conflicting_field": 2}
 
 
 def test_a_lower_tier_that_differs_only_marks_the_row(client, make_case):
@@ -219,8 +221,10 @@ def test_a_payment_layout_never_fills_from_its_query_card(client, make_case):
 
 
 def test_a_terminal_header_lets_a_query_column_mark_but_not_fill(client, make_case):
-    head = [*HEAD, "终端号"]
-    rows = [R2_ROWS[0] + ["SYN-T-1"], R2_ROWS[1] + ["SYN-T-1"]]
+    # Without a counterparty account column a terminal marks a payment-style statement.
+    keep = [index for index, name in enumerate(HEAD) if name != "对方账号"]
+    head = [HEAD[index] for index in keep] + ["终端号"]
+    rows = [[item[index] for index in keep] + ["SYN-T-1"] for item in R2_ROWS]
     summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
     assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
     plan = parse(lines(head, *rows), enabled=True)
@@ -396,3 +400,129 @@ def test_a_package_naming_an_unknown_version_of_the_reading_is_refused(client, m
             """update entries set readings_json='{"identity_complement":"identity-column-complement-v0"}'""", tmp_path)
     response = client.post("/api/cases/import", files={"file": ("identity.fundcase", _archive(members))})
     assert response.status_code == 400, response.text
+
+
+# Review of 95d5c5bb (B-1, B-2, H-1, H-2) and the coordinator's replay ------------
+
+def test_an_all_zero_first_tier_gives_way_to_a_real_query_number(client, make_case):
+    rows = [row(5, "0000000000", "SYN-OWN-1", "SYN-PEER-1", "收", "100.00", "1100.00")]
+    case = make_case()
+    view = preview(client, case, lines(HEAD, *rows))
+    assert view["table_summary"]["accepted"] == 1
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("SYN-PEER-1", "SYN-OWN-1", "100.00")]
+    [record] = records(client, case, view)
+    assert details(record, identity_complement.CONFLICT_FIELD)[0]["kind"] == "not_literal"
+
+
+def test_masked_numbers_in_every_tier_leave_no_own_account(client, make_case):
+    rows = [row(5, "6222****1111", "****", "SYN-PEER-1", "收", "100.00", "1100.00")]
+    summary = preview(client, make_case(), lines(HEAD, *rows))["table_summary"]
+    assert summary["reason_counts"] == {"missing_identity": 1}
+
+
+def test_a_terminal_table_never_takes_its_query_card_for_a_blank_trade_account(client, make_case):
+    head = ["交易账号", "查询卡号", "终端号", "交易时间", "交易金额", "收付标志", "交易币种"]
+    rows = [["SYN-PAY-A", "SYN-QCARD", "SYN-T", "2025-01-03 10:12:13", "100.10", "入", "CNY"],
+            ["", "SYN-QCARD", "SYN-T", "2025-01-03 11:23:24", "25.45", "出", "CNY"]]
+    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
+    assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+
+
+def test_a_bare_card_beside_a_counterparty_name_without_its_account_never_fills(client, make_case):
+    head = ["交易时间", "本方账号", "卡号", "对方户名", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-OWN-1", "SYN-CARD-1", "合成甲", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "", "SYN-MAYBE-PEER", "合成乙", "付", "2.00", "CNY"]]
+    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
+    assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+
+
+def test_an_own_account_and_an_own_card_alone_are_read_by_tier(client, make_case):
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-ACC-A", "SYN-CARD-K", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "", "SYN-CARD-K", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 2
+    assert (view["mapping"]["self_account"], view["mapping"]["self_card"]) == ("本方账号", "本方卡号")
+    committed(client, case, view)
+    assert db.q("select card,account from card_account_aliases where case_id=?", [case]) == [
+        {"card": "SYN-CARD-K", "account": "SYN-ACC-A"}]
+
+
+def test_the_cited_own_column_is_the_one_the_account_came_from(client, make_case):
+    head = ["交易时间", "本方账号", "本方卡号", "查询卡号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-ACC-A", "", "SYN-QCARD", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "", "", "SYN-QCARD", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["mapping"]["self_account"] == "本方账号"
+    committed(client, case, view)
+    first, second = records(client, case, view)
+    assert first["details"]["source_account_column"] != "查询卡号"
+    assert second["details"]["source_account_column"] == "查询卡号"
+
+
+def test_a_near_end_table_names_its_counterparty_by_the_far_end(client, make_case):
+    head = ["交易时间", "本端账号", "对端账号", "对端户名", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "SYN-END-1", "SYN-FAR-1", "合成远端", "收", "10.00", "CNY"]]
+    case = make_case()
+    _job, flows, _stats = committed(client, case, preview(client, case, lines(head, *rows)))
+    assert [(item["payer_account"], item["payer_name"], item["payee_account"]) for item in flows] == [
+        ("SYN-FAR-1", "合成远端", "SYN-END-1")]
+
+
+def test_long_workbook_numbers_in_a_query_column_are_no_own_account(client, make_case):
+    head = ["交易时间", "本方账号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "", 6222000033334440, "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "6222000033334440", 6222000033334440, "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, workbook_bytes([("明细", [head, *rows])]), "long.xlsx")
+    assert view["table_summary"]["reason_counts"] == {"missing_identity": 1, "transaction_valid": 1}
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("6222000033334440", "SYN-PEER-2", "2.00")]
+    second = records(client, case, view)[-1]
+    assert details(second, identity_complement.CONFLICT_FIELD) == [
+        {"column": 3, "heading": "查询账号", "kind": "not_literal", "rank": 2}]
+
+
+def test_the_uniform_bank_feedback_family_reads_its_query_columns(client, make_case):
+    from test_feedback31_reference import payload
+    from test_uniform37_reference import COLUMNS, row as feedback_row
+    rows = [feedback_row(), feedback_row(**{"交易流水号": "SYN-QUERY", "本方账号": "", "本方卡号": ""})]
+    for suffix in ("csv", "xlsx"):
+        raw = payload(rows, COLUMNS, suffix)
+        with identity_complement.reading(False):
+            former = table_import.parse(raw, suffix="." + suffix, profile=table_import.BANK_SOURCE_PROFILE)
+        assert [record["reason_code"] for record in former["records"]][-1] == "missing_identity"
+        case = make_case(f"uniform {suffix}")
+        view = preview(client, case, raw, "feedback." + suffix)
+        assert view["table_summary"]["profile"] == table_import.BANK_SOURCE_PROFILE
+        assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+        job, flows, _stats = committed(client, case, view)
+        assert {item["raw_self_account"] for item in flows} == {"SYN-A"}
+        assert job["result"]["readings"][identity_complement.RECEIPT_KEY] == identity_complement.POLICY
+
+
+ENTERPRISE = ("企业名称(查询条件) 未知(查询条件) 交易时间 交易金额 借贷标志 交易余额 交易对方名称 交易对方证件号码 交易对方账号开户行 "
+              "交易类型 交易摘要 交易流水号 任务流水号 传票号 凭证号 IP地址 MAC地址 交易对手余额 终端号 商户名称 商户号 查询反馈结果 "
+              "查询帐号 交易网点名称 交易对方账卡号 交易柜员号 交易是否成功 查询卡号 现金标志 交易对方帐卡号类型 日志号 币种 凭证种类 "
+              "备注 交易网点代码 交易发生地").split()
+
+
+def enterprise_row(day, direction, amount, balance):
+    cells = dict.fromkeys(ENTERPRISE, "")
+    cells.update({"企业名称(查询条件)": "合成公司", "交易时间": f"2024-03-0{day} 09:00:00", "交易金额": amount,
+                  "借贷标志": direction, "交易余额": balance, "交易对方名称": "合成乙", "交易流水号": f"SYN-{day}",
+                  "查询帐号": "SYN-CORP", "查询卡号": "SYN-CORP-CARD", "交易对方账卡号": f"SYN-PEER-{day}",
+                  "币种": "CNY", "交易是否成功": "成功"})
+    return [cells[name] for name in ENTERPRISE]
+
+
+def test_an_enterprise_query_feedback_with_empty_merchant_fields_is_read(client, make_case):
+    payload = lines(ENTERPRISE, enterprise_row(1, "贷", "100.00", "1100.00"), enterprise_row(2, "借", "20.00", "1080.00"))
+    case = make_case()
+    view = preview(client, case, payload)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    assert {item["raw_self_account"] for item in flows} == {"SYN-CORP"}

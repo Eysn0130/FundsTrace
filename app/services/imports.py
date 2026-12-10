@@ -3026,6 +3026,28 @@ def _refuse_readings(changed, request, import_id):
     raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
 
 
+def _run_options(session, request, *, is_table, layout, financial_scope):
+    """The parse options a prepared session's import task reads its source with (also used to profile its columns)."""
+    return dict(
+        suffix=session["suffix"], source_name=session["filename"],
+        feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
+        table_profile=_table_profile(session),
+        reference_policy=request.get("reference_policy") if is_table else None,
+        verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
+        manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+        reported_bank_name_roles=_stored_bank_name_policy(request),
+        direction_alternatives=_stored_direction_alternatives(request),
+        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+        source_column_edits=request.get(source_column_use.CHOICES),
+        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+        posting_selection=financial_scope,
+        intake_policy=request.get(_INTAKE_KEY),
+        transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
+        pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+        narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
+        **_member_reading_options(request))
+
+
 def _run(import_id):
     journal_records = None
     parsed = None
@@ -3057,24 +3079,8 @@ def _run(import_id):
             elif is_pdf_review:
                 parsed = _pdf_parsed(session, request.get("_pdf_plan"))
             else:
-                run_options = dict(
-                    suffix=session["suffix"], source_name=session["filename"],
-                    feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
-                    table_profile=_table_profile(session),
-                    reference_policy=request.get("reference_policy") if is_table else None,
-                    verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
-                    manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
-                    reported_bank_name_roles=_stored_bank_name_policy(request),
-                    direction_alternatives=_stored_direction_alternatives(request),
-                    reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
-                    source_column_edits=request.get(source_column_use.CHOICES),
-                    transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
-                    posting_selection=financial_scope,
-                    intake_policy=request.get(_INTAKE_KEY),
-                    transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
-                    pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                    narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
-                    **_member_reading_options(request))
+                run_options = _run_options(session, request, is_table=is_table, layout=layout,
+                                           financial_scope=financial_scope)
                 run_mode = request["mode"] if not is_table or overrides else None
                 run_mapping = request["mapping"] if not is_table or overrides else None
                 try:

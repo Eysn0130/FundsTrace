@@ -10,11 +10,11 @@ original in one streaming pass (import_originals.iter_region_rows): it is
 not bounded by the 256-row or file-size limits of the layout review, only by
 the parse limits.
 
-Identity values never leave it (advisor review H4): a column whose values
-look like account or card numbers reports only how many distinct values it
-holds and how many rows each has, by order of first appearance; a
-comparison reports only counts and the first differing row number. Raw
-values are enumerated only for a column of short vocabulary words.
+Cell values never leave it except for a whitelist (review of 95d5c5bb, H-3):
+only a column the rules decided as direction, currency, status or channel
+enumerates its values; every other column reports only how many distinct
+values it holds and how many rows each has, by order of first appearance. A
+comparison reports only counts and the first differing row number.
 
 Balance facts (amount, direction, balance, clock) are those the session's
 own readings give (imports._reading_options), parsed once more; the shared
@@ -41,34 +41,35 @@ MAX_GROUP_COLUMNS = 8
 MAX_ENUM_LIMIT = 64
 MAX_BALANCE_ROWS = 1_000_000
 _DIGITS = re.compile(r"[0-9]+")
-_IDENTITY_SHAPE = re.compile(r"[0-9]{4,}")
 _EMPTY = frozenset({"", "null", "none"})
+# Fields whose cell values may be enumerated (H-3).
+VALUE_FIELDS = frozenset({"direction", "currency", "status", "channel"})
+_CSV_ENCODINGS = frozenset({"utf-8-sig", "utf-8", "gb18030", "gbk", "utf-16"})
+_READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError)
 
 
 def _clean(text):
     return unicodedata.normalize("NFKC", text if isinstance(text, str) else str(text)).strip()
 
 
-def _identity_shaped(value):
-    """A value that may be an account, card, document or amount number: never enumerated."""
-    return bool(_IDENTITY_SHAPE.search(value)) or len(value) > 32
-
-
 def _rate(proved, total):
     return str((Decimal(proved) / Decimal(total)).quantize(Decimal("0.0001"))) if total else None
 
 
-def profile_rows(headings, rows, *, columns=None, compare_with=(), enum_limit=32):
+def profile_rows(headings, rows, *, columns=None, compare_with=(), enum_limit=32, decided=None):
     """Column statistics of ``rows`` (``(row number, {column: (kind, text)})`` in source order); pure.
 
-    ``headings`` maps a physical column (1-based) to its header text.
+    ``headings`` maps a physical column (1-based) to its header text;
+    ``decided`` maps a column to the field the rules gave it (VALUE_FIELDS
+    columns enumerate their values).
     """
+    decided = decided or {}
     enum_limit = max(1, min(int(enum_limit), MAX_ENUM_LIMIT))
     wanted = sorted(columns) if columns else sorted(headings)
     compared = sorted(set(compare_with))
     stats = {column: {"nonempty": 0, "blank": 0, "missing": 0, "digits_only": 0, "leading_zero": 0,
                       "kinds": Counter(), "lengths": Counter(), "values": OrderedDict(), "overflow": False,
-                      "shaped": False, "same_as": {other: {"both_present": 0, "equal_text": 0, "equal_key": 0,
+                      "same_as": {other: {"both_present": 0, "equal_text": 0, "equal_key": 0,
                                                             "different": 0, "first_difference": None,
                                                             "only_this": 0, "only_other": 0}
                                                     for other in compared if other != column}}
@@ -98,7 +99,6 @@ def profile_rows(headings, rows, *, columns=None, compare_with=(), enum_limit=32
                     item["digits_only"] += 1
                     if len(text) > 1 and text.startswith("0"):
                         item["leading_zero"] += 1
-                item["shaped"] = item["shaped"] or _identity_shaped(text)
                 if not item["overflow"]:
                     seen = item["values"].get(text)
                     if seen is None:
@@ -134,8 +134,8 @@ def profile_rows(headings, rows, *, columns=None, compare_with=(), enum_limit=32
         values = item["values"]
         if item["overflow"]:
             enum = {"bounded": False}
-        elif item["shaped"]:
-            # H4: identity-shaped values are counted by order, never shown.
+        elif decided.get(column) not in VALUE_FIELDS:
+            # Values are counted by order of first appearance, never shown (H-3).
             enum = {"bounded": True, "distinct": len(values),
                     "ordinal_counts": [count for count, _first in values.values()]}
         else:
@@ -143,7 +143,7 @@ def profile_rows(headings, rows, *, columns=None, compare_with=(), enum_limit=32
                     "values": [{"value": value, "count": count, "first_row": first_row}
                                for value, (count, first_row) in values.items()]}
         result.append({
-            "column": column, "heading": heading,
+            "column": column, "heading": heading, "decided": decided.get(column),
             "heading_sha256": hashlib.sha256(heading.encode("utf-8")).hexdigest(),
             "nonempty": item["nonempty"], "blank": item["blank"], "missing": item["missing"],
             "digits_only": item["digits_only"], "leading_zero": item["leading_zero"],
@@ -191,17 +191,26 @@ def group_balance_rates(facts, groups):
 
 
 def _plan(session, request, profile):
-    from . import imports
+    """The session's source parsed as its import task reads it, by the session's own readings (M5)."""
+    from . import imports, ordinary_posting_review as posting_owner
     overrides = bool(request.get("_table_overrides"))
+    is_table = profile in (*table_import.SUPPORTED_PROFILES, *imports.table_archive.SUPPORTED_PROFILES)
+    options = {**imports._run_options(session, request, is_table=is_table, layout=request.get(imports._CONFIRMED_LAYOUT),
+                                      financial_scope=request.get(posting_owner.KEY)),
+               **imports._reading_options(session, request)}
     with imports._source(session, snapshot=True) as source:
-        parsed = imports._parse(source, mode=session["mode"] if overrides else None,
-                                mapping=json.loads(session["mapping_json"]) if overrides else None,
-                                suffix=session["suffix"], table_profile=profile,
-                                **imports._reading_options(session, request),
-                                intake_policy=request.get(imports._INTAKE_KEY),
-                                transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
-                                narrative_decisions=request.get(imports._NARRATIVE_DECISIONS) is True)
-    return parsed
+        return imports._parse(source, mode=request.get("mode") if overrides else None,
+                              mapping=request.get("mapping") if overrides else None, **options)
+
+
+def _manifest_region(manifest, member_path, header_row):
+    """(member, document) of a region the ready preview already lists, or None."""
+    for entry in manifest.get("layout_members") or ():
+        document = entry["document"]
+        if entry["scope"]["member_path"] == member_path and header_row in (document.get("header_rows") or ()):
+            return ({"member_path": member_path, "encoding": entry["encoding"]},
+                    {**document, "source_rows": entry["scope"]["source_rows"]})
+    return None
 
 
 def _balance_facts(plan, member_path, first, last):
@@ -228,7 +237,9 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
 
     ``revision`` is the ready preview's revision (import_ready_evidence); it
     is checked before and after the read, and a changed preview is refused
-    (409 ready_evidence_stale) rather than answered by half.
+    (409 ready_evidence_stale) rather than answered by half. The source is
+    parsed again (by the session's own readings) only to find a region the
+    ready preview does not list or to read balances for a grouping.
     """
     from . import imports
     if len(set(balance_group_columns)) > MAX_GROUP_COLUMNS:
@@ -237,27 +248,47 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
     manifest = import_ready_evidence.require_revision(session, revision)
     profile = imports._table_profile(session)
     request = json.loads(session["request_json"] or "{}")
-    parsed = _plan(session, request, profile)
-    try:
-        plan = parsed[0].attrs.get("table_plan")
-        if plan is None:
-            raise ServiceError(422, "outside_layout_review", "本次预览没有可逐列核对的表区")
-        document = next((item for item in plan["documents"] if item["member_path"] == member_path
-                         and header_row in (item.get("header_rows") or ())), None)
-        member = next((item for item in plan["members"] if item["member_path"] == member_path), None)
-        if document is None or member is None:
-            raise ServiceError(422, "outside_layout_review", "表区不属于本次预览")
-        last = min((row - 1 for row in document["header_rows"] if row > header_row), default=document["source_rows"])
+    listed = None if balance_group_columns else _manifest_region(manifest, member_path, header_row)
+    facts, readings = [], None
+    if listed is not None:
+        member, document = listed
+        labels = document.get("columns") or []
+        mapping = json.loads(session["mapping_json"] or "{}")
         decided = {}
-        for entry in plan.get("mapping_evidence", ()):
-            if entry.get("member_path") == member_path and entry.get("header_row") == header_row:
-                decided.setdefault(entry.get("column_index"), entry.get("field"))
-        facts = _balance_facts(plan, member_path, header_row + 1, last) if balance_group_columns else []
-        if len(facts) > MAX_BALANCE_ROWS:
-            facts = None
-        readings = table_import.source_readings(plan)
-    finally:
-        imports._close_staging(parsed)
+        for field, label in mapping.items():
+            if label in labels:
+                decided.setdefault(labels.index(label) + 1, field)
+        last = min((row - 1 for row in document["header_rows"] if row > header_row), default=document["source_rows"])
+    else:
+        parsed = _plan(session, request, profile)
+        try:
+            plan = parsed[0].attrs.get("table_plan")
+            if plan is None:
+                raise ServiceError(422, "outside_layout_review", "本次预览没有可逐列核对的表区")
+            document = next((item for item in plan["documents"] if item["member_path"] == member_path
+                             and header_row in (item.get("header_rows") or ())), None)
+            member = next((item for item in plan["members"] if item["member_path"] == member_path), None)
+            if document is None or member is None:
+                raise ServiceError(422, "outside_layout_review", "表区不属于本次预览")
+            last = min((row - 1 for row in document["header_rows"] if row > header_row),
+                       default=document["source_rows"])
+            decided = {}
+            for entry in plan.get("mapping_evidence", ()):
+                if entry.get("member_path") == member_path and entry.get("header_row") == header_row:
+                    decided.setdefault(entry.get("column_index"), entry.get("field"))
+            if balance_group_columns:
+                facts = _balance_facts(plan, member_path, header_row + 1, last)
+                if len(facts) > MAX_BALANCE_ROWS:
+                    facts = None
+            readings = table_import.source_readings(plan)
+        finally:
+            imports._close_staging(parsed)
+    binding = _binding(session, manifest, profile, member_path, header_row, last, readings)
+    coverage = {"first_row": header_row + 1, "last_row": last, "scanned_rows": 0, "complete": False, "reason": None}
+    if member["encoding"] not in {"xlsx", "xls", *_CSV_ENCODINGS}:
+        # A web table, SpreadsheetML or Word member is not re-read cell by cell here.
+        return {"version": COLUMN_PROFILE_VERSION, "binding": binding,
+                "coverage": {**coverage, "reason": "source_unreadable"}, "balance": None, "columns": []}
     headings, groups = {}, {column: {} for column in balance_group_columns}
 
     def body(source):
@@ -271,7 +302,6 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
                     cells_of[number] = cells[column][1]
             yield number, cells
 
-    coverage = {"first_row": header_row + 1, "last_row": last, "scanned_rows": 0, "complete": False, "reason": None}
     try:
         with imports._source(session, snapshot=True) as source:
             stream = body(source)
@@ -285,14 +315,10 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
                     yield head
                     yield from stream
                 result, seen = profile_rows(headings, chained(), columns=columns, compare_with=compare_with,
-                                            enum_limit=enum_limit)
-    except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile,
-            import_originals.ET.ParseError):
-        return {"version": COLUMN_PROFILE_VERSION, "binding": _binding(session, manifest, profile, member_path,
-                                                                      header_row, last, readings),
+                                            enum_limit=enum_limit, decided=decided)
+    except _READ_ERRORS:
+        return {"version": COLUMN_PROFILE_VERSION, "binding": binding,
                 "coverage": {**coverage, "reason": "source_unreadable"}, "balance": None, "columns": []}
-    for item in result:
-        item["decided"] = decided.get(item["column"])
     balance = None
     if balance_group_columns:
         if facts is None:
@@ -304,8 +330,7 @@ def column_profile(case_id, import_id, *, revision, member_path, header_row, col
                 item["balance_grouped"] = grouped.get(item["column"])
     # The preview may not have changed meanwhile.
     import_ready_evidence.require_revision(imports._session(case_id, import_id), revision)
-    return {"version": COLUMN_PROFILE_VERSION,
-            "binding": _binding(session, manifest, profile, member_path, header_row, last, readings),
+    return {"version": COLUMN_PROFILE_VERSION, "binding": binding,
             "coverage": {**coverage, "scanned_rows": seen["scanned_rows"], "complete": True},
             "balance": balance, "columns": result}
 

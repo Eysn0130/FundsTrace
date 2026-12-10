@@ -49,7 +49,7 @@ def test_counts_kinds_and_vocabulary_without_identity_values():
     rows = [(2, {1: ("text", "收"), 2: ("text", "6222000011110001"), 3: ("text", "6222000011110001")}),
             (3, {1: ("text", "付"), 2: ("text", ""), 3: ("text", "6222 0000 1111 0001")}),
             (4, {1: ("text", "收"), 2: ("number", "6222000011110002"), 3: ("text", "6222000011119999")})]
-    result, seen = columns.profile_rows(headings, rows, compare_with=[3])
+    result, seen = columns.profile_rows(headings, rows, compare_with=[3], decided={1: "direction", 2: "self_account"})
     assert seen == {"first_row": 2, "last_row": 4, "scanned_rows": 3}
     direction, own, query = result
     assert direction["enum"] == {"bounded": True, "distinct": 2, "values": [
@@ -64,8 +64,15 @@ def test_counts_kinds_and_vocabulary_without_identity_values():
 
 def test_an_enumeration_beyond_its_limit_is_not_bounded():
     rows = [(number, {1: ("text", f"类{number}")}) for number in range(2, 40)]
-    [item], _seen = columns.profile_rows({1: "摘要"}, rows, enum_limit=8)
+    [item], _seen = columns.profile_rows({1: "交易类型"}, rows, enum_limit=8, decided={1: "channel"})
     assert item["enum"] == {"bounded": False} and item["nonempty"] == 38
+
+
+def test_only_whitelisted_fields_show_values():
+    rows = [(2, {1: ("text", "转账"), 2: ("text", "工资")}), (3, {1: ("text", "转账"), 2: ("text", "房租")})]
+    channel, summary = columns.profile_rows({1: "交易方式", 2: "摘要"}, rows, decided={1: "channel", 2: "summary"})[0]
+    assert channel["enum"]["values"][0] == {"value": "转账", "count": 2, "first_row": 2}
+    assert summary["enum"] == {"bounded": True, "distinct": 2, "ordinal_counts": [1, 1]}
 
 
 def test_grouping_by_a_column_that_breaks_one_running_balance_lowers_its_rate():
@@ -111,6 +118,11 @@ def test_a_whole_region_beyond_the_layout_limit_is_profiled(client, make_case, c
     assert answer["balance"]["eligible_rows"] == 300 and Decimal(answer["balance"]["whole_rate"]) > Decimal("0.9")
     assert Decimal(own["balance_grouped"]["rate"]) < Decimal("0.5")
     assert "62220000" not in json.dumps(answer, ensure_ascii=False)
+    # Without a grouping the region the ready preview lists is read without parsing again.
+    plain = columns.column_profile(case, view["import_id"], revision=revision(view),
+                                   member_path=document["member_path"], header_row=document["header_rows"][0])
+    assert plain["coverage"]["scanned_rows"] == 300 and plain["balance"] is None
+    assert by_column(plain)["本方账号"]["enum"] == own["enum"]
 
 
 def test_a_changed_preview_is_refused(client, make_case):

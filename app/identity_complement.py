@@ -10,7 +10,10 @@ Before this reading a query column (查询账号, 查询卡号) was the own one 
 the header had no own column at all and only one query column, and a query
 column holding several values was no own account (F48); both were decided for
 the whole header. Now, for a header of an ordinary table read by the structure
-reading, every column of a class is registered with a tier:
+reading (and for the registered uniform bank query-feedback families,
+table_import.IDENTITY_FAMILY_PROFILES) that has two or more own columns, a
+query column or a near-end column, every column of a class is registered
+with a tier:
 
 ======  ===================================  ===========  ==================
 class   tier 1                               tier 2       tier 3
@@ -27,8 +30,11 @@ Row reading (table_import._ranked_identity, advisor review of the I1 design):
   lower tier differing from the value taken only marks the row
   (``identity_conflict``); values compare by their letters-and-digits key, or
   by their text where either has none (B3);
-- a payment-institution layout (支付账号, 商户号 ...) keeps its own reading: its
-  tier 2 and 3 columns never join a class (B2); a header naming a merchant or
+- an all-zero, masked or scientific-notation number is no value: it is not
+  taken, holds no lower tier back and marks the row (review of 95d5c5bb, B-1);
+- a payment-institution layout keeps its own reading (B2): a 支付账号 column
+  always, merchant fields (商户名称, 商户号 ...) only where the table has no
+  counterparty account column; there a header naming a merchant or
   terminal (商户, 终端) lets tier 2 and 3 mark a row, never fill it; a header
   with a counterparty name but no counterparty account lets a bare column mark
   a row, never fill it (M2); a two-ended table (payer and payee columns)
@@ -67,7 +73,7 @@ PLAN_FLAG = "_identity_complement_read"
 AFFECTED = "_identity_complement_affected"
 # Balance alert thresholds (to be ruled; design section 3).
 ALERT_MIN_ROWS = 20
-ALERT_FLOOR = "0.5"
+ALERT_FLOOR = "0.5"  # the whole reading must close at least this share
 ALERT_GAP = "0.2"
 ALERT_MAX_ROWS = 1_000_000
 

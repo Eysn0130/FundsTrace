@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from app import import_preview_cache, table_import
+from app import identity_complement, import_preview_cache, table_import
 from test_automatic_table_import import preview as preview_table
 from test_feedback31_reference import payload
 from test_folder_evidence import accepted, account, complete, table
@@ -38,19 +38,25 @@ def test_standalone_exact37_uses_source_reference_roles_without_changing_pinned_
         raw = payload(rows, headers, suffix)
     legacy = table_import.parse(raw, suffix="." + suffix, profile=predecessor)
     assert not legacy["rows"] and legacy["records"][0]["reason_code"] == "conflicting_field"
+    # Before the same-class identity reading (I1) the third row, whose own
+    # columns are blank, had no own account; its query columns now supply it.
+    with identity_complement.reading(False):
+        former = table_import.parse(raw, suffix="." + suffix, profile=successor)
+    assert [record["reason_code"] for record in former["records"]][-1] == "missing_identity"
     cid = make_case("Synthetic standalone uniform reference roles")
     view = preview_table(client, cid, raw, "synthetic." + suffix)
-    assert view["automatic"] and view["stats"]["ok"] == 1
+    assert view["automatic"] and view["stats"]["ok"] == 2
     assert view["table_summary"]["profile"] == successor
     import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view)
     assert job["stage"] == "done"
     sid = job["result"]["source_id"]
     base = f"/api/v1/cases/{cid}"
-    flow, = client.get(base + "/flows").json()["items"]
-    assert (flow["trade_no"], flow["raw_self_account"], flow["amount"]) == ("SYN-PRIMARY", "SYN-A", "12.34")
+    flows = sorted(client.get(base + "/flows").json()["items"], key=lambda flow: flow["trade_no"])
+    assert [(flow["trade_no"], flow["raw_self_account"], flow["amount"]) for flow in flows] == [
+        ("SYN-PRIMARY", "SYN-A", "12.34"), ("SYN-QUERY", "SYN-A", "12.34")]
     journal = client.get(base + f"/sources/{sid}/report").json()["items"]
-    assert [r["reason_code"] for r in journal] == ["transaction_valid", "conflicting_field", "missing_identity"]
+    assert [r["reason_code"] for r in journal] == ["transaction_valid", "conflicting_field", "transaction_valid"]
     assert client.get(base + f"/sources/{sid}/file").content == raw
 
 
