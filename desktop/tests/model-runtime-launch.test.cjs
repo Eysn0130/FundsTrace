@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { launchConfig, modelRuntimeConfig, reviewRuntime, LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE } = require('../host-policy.cjs');
+const { launchConfig, modelRuntimeConfig, LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE } = require('../host-policy.cjs');
 const { bootstrapLine, BOOTSTRAP_LIMIT } = require('../backend.cjs');
 const { loadManifest, MEMORY_FLOOR } = require('../models.cjs');
 
@@ -78,11 +78,16 @@ test('a bootstrap line that would pass the backend limit drops the models, never
   assert.equal(bootstrapLine(base, undefined), JSON.stringify(base));
   assert.deepEqual(JSON.parse(bootstrapLine(base, runtime(WINDOWS_MODELS))).modelRuntime, runtime(WINDOWS_MODELS));
   // Characters, not UTF-8 bytes, as the backend reads them: find the longest folder of CJK characters that still fits.
-  const fits = length => [...bootstrapLine(base, runtime(`C:\\${'模'.repeat(length)}`))].length;
+  // The growing folder holds the model folder, so the review's unpack folder beside it grows with it.
+  const folder = length => `C:\\${'模'.repeat(length)}\\models`;
+  const fits = length => [...bootstrapLine(base, runtime(folder(length)))].length;
   let length = 1;
-  while (JSON.parse(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length + 1)}`))).modelRuntime) length += 1;
+  while (JSON.parse(bootstrapLine(base, runtime(folder(length + 1)))).modelRuntime) length += 1;
   assert.equal(fits(length) + 1 <= BOOTSTRAP_LIMIT, true, 'the newline counts');
   assert.equal(fits(length) + 1 > BOOTSTRAP_LIMIT - 4, true, 'three weights and the review unpack folder grow by four characters per character of the folder');
-  assert.ok(Buffer.byteLength(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length)}`))) > BOOTSTRAP_LIMIT, 'the limit is in characters');
-  assert.equal(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length + 1)}`)), JSON.stringify(base));
+  assert.ok(Buffer.byteLength(bootstrapLine(base, runtime(folder(length)))) > BOOTSTRAP_LIMIT, 'the limit is in characters');
+  assert.equal(bootstrapLine(base, runtime(folder(length + 1))), JSON.stringify(base));
+  // Four, not three: the growth is real, so the bound above is tight.
+  const full = length => [...JSON.stringify({ ...base, modelRuntime: runtime(folder(length)) })].length;
+  assert.equal(full(length + 1) - full(length), 4);
 });

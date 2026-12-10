@@ -231,8 +231,12 @@ def archive_id(name):
 def deepest_entry(archive):
     """The longest member name of the archive, in characters (a separator counts one either way)."""
     import tarfile
-    with tarfile.open(archive, "r:") as tar:
-        return max(len(member.name) for member in tar.getmembers())
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            return max(len(member.name) for member in tar.getmembers())
+    except (tarfile.TarError, ValueError):
+        # An empty or damaged archive, or none at all.
+        raise ProviderError("official review installation invalid") from None
 
 
 def unpack(archive, folder, cancelled=lambda: False):
@@ -245,13 +249,17 @@ def unpack(archive, folder, cancelled=lambda: False):
     if not hasattr(tarfile, "data_filter"):
         raise ProviderError("official review installation invalid")
     os.makedirs(folder)
-    with tarfile.open(archive, "r:") as tar:
-        for member in tar:
-            if cancelled():
-                return False
-            if not (member.isfile() or member.isdir()):
-                raise ProviderError("official review installation invalid")
-            tar.extract(member, folder, filter="data")
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            for member in tar:
+                if cancelled():
+                    return False
+                if not (member.isfile() or member.isdir()):
+                    raise ProviderError("official review installation invalid")
+                # The data filter also refuses a member that would land outside the folder.
+                tar.extract(member, folder, filter="data")
+    except tarfile.TarError:
+        raise ProviderError("official review installation invalid") from None
     return True
 
 
