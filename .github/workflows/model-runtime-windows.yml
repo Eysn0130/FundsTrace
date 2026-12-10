@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - app/services/model_runtime.py
+      - app/services/agent_model.py
+      - tests/test_agent_model.py
       - desktop_backend.py
       - tests/test_model_runtime.py
       - tests/model_runtime_stub_server.py
@@ -155,7 +157,7 @@ jobs:
           PYTHONUTF8: '1'
           FUNDS_TRACE_REQUIRE_REAL_LLAMA: ${{ runner.os == 'Windows' && '1' || '' }}
         run: >-
-          "$PY" -m pytest tests/test_model_runtime.py tests/test_model_runtime_real_windows.py
+          "$PY" -m pytest tests/test_model_runtime.py tests/test_agent_model.py tests/test_model_runtime_real_windows.py
           "tests/test_desktop_backend.py::test_model_runtime_bootstrap_shape"
           "tests/test_desktop_backend.py::test_model_runtime_from_the_installed_host_is_what_the_backend_accepts"
           "tests/test_desktop_backend.py::test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof"
