@@ -662,7 +662,8 @@ create table if not exists model_attempts (
 );
 -- Import 2+1 column decisions that passed the first-answer gate, kept until
 -- the import's write entry adopts them. Codes, positions, counts and digests
--- only, never cell text. Bound to one preview revision of one import.
+-- only, never cell text (the member path is the original's own file name, as
+-- in import_members). Bound to one preview revision of one import.
 create table if not exists import_column_decisions (
     case_id integer not null, import_id varchar not null, preview_revision varchar not null,
     position varchar not null, decision_json varchar not null, recorded_at timestamp not null,

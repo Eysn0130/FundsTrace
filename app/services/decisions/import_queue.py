@@ -27,7 +27,8 @@ from .queue import Evidence, Pending, for_app, runtime_revision
 
 _log = logging.getLogger(__name__)
 DOMAIN = "import"
-# One preview of a directory can hold many regions; the rest are asked on the next preview.
+# A preview of a directory can hold many regions; past this many questions the
+# rest stay with the rules and the user (each preview asks the same first ones).
 MAX_ITEMS = 40
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
@@ -80,8 +81,10 @@ def _unique_fields(summary):
     return decided
 
 
-def _region_reasons(summary, regions):
-    """Row reasons per region; whole-file counts stand for the region only when it is the only one."""
+def _region_reasons(summary, regions, whole_file):
+    """Row reasons per region. Whole-file counts stand for a region only when
+    it is the file's only region (`whole_file`); otherwise only the examples,
+    which are bounded, place a reason, and an unplaced one asks nothing."""
     reasons = {key: set() for key in regions}
     headers = {}
     for member, header in regions:
@@ -95,7 +98,7 @@ def _region_reasons(summary, regions):
             continue
         if rows[index - 1] < row:
             reasons[(example["member_path"], rows[index - 1])].add(example.get("reason_code"))
-    if len(reasons) == 1:
+    if whole_file and len(reasons) == 1:
         [key] = reasons
         reasons[key] |= {code for code, n in summary.get("reason_counts", {}).items() if n}
     return reasons
@@ -171,11 +174,13 @@ def plan(case_id, import_id, preview):
     # The member's last original row, where the preview recorded it.
     extent = {item["scope"]["member_path"]: item["scope"]["source_rows"] for item in manifest.get("layout_members", ())}
     unique = _unique_fields(summary)
-    reasons = _region_reasons(summary, regions)
+    # Reasons are placed among all of the file's regions, asked or not.
+    every = [(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]]
+    reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
     asks = []
     for (member, header), entry in sorted(regions.items(), key=lambda item: (members.index(item[0][0]), item[0][1])):
         fields = _open_fields(unique.get((member, header), {}), reasons[(member, header)])
-        if not fields:
+        if not fields or len(asks) >= MAX_ITEMS:
             continue
         later = [row for (other, row) in regions if other == member and row > header]
         last = min(later) - 1 if later else extent.get(member, max(entry["scope"]["sample_rows"], default=header))
@@ -223,7 +228,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
-            "heading_sha256": sha256(headings[column].encode()).hexdigest(),
+            # The heading as the models were shown it.
+            "heading_sha256": sha256(headings[column].strip().encode()).hexdigest(),
             "basis": "model_header_choice",
             "proof": {"kind": "none"}, "admission": "confirm_required",
             "first": [{"model": tag, "choice": decision.first[tag].choice,
@@ -231,7 +237,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
                       for tag in sorted(decision.first)],
             "review": None,
             "material_sha256": decision.material_sha256,
-            "material_counts": {**decision.counts, "sample_rows": list(scope["sample_rows"])},
+            "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])},
             "runtime_revision": runtime_revision(runtime()),
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS},
         }
@@ -262,10 +268,12 @@ def enqueue(app, case_id, import_id, preview):
                         headings, runtime)
              for position, key, columns, scope, headings in asks}
     with _plans_lock:
-        if items:
-            _plans[import_id] = (int(case_id), revision, items)
-        else:
-            _plans.pop(import_id, None)
+        # A slower enqueue of an older preview never replaces a newer one.
+        if _current(case_id, import_id, revision) is not None:
+            if items:
+                _plans[import_id] = (int(case_id), revision, items)
+            else:
+                _plans.pop(import_id, None)
     _prune(case_id)
     return sum(queue.submit(item) for item in items.values())
 
@@ -299,11 +307,18 @@ def settle(app, timeout):
     return for_app(app).wait_idle(timeout)
 
 
+def _require(case_id, import_id, revision):
+    from .. import imports
+
+    imports._session(case_id, import_id)  # 404 for another case's or a missing import
+    if _current(case_id, import_id, revision) is None:
+        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+
+
 def ask(app, case_id, import_id, revision, member_path, header_row, field):
     """The original mapping cell asks again, first in the queue. False when it
     is already queued or running, or settled for this question."""
-    if _current(case_id, import_id, revision) is None:
-        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    _require(case_id, import_id, revision)
     with _plans_lock:
         owner, bound, items = _plans.get(import_id, (None, None, {}))
     item = items.get((member_path, header_row, field)) if (owner, bound) == (int(case_id), revision) else None
@@ -314,8 +329,7 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
 
 def staged(case_id, import_id, revision):
     """Staged decisions of the current preview revision."""
-    if _current(case_id, import_id, revision) is None:
-        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    _require(case_id, import_id, revision)
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
@@ -326,6 +340,10 @@ def _prune(case_id):
     """Drop staged decisions whose import is no longer a ready preview of the same revision."""
     from .. import import_ready_evidence
 
+    with _plans_lock:
+        for import_id, (owner, bound, _items) in list(_plans.items()):
+            if owner == int(case_id) and _current(case_id, import_id, bound) is None:
+                del _plans[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
         session = _session_state(case_id, row["import_id"])

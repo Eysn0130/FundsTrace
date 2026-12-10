@@ -111,7 +111,8 @@ def test_an_open_direction_column_named_by_both_first_models_is_staged_for_confi
     assert decision["admission"] == "confirm_required" and decision["proof"] == {"kind": "none"}
     assert decision["basis"] == "model_header_choice" and decision["review"] is None
     assert decision["scope"]["preview_revision"] == view["ready_evidence"]["revision"]
-    assert decision["material_counts"]["sample_rows"] == [2, 4, 5]
+    assert decision["material_counts"]["sampled_rows"] == [2, 4, 5]
+    assert decision["material_counts"]["sample_rows"] == 3
     assert [first["confidence_bucket"] for first in decision["first"]] == ["0_90_0_95", "0_90_0_95"]
     assert "标记" not in json.dumps(decision, ensure_ascii=False)
     # The staged answer is not a mapping: nothing was imported.
@@ -246,5 +247,24 @@ def test_row_reasons_belong_to_their_own_region():
     regions = {("t", 1): None, ("t", 10): None}
     summary = {"unresolved_examples": [{"member_path": "t", "source_row": 12, "reason_code": "missing_direction"}],
                "reason_counts": {"missing_direction": 1, "missing_identity": 4}}
-    assert import_queue._region_reasons(summary, regions) == {("t", 1): set(), ("t", 10): {"missing_direction"}}
-    assert import_queue._region_reasons(summary, {("t", 1): None}) == {("t", 1): {"missing_direction", "missing_identity"}}
+    assert import_queue._region_reasons(summary, regions, False) == {("t", 1): set(), ("t", 10): {"missing_direction"}}
+    assert import_queue._region_reasons(summary, {("t", 1): None}, True) == {("t", 1): {"missing_direction", "missing_identity"}}
+    # A region not known to be the file's only one gets no whole-file counts.
+    assert import_queue._region_reasons(summary, {("t", 1): None}, False) == {("t", 1): {"missing_direction"}}
+    assert import_queue._region_reasons({**summary, "unresolved_examples": []}, {("t", 1): None}, False) == {("t", 1): set()}
+
+
+def test_a_committed_preview_has_no_readable_answers(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert len(staged(client, case, view).json()["decisions"]) == 1
+    from test_api_v1 import poll
+    client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
+                json={"mode": view["mode"], "mapping": view["mapping"]}).raise_for_status()
+    poll(client, case, view["import_id"])
+    assert staged(client, case, view).status_code == 409
+    assert client.get(f"/api/v1/cases/{case + 1000}/imports/{view['import_id']}/column-decisions",
+                      params={"revision": view["ready_evidence"]["revision"]}).status_code == 404
