@@ -37,6 +37,7 @@ export async function seedDefaults(home, service) {
 // profile is never overwritten, and the old folder (with its old sessions) is left as it was. A choice already in the
 // old layer (permission, session log) is the user's: FundsTrace's default for it is not written over it.
 export const MIGRATION_MARKER = 'fundstrace-migrated-rc5';
+const UNVERIFIED = 'fundstrace-migrated-rc5-unverified';
 export async function migrateLegacySettings({legacyHome, settingsHome}) {
   const exists = file => access(file).then(() => true, () => false);
   const marker = path.join(settingsHome, MIGRATION_MARKER);
@@ -54,12 +55,15 @@ export async function migrateLegacySettings({legacyHome, settingsHome}) {
       await cp(path.join(legacyHome, 'dsh', name), path.join(settingsHome, 'dsh', name), {force: false, errorOnExist: false}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
     }
     await cp(path.join(legacyHome, 'agents'), path.join(settingsHome, 'agents'), {recursive: true, force: false, errorOnExist: false, verbatimSymlinks: true}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+    // Earlier users keep the permission they had: FundsTrace's 完全权限 default is for new installs only. The session
+    // log default (off) is skipped only when the old layer sets it explicitly.
     const patch = await readFile(path.join(incoming, 'cordis.patch.yml'), 'utf8').catch(() => '');
-    const chosen = [
-      ['fundstrace-defaults-v2', /^- id: permission$[\s\S]*?^\s+defaultPreset:/m],
-      ['fundstrace-defaults-v3', /^- id: session-log-deepseek$/m],
-    ];
-    for (const [seed, pattern] of chosen) if (pattern.test(patch)) await (await open(path.join(settingsHome, seed), 'a', 0o600)).close();
+    const entry = id => (patch.split(/^(?=- )/m).find(block => new RegExp('^- id: ["\']?' + id + '["\']?\\s*$', 'm').test(block)) || '');
+    const seeds = ['fundstrace-defaults-v2'];
+    if (/^\s+enabled:\s*(true|false)\s*$/m.test(entry('session-log-deepseek'))) seeds.push('fundstrace-defaults-v3');
+    for (const seed of seeds) await (await open(path.join(settingsHome, seed), 'a', 0o600)).close();
+    // Until a settings Host has started on it, the carried-over layer is on trial (see workbenchSettings).
+    await (await open(path.join(settingsHome, UNVERIFIED), 'a', 0o600)).close();
     await rename(incoming, target);
     result = 'carried over';
   }
@@ -87,6 +91,20 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     idle.unref?.();
   };
   async function launch() {
+    try { return await launchOnce(); }
+    catch (error) {
+      // A carried-over layer from an earlier version that this Harness cannot start with is set aside (kept, not
+      // deleted) and the settings start fresh, so the settings page and the case conversations still work.
+      if (retired || !await access(path.join(settingsHome, UNVERIFIED)).then(() => true, () => false)) throw error;
+      const profile = path.join(settingsHome, 'dsh', 'profiles', 'web');
+      await rename(profile, profile + '.earlier-' + new Date().toISOString().replace(/[:.]/g, '-')).catch(() => {});
+      for (const seed of SEEDS) await rm(path.join(settingsHome, seed.marker), {force: true});
+      await rm(path.join(settingsHome, UNVERIFIED), {force: true});
+      console.warn('[agent-workbench] earlier settings could not start and were set aside:', error?.message);
+      return launchOnce();
+    }
+  }
+  async function launchOnce() {
     if (stopping) await stopping;
     if (retired) throw Error('Harness stopped');
     controller = new AbortController();
@@ -100,6 +118,7 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     // Defaults are in place before anyone sees this Host; a Host that could not seed them is not kept.
     try { await seedDefaults(path.dirname(host.work), service); }
     catch (error) { stopWatching(); service.close(); await host.stop(); throw error; }
+    await rm(path.join(settingsHome, UNVERIFIED), {force: true});
     active = record;
     return record;
   }

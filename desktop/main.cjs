@@ -29,7 +29,7 @@ function agentPanelWanted() {
   const chosen = synthetic ? null : preferenceStore(app.getPath('userData')).getItem('fund_agent_panel');
   return chosen === null ? AGENT_PANEL_DEFAULT : chosen === '1';
 }
-let agentWorkbench = app.isPackaged ? agentPanelWanted() : synthetic && process.argv.includes('--agent-workbench');
+let agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
 const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
@@ -42,6 +42,8 @@ if (isolatedRoot) {
   app.setPath('sessionData', storage);
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
+// Read after the name is set, so userData is the app's own folder.
+if (app.isPackaged) agentWorkbench = agentPanelWanted();
 app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;

@@ -58,8 +58,21 @@ test('settings from installed versions before 0.2.1 are carried over once, never
   assert.match(fs.readFileSync(path.join(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), /defaultPreset: read-only/);
   assert.ok(fs.existsSync(path.join(home, 'dsh', '.credentials.yaml')));
   assert.ok(fs.existsSync(path.join(home, 'agents', 'reviewer.md')));
-  assert.ok(fs.existsSync(path.join(home, 'fundstrace-defaults-v2')), 'the permission the user chose is not replaced by the default');
-  assert.equal(fs.existsSync(path.join(home, 'fundstrace-defaults-v3')), false, 'a setting never chosen still gets FundsTrace\'s default');
+  assert.ok(fs.existsSync(path.join(home, 'fundstrace-defaults-v2')), 'earlier users keep their permission (完全权限 is the default of new installs)');
+  assert.equal(fs.existsSync(path.join(home, 'fundstrace-defaults-v3')), false, 'a session log never set still gets FundsTrace\'s default (off)');
+  assert.ok(fs.existsSync(path.join(home, 'fundstrace-migrated-rc5-unverified')), 'on trial until a settings Host starts on it');
+  // The session log is left alone only when the old layer sets it explicitly.
+  const explicit = path.join(root, 'settings', 'agent-case-z'), legacy2 = path.join(root, 'agent-harness-2');
+  fs.mkdirSync(path.join(legacy2, 'dsh', 'profiles', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(legacy2, 'dsh', 'profiles', 'web', 'cordis.patch.yml'),
+    '- id: "session-log-deepseek"\n  name: x\n  config:\n    enabled: true\n- id: other\n  config:\n    enabled: false\n');
+  await migrateLegacySettings({ legacyHome: legacy2, settingsHome: explicit });
+  assert.ok(fs.existsSync(path.join(explicit, 'fundstrace-defaults-v3')));
+  const bare = path.join(root, 'settings', 'agent-case-w'), legacy3 = path.join(root, 'agent-harness-3');
+  fs.mkdirSync(path.join(legacy3, 'dsh', 'profiles', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(legacy3, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), '- id: session-log-deepseek\n  name: x\n- id: other\n  config:\n    enabled: true\n');
+  await migrateLegacySettings({ legacyHome: legacy3, settingsHome: bare });
+  assert.equal(fs.existsSync(path.join(bare, 'fundstrace-defaults-v3')), false, 'another entry\'s enabled does not count');
   assert.ok(fs.existsSync(path.join(legacy, 'dsh', 'profiles', 'web', 'cordis.patch.yml')), 'the old folder is left as it was');
   // Once only, and never over settings already there.
   fs.writeFileSync(path.join(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), '# changed since\n');
