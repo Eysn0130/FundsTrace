@@ -61,10 +61,13 @@ _LATIN_UNIT = ("(?<![a-z])(?:" + "|".join(sorted({key for key in source._UNIT if
 NON_UNIT_WORDS = ("元旦", "元宵", "元月", "元素", "元件", "单元", "公元", "分期", "分行", "分公司", "分店", "分部",
                   "分支", "分钟", "分别", "分配", "分析", "分类", "部分", "充分", "百货", "百姓", "万科", "万达", "千万")
 _NON_UNIT = re.compile("|".join(sorted(NON_UNIT_WORDS, key=len, reverse=True)))
-# Letters a remark may hold that name no unit or currency.
+# Letters a remark may hold that name no unit or currency, even where counted.
 LATIN_WORDS = ("atm", "pos", "app", "etc", "vip", "nfc", "qr", "id")
 # a. Words that reach beyond one record.
-_REGION_WORDS = re.compile(r"本表|全表|整表|表内|本页|以下|以上|各行|各笔|每笔|每行|其余|其他|均|统一|一律|"
+# 其他, 其余 only before 行, 笔, 各, 均, 同, 亦, 也, 相同, 类推, 适用 (其他各笔, 其余同):
+# 转账给其他账户 names nothing.
+_REGION_WORDS = re.compile(r"本表|全表|整表|表内|本页|以下|以上|各行|各笔|每笔|每行|"
+                           r"(?:其他|其余)(?:行|笔|各|均|同|亦|也|相同|类推|适用)|均|统一|一律|"
                            r"(?:下|余|后|上表|全表|以下)同|同(?:上|下|前)|适用|类推|自.{0,12}起|[本此该这]笔起|开始|之后|以后|后续")
 # b. A quantity a remark mentions: a number with its unit right after it (2万元,
 # 500元, 三千元), unless the number is what something is counted in.
@@ -75,7 +78,15 @@ _COUNTED_BEFORE = re.compile(r"(?:以|按|用|依|照|为|為|是|每|代表|等
 _DEFAULT_CURRENCY = re.compile(r"(?<![以按用依照为為是:=(])(?:人民币|人民幣|rmb|cny)")
 _CURRENCY_LEFT = re.compile(rf"[{_UNIT_CHARS}]|{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|"
                             rf"[币幣圓圆镑磅铢布盾郎索]|(?<![a-z])(?:{_ISO_WORDS})(?![a-z])|{_LATIN_UNIT}|美分|欧分")
-_LATIN_RUN = re.compile(r"[a-z]{2,}")
+# Letters name a currency or unit only where something is counted in them
+# (交易金额以USDT结算, 金额以ETH计, 币种:HKD); a merchant name, number or
+# abbreviation (支付宝ABCDEFGH订单) names none. ISO codes and unit words are
+# caught by _CURRENCY_LEFT wherever they stand.
+_FILL = r"[\s'\"“”‘’()\[\]【】〔〕<>《》\-]*"
+_LATIN_COUNTED = re.compile(
+    rf"(?:以|按|用|依|照|为|為|是|:|=|计价|计量|币种|货币|币别|单位){_FILL}[a-z]+(?![a-z])|"
+    rf"(?<![a-z])[a-z]+{_FILL}(?:计|計|列示|结算|计价|为单位)")
+_SPACED_LETTERS = re.compile(r"(?<![a-z])[a-z](?:\s[a-z])+(?![a-z])")
 # d. Words that change a magnitude in themselves. 扣除 and 除外 divide nothing.
 _SCALING = re.compile(
     r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|倍|面额|缩小|放大|扩大|比例|代表|等于|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
@@ -111,9 +122,10 @@ def record_scope(text):
         last = match.end()
     remainder.append(value[last:])
     left = _DEFAULT_CURRENCY.sub(" ", _NON_UNIT.sub(" ", "".join(remainder)))
+    left = _SPACED_LETTERS.sub(lambda m: m.group().replace(" ", ""), left)  # U S D is USD
     for word in LATIN_WORDS:
         left = re.sub(rf"(?<![a-z]){word}(?![a-z])", " ", left)
-    if _CURRENCY_LEFT.search(left) or _LATIN_RUN.search(left):
+    if _CURRENCY_LEFT.search(left) or _LATIN_COUNTED.search(left):
         return "region"
     return "none"
 

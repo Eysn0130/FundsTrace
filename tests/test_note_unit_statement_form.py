@@ -81,7 +81,9 @@ def test_row_naming_remarks_with_a_quantity_never_withhold_the_region(profile):
 RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为准", "本行人民币活期转账", "合同款人民币转入",
             "可追溯计量的业务", "本行ATM存款2万元", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
             "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
-            "2026-07-01 10:00:00到账，余额以实际为准"]
+            "2026-07-01 10:00:00到账，余额以实际为准",
+            # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
+            "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -138,6 +140,8 @@ DECLARATIONS = [
     # (B3) a statement of the table that also names this row.
     "本笔金额以万元计", "本笔及其余各笔金额以万元计", "本行金额以万元列示", "此笔按万元列示", "这笔余额以万元为准",
     "本笔与本表金额以分计",
+    # Real-case review of 95ce8dd: 其他/其余 reaching other rows; letters counted in.
+    "其他各笔按万元计", "其余同", "以USDT结算", "金额以ETH计", "本表币种:HKD", "金额以【USD】计", "金额以 U S D 计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -215,6 +219,8 @@ def test_letters_other_than_the_closed_list_keep_the_region():
     assert table_movement_units.record_scope("交易金额以USDT结算") == "region"
     assert table_movement_units.record_scope("交易金额以USD结算") == "region"
     assert table_movement_units.record_scope("本行ATM存款2万元") == "none"
+    assert table_movement_units.record_scope("支付宝ABCDEFGH订单") == "none"
+    assert table_movement_units.record_scope("金额以 U S D 计") == "region"
 
 
 def test_a_foreign_currency_remark_conflicts_with_a_heading_in_ten_thousands():
