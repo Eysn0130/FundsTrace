@@ -981,8 +981,93 @@ class ImportSession(ContractModel):
     recoverable: bool
     resumed_after_restart: bool = False
     resumed_notice: str | None = None
+    upgrade_reread: bool = False
+    upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+
+
+class RereadFact(ContractModel):
+    amount: Amount
+    currency: str | None
+    payer_account: str | None
+    payee_account: str | None
+    trade_time: str | None
+    balance: Amount | None
+
+
+class RereadRow(ContractModel):
+    """One original row the re-read changed, named by its original (file, member, digest prefix, row)."""
+    filename: str
+    member_path: str
+    original: str
+    source_row: int
+    change: Literal["added", "removed", "changed", "display", "other"]
+    before: RereadFact | None
+    after: RereadFact | None
+
+
+class RereadCurrency(ContractModel):
+    currency: str
+    added: int
+    removed: int
+    changed: int
+    added_amount: Amount
+    removed_amount: Amount
+
+
+class RereadSkippedSource(ContractModel):
+    source_id: str
+    filename: str
+    reason: str
+    rows: int | None = None
+
+
+class RereadSummary(ContractModel):
+    """``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency
+    lines do; ``display`` and ``other`` count original rows; ``sources`` counts originals."""
+    added: int
+    removed: int
+    changed: int
+    display: int = 0
+    other: int
+    sources: int = 0
+    total: int
+    verdicts_to_confirm: int
+    by_currency: list[RereadCurrency]
+    rows: list[RereadRow]
+    skipped_sources: list[RereadSkippedSource]
+    generation: int
+    completed_at_utc: str
+    restored: bool = False
+
+
+class RereadApplyRequest(ContractModel):
+    """``force_large``: re-read a case too large for one package member now; its package
+    cannot be exported until case packages split large tables."""
+    force_large: bool = False
+
+
+class RereadProgress(ContractModel):
+    done: int
+    total: int
+
+
+class RereadStatus(ContractModel):
+    """Re-reading retained originals after an interpretation upgrade (P5)."""
+    case_id: Identifier
+    generation: int
+    state: Literal["none", "pending", "running", "current", "reverted", "failed", "waiting", "review", "deferred"]
+    progress: RereadProgress | None
+    summary: RereadSummary | None
+    message: str | None
+    revert_available: bool
+    revert_blocked: str | None
+    needs_review: list[RereadSkippedSource]
+    queued: bool | None = None
+    large: bool = False
+    rereadable: int | None = None
+    restoring: bool = False
 
 
 class ImportSessionList(ContractModel):
@@ -1105,7 +1190,8 @@ class SameSideNumberCell(ContractModel):
     heading: str
     column: int
     value: str
-    kind: Literal["issued", "ordinal"]
+    # "unnamed": a cell no heading names (review of 3beacb1, H-b), heading "无列名".
+    kind: Literal["issued", "ordinal", "unnamed"]
 
 
 class SameSideRecord(ContractModel):
@@ -1126,15 +1212,25 @@ class SameSideRecord(ContractModel):
 class SameSidePairCandidate(ContractModel):
     left: SameSideRecord
     right: SameSideRecord
-    # "historical": two rows a former import kept apart that differ in no
-    # number cell, their row ordinal included.
-    relation: Literal["possible", "same_number", "ordinal", "historical"]
+    # same-side-pending-v8: numbers that may be one, or a row beside one
+    # whose cells can no longer be read ("possible", ruling D3); a row's
+    # related number naming the other's own number while the other facts
+    # match only in part ("related", F47); the same numbers on rows of two files
+    # that a source read through its originals does not prove one row
+    # ("unproved", ruling 2026-12-04 item 1).
+    relation: Literal["possible", "related", "unproved"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None
     # Whether this pair's own answer decides it: not a chain of other
     # answers, nor a group answer (withdrawn on the group).
     withdrawable: bool
+    # Only when the two amounts differ (F47, item 3): the record whose amount
+    # counts if the pair is judged one payment, kept by the smallest stable
+    # content key ("other" when a standing fold keeps a third record), and
+    # the exact difference of the two amounts (null across currencies).
+    kept: Literal["left", "right", "other"] | None = None
+    amount_difference: Amount | None = None
 
 
 class SameSidePairPage(ContractModel):

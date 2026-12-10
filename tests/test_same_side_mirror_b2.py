@@ -1,7 +1,9 @@
 """Same-side payments judged one meet the two-ledger rule (design review B2).
 
-The payer's own ledger lists one payment twice, apart only by its row
-ordinal (same-side pending); the payee's ledger books it once. After the user
+The payer's own ledger lists one payment twice under two numbers that may be
+one, SYN-1-23 and SYN123 (same-side pending; ruling D3 makes two rows apart
+only by their row ordinal two payments without a dot, so the fixtures no
+longer use an ordinal); the payee's ledger books it once. After the user
 judges the payer's two rows one payment, the two-ledger rule and the user's
 same-pair answers read that payment through its kept record: one payment,
 whichever answer came first. ``app/mirror_pairs.py`` leaves a same-side
@@ -13,9 +15,9 @@ import pytest
 from test_cross_source_support import register
 from test_same_side_pending import _decide, _flow_of
 
-PAYER = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,行号\n"
-                       "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,1\n"
-                       "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,2\n").encode())
+PAYER = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+                       "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n"
+                       "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())
 PAYEE = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
                        "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode())
 
@@ -206,16 +208,17 @@ def test_a_frame_inside_the_day_states_a_payment_judged_one_once(client, make_ca
     assert listed in (set(), payer)
 
 
-# Final review of d95b76e, low 2: both ledgers list one payment twice, apart
-# only by their row ordinal, and the rule pairs P1–Q1 and P2–Q2. Once the user
+# Final review of d95b76e, low 2: both ledgers list one payment twice, under
+# two numbers that may be one (ruling D3: formerly apart only by their row
+# ordinal, now two payments without a dot), and the rule pairs P1–Q1 and P2–Q2. Once the user
 # confirms both pairs, P1≡P2 and Q1≡Q2 together are one transfer, so either
 # can be judged first.
-PAYER_LISTED = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,行号\n"
-                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,1\n"
-                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,2\n").encode())
-PAYEE_LISTED = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,行号\n"
-                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,1\n"
-                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,2\n").encode())
+PAYER_LISTED = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n"
+                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())
+PAYEE_LISTED = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-1-23\n"
+                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,SYN123\n").encode())
 
 
 def _listed_case(client, make_case, name):
