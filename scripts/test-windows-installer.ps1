@@ -39,6 +39,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -1157,6 +1158,16 @@ finally:
     $Report.failureId = $(if ($_.FullyQualifiedErrorId -cmatch '^[A-Za-z0-9_.,:+-]{1,120}$') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
     $Report.failedNativeStep = $script:NativeStep
     $Report.nativeDiagnostic = $script:NativeDiagnostic
+    # The installed-app helper names its own failed check and failure kind in its report; carry those fixed enums
+    # (never messages or paths) so the log says which check failed instead of only UNCLASSIFIED.
+    if ($Stage -ceq 'installedApplicationStarted' -and $AppReportPath -and (Test-Path -LiteralPath $AppReportPath)) {
+        try {
+            $Helper = Get-Content -LiteralPath $AppReportPath -Raw | ConvertFrom-Json
+            if ([string]$Helper.failedCheck -cmatch '^[A-Za-z0-9_]{1,80}$') { $Report.helperFailedCheck = [string]$Helper.failedCheck }
+            if ([string]$Helper.failure.kind -cmatch '^[A-Za-z0-9_]{1,40}$') { $Report.helperFailureKind = [string]$Helper.failure.kind }
+            if ([string]$Helper.failureDetail.step -cmatch '^[a-z0-9-]{1,40}$') { $Report.helperFailedStep = [string]$Helper.journeyFailure.step }
+        } catch { $Report.helperFailedCheck = 'unreadable-helper-report' }
+    }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
         if ($NativeException -is [System.ComponentModel.Win32Exception]) {
@@ -1201,7 +1212,8 @@ finally:
     }
 }
 if ($Failed) {
-    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck), native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
+    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)" } else { '' }
+    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck)$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
     exit 1
 }
 if ($PreflightOnly) { Write-Host 'Native installer preflight passed; no installation was attempted.' }
