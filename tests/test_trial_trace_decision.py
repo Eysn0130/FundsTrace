@@ -59,6 +59,30 @@ def intake_note(client, case, raw):
     return completed["result"]
 
 
+def two_way_ledger():
+    """One second, equal amounts in and out: every link closes both ways, so the
+    balance chain proves nothing; only a description can make these book balances.
+    Opening 3.25; +5.00 source; -5.00; +5.00 other; -5.00 target."""
+    header = ("交易流水号,交易时间,付款账号,付款人开户行,收款账号,收款人开户行,本方账号,"
+              "本方开户银行,交易金额,余额,交易币种,记账顺序号")
+    rows = [("SOURCE", "SYN-EXT", BOOK, "8.25"), ("OTHER-OUT", BOOK, "SYN-ALT", "3.25"),
+            ("OTHER-IN", "SYN-NONSELECTED", BOOK, "8.25"), ("TARGET1", BOOK, "SYN-TO1", "3.25")]
+    return (header + "\n" + "\n".join(
+        f"{number},{DAY} 09:00:00,{payer},{ISSUER},{payee},{ISSUER},{BOOK},{ISSUER},5.00,{balance},CNY,{rank}"
+        for rank, (number, payer, payee, balance) in enumerate(rows, 1)) + "\n").encode()
+
+
+def two_way_selection(client, case):
+    flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert len(flows) == 4
+    ids = {row["trade_no"]: row["id"] for row in flows}
+    context = client.get(f"/api/context/{ids['TARGET1']}", params={"case_id": case, "review": True, "x": 12})
+    assert context.status_code == 200, context.text
+    return {"kind": "trace_source", "canvas_id": "0", "anchor_id": ids["TARGET1"],
+            "review_token": context.json()["review"]["token"], "source_flow_ids": [ids["SOURCE"]],
+            "target_flow_ids": [ids["TARGET1"]]}
+
+
 def selection(client, case, *, reverse=True, single=False):
     flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert len(flows) == 5
@@ -106,7 +130,7 @@ def post_review(client, case, body):
     return response.json()
 
 
-def test_cited_post_book_range_is_joint_and_current_only_while_its_original_is_live(client, make_case, monkeypatch):
+def test_closed_chain_admits_the_cited_range_by_rule_while_its_original_is_live(client, make_case, monkeypatch):
     requests = provider(client, monkeypatch, abstain=True)
     case = make_case()
     raw = ledger()
@@ -115,25 +139,23 @@ def test_cited_post_book_range_is_joint_and_current_only_while_its_original_is_l
     base = f"/api/v1/cases/{case}"
     reverse = selection(client, case)
     answer = post_review(client, case, reverse)
-    assert (answer["state"], answer["first_calls"], answer["recheck_calls"]) == ("proposal", 2, 1)
+    # Balance chain (D4): 14.40, 13.20, 17.20, 11.10, 2.10 close, so the rule
+    # proves these ordinary balances are book balances before any description
+    # is read; neither the cited description nor a model is needed any more.
+    assert (answer["state"], answer["first_calls"], answer["recheck_calls"]) == ("rule", 0, 0)
     accepted = answer["receipt"]
-    assert (accepted["status"], accepted["lower"], accepted["upper"], accepted["ledger_rows"]) == (
-        "accepted", "7.85", "11.15", 5)
+    assert (accepted["status"], accepted["lower"], accepted["upper"]) == ("accepted", "7.85", "11.15")
     facts = answer["packet"]["facts"]
-    assert facts["trace_balance_proof"]["column"] == 10
-    assert facts["trace_balance_proof"]["declared_ledger_rows"] == 5
+    assert "trace_balance_proof" not in facts
     assert (facts["opening_balance"], facts["closing_balance"], facts["attribution_status"]) == (
         "3.25", "2.10", "unknown")
-    note = next(row for row in answer["packet"]["records"] if row["id"] == "B1")
-    assert note["locator"]["source_row"] == 4
-    assert client.get(note["locator"]["file_url"]).content == declaration()
-    material = json.dumps(requests, ensure_ascii=False)
-    assert all(item not in material for item in (BOOK, ISSUER, DAY, LEDGER_PATH, NOTE_PATH))
-    assert BALANCE in material and "第1日 09:06:00" in material
+    assert requests == []
+    assert not any(row["structured"].get("evidence_kind") == "trace_balance_description"
+                   for row in answer["packet"]["records"])
     history_url = base + f"/model-trial/receipts/{accepted['receipt_id']}"
     history = client.get(history_url).json()
     assert history["receipt"] == accepted
-    assert any(item["member_path"] == NOTE_PATH and item["source_row"] == 4 for item in history["originals"])
+    assert not any(item["member_path"] == NOTE_PATH for item in history["originals"])
     assert {item["source_row"] for item in history["originals"] if item["member_path"] == LEDGER_PATH} == set(range(2, 7))
     forward = post_review(client, case, selection(client, case, reverse=False))["receipt"]
     assert (forward["lower"], forward["upper"], forward["receipt_id"]) == ("7.85", "11.15", accepted["receipt_id"])
@@ -144,12 +166,14 @@ def test_cited_post_book_range_is_joint_and_current_only_while_its_original_is_l
     assert removed.status_code == 200, removed.text
     assert client.post(base + "/review-model-trial", json=reverse).status_code == 409
     after = post_review(client, case, selection(client, case))
-    assert after["receipt"]["status"] == "pending" and after["first_calls"] == 0
+    # The ledger stays live through the first intake, so its chain still decides.
+    assert (after["receipt"]["status"], after["receipt"]["lower"], after["receipt"]["upper"],
+            after["first_calls"]) == ("accepted", "7.85", "11.15", 0)
     assert client.get(history_url).json() == history
 
 
 @pytest.mark.parametrize("note_row", [4, 5])
-def test_explicit_scoped_balance_is_admitted_by_rule_with_models_off(client, make_case, monkeypatch, note_row):
+def test_closed_chain_needs_no_scoped_description_with_models_off(client, make_case, monkeypatch, note_row):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     lines = declaration().decode().splitlines()
@@ -158,16 +182,15 @@ def test_explicit_scoped_balance_is_admitted_by_rule_with_models_off(client, mak
     intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: raw})
     result = post_review(client, case, selection(client, case))
     packet = result["packet"]
-    note = next(row for row in packet["records"] if row["id"] == "B1")
-    assert note["locator"]["source_row"] == note_row
-    assert client.get(note["locator"]["file_url"]).content == raw
+    # Balance chain (D4): the rule proves the ordinary balances itself, so the
+    # explicit description is neither cited nor needed to admit the range.
+    assert not any(row["structured"].get("evidence_kind") == "trace_balance_description" for row in packet["records"])
     assert (result["state"], result["first_calls"], result["recheck_calls"]) == ("rule", 0, 0)
     receipt = result["receipt"]
     assert (receipt["status"], receipt["lower"], receipt["upper"]) == ("accepted", "7.85", "11.15")
     original = client.get(f"/api/v1/cases/{case}/model-trial/receipts/{receipt['receipt_id']}").json()
-    assert any(item["member_path"] == NOTE_PATH and item["source_row"] == note_row for item in original["originals"])
-    assert trial_trace_decision.verify_and_recompute(case, packet, "B1", ("B1",)) is not None
-    note["locator"]["source_row"] = 9 - note_row
+    assert not any(item["member_path"] == NOTE_PATH for item in original["originals"])
+    # A description is never re-cited over a range the rule already decides.
     assert trial_trace_decision.verify_and_recompute(case, packet, "B1", ("B1",)) is None
 
 
@@ -190,8 +213,11 @@ def test_time_exclusion_preserves_amount_range_with_a_live_balance_declaration(c
             "source_flow_ids": [credit], "target_flow_ids": [debit],
         })
 
-    pending = review_late_credit()
-    assert pending["reason"] == "trace_time_exclusion" and pending["receipt"]["upper"] is None
+    # Balance chain (D4): the closed ledger already settles the later credit's
+    # share in the earlier debit (none), with or without the description.
+    early = review_late_credit()
+    assert (early["state"], early["receipt"]["status"], early["receipt"]["lower"], early["receipt"]["upper"]) == (
+        "rule", "accepted", "0.00", "0.00")
     filed = intake(client, case, {LEDGER_PATH: raw, NOTE_PATH: declaration()})
     accepted = review_late_credit()
     assert (accepted["state"], accepted["first_calls"], accepted["recheck_calls"]) == ("rule", 0, 0)
@@ -203,23 +229,36 @@ def test_time_exclusion_preserves_amount_range_with_a_live_balance_declaration(c
     client.delete(base + f"/sources/{filed['source_id']}/operation",
                   params={"expected_batch_id": filed["batch_id"]}).raise_for_status()
     back = review_late_credit()
-    assert back["reason"] == "trace_time_exclusion" and back["receipt"]["upper"] is None
+    assert (back["receipt"]["status"], back["receipt"]["lower"], back["receipt"]["upper"]) == ("accepted", "0.00", "0.00")
     assert client.get(history).raise_for_status().json()["receipt"] == receipt
 
 
-@pytest.mark.parametrize(("note", "intermediate"), [
-    (declaration(account="SYN-DIFFERENT-BOOK"), "17.20"),
-    (declaration(issuer="SYN DIFFERENT BANK"), "17.20"),
-    (declaration(day="2032-02-11"), "17.20"),
-    (declaration(balance=AVAILABLE), "17.20"),
-    (declaration(balance="表中“余额”可能指账面余额或可用余额，本资料未说明采用哪一种。"), "17.20"),
-    (declaration(), "17.21"),
+# Balance chain (D4): a description for another account, bank or day does not
+# touch this ledger, whose own balances close; a single balance cell that does
+# not close (17.21) splits the chain but leaves both sides standing with every
+# amount counted. The rule then admits the range itself. A description of this
+# range that names an available balance still withholds the chain. One that
+# leaves the meaning open names no other balance, so it withholds nothing
+# (review N1: only an explicit other meaning vetoes).
+@pytest.mark.parametrize(("note", "intermediate", "chain_decides"), [
+    (declaration(account="SYN-DIFFERENT-BOOK"), "17.20", True),
+    (declaration(issuer="SYN DIFFERENT BANK"), "17.20", True),
+    (declaration(day="2032-02-11"), "17.20", True),
+    (declaration(balance=AVAILABLE), "17.20", False),
+    (declaration(balance="表中“余额”可能指账面余额或可用余额，本资料未说明采用哪一种。"), "17.20", True),
+    (declaration(), "17.21", True),
 ])
-def test_model_agreement_cannot_admit_a_wrong_scope_or_unreconciled_balance(client, make_case, monkeypatch, note, intermediate):
+def test_model_agreement_cannot_admit_a_wrong_scope_or_unreconciled_balance(client, make_case, monkeypatch, note, intermediate,
+                                                                           chain_decides):
     requests = provider(client, monkeypatch)
     case = make_case()
     intake(client, case, {LEDGER_PATH: ledger(intermediate), NOTE_PATH: note})
     answer = post_review(client, case, selection(client, case))
+    if chain_decides:
+        assert requests == [] and (answer["state"], answer["first_calls"]) == ("rule", 0)
+        assert (answer["receipt"]["status"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == (
+            "accepted", "7.85", "11.15")
+        return
     assert len(requests) == answer["first_calls"] == 2
     assert answer["receipt"]["status"] == "pending"
     assert answer["packet"]["facts"]["conditional_group_share"] is None
@@ -240,11 +279,16 @@ def test_conflicting_balance_basis_in_another_active_original_stays_pending(clie
     assert answer["packet"]["facts"]["conditional_group_share"] is None
 
 
-def test_conflicting_balance_basis_in_a_different_directory_of_the_same_original_stays_pending(client, make_case, monkeypatch):
+# A statement covering any record of a closed segment withholds the whole
+# segment (its balances are all of one kind): 09:04-09:05 covers TARGET1 only,
+# yet the one segment from SOURCE to TARGET2 is no longer a book balance.
+@pytest.mark.parametrize(("since", "until"), [("09:04", "09:05"), ("09:06", "09:06")])
+def test_conflicting_balance_basis_in_a_different_directory_of_the_same_original_stays_pending(
+        client, make_case, monkeypatch, since, until):
     provider(client, monkeypatch)
     case = make_case()
     intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(),
-                          "supplement/other.txt": declaration(since="09:04", until="09:05", balance=AVAILABLE)})
+                          "supplement/other.txt": declaration(since=since, until=until, balance=AVAILABLE)})
     answer = post_review(client, case, selection(client, case))
     assert answer["receipt"]["status"] == "pending"
     assert answer["packet"]["facts"]["conditional_group_share"] is None
@@ -287,25 +331,35 @@ def test_separate_description_for_a_different_ledger_scope_does_not_block_accept
     assert (answer["status"], answer["lower"], answer["upper"]) == ("accepted", "7.85", "11.15")
 
 
-def test_incomplete_case_description_scan_cannot_admit_a_positive_citation(client, make_case, monkeypatch):
+# The citation path is read where the chain leaves the ledger open (two-way
+# links). Review N1: an incomplete scan never withholds a closed chain.
+@pytest.mark.parametrize("closed", [False, True], ids=["two-way-ledger", "closed-chain"])
+def test_incomplete_case_description_scan_cannot_admit_a_positive_citation(client, make_case, monkeypatch, closed):
     requests = provider(client, monkeypatch)
     monkeypatch.setattr(trial_trace_decision, "_MAX_CASE_NOTES", 1)
     case = make_case()
-    intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration()})
+    intake(client, case, {LEDGER_PATH: ledger() if closed else two_way_ledger(), NOTE_PATH: declaration()})
     intake_note(client, case, declaration(account="OTHER", balance=AVAILABLE))
-    answer = post_review(client, case, selection(client, case))
+    answer = post_review(client, case, selection(client, case) if closed else two_way_selection(client, case))
+    assert requests == []
+    if closed:
+        assert (answer["state"], answer["receipt"]["status"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == (
+            "rule", "accepted", "7.85", "11.15")
+        return
     assert answer["packet"]["facts"]["trace_balance_scan_complete"] is False
     assert answer["receipt"]["status"] == "pending"
-    assert requests == []
 
 
-def test_unbound_positive_statement_cannot_supply_a_ledger_balance_basis(client, make_case, monkeypatch):
+def test_unbound_positive_statement_is_not_needed_where_the_chain_closes(client, make_case, monkeypatch):
     requests = provider(client, monkeypatch)
     case = make_case()
     intake(client, case, {LEDGER_PATH: ledger()})
     intake_note(client, case, declaration())
     answer = post_review(client, case, selection(client, case))
-    assert answer["receipt"]["status"] == "pending"
+    # Balance chain (D4): the ledger's own closed balances decide by rule; the
+    # unbound statement is still not what supplies the basis.
+    assert (answer["state"], answer["receipt"]["status"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == (
+        "rule", "accepted", "7.85", "11.15")
     assert requests == []
 
 
@@ -329,7 +383,8 @@ def test_dated_card_or_name_lookup_keeps_its_binding_in_the_cited_range_receipt(
     stored = client.get(base + f"/model-trial/receipts/{receipt['receipt_id']}").json()
     assert any(item["source_id"] == registration["source_id"] and item["source_row"] == 2
                for item in stored["originals"])
-    assert any(item["member_path"] == NOTE_PATH and item["source_row"] == 4 for item in stored["originals"])
+    # Balance chain (D4): the rule admits the range from the ledger itself, without citing the description.
+    assert not any(item["member_path"] == NOTE_PATH for item in stored["originals"])
 
 
 @pytest.mark.parametrize("proof", ["active", "account_inquiry", "changed", "ordinary", "archive", "archive_inquiry",
@@ -415,19 +470,23 @@ def test_joint_trace_requires_physical_ledger_direction_for_a_blank_counterparty
             continue
         assert response.status_code == 200, response.text
         result = response.json()
+        # Balance chain (D4): 10.25 → 14.75 → 8.40 closes, so the ordinary 余额
+        # is the book balance: opening 7.00, two credits 7.75, then -6.35 holds
+        # 0.00 to 6.35 of them. The rule decides; no model is asked.
         assert (result["state"], result["reason"], result["first_calls"], result["recheck_calls"]) == (
-            "pending", "ledger_evidence_missing", 0, 0)
+            "rule", "ledger_range_available", 0, 0)
         facts = result["packet"]["facts"]
-        assert facts["checks"]["ledger_roles"] is True and facts["checks"]["own_balance"] is False
+        assert facts["checks"]["ledger_roles"] is True and facts["checks"]["own_balance"] is True
         assert facts["checks"]["currency_amount"] is True and facts["currency"] == "CNY"
-        assert (facts["source_count"], facts["target_count"], facts["conditional_group_share"]) == (2, 1, None)
-        assert result["receipt"]["status"] == "pending" and result["receipt"]["lower"] is None
+        assert (facts["source_count"], facts["target_count"], facts["opening_balance"]) == (2, 1, "7.00")
+        assert (result["receipt"]["status"], result["receipt"]["lower"], result["receipt"]["upper"]) == (
+            "accepted", "0.00", "6.35")
         record = next(item for item in result["packet"]["records"] if item["id"] == f"F{missing}")
         assert record["raw"]["raw_payer_account"] == "" and record["locator"]["source_row"] == 2
         assert record["raw"]["amount"] == "3.25" and record["structured"]["book_direction"] == "in"
         assert record["locator"]["member_path"] == member
         history = base + f"/model-trial/receipts/{result['receipt']['receipt_id']}"
-        assert client.get(history).status_code == 404
+        assert client.get(history).status_code == 200
 
         if not reverse:
             wrong = client.post(base + "/review-model-trial", json={
@@ -445,7 +504,8 @@ def test_joint_trace_requires_physical_ledger_direction_for_a_blank_counterparty
                                 params={"expected_batch_id": completed["result"]["batch_id"]})
         assert removed.status_code == 200, removed.text
         assert client.post(base + "/review-model-trial", json=body).status_code == 409
-        assert client.get(history).status_code == 404
+        # The accepted receipt stays in the review history after the withdrawal.
+        assert client.get(history).status_code == 200
 
 def test_native_archive_checks_book_direction_on_the_registered_csv(client, make_case, monkeypatch):
     from test_folder_evidence import preview, table, transaction
@@ -777,3 +837,90 @@ def test_selected_trace_order_bounds_keep_same_direction_ties_as_separate_postin
     assert client.delete(original + "/operation", params={"expected_batch_id": saved["batch_id"]}).status_code == 200
     assert client.post(base + "/review-model-trial", json=request).status_code == 409
     assert client.get(flows).raise_for_status().json()["total"] == 0
+
+
+def test_cited_post_book_range_admits_a_ledger_the_chain_leaves_open(client, make_case, monkeypatch):
+    """The description path, where the balance chain cannot decide (links close both ways).
+
+    By hand: 3.25 other, +5.00 source, -5.00, +5.00 other, then the -5.00 target
+    holds 0.00 to 3.25 of the source (FIFO 3.25).
+    """
+    requests = provider(client, monkeypatch, abstain=True)
+    case = make_case()
+    raw = two_way_ledger()
+    intake(client, case, {LEDGER_PATH: raw})
+    receipt = intake(client, case, {LEDGER_PATH: raw, NOTE_PATH: declaration()})
+    base = f"/api/v1/cases/{case}"
+    request = two_way_selection(client, case)
+    answer = post_review(client, case, request)
+    assert (answer["state"], answer["first_calls"], answer["recheck_calls"]) == ("proposal", 2, 1)
+    accepted = answer["receipt"]
+    assert (accepted["status"], accepted["lower"], accepted["upper"], accepted["ledger_rows"]) == (
+        "accepted", "0.00", "3.25", 4)
+    facts = answer["packet"]["facts"]
+    assert facts["trace_balance_proof"]["column"] == 10
+    assert facts["trace_balance_proof"]["declared_ledger_rows"] == 4
+    assert (facts["opening_balance"], facts["closing_balance"], facts["attribution_status"]) == (
+        "3.25", "3.25", "unknown")
+    note = next(row for row in answer["packet"]["records"] if row["id"] == "B1")
+    assert note["locator"]["source_row"] == 4
+    assert client.get(note["locator"]["file_url"]).content == declaration()
+    material = json.dumps(requests, ensure_ascii=False)
+    assert all(item not in material for item in (BOOK, ISSUER, DAY, LEDGER_PATH, NOTE_PATH))
+    assert BALANCE in material and "第1日 09:00:00" in material
+    history = client.get(base + f"/model-trial/receipts/{accepted['receipt_id']}").json()
+    assert history["receipt"] == accepted
+    assert any(item["member_path"] == NOTE_PATH and item["source_row"] == 4 for item in history["originals"])
+    removed = client.delete(base + f"/sources/{receipt['source_id']}/operation",
+                            params={"expected_batch_id": receipt["batch_id"]})
+    assert removed.status_code == 200, removed.text
+    after = post_review(client, case, two_way_selection(client, case))
+    assert after["receipt"]["status"] == "pending" and after["first_calls"] == 0
+
+
+def test_explicit_scoped_balance_is_admitted_by_rule_where_the_chain_leaves_it_open(client, make_case, monkeypatch):
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    lines = declaration().decode().splitlines()
+    lines.insert(4, LIMIT)
+    raw = ("\n".join(lines) + "\n").encode()
+    intake(client, case, {LEDGER_PATH: two_way_ledger(), NOTE_PATH: raw})
+    result = post_review(client, case, two_way_selection(client, case))
+    packet = result["packet"]
+    note = next(row for row in packet["records"] if row["id"] == "B1")
+    assert note["locator"]["source_row"] == 4
+    assert (result["state"], result["first_calls"], result["recheck_calls"]) == ("rule", 0, 0)
+    assert (result["receipt"]["status"], result["receipt"]["lower"], result["receipt"]["upper"]) == (
+        "accepted", "0.00", "3.25")
+    assert trial_trace_decision.verify_and_recompute(case, packet, "B1", ("B1",)) is not None
+    note["locator"]["source_row"] = 5
+    assert trial_trace_decision.verify_and_recompute(case, packet, "B1", ("B1",)) is None
+
+
+def test_a_description_naming_another_balance_withholds_the_chain_for_every_reader(client, make_case, monkeypatch):
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+
+    def share(note):
+        case = make_case(f"Synthetic description reader {len(note or b'')}")
+        intake(client, case, {LEDGER_PATH: ledger(), **({NOTE_PATH: note} if note else {})})
+        flows = {row["trade_no"]: row for row in
+                 client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
+        return client.post("/api/analysis/principal", json={
+            "case_id": str(case), "account": flows["SOURCE"]["self_account"], "currency": "CNY",
+            "start": f"{DAY}T00:00:00", "end": f"{DAY}T23:59:59", "source_flow_id": flows["SOURCE"]["id"],
+            "target_flow_ids": [flows["TARGET1"]["id"]]}).json()
+
+    # The principal reader, not only trace review, gives way to the description.
+    assert share(None)["conditions"]["balance_kind"] == "post_book"
+    withheld = share(declaration(balance=AVAILABLE))
+    assert withheld["conditions"]["balance_kind"] == "unknown" and withheld["targets"] == []
+    # A description silent about what the balance means changes nothing.
+    assert share(declaration(balance=LIMIT))["conditions"]["balance_kind"] == "post_book"
+
+
+def test_a_description_silent_about_the_balance_does_not_hold_the_review(client, make_case, monkeypatch):
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(balance=LIMIT)})
+    receipt = post_review(client, case, selection(client, case))["receipt"]
+    assert (receipt["status"], receipt["lower"], receipt["upper"]) == ("accepted", "7.85", "11.15")

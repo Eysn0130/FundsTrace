@@ -8,6 +8,10 @@ earlier credit of OUT, or drop OUT as later than IN; only a posting order the
 ledger states decides, as the principal analysis reads the same day. EARLY is a
 day earlier and stays an earlier credit. Expected values are written by hand
 from these rows.
+
+The balance chain (D4) is such a stated order: 50.00 → 150.00 → 50.00 closes,
+so within that one closed segment IN posted before OUT, as a stated order 1, 2,
+3 says. The unknown cases leave IN's balance blank, which no chain can use.
 """
 import pytest
 
@@ -21,11 +25,11 @@ def row(payer, payee, amount, balance, stamp, ref, order=""):
         "交易时间": stamp, "记账顺序号": order, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref})
 
 
-def ledger(client, make_case, orders=("", "", "")):
+def ledger(client, make_case, orders=("", "", ""), chained=False):
     cid = make_case("Synthetic midnight navigation")
     imported = import_books(client, cid, [
         row("W", "B", "50.00", "50.00", "2026-01-01 10:00:00", "EARLY", orders[0]),
-        row("X", "B", "100.00", "150.00", "2026-01-02 00:00:00", "IN", orders[1]),
+        row("X", "B", "100.00", "150.00" if chained or any(orders) else "", "2026-01-02 00:00:00", "IN", orders[1]),
         row("B", "Z", "100.00", "50.00", "2026-01-02 09:00:00", "OUT", orders[2])])
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-IN"]["self_account"]}).status_code == 200
     return cid, {name: imported[f"SYN-B-{name}"]["id"] for name in ("EARLY", "IN", "OUT")} | {
@@ -48,14 +52,22 @@ def context(client, cid, anchor, side):
 
 
 UNKNOWN = {"status": "partial", "reasons": ["posting_order_unknown"]}
+OK = {"status": "ok", "reasons": []}
 
 
-def test_the_midnight_credit_is_not_an_earlier_source_of_the_day_s_debit(client, make_case):
-    cid, ids = ledger(client, make_case)
-    assert bulk(client, cid, ids["OUT"], "source") == ([ids["EARLY"]], UNKNOWN)
-    relations, ordering, position = context(client, cid, ids["OUT"], "payer")
-    assert relations == {ids["EARLY"]: "before", ids["IN"]: "same_time", ids["OUT"]: "anchor"}
-    assert (ordering, position) == (UNKNOWN, None)
+@pytest.mark.parametrize("chained", [False, True])
+def test_the_midnight_credit_is_not_an_earlier_source_of_the_day_s_debit(client, make_case, chained):
+    cid, ids = ledger(client, make_case, chained=chained)
+    if chained:
+        assert bulk(client, cid, ids["OUT"], "source") == (sorted([ids["EARLY"], ids["IN"]], key=int), OK)
+        relations, ordering, position = context(client, cid, ids["OUT"], "payer")
+        assert relations == {ids["EARLY"]: "before", ids["IN"]: "before", ids["OUT"]: "anchor"}
+        assert (ordering, position) == (OK, 3)
+    else:
+        assert bulk(client, cid, ids["OUT"], "source") == ([ids["EARLY"]], UNKNOWN)
+        relations, ordering, position = context(client, cid, ids["OUT"], "payer")
+        assert relations == {ids["EARLY"]: "before", ids["IN"]: "same_time", ids["OUT"]: "anchor"}
+        assert (ordering, position) == (UNKNOWN, None)
     # The principal analysis of the same day reads the same unknown order.
     principal = client.post("/api/analysis/principal", json={
         "case_id": str(cid), "currency": "CNY", "start": "2026-01-02T08:00:00", "end": "2026-01-02T10:00:00",
@@ -64,8 +76,15 @@ def test_the_midnight_credit_is_not_an_earlier_source_of_the_day_s_debit(client,
     assert (principal.json()["status"], principal.json()["reasons"]) == ("unknown", ["boundary_date_precision_unknown"])
 
 
-def test_the_day_s_debit_is_not_dropped_as_later_than_the_midnight_credit(client, make_case):
-    cid, ids = ledger(client, make_case)
+@pytest.mark.parametrize("chained", [False, True])
+def test_the_day_s_debit_is_not_dropped_as_later_than_the_midnight_credit(client, make_case, chained):
+    cid, ids = ledger(client, make_case, chained=chained)
+    if chained:
+        assert bulk(client, cid, ids["IN"], "target") == ([ids["OUT"]], OK)
+        relations, ordering, position = context(client, cid, ids["IN"], "payee")
+        assert relations == {ids["EARLY"]: "before", ids["IN"]: "anchor", ids["OUT"]: "after"}
+        assert (ordering, position) == (OK, 2)
+        return
     assert bulk(client, cid, ids["IN"], "target") == ([], UNKNOWN)
     relations, ordering, position = context(client, cid, ids["IN"], "payee")
     assert relations == {ids["EARLY"]: "before", ids["IN"]: "anchor", ids["OUT"]: "same_time"}
@@ -83,12 +102,13 @@ def test_a_stated_posting_order_still_places_the_midnight_credit(client, make_ca
     assert (ordering, position) == (ok, 3 if before else 2)
 
 
-def crowded(client, make_case, outs):
+def crowded(client, make_case, outs, chained=False):
     """B's ledger: IN 2026-01-02 00:00:00 X pays B 1000.00, then ``outs`` debits of 10.00 that day
-    from 08:00 hourly, and NEXT 2026-01-03 10:00:00 B pays Z 50.00."""
+    from 08:00 hourly, and NEXT 2026-01-03 10:00:00 B pays Z 50.00. IN's balance is blank
+    unless ``chained``; then 1000.00, 990.00, ... close and post IN before the day's debits."""
     cid = make_case("Synthetic crowded midnight day")
     balance = 1000
-    rows = [row("X", "B", "1000.00", "1000.00", "2026-01-02 00:00:00", "IN")]
+    rows = [row("X", "B", "1000.00", "1000.00" if chained else "", "2026-01-02 00:00:00", "IN")]
     for hour in range(8, 8 + outs):
         balance -= 10
         rows.append(row("B", f"D{hour}", "10.00", f"{balance}.00", f"2026-01-02 {hour:02d}:00:00", f"OUT{hour}"))
@@ -98,15 +118,26 @@ def crowded(client, make_case, outs):
     return cid, imported
 
 
+@pytest.mark.parametrize("chained", [False, True])
 @pytest.mark.parametrize("outs", [1, 6])
-def test_the_midnight_anchor_s_day_does_not_take_the_ranks_of_the_next_day(client, make_case, outs):
+def test_the_midnight_anchor_s_day_does_not_take_the_ranks_of_the_next_day(client, make_case, outs, chained):
     """However many debits share the midnight credit's day, the next day's debit is a proved later spend."""
-    cid, imported = crowded(client, make_case, outs)
+    cid, imported = crowded(client, make_case, outs, chained)
     anchor, following = imported["SYN-B-IN"]["id"], imported["SYN-B-NEXT"]["id"]
-    assert bulk(client, cid, anchor, "target") == ([following], UNKNOWN)
+    debits = [imported[f"SYN-B-OUT{hour}"]["id"] for hour in range(8, 8 + outs)]
     relations, ordering, _ = context(client, cid, anchor, "payee")
+    if chained:
+        # The closed chain posts IN first; the five nearest later debits follow in order.
+        nearest = [*debits, following][:5]
+        assert bulk(client, cid, anchor, "target") == (sorted(nearest, key=int), OK)
+        assert [relations[key] for key in nearest] == ["after"] * len(nearest)
+        # The detail window still treats a cut inside a day that holds a
+        # date-only record (the anchor itself) as unproved.
+        assert ordering == (OK if outs == 1 else {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]})
+        return
     assert relations[following] == "after"
-    assert [relations[imported[f"SYN-B-OUT{hour}"]["id"]] for hour in range(8, 8 + outs)] == ["same_time"] * outs
+    assert bulk(client, cid, anchor, "target") == ([following], UNKNOWN)
+    assert [relations[key] for key in debits] == ["same_time"] * outs
     assert ordering["reasons"] == ["posting_order_unknown"]
 
 

@@ -229,17 +229,21 @@ def test_fast_flow_unknown_outgoing_tie_is_whole_group_not_id_prefix(client, mak
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("known", [False, True, "unclosed"])
 def test_fast_flow_competing_incoming_tie_uses_source_order_or_stays_unknown(client, make_case, reverse, known):
     cid = make_case("Synthetic competing incoming prefix")
-    rows = [book_row("B", "A", "B", "100.00", "100.00", 0, 1 if known else "", "FIRST"),
-            book_row("B", "D", "B", "100.00", "200.00", 0, 2 if known else "", "SECOND"),
+    # Balance chain (D4): 100.00 → 200.00 → 100.00 closes, so even without a
+    # stated 记账顺序号 the balances post FIRST before SECOND. Only a first
+    # balance that does not close (200.00) leaves the tie unordered.
+    first = "200.00" if known == "unclosed" else "100.00"
+    rows = [book_row("B", "A", "B", "100.00", first, 0, 1 if known is True else "", "FIRST"),
+            book_row("B", "D", "B", "100.00", "200.00", 0, 2 if known is True else "", "SECOND"),
             book_row("B", "B", "C", "100.00", "100.00", 1, "", "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
     response = client.post("/api/analysis/run", json={"case_id": cid, "params": {
         "algorithms": ["fast_flows"], "ff_min_amount": "100.00", "ff_tolerance": 0}})
     assert response.status_code == 200, response.text
     pairs = response.json()["fast_flows"]["pairs"]
-    assert len(pairs) == int(known)
-    if known:
+    assert len(pairs) == int(known != "unclosed")
+    if known != "unclosed":
         assert str(pairs[0]["in_flow"]["id"]) == imported["SYN-B-FIRST"]["id"]

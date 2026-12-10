@@ -20,6 +20,9 @@ from .money import cny_spelling
 from .feedback_cancellations import cancellation_text
 
 POLICY = "table-paired-cancellation-v1"
+# Directions the shared balance chain proved (table_amount_sign.RUNNING_BASIS,
+# table_contracts.CHAIN_DIRECTION_BASIS).
+_CHAIN_BASES = frozenset(("source_running_balance", "balance_chain"))
 MOVEMENTS = frozenset({"positive", "negative", "zero", "unknown", "non_transaction", "header"})
 STATUSES = frozenset({"code_success", "text_success", "other"})
 ACTIONS = frozenset({"affirmative", "none", "conflict"})
@@ -108,8 +111,13 @@ def _observation(record, source, *, fractional_feedback=False):
         currency = ""
     account_hash = hash_value(account)
     scope = scope_digest(column, account_hash, currency) if account and currency else ""
+    # A row the balance chain settled (its source wrote no direction, or more
+    # than cents; at import or in the amount-sign reading) is no verified fund
+    # record here: never an original or witness.
     # A negative the amount-sign reading booked is no strict-pairing original.
-    quality = ("accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
+    quality = ("other" if record["details"].get("balance_chain_basis") or record["details"].get(
+                   "direction_basis") in _CHAIN_BASES else
+               "accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
                "other" if record["disposition"] == "accepted" else
                "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
@@ -202,8 +210,11 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
         return "cancellation_time_ambiguous", None, None
     if any(item["balance"] is None for item in (original, cancellation, witness)):
         return "cancellation_missing_balance", None, None
-    if ((witness["quality"] not in {"accepted", "valid_zero"} or witness["status"] not in {"code_success", "text_success"})
-            and witness["number"] not in proved):
+    # The same facts the commit check (validate_evidence) requires of a witness.
+    trusted = (witness["quality"] == "accepted" and witness["direction"] in {"in", "out"}
+               and witness["amount"] is not None and witness["amount"] > 0
+               or witness["quality"] == "valid_zero" and witness["amount"] == 0)
+    if (not trusted or witness["status"] not in {"code_success", "text_success"}) and witness["number"] not in proved:
         return "cancellation_witness_untrusted", None, None
     with localcontext() as context:
         context.prec = 50
@@ -372,13 +383,48 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
                 item["record"]["details"].update(item["critical"])
         excluded = {pair["original_record_no"] for pair in plan["cancellations"]}
         plan["rows"] = [row for row in plan["rows"] if row["_source_row"] not in excluded]
+        # Preview and commit run the same proof check: a member whose pairs
+        # the commit would reject keeps no pair here either (fail closed).
+        try:
+            validate_evidence(plan["records"])
+        except (ValueError, KeyError, TypeError):
+            # Revoke only the pairs whose own facts the commit would reject;
+            # the member's whole proof must then hold, or no pair stays.
+            by_number = {record["record_no"]: record for record in plan["records"]}
+            failing = [pair["original_record_no"] for pair in plan["cancellations"]
+                       if not all(_facts_hold(by_number[pair[key]], key)
+                                  for key in ("original_record_no", "cancellation_record_no", "witness_record_no"))]
+            revoke_pairs(plan, failing or [pair["original_record_no"] for pair in plan["cancellations"]],
+                         reason="cancellation_structure")
+            try:
+                validate_evidence(plan["records"])
+            except (ValueError, KeyError, TypeError):
+                revoke_pairs(plan, [pair["original_record_no"] for pair in plan["cancellations"]],
+                             reason="cancellation_structure")
     refresh_stats(plan)
     return plan
+
+
+def _facts_hold(record, key):
+    """Whether one participant's stored facts pass the commit's per-record check."""
+    notes = record["details"]
+    critical = {field: notes[field] for field in CRITICAL_FIELDS if field in notes}
+    role = {"original_record_no": "original", "cancellation_record_no": "cancellation"}.get(key)
+    try:
+        if critical.keys() != CRITICAL_FIELDS:
+            return False
+        _checked_facts(record, notes, critical, notes.get("cancellation_scope_sha256", ""),
+                       notes.get("cancellation_movement"), role)
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return False
+    return True
 
 
 _KEPT_FAILURES = frozenset(("cancellation_unlocated_record", "cancellation_missing_scope"))
 # No original found: no evidence against a pair (review F69, 乙).
 _NO_ORIGINAL = frozenset(("cancellation_missing_reference", "cancellation_reference_not_unique"))
+# The other validation issues of a row refused before its original was read.
+_UNSIGNED_ISSUES = frozenset(("negative_amount", "missing_direction"))
 
 
 def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, csv_format=None):
@@ -422,10 +468,23 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     # Review (F69, 乙): a pairing that found no original (no number, or one
     # not shared by exactly two rows) proves nothing against a pair; the
     # one reversal recognition's other steps may pair the row then.
+    # A row the pairing refused only as an unsigned negative (no direction
+    # written: cancellation_validation_failed beside negative_amount and
+    # missing_direction alone) was refused before any original was read:
+    # no evidence against a pair either (review of da73867, high B).
+    def unread(row):
+        found = by_row.get(row)
+        issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
+                  if issue]
+        reasons = [issue for issue in issues if issue.startswith("cancellation_")]
+        if not reasons or reasons[0] in _NO_ORIGINAL:
+            return True
+        return (reasons[0] == "cancellation_validation_failed"
+                and set(issues) - set(reasons) <= _UNSIGNED_ISSUES)
     rescued = {}
     for key, partner in fallback.get("rescue", {}).items():
         reasons = {failure(key[1]), failure(partner)} - {None}
-        if (key[1] not in paired and partner not in paired and reasons and reasons <= _NO_ORIGINAL
+        if (key[1] not in paired and partner not in paired and reasons and unread(key[1]) and unread(partner)
                 and key[1] not in rescued and partner not in rescued):
             rescued[key[1]], rescued[partner] = partner, key[1]
     rescue_roles = {}
@@ -526,6 +585,40 @@ def _decimal(value, *, optional=False):
     return amount
 
 
+def _checked_facts(record, notes, critical, scope, movement, role):
+    """One record's stored pair facts, checked as the commit checks them."""
+    if critical.keys() != CRITICAL_FIELDS:
+        raise ValueError("incomplete cancellation facts")
+    if (critical["cancellation_direction"] not in DIRECTIONS or critical["cancellation_quality"] not in QUALITIES
+            or critical["cancellation_action"] not in ACTIONS or critical["cancellation_status"] not in STATUSES
+            or critical["cancellation_account_column"] not in ACCOUNT_COLUMNS
+            or critical["cancellation_currency"] not in table_import._ISO_CURRENCIES
+            or not critical["cancellation_own_account_sha256"]
+            or any(value and not _HEX.fullmatch(value) for field in HASH_FIELDS for value in (critical[field],))
+            or scope != scope_digest(critical["cancellation_account_column"], critical["cancellation_own_account_sha256"], critical["cancellation_currency"])):
+        raise ValueError("invalid cancellation facts")
+    item = dict(amount=_decimal(critical["cancellation_amount"]), balance=_decimal(critical["cancellation_balance"], optional=True),
+                quality=critical["cancellation_quality"], direction=critical["cancellation_direction"],
+                action=critical["cancellation_action"], status=critical["cancellation_status"])
+    expected = "positive" if item["amount"] > 0 else "negative" if item["amount"] < 0 else "zero"
+    if movement != expected:
+        raise ValueError("conflicting cancellation movement")
+    if item["quality"] == "accepted":
+        if (item["amount"] <= 0 or item["direction"] not in {"in", "out"}
+                or item["status"] not in {"code_success", "text_success"}
+                or record["disposition"] not in {"accepted", "imported", "duplicate", "removed", "cancelled"}
+                or role == "cancellation" or not _HEX.fullmatch(notes.get("flow_sha256", ""))):
+            raise ValueError("invalid accepted cancellation fact")
+    elif item["quality"] == "valid_zero":
+        if (item["amount"] != 0 or item["status"] not in {"code_success", "text_success"}
+                or record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount"):
+            raise ValueError("invalid zero cancellation witness")
+    elif item["quality"] == "negative_only":
+        if item["amount"] >= 0 or notes.get("validation_issues") != "negative_amount":
+            raise ValueError("invalid negative cancellation fact")
+    return item
+
+
 def validate_evidence(records):
     """Rebuild full-member indexes and verify closed, rooted proofs from notes."""
     numbers, by_member = set(), defaultdict(list)
@@ -589,35 +682,7 @@ def validate_evidence(records):
                     "scope": scope, "time": time, "reference": reference, "movement": notes["cancellation_movement"],
                     "quality": "other", "amount": None, "balance": None, "direction": "", "action": "none", "status": "other", "critical": critical}
             if critical:
-                if critical.keys() != CRITICAL_FIELDS:
-                    raise ValueError("incomplete cancellation facts")
-                if (critical["cancellation_direction"] not in DIRECTIONS or critical["cancellation_quality"] not in QUALITIES
-                        or critical["cancellation_action"] not in ACTIONS or critical["cancellation_status"] not in STATUSES
-                        or critical["cancellation_account_column"] not in ACCOUNT_COLUMNS
-                        or critical["cancellation_currency"] not in table_import._ISO_CURRENCIES
-                        or not critical["cancellation_own_account_sha256"]
-                        or any(value and not _HEX.fullmatch(value) for field in HASH_FIELDS for value in (critical[field],))
-                        or scope != scope_digest(critical["cancellation_account_column"], critical["cancellation_own_account_sha256"], critical["cancellation_currency"])):
-                    raise ValueError("invalid cancellation facts")
-                item.update(amount=_decimal(critical["cancellation_amount"]), balance=_decimal(critical["cancellation_balance"], optional=True),
-                            quality=critical["cancellation_quality"], direction=critical["cancellation_direction"],
-                            action=critical["cancellation_action"], status=critical["cancellation_status"])
-                expected = "positive" if item["amount"] > 0 else "negative" if item["amount"] < 0 else "zero"
-                if item["movement"] != expected:
-                    raise ValueError("conflicting cancellation movement")
-                if item["quality"] == "accepted":
-                    if (item["amount"] <= 0 or item["direction"] not in {"in", "out"}
-                            or item["status"] not in {"code_success", "text_success"}
-                            or record["disposition"] not in {"accepted", "imported", "duplicate", "removed", "cancelled"}
-                            or role == "cancellation" or not _HEX.fullmatch(notes.get("flow_sha256", ""))):
-                        raise ValueError("invalid accepted cancellation fact")
-                elif item["quality"] == "valid_zero":
-                    if (item["amount"] != 0 or item["status"] not in {"code_success", "text_success"}
-                            or record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount"):
-                        raise ValueError("invalid zero cancellation witness")
-                elif item["quality"] == "negative_only":
-                    if item["amount"] >= 0 or notes.get("validation_issues") != "negative_amount":
-                        raise ValueError("invalid negative cancellation fact")
+                item.update(_checked_facts(record, notes, critical, scope, item["movement"], role))
             elif role:
                 raise ValueError("missing cancellation facts")
             observations.append(item)

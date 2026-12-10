@@ -288,11 +288,14 @@ assert.equal(context.edgeLabel(data.known),'3笔·¥9.06');
     assert event_resolution.summary(restored.json()["case_id"])["confirmed_events"] == confirmed
 
 
-def test_context_uses_utc_ties_and_does_not_order_mixed_ledger(client, make_case):
+@pytest.mark.parametrize("chained", [False, True])
+def test_context_uses_utc_ties_and_does_not_order_mixed_ledger(client, make_case, chained):
     from test_principal_book_model import book_row, import_books
     cid = make_case("Synthetic mixed context clock")
+    # Balance chain (D4): 20.00 → 15.00 → 10.00 closes, so TIE posted after IN
+    # although both share one UTC instant; a blank TIE balance leaves the tie open.
     rows = [book_row("B", "EXT", "B", "20.00", "20.00", 0, "", "IN"),
-            book_row("B", "B", "C", "5.00", "15.00", 1, "", "TIE"),
+            book_row("B", "B", "C", "5.00", "15.00" if chained else "", 1, "", "TIE"),
             book_row("B", "B", "D", "5.00", "10.00", 2, "", "LATER")]
     for row, stamp in zip(rows, TIMES):
         row["交易时间"] = stamp
@@ -300,8 +303,8 @@ def test_context_uses_utc_ties_and_does_not_order_mixed_ledger(client, make_case
     anchor = flows["SYN-B-IN"]
     context = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": 4}).json()
     assert {row["trade_no"]: row["context_relation"] for row in context["rows"]} == {
-        "SYN-B-IN": "anchor", "SYN-B-TIE": "same_time", "SYN-B-LATER": "after"}
-    assert "posting_order_unknown" in context["ordering"]["reasons"]
+        "SYN-B-IN": "anchor", "SYN-B-TIE": "after" if chained else "same_time", "SYN-B-LATER": "after"}
+    assert ("posting_order_unknown" in context["ordering"]["reasons"]) is not chained
     bare = book_row("B", "B", "E", "1.00", "9.00", 3, "", "BARE")
     bare["交易时间"] = "2026-04-06 01:02:03.456789"
     import_books(client, cid, [bare])
