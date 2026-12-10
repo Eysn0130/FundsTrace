@@ -92,3 +92,12 @@ jobs:
           name: llama-licenses
           path: lic
           retention-days: 3
+  gguf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pin a tiny public GGUF
+        run: |
+          curl -sSfL -o s.gguf "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf"
+          sha256sum s.gguf; stat -c %s s.gguf
+          curl -sSf https://huggingface.co/api/models/ggml-org/models | jq -r .sha
