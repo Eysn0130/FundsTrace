@@ -121,6 +121,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     // a failure says why (no paths) and leaves the rest of the app working.
     const note = document.createElement('p');
     note.className = 'harness-preparing'; note.setAttribute('role', 'status');
+    // Claim this window's case at once, as before; the open itself waits for the tree (dock.harnessFor).
+    const opening = dock().harness(window);
+    opening.catch(() => {});
     try {
       await dock().runtimeReady?.(state => {
         note.textContent = state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
@@ -132,7 +135,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       if (!note.isConnected) host.append(note);
       throw error;
     }
-    const path = await dock().harness(window);
+    const path = await opening;
     frame.src = path;
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Harness 会话未能启动')), 30000);

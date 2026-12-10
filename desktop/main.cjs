@@ -435,6 +435,8 @@ else {
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
       let harnessRuntimes = null, hostsFailure = null;
+      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
+      let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       if (agentWorkbench) {
         // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
         // antivirus), the panel is unavailable and everything else carries on.
@@ -472,7 +474,7 @@ else {
               : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
-          hostsReady.catch(error => { if (runtimes.state()?.harness?.state === 'ready') hostsFailure = 'harness_start_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
+          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { if (runtimes.state()?.harness?.state === 'ready') hostsFailure = 'harness_start_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           const startHost = async options => (await hostsReady)(options);
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot});
@@ -496,12 +498,12 @@ else {
       if (agentGateway) {
         ipcMain.handle('fundstrace:agent-tools', event => {
           if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
-          if (runtimeState().state !== 'ready') throw Error('PREPARING');
+          if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
           return agentGateway.openTools(event.sender.id).catch(error => { console.error('[agent-workbench] tools failed:', error?.message); throw Error('工具未能启动'); });
         });
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
-          if (runtimeState().state !== 'ready') throw Error('PREPARING');
+          if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
           return agentGateway.open(event.sender.id, caseId).catch(error => { console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动'); });
         });
         ipcMain.on('fundstrace:agent-revoke', event => {
@@ -584,30 +586,51 @@ else {
       // (runtime-unpack.cjs: ready, state, start); without that module (development, earlier packages) it is ready at once.
       function harnessRuntime() {
         let unpack = null;
-        if (app.isPackaged) { try { unpack = require('./runtime-unpack.cjs'); } catch { unpack = null; } }
+        // Only a missing module means an earlier layout; any other failure is the panel's to report.
+        if (app.isPackaged) {
+          try { unpack = require('./runtime-unpack.cjs'); }
+          catch (error) {
+            if (error?.code !== 'MODULE_NOT_FOUND' || !String(error.message).includes('runtime-unpack.cjs')) {
+              console.error('[agent-workbench] runtime unpack unavailable:', error?.message);
+              const failed = { state: 'failed', done: 0, total: 0, reason: 'unpack_failed' };
+              return { ready: () => Promise.reject(Error('unpack_failed')), state: () => ({ harness: failed }) };
+            }
+          }
+        }
         // Synthetic acceptance only: a stand-in that prepares slowly, or fails (harness/tests/unpack-fixture.cjs).
         else if (synthetic && process.env.FT_HARNESS_UNPACK_FIXTURE) unpack = require(path.join(__dirname, 'harness', 'tests', 'unpack-fixture.cjs'));
+        // The same Local folder the models use (models.cjs modelDirectory: LocalAppData\FundsTrace\models), so the
+        // uninstaller's clean-up of LocalAppData\FundsTrace\r finds it and nothing roams.
         if (unpack) return unpack.runtimeUnpack({ resourcesPath: process.resourcesPath,
-          localAppData: process.env.LOCALAPPDATA || app.getPath('appData'), notify: () => broadcastRuntimeState() });
+          localAppData: path.dirname(path.dirname(modelDirectory)), notify: () => broadcastRuntimeStateSoon() });
         const runtimeDir = app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE;
         return { ready: async () => ({ runtimeDir }), state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
       }
       // What a window may see: state, progress and a reason code; never a path.
+      // Ready only once the Hosts can start on the tree (hostsReady settled), so a failure there still shows its reason.
       function runtimeState() {
         if (!agentWorkbench || !harnessRuntimes) return { state: 'off' };
         if (hostsFailure) return { state: 'failed', reason: hostsFailure };
         const harness = harnessRuntimes.state()?.harness || {};
-        const state = ['idle', 'preparing', 'ready', 'failed'].includes(harness.state) ? harness.state : 'preparing';
+        let state = ['idle', 'preparing', 'ready', 'failed'].includes(harness.state) ? harness.state : 'preparing';
+        if (state === 'ready' && !hostsPrepared) state = 'preparing';
         const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
         return { state, done: count(harness.done), total: count(harness.total),
-          ...(state === 'failed' && typeof harness.reason === 'string' ? { reason: harness.reason.slice(0, 40) } : {}) };
+          ...(state === 'failed' ? { reason: REASONS.includes(harness.reason) ? harness.reason : 'unpack_failed' } : {}) };
       }
       function broadcastRuntimeState() {
+        clearTimeout(runtimeStateTimer); runtimeStateTimer = null;
         const snapshot = runtimeState();
         for (const win of windows) {
           const contents = shells.get(win)?.contents;
-          if (contents && !contents.isDestroyed() && owned.has(contents.id)) contents.send('funds-trace:runtime-state', snapshot);
+          if (contents && !contents.isDestroyed() && owned.has(contents.id) && pageAllowed(contents.getURL(), origin)) contents.send('funds-trace:runtime-state', snapshot);
         }
+      }
+      // Progress at most four times a second; a change of state goes at once.
+      function broadcastRuntimeStateSoon() {
+        const now = runtimeState().state;
+        if (now !== lastRuntimeState) { lastRuntimeState = now; broadcastRuntimeState(); return; }
+        runtimeStateTimer ??= setTimeout(broadcastRuntimeState, 250);
       }
       ipcMain.handle('funds-trace:runtime-state', event => {
         if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');

@@ -13,7 +13,8 @@
       if(next.state==='preparing'||next.state==='idle')return;
       stopWaiting?.();stopWaiting=null;preparing=false;
       for(const section of sections)section.render();
-      if(next.state==='ready')refresh().catch(()=>{});
+      // The models page also needs its account list again (its first request failed while preparing).
+      if(next.state==='ready')refresh(Boolean(document.querySelector('[data-settings-panel="models"]:not([hidden])'))).catch(()=>{});
     });
   }
   async function request(action) {
@@ -665,7 +666,9 @@
       drawFields();body.append(form);(choices||fieldsBox.querySelector('input,textarea'))?.focus();
     }
     sections.add(section);section.render();
-    refresh(id==='models').catch(()=>announce('暂时无法读取这些设置。'));
+    // While the Agent's components are preparing, the section says so (render) and refills when ready: no error.
+    refresh(id==='models').then(()=>{if(status.textContent==='暂时无法读取这些设置。')announce('')},
+      error=>{if(!/DSH_PREPARING/.test(error?.message))announce('暂时无法读取这些设置。')});
     const release=()=>{openEditor?.finishInput?.();disposed=true;sections.delete(section);seat.replaceChildren()};
     release.beforeClose=async()=>{
       if(modelWrite)await modelWrite;

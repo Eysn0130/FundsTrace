@@ -28,13 +28,14 @@ try {
   for (let i = 0; i < 80; i++) { state = await page.evaluate(() => window.FundsRuntimeState.get()); if (state.state === 'failed') break; await delay(250); }
   assert.deepEqual(state, {state: 'failed', reason: 'harness_start_failed'}, 'the panel learns why, without a path');
   const opened = await page.evaluate(() => window.FundsAgentWorkbench.open('1').then(() => 'opened', error => error.message));
-  assert.match(opened, /PREPARING/, 'opening answers at once');
-  const chat = page.frames().find(frame => frame.url().includes('/__agent/ui/index.html'));
-  if (chat) {
-    let note = '';
-    for (let i = 0; i < 40 && !note.includes('不可用'); i++) { note = await chat.evaluate(() => document.querySelector('.harness-preparing')?.textContent || '').catch(() => ''); await delay(250); }
-    assert.match(note, /Agent 暂不可用：Agent 组件未能启动/);
+  assert.match(opened, /UNAVAILABLE/, 'opening answers at once, as unavailable');
+  let note = '';
+  for (let i = 0; i < 80 && !note.includes('不可用'); i++) {
+    const chat = page.frames().find(frame => frame.url().includes('/__agent/ui/index.html'));
+    note = chat ? await chat.evaluate(() => document.querySelector('.harness-preparing')?.textContent || '').catch(() => '') : '';
+    await delay(250);
   }
+  assert.match(note, /Agent 暂不可用：Agent 组件未能启动/, 'the panel says why');
   const pid = app.process().pid;
   const children = execFileSync('ps', ['-axo', 'ppid=,command='], {encoding: 'utf8'}).split('\n').filter(line => line.trim().startsWith(pid + ' ') && /dsh\/lib\/bin\.js/.test(line));
   assert.deepEqual(children, [], 'no Harness process runs');

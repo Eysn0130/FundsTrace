@@ -18,6 +18,13 @@ try {
   let page;
   for (let i = 0; i < 240 && !page; i++) { page = app.context().pages().find(p => /^http:\/\/127\.0\.0\.1:\d+\/\?/.test(p.url())); if (!page) await delay(250); }
   assert.ok(page, 'the canvas opened while the Agent was still preparing');
+  // While preparing: switch to another case and back (A→B→A). The window must end bound to A, with A's conversation.
+  await page.locator('#caseSelect option').nth(1).waitFor({state: 'attached', timeout: 60000});
+  const caseA = await page.locator('#caseSelect').inputValue();
+  const caseB = await page.evaluate(a => [...document.querySelectorAll('#caseSelect option')].map(o => o.value).find(v => /^\d+$/.test(v) && v !== a), caseA);
+  const choose = value => page.evaluate(v => { const s = document.querySelector('#caseSelect'); s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); }, value);
+  await delay(1500); await choose(caseB); await delay(1500); await choose(caseA);
+  assert.equal((await page.evaluate(() => window.FundsRuntimeState.get())).state, 'preparing', 'the switches happened while preparing');
   const notes = new Set();
   let live = false;
   for (let i = 0; i < 240 && !live; i++) {
@@ -29,6 +36,10 @@ try {
   }
   assert.ok([...notes].some(note => /Agent 组件准备中… \d+%/.test(note)), 'progress was shown: ' + [...notes].join(' | '));
   assert.ok(live, 'the conversation started once ready');
+  const shown = await page.evaluate(() => { const f = [...document.querySelectorAll('#agentPreviewDock iframe')].find(x => !x.hidden); return f && {caseId: f.dataset.caseId, live: Boolean(f.contentDocument?.querySelector('iframe.harness-live')?.src)}; });
+  assert.deepEqual(shown, {caseId: caseA, live: true}, 'the visible panel is case A with its conversation');
+  const listed = await page.evaluate(async () => (await fetch('/__agent/outputs/list', {cache: 'no-store'})).status);
+  assert.equal(listed, 200, 'the window is bound (its case files list)');
   assert.deepEqual(await page.evaluate(() => window.FundsRuntimeState.get()), {state: 'ready', done: 40, total: 40});
   console.log('first use: progress shown (' + notes.size + ' steps), then the conversation started');
 } finally {

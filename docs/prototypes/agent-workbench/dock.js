@@ -25,7 +25,9 @@
     });
   }
   function harnessFor(caseId) {
-    if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = runtimeReady().then(() => window.FundsAgentWorkbench.open(caseId)); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
+    // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
+    // all if another case has been claimed meanwhile.
+    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId); }); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
     return harnessPath;
   }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
