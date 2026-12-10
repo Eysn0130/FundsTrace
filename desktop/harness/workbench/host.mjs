@@ -111,9 +111,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
         await rm(path.join(home,'dsh',name),{force:true});
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
-      await rm(agents,{recursive:true,force:true});
-      await mkdir(agents,{mode:0o700});
-      await cp(path.join(sourceHome,'agents'),agents,{recursive:true,verbatimSymlinks:true}).catch(absent);
+      // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
+      await cp(path.join(sourceHome,'agents'),agents,{recursive:true,force:true,verbatimSymlinks:true}).catch(absent);
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }

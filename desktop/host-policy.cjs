@@ -45,7 +45,7 @@ function popupKind(url, origin) {
 function appAddress(url, origin) {
   try {
     const target = new URL(url), app = new URL(origin);
-    const host = name => (name === 'localhost' || name === '[::1]' ? '127.0.0.1' : name);
+    const host = raw => { const name = raw.replace(/\.+$/, ''); return ['localhost', '[::1]', '0.0.0.0'].includes(name) ? '127.0.0.1' : name; };
     return target.port === app.port && host(target.hostname) === host(app.hostname) && ['http:', 'https:', 'ws:', 'wss:'].includes(target.protocol);
   } catch { return false; }
 }

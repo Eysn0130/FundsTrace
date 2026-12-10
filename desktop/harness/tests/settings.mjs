@@ -58,6 +58,7 @@ try {
     assert.ok(host.readback.permissionOptions.includes('auto'));
     const copied = await readFile(path.join(path.dirname(host.work), 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8');
     assert.match(copied, /transcriptView: compact/, 'the case Host carries the user layer');
+    assert.match(copied, /id: session-log-deepseek[\s\S]*?enabled: false/, 'the case Host starts with session logs off');
     const caseHome = path.dirname(host.work);
     assert.match(await readFile(path.join(caseHome, 'dsh', '.credentials.yaml'), 'utf8'), /SYNTHETIC_PROVIDER_KEY/, 'saved keys reach the case');
     assert.equal(await readFile(path.join(caseHome, 'agents', 'reviewer.md'), 'utf8'), '# synthetic agent\n', 'the user\'s agents reach the case');
