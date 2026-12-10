@@ -20,8 +20,7 @@ module.exports = {
   extraResources: [
     { from: backend, to: 'backend', filter: ['**/*'] },
     { from: path.join(__dirname, 'licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' },
-    { from: harnessStage, to: 'harness-runtime', filter: ['**/*'] },
-    { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
+        { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
     { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
       filter: ['workbench/**', 'policy/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
         '*.mjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
@@ -37,6 +36,10 @@ module.exports = {
     const resources = context.packager.getResourcesDir(context.appOutDir);
     const { verifyStage, verifyNode } = require('./harness/runtime/verify.cjs');
     if (context.electronPlatformName !== process.platform) throw new Error('Pack the Harness on its own platform (its receipts are per target)');
+    // The stage is a node_modules tree, which electron-builder will not copy as an extra resource: copied whole here.
+    const runtime = path.join(resources, 'harness-runtime');
+    await fs.promises.rm(runtime, { recursive: true, force: true });
+    await fs.promises.cp(harnessStage, runtime, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
     await verifyStage(path.join(resources, 'harness-runtime'), { mode: 'full' });
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));

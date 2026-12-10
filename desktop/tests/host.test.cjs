@@ -303,12 +303,12 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   ]);
   // The Agent panel's Harness sits beside app.asar in the layout Main reads (main.cjs runtimePaths).
   assert.deepEqual(builder.extraResources.slice(2).map(item => [path.relative(path.resolve(__dirname, '../..'), item.from).split(path.sep).join('/'), item.to]), [
-    ['build/desktop/harness/stage', 'harness-runtime'], ['build/desktop/harness/node', 'harness-node'],
+    ['build/desktop/harness/node', 'harness-node'],
     ['desktop/harness', 'harness-adapter'], ['docs/prototypes/agent-workbench', 'harness-adapter/ui']]);
-  const adapter = builder.extraResources[4].filter;
+  const adapter = builder.extraResources[3].filter;
   for (const kept of ['workbench/**', 'policy/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
   for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
-  // The packed Harness is read in full at packaging; another platform's pack is refused (receipts are per target).
+  // The stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; another platform's pack is refused (receipts are per target).
   await assert.rejects(builder.afterPack({ electronPlatformName: process.platform === 'win32' ? 'darwin' : 'win32', appOutDir: '/nonexistent',
     packager: { getResourcesDir: dir => path.join(dir, 'resources') } }), /its own platform/);
   // Missing native backend must fail rather than create an Electron-only package.
