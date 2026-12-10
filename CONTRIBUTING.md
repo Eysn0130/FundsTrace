@@ -236,7 +236,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻塞讨论，并禁止强推／删除；规则也覆盖管理员。先让检查产生实际成功结果，再将其设为 required，避免配置不存在的检查名。失败应修复或通过修复 PR 处理，不临时关闭保护绕过检查。
 
-[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经顾问模型审阅且检查通过后由 Claude Code 合并；GitHub 无法区分同一账号背后的人工与自动操作。
+[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经顾问模型审阅且检查通过后由 Claude Code 合并，多条施工线并行时的集成车次见 CLAUDE.md「并行施工与集成」；GitHub 无法区分同一账号背后的人工与自动操作。
 
 成员开始通过独立身份稳定提交后，由 Eysn0130 启用 **1 个批准＋必须由 Code Owner 批准＋新代码提交撤销旧批准**。届时其他成员的 PR 由 Eysn0130 批准；Eysn0130 自己发起的 PR 则需要另一位有写权限的真实 Code Owner，或改为由独立贡献者提交供其审核。不要制造自我批准、机器人代批或默认双审来满足门槛。审批流程、Code Owner 和凭据访问权限是不同层，AGENTS 不是权限隔离机制。
 
