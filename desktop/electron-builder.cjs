@@ -7,6 +7,8 @@ const backend = path.resolve(__dirname, '../build/desktop/backend/funds-trace-ba
 const harnessStage = path.resolve(__dirname, '../build/desktop/harness/stage');
 const harnessNode = path.resolve(__dirname, '../build/desktop/harness/node');
 const panelUi = path.resolve(__dirname, '../docs/prototypes/agent-workbench');
+// Built by scripts/build-windows.ps1 from the stage above (app/services/official_review_runtime.py).
+const reviewRuntime = path.resolve(__dirname, '../build/desktop/review-runtime');
 const windowsIcon = path.join(__dirname, 'assets/icon.ico');
 // The local review models' llama.cpp server (Windows only), staged by scripts/build-windows.ps1 from
 // desktop/llama-runtime.json: the pinned upstream files and the harvested Visual C++ runtime, with its receipt.
@@ -47,6 +49,16 @@ module.exports = {
     await verifyStage(path.join(resources, 'harness-runtime'), { mode: 'full' });
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
+    // The background review's own tree (Windows only): the review subset of the stage above, its profile and
+    // support files, and the same Node under the name excluded from Windows Error Reporting. The backend
+    // checks the subset file by file before every first review; here it is only copied whole and its Node checked against the reviewed digest.
+    if (process.platform === 'win32') {
+      const review = path.join(resources, 'review-runtime');
+      await fs.promises.rm(review, { recursive: true, force: true });
+      await fs.promises.cp(reviewRuntime, review, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
+      // The same reviewed Node bytes as harness-node, under the review's own file name.
+      await verifyNode(path.join(review, require('./review-runtime.cjs').NODE_NAME));
+    }
     if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,
