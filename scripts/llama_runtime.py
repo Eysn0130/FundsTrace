@@ -24,15 +24,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "desktop" / "llama-runtime.json"
-# DLLs every supported Windows (10 1809+, 11) provides in System32 and the
-# runtime's allow-listed PATH reaches. The Universal CRT (api-ms-win-crt-*,
-# ucrtbase) is part of the OS since Windows 10. The Visual C++ runtime is not.
-SYSTEM_DLLS = {
-    "kernel32.dll", "user32.dll", "advapi32.dll", "ws2_32.dll", "bcrypt.dll", "crypt32.dll", "shell32.dll",
-    "ole32.dll", "oleaut32.dll", "shlwapi.dll", "ntdll.dll", "secur32.dll", "iphlpapi.dll", "dbghelp.dll",
-    "ucrtbase.dll", "version.dll", "winmm.dll", "gdi32.dll", "comdlg32.dll", "psapi.dll", "rpcrt4.dll",
-}
-
+# Exactly the System32 DLLs the pinned b12548 files import, besides the api-ms-win-* sets (the Universal CRT is
+# part of Windows since 10; the Visual C++ runtime is not). A new import fails staging until it is reviewed here.
+SYSTEM_DLLS = {"kernel32.dll", "advapi32.dll", "psapi.dll", "crypt32.dll", "ws2_32.dll"}
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
@@ -156,7 +150,8 @@ def load_crt(pin, directory):
 def fetch(pin, archive=None):
     if archive is None:
         target = Path(tempfile.mkdtemp(prefix="funds-trace-llama-")) / pin["archive"]["name"]
-        urllib.request.urlretrieve(pin["archive"]["url"], target)
+        with urllib.request.urlopen(pin["archive"]["url"], timeout=60) as response, target.open("wb") as stream:
+            shutil.copyfileobj(response, stream)
         archive = target
     data = Path(archive).read_bytes()
     if len(data) != pin["archive"]["bytes"] or sha256(data) != pin["archive"]["sha256"]:

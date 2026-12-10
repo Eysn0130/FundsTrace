@@ -290,6 +290,7 @@ jobs:
           path: |
             源码 FundsTrace/build/desktop/backend/funds-trace-backend/build-manifest.json
             源码 FundsTrace/build/desktop/packaged-host-resources.json
+            源码 FundsTrace/build/desktop/llama-receipt.json
             源码 FundsTrace/build/desktop/native-*.json
             源码 FundsTrace/build/desktop/native-*.png
             源码 FundsTrace/build/desktop/windows-candidate.json

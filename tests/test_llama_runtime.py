@@ -140,3 +140,14 @@ def test_unresolved_imports_fail_and_the_runtime_is_not_a_system_dll():
     files = {"a.exe": pe(["b.dll", "msvcp140.dll", "api-ms-win-crt-heap-l1-1-0.dll", "kernel32.dll"]), "b.dll": pe()}
     assert lr.unresolved(files) == {"a.exe": ["msvcp140.dll"]}
     assert lr.pe_imports(pe(["Kernel32.DLL"])) == ["kernel32.dll"] and lr.pe_imports(b"text") is None
+
+
+def test_the_candidate_binds_its_runtime_receipt():
+    # The receipt is how the packed and installed runtime is checked, so the candidate's manifest and checksum list
+    # name it (candidate_recheck then refuses a changed receipt), and the evidence artifact keeps it.
+    build = (ROOT / "scripts" / "build-windows.ps1").read_text(encoding="utf-8")
+    sums = next(line for line in build.splitlines() if line.lstrip().startswith("foreach ($File in @($NativeManifest"))
+    assert "'llama-receipt.json'" in sums
+    assert "llamaRuntimeReceiptSha256 = Get-Sha256 (Join-Path $EvidenceRoot 'llama-receipt.json')" in build
+    workflow = (ROOT / ".github" / "workflows" / "windows-candidate.yml").read_text(encoding="utf-8")
+    assert workflow.count("源码 FundsTrace/build/desktop/llama-receipt.json") == 2  # candidate and evidence artifacts

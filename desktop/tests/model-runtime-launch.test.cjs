@@ -40,7 +40,8 @@ test('the installed Windows app describes the pinned server and the manifest wei
 });
 
 test('a model description that cannot be formed leaves the models off instead of the app', t => {
-  for (const localModels of [undefined, null, { directory: 'models', totalMemory: 16 * GiB },
+  for (const localModels of [undefined, null, { directory: 'models', totalMemory: 16 * GiB }, { directory: '\\models', totalMemory: 16 * GiB },
+    { directory: 'C:models', totalMemory: 16 * GiB },
     { directory: WINDOWS_MODELS, totalMemory: 16 * GiB, manifestFile: path.join(os.tmpdir(), 'missing-funds-trace-manifest.json') }])
     assert.equal(modelRuntimeConfig({ resourcesPath: WINDOWS_RESOURCES, localModels }), undefined);
   const broken = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-manifest-')), 'manifest.json');
@@ -55,7 +56,9 @@ test('only the installed Windows app, outside synthetic and trial runs, starts l
   const dataDir = path.join(resources, 'data');
   const localModels = { directory: WINDOWS_MODELS, totalMemory: 16 * GiB };
   const packaged = launchConfig({ packaged: true, platform: 'win32', arch: 'x64', resourcesPath: resources, dataDir, localModels, env: {} });
-  assert.equal(packaged.modelRuntime.server, path.win32.join(resources, 'llama', LLAMA_SERVER));
+  // Off Windows the temporary resources folder is a POSIX path, which is no drive or UNC root: no models then either.
+  if (process.platform === 'win32') assert.equal(packaged.modelRuntime.server, path.win32.join(resources, 'llama', LLAMA_SERVER));
+  else assert.equal(Object.hasOwn(packaged, 'modelRuntime'), false);
   assert.equal(Object.hasOwn(launchConfig({ packaged: true, platform: 'win32', arch: 'x64', resourcesPath: resources, dataDir, env: {} }), 'modelRuntime'), false);
   const python = path.join(resources, 'python'); fs.writeFileSync(python, 'not executed');
   for (const config of [

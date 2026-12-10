@@ -76,12 +76,14 @@ function downloadAllowed(url, origin) {
 // Either a well-formed description or nothing: a problem here leaves the models off (runtime_absent), never the app.
 const LLAMA_SERVER = 'funds-trace-llama-server.exe';
 const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-4b'];
+// Fully qualified: a drive (C:\) or UNC (\\server\share\) root, as the backend's PureWindowsPath.is_absolute() requires.
+const fullyQualified = value => typeof value === 'string' && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/])/.test(value);
 function modelRuntimeConfig({ resourcesPath, localModels }) {
   try {
     const { directory, totalMemory, manifestFile } = localModels;
     const { belowMemoryFloor, loadManifest } = require('./models.cjs');
     const server = path.win32.join(resourcesPath, 'llama', LLAMA_SERVER);
-    if (!path.win32.isAbsolute(server) || !path.win32.isAbsolute(directory)) return undefined;
+    if (!fullyQualified(server) || !fullyQualified(directory)) return undefined;
     const files = new Map(loadManifest(manifestFile).files.map(file => [file.id, file]));
     if (!MODEL_ROLES.every(role => files.has(role))) return undefined;
     const weights = Object.fromEntries(MODEL_ROLES.map(role => {

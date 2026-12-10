@@ -18,7 +18,8 @@ $Minimum = [version]$Pin.minVersion
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $Installs = @(& $VsWhere -products * -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
 if ($LASTEXITCODE -ne 0 -or $Installs.Count -lt 1) { throw 'No Visual Studio 2026 installation with the x64 C++ tools.' }
-$Vs = $Installs | Sort-Object | Select-Object -Last 1
+if ($Installs.Count -ne 1) { throw "More than one Visual Studio 2026 installation; harvest from a machine with exactly one: $($Installs -join '; ')" }
+$Vs = $Installs[0]
 $RedistVersion = (Get-Content -Raw -LiteralPath (Join-Path $Vs 'VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt')).Trim()
 if ($RedistVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Unexpected redist version file.' }
 $X64 = Join-Path $Vs "VC\Redist\MSVC\$RedistVersion\x64"
@@ -42,7 +43,11 @@ foreach ($Name in $Pin.files) {
     if ([BitConverter]::ToUInt16($Bytes, $Pe + 4) -ne 0x8664) { throw "$Name is not an x64 image." }
     $Signature = Get-AuthenticodeSignature -LiteralPath $File.FullName
     if ($Signature.Status -ne 'Valid') { throw "$Name has no valid signature." }
+    # The Authenticode check above already covers time (countersigned) and trust; the chain is only for the root's
+    # identity, so an expired signer certificate or an offline revocation server does not reject a genuine runtime.
     $Chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+    $Chain.ChainPolicy.RevocationMode = 'NoCheck'
+    $Chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid'
     if (-not $Chain.Build($Signature.SignerCertificate)) { throw "$Name's signing chain does not build." }
     $RootSubject = $Chain.ChainElements[$Chain.ChainElements.Count - 1].Certificate.Subject
     if ($RootSubject -notmatch '^CN=Microsoft Root Certificate Authority( \d+)?, O=Microsoft Corporation') { throw "$Name is not chained to the Microsoft root." }

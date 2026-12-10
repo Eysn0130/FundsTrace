@@ -6,8 +6,6 @@ name: Model runtime (Windows and macOS)
 # Visual C++ runtime from a Visual Studio 2026 machine) with a tiny public
 # toy GGUF. No product weights, no case data.
 on:
-  push:
-    branches: [claude/model-runtime-s1b]  # TEMPORARY while S1b is built; removed before the PR
   pull_request:
     branches: [main]
     paths:
@@ -20,8 +18,11 @@ on:
       - scripts/llama_runtime.py
       - scripts/harvest-vc-runtime.ps1
       - desktop/llama-runtime.json
+      - desktop/llama-runtime.cjs
       - desktop/host-policy.cjs
       - desktop/backend.cjs
+      - desktop/models.cjs
+      - desktop/main.cjs
       - .github/workflows/model-runtime-windows.yml
   workflow_dispatch:
 
@@ -80,12 +81,11 @@ jobs:
           if [ -x .venv/Scripts/python.exe ]; then py=.venv/Scripts/python.exe; else py=.venv/bin/python; fi
           uv pip sync --python "$py" --require-hashes requirements-dev.lock
           echo "PY=$py" >> "$GITHUB_ENV"
-      - name: Stage the shipped llama.cpp server and a tiny public GGUF
+      - name: Download this run's Visual C++ runtime
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          PYTHONUTF8: '1'
         run: |
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $api = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=vc-runtime-$env:GITHUB_RUN_ID"
@@ -94,16 +94,37 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'vc-runtime.zip'
           Invoke-WebRequest -Uri $artifacts[0].archive_download_url -Headers $headers -OutFile $zip
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'vc-runtime')
+      - name: Stage the shipped llama.cpp server and a tiny public GGUF
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
           $llama = Join-Path $env:RUNNER_TEMP '安装 资源\llama'
           & $env:PY scripts/llama_runtime.py stage $llama --crt (Join-Path $env:RUNNER_TEMP 'vc-runtime') --receipt (Join-Path $env:RUNNER_TEMP 'llama-receipt.json')
           if ($LASTEXITCODE -ne 0) { throw 'Staging failed.' }
-          node desktop/llama-runtime.cjs $llama (Join-Path $env:RUNNER_TEMP 'llama-receipt.json')
+          node desktop/llama-runtime.cjs $llama --receipt (Join-Path $env:RUNNER_TEMP 'llama-receipt.json')
           if ($LASTEXITCODE -ne 0) { throw 'The staged runtime differs from its pin or receipt.' }
           $gguf = Join-Path $env:RUNNER_TEMP 'stories260K.gguf'
           Invoke-WebRequest -Uri "https://huggingface.co/ggml-org/models/resolve/$env:TINY_GGUF_REVISION/tinyllamas/stories260K.gguf" -OutFile $gguf
           if ((Get-FileHash -LiteralPath $gguf -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TINY_GGUF_SHA256) { throw 'The toy GGUF differs from its pin.' }
           "FUNDS_TRACE_LLAMA_DIR=$llama" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "FUNDS_TRACE_TINY_GGUF=$gguf" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: The Microsoft signature check accepts an older genuine runtime and refuses other signers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Python's own vcruntime140.dll is an older Microsoft build (its signer certificate may have expired; the
+          # timestamped signature stays valid). node.exe is validly signed, but not by Microsoft.
+          $older = Join-Path $env:pythonLocation 'vcruntime140.dll'
+          if (-not (Test-Path -LiteralPath $older)) { throw 'No older Visual C++ runtime next to Python.' }
+          (Get-AuthenticodeSignature -LiteralPath $older).SignerCertificate | Format-List Subject, NotAfter
+          $env:FUNDS_TRACE_CONTROL = $older
+          node -e "require('./desktop/llama-runtime.cjs').microsoftSigned([process.env.FUNDS_TRACE_CONTROL])"
+          if ($LASTEXITCODE -ne 0) { throw 'An older genuine Microsoft runtime was refused.' }
+          $env:FUNDS_TRACE_CONTROL = (Get-Command node).Source
+          node -e "try { require('./desktop/llama-runtime.cjs').microsoftSigned([process.env.FUNDS_TRACE_CONTROL]); process.exit(3) } catch (error) { console.log(error.message) }"
+          if ($LASTEXITCODE -ne 0) { throw 'node.exe passed as signed by Microsoft.' }
       - name: On a clean Windows (container without the Visual C++ runtime), the server starts only with its own copy
         if: runner.os == 'Windows'
         shell: pwsh
@@ -127,6 +148,7 @@ jobs:
         shell: bash
         env:
           PYTHONUTF8: '1'
+          FUNDS_TRACE_REQUIRE_REAL_LLAMA: ${{ runner.os == 'Windows' && '1' || '' }}
         run: >-
           "$PY" -m pytest tests/test_model_runtime.py tests/test_model_runtime_real_windows.py
           "tests/test_desktop_backend.py::test_model_runtime_bootstrap_shape"

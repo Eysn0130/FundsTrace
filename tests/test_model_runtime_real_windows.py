@@ -20,6 +20,9 @@ from app.services import model_runtime as mr
 
 LLAMA = os.environ.get("FUNDS_TRACE_LLAMA_DIR")
 GGUF = os.environ.get("FUNDS_TRACE_TINY_GGUF")
+# The Windows model runtime workflow sets FUNDS_TRACE_REQUIRE_REAL_LLAMA, so there a missing server fails instead of skipping.
+if os.environ.get("FUNDS_TRACE_REQUIRE_REAL_LLAMA") == "1" and (os.name != "nt" or not LLAMA or not GGUF):
+    raise RuntimeError("The real llama.cpp server test is required here but its server or GGUF is missing")
 pytestmark = pytest.mark.skipif(os.name != "nt" or not LLAMA or not GGUF,
                                 reason="needs the staged Windows llama.cpp server and a tiny GGUF")
 RUNTIME_DLLS = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "libomp.dll"}

@@ -74,10 +74,10 @@ function readManifest(value, { allowLoopback = false } = {}) {
   return Object.freeze({ schema: 1, files: Object.freeze(files) });
 }
 
-// Parsed lazily by the service, so a damaged manifest disables models, not startup.
 // The one memory verdict: the download service and the backend's model runtime both use it.
 function belowMemoryFloor(totalMemory) { return !(Number(totalMemory) >= MEMORY_FLOOR); }
 
+// Parsed lazily by the service, so a damaged manifest disables models, not startup.
 function loadManifest(file = path.join(__dirname, 'model-manifest.json')) {
   return readManifest(JSON.parse(fs.readFileSync(file, 'utf8')));
 }

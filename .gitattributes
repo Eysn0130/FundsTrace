@@ -14,3 +14,4 @@
 tests/fixtures/native-bank/native-small.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 resources/rar-decoder/LICENSE.txt -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 desktop/licenses/llama-runtime-NOTICE.txt -text
+desktop/llama-runtime.json -text
