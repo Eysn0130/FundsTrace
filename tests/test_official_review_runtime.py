@@ -337,7 +337,8 @@ def test_cancel_ends_a_running_review_and_refuses_the_next(subset):
     done = _review(subset, None, before=later)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
-    assert WAIT - 1 < done.seconds < WAIT + 10 and len(done.seen) == 1, (done.seconds, done.host.facts)
+    if not (WAIT - 1 < done.seconds < WAIT + 10 and len(done.seen) == 1):
+        pytest.fail(f"cancel took {done.seconds:.1f}s; host facts " + json.dumps(done.host.facts))
     assert done.host.available() == host.UNAVAILABLE
     with pytest.raises(models.ProviderError):
         done.host.run(gate.PROMPT, protocol=wire.CHAT, gate_port=1, client_key="k" * 48, page_choices=(),
