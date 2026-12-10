@@ -83,7 +83,7 @@ def imported_packages(sources):
                 roots.add("@sveltejs/kit")
             elif not specifier.startswith((".", "/", "#", "$", "node:", "virtual:", "~")):
                 roots.add(package_name(specifier))
-        if path.suffix == ".css":
+        if path.suffix in {".css", ".scss"}:
             roots.update(package_name(specifier) for specifier in CSS_IMPORT.findall(text))
     return roots - OWN
 
