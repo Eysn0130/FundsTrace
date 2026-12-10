@@ -1,0 +1,181 @@
+"""The packaged review tree: one archive, unpacked below the user's folder and checked in full before a review."""
+import io
+import os
+from pathlib import Path
+import sys
+import tarfile
+import time
+
+import pytest
+
+from app.services import desktop_model_trial as models, official_review_host as host
+from app.services import official_review_runtime as runtime, official_review_wire as wire
+from app.services.official_review_gateway import OfficialReviewProvider
+import test_official_review_mcp as gate
+
+ROOT = Path(__file__).resolve().parents[1]
+REVIEW = ROOT / "desktop/review-runtime"
+FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
+installed = pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                               reason="needs the reviewed Harness installation")
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+
+
+def _pack(archive, files):
+    """The archive as the build makes it: files/, profile/ and the support files at its root."""
+    with tarfile.open(archive, "w") as tar:
+        tar.add(files, arcname="files")
+        tar.add(REVIEW / "profile", arcname="profile")
+        for name in runtime.SUPPORT_FILES:
+            tar.add(REVIEW / name, arcname=name)
+    return archive
+
+
+def _small_archive(archive):
+    """A stand-in tree for the checks that do not need the real Harness files."""
+    with tarfile.open(archive, "w") as tar:
+        for name in ("files/manifest.json", "profile/package.json", "relay.mjs"):
+            data = b"{}"
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    return archive
+
+
+def _host(tmp_path, archive):
+    return host.create_review_host({"archive": str(archive), "unpackRoot": str(tmp_path / "r"),
+                                    "node": str(tmp_path / "node")})
+
+
+def test_folder_name_follows_the_receipts():
+    name = runtime.target() if runtime.target() in runtime.RECEIPTS else "win32-x64"
+    identity = runtime.archive_id(name)
+    assert len(identity) == 8 and int(identity, 16) >= 0
+    assert runtime.archive_id("win32-x64") != runtime.archive_id("darwin-arm64")
+    # A changed profile is a different tree and so a different folder.
+    original = dict(runtime.PROFILE_FILES)
+    try:
+        runtime.PROFILE_FILES["package.json"] = "0" * 64
+        assert runtime.archive_id(name) != identity
+    finally:
+        runtime.PROFILE_FILES.clear()
+        runtime.PROFILE_FILES.update(original)
+
+
+def test_unpack_takes_regular_files_and_folders_only(tmp_path):
+    archive = tmp_path / "linked.tar"
+    with tarfile.open(archive, "w") as tar:
+        link = tarfile.TarInfo("files/link")
+        link.type, link.linkname = tarfile.SYMTYPE, "manifest.json"
+        tar.addfile(link)
+    with pytest.raises(models.ProviderError):
+        runtime.unpack(archive, tmp_path / "out")
+
+    assert runtime.unpack(_small_archive(tmp_path / "small.tar"), tmp_path / "ok") is True
+    assert (tmp_path / "ok/files/manifest.json").read_bytes() == b"{}"
+    assert runtime.unpack(tmp_path / "small.tar", tmp_path / "cancelled", lambda: True) is False
+
+
+def test_prepare_unpacks_once_and_checks_every_time(tmp_path, monkeypatch):
+    checked = []
+    monkeypatch.setattr(runtime, "verify", lambda files, node, profile: checked.append(files) or files / "cli")
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    stale = tmp_path / "r" / "v-00000000"
+    stale.mkdir(parents=True)
+    (tmp_path / "r" / "v-00000000.ok").write_bytes(b"")
+
+    assert review_host.available() is None
+    review_host.prepare()
+    folder = review_host._files.parent
+    assert review_host.prepared["unpacked"] is True and review_host._cli == folder / "files" / "cli"
+    assert folder.with_name(folder.name + ".ok").is_file()
+    # Earlier trees and their markers are gone: one tree per release.
+    assert sorted(entry.name for entry in (tmp_path / "r").iterdir()) == [folder.name, folder.name + ".ok"]
+
+    review_host.prepare()
+    assert review_host.prepared["unpacked"] is False and len(checked) == 2
+
+
+def test_a_tree_that_fails_its_check_is_unpacked_again(tmp_path, monkeypatch):
+    results = iter([False, True])
+
+    def verify(files, node, profile):
+        if not next(results):
+            raise models.ProviderError("official review installation invalid")
+        return files / "cli"
+
+    monkeypatch.setattr(runtime, "verify", verify)
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    review_host.prepare()
+    assert review_host.available() is None and review_host._cli is not None
+
+
+def test_two_failures_in_a_row_are_latched(tmp_path, monkeypatch):
+    def verify(*_args):
+        raise models.ProviderError("official review installation invalid")
+
+    monkeypatch.setattr(runtime, "verify", verify)
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    review_host.prepare()
+    assert review_host.prepared == {"failed": "verify_failed"}
+    assert review_host.available() == host.UNAVAILABLE
+    # A review never runs on an unchecked tree.
+    with pytest.raises(host.ReviewEnded):
+        review_host._verified()
+    assert not any(entry.name.endswith(".ok") for entry in (tmp_path / "r").iterdir())
+
+
+def test_a_tree_too_deep_for_windows_paths_is_not_unpacked(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "MAX_PATH", len(str(tmp_path)))
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    review_host.prepare()
+    assert review_host.prepared == {"failed": "path_too_long"}
+    assert review_host.available() == host.UNAVAILABLE
+
+
+def test_nothing_is_unpacked_while_the_review_is_switched_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", False)
+    monkeypatch.setattr(host.sys, "platform", "win32")
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    assert review_host.available() == host.UNAVAILABLE
+    review_host.prepare()
+    assert review_host.prepared is None and not (tmp_path / "r").exists()
+
+
+def test_cancel_during_unpack_leaves_no_marked_tree(tmp_path, monkeypatch):
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    monkeypatch.setattr(runtime, "unpack", lambda archive, folder, cancelled: review_host.cancel() or not cancelled())
+    review_host.prepare()
+    assert review_host.prepared == {"failed": "cancelled"}
+    assert not (tmp_path / "r").exists() or not any((tmp_path / "r").iterdir())
+
+
+def test_without_its_archive_the_review_is_unavailable(tmp_path):
+    assert _host(tmp_path, tmp_path / "missing.tar").available() == host.UNAVAILABLE
+
+
+@installed
+def test_a_review_runs_on_the_unpacked_tree(tmp_path):
+    files = Path(FILES)
+    archive = _pack(tmp_path / "review-runtime.tar", files)
+    review_host = host.create_review_host({"archive": str(archive), "unpackRoot": str(tmp_path / "用户 r"),
+                                           "node": NODE})
+    review_host.prepare()
+    assert review_host.prepared.get("unpacked") is True, review_host.prepared
+    assert review_host.available() is None
+
+    source = gate.Source(gate.ROWS)
+    with gate._model([gate.says(gate.ANSWER)], 0.5) as (port, _seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, review_host, wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, gate.ONE_PAGE, source.read, lambda: None, gate.BINDING)
+    assert answer == gate.ANSWER, provider.last_review_stage
+
+    # The next lease checks the same tree again without unpacking it.
+    started = time.monotonic()
+    review_host.prepare()
+    assert review_host.prepared["unpacked"] is False and review_host.available() is None
+    assert time.monotonic() - started < 60

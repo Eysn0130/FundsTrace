@@ -371,7 +371,8 @@ def _model_runtime_value(tmp_path):
 def test_model_runtime_bootstrap_shape(tmp_path):
     base = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": False}
     good = _model_runtime_value(tmp_path)
-    reviewed = dict(good, review={"runtime": str(tmp_path / "review"), "node": str(tmp_path / "node")})
+    reviewed = dict(good, review={"archive": str(tmp_path / "review-runtime.tar"), "unpackRoot": str(tmp_path / "r"),
+                                  "node": str(tmp_path / "node")})
     for value in (good, reviewed, dict(good, lowMemory=True)):
         assert read_bootstrap(io.StringIO(json.dumps(dict(base, modelRuntime=value)) + "\n"))["modelRuntime"] == value
 
@@ -386,7 +387,9 @@ def test_model_runtime_bootstrap_shape(tmp_path):
                   bad(weights=dict(weights, **{"d1-2b": dict(weights["d1-2b"], bytes=True)})),
                   bad(weights=dict(weights, **{"d1-2b": dict(weights["d1-2b"], sha256="A" * 64)})),
                   bad(weights=dict(weights, **{"d1-2b": dict(weights["d1-2b"], path="w.gguf")})),
-                  bad(review={"runtime": str(tmp_path)}), bad(review={"runtime": "r", "node": str(tmp_path)})):
+                  bad(review={"runtime": str(tmp_path)}), bad(review={"runtime": str(tmp_path), "node": str(tmp_path)}),
+                  bad(review=dict(reviewed["review"], unpackRoot="r")),
+                  bad(review=dict(reviewed["review"], extra=str(tmp_path)))):
         with pytest.raises(ValueError):
             read_bootstrap(io.StringIO(json.dumps(dict(base, modelRuntime=value)) + "\n"))
     # Never beside the isolated source trial or in synthetic mode.
