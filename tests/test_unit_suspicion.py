@@ -258,7 +258,9 @@ def test_a_statement_across_two_rows_after_the_records(text, second):
 RELEASED = ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "合同款人民币转入",
             "同城人民币跨行转账", "本行同名账户人民币转入", "支付某某计量检测公司服务费", "账户余额不足以扣款",
             "可用余额以银行系统记录为准", "可追溯计量的业务", "本行人民币活期转账", "活期计息入账",
-            "2026-07-01 10:00:00到账", "订单号:20261210123"]
+            "2026-07-01 10:00:00到账", "订单号:20261210123",
+            # Real-case review of dceeabe: 为主 assigns nothing; an x inside a code is no multiplier.
+            "余额以实际为准", "订单号AB12X34CD", "流水号12E34AB"]
 
 
 @pytest.mark.parametrize("place", ["note", "summary", "extra"])
@@ -329,3 +331,31 @@ def test_a_former_session_booking_rows_the_reading_now_holds_is_previewed_again(
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", unit_statement_reading.REPREVIEW, True), job
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+def test_a_plain_number_column_is_no_bare_scale():
+    """An unmapped column of plain values (9.99 followed by a tab) is neither a bare scale nor a statement."""
+    header = [*HEADER, "对手交易余额"]
+    rows = [header] + [[f"2026-07-0{i + 1} 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", str(i + 2), "CNY",
+                        "", "", "", value] for i, value in enumerate(["9.99\t", "-1,200.00 \t"])]
+    stream = io.StringIO(newline="")
+    csv.writer(stream, lineterminator="\n").writerows(rows)
+    assert booked(stream.getvalue().encode(), ".csv") == {"2026-07-01": Decimal(2), "2026-07-02": Decimal(3)}
+
+
+@pytest.mark.parametrize("text,multiplied", [("金额2x3", False), ("订单号AB12X34CD", False), ("金额2 x 3", True),
+                                             ("金额2×3", True), ("金额x100", True), ("amt x 1000", True)])
+def test_an_x_is_a_multiplier_only_as_its_own_token(text, multiplied):
+    from app import unit_suspicion
+    assert ("T3" in unit_suspicion.features(text)["T"]) is multiplied
+
+
+@pytest.mark.parametrize("text", ["以账户余额为主", "余额以实际为准", "余额为主要来源"])
+def test_a_fixed_phrase_with_wei_assigns_nothing(text):
+    from app import unit_suspicion
+    assert not unit_suspicion.unknown_object(text)
+
+
+def test_an_over_long_number_is_not_comparable():
+    from app import unit_suspicion
+    assert not unit_suspicion.wb("本笔手续费" + "1" * 35 + "元", {Decimal(5)})

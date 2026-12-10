@@ -70,7 +70,10 @@ _T1 = re.compile(
 _T2_FREE = re.compile(r"thousand|million|billion|trillion|hundred|lakh|crore")
 _T2_WORD = re.compile(r"(?<![a-z0-9])(?:[0-9]+k|k|m|mm|mn|mio|mil|bn|bil|w|thou|tsd|cents?)(?![a-z])|'000|000s|\(000\)")
 # T3: a multiplier, divisor, ratio or percentage.
-_T3 = re.compile(r"[×*x÷/^]\s*[0-9]|[0-9]\s*[×*x÷/^]|[0-9]\s*[%‰‱]|[0-9]e[0-9]|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
+# An x is a multiplier only as a token of its own (金额x100, amt x 1000, 100x, 2 x 3);
+# inside a run of letters and digits (AB12X34CD, 2x3) it is part of a code.
+_T3 = re.compile(r"[×*÷/^]\s*[0-9]|[0-9]\s*[×*÷/^]|(?<![a-z0-9])x\s*[0-9]|[0-9]\s+x\s+[0-9]|[0-9]\s*x(?![a-z0-9])|"
+                 r"[0-9]\s*[%‰‱]|(?<![a-z0-9])[0-9]+(?:\.[0-9]+)?e[0-9]+(?![a-z0-9])|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
                  r"[百千万]分之|倍|减半|折半|对半|翻番|乘|(?<!扣)除(?!外|另有|非)|缩小|放大|扩大|小数点|移位|"
                  r"(?<![a-z])(?:half|double|twice|times|per)(?![a-z])|multipl|divid")
 # T4: a currency other than the default. 人民币 counts only where something is counted in it.
@@ -85,7 +88,8 @@ _S_EXTRA = re.compile(r"整份|本账单|本对账单|本流水|本明细|每|�
 _V = re.compile(rf"{_VERBS}|单位|口径|以|按|用|依|照|(?<![a-z])(?:in|stated|expressed|denominated|presented|reported)"
                 rf"(?![a-z])|[:=(（]\s*(?=[0-9{_NUMERALS}十百千万亿分角厘])|[为是](?=[0-9{_NUMERALS}十百千万亿分角厘])")
 # Rule 4: an amount word, an assigning structure and an object not of the closed narrative words.
-_ASSIGNED = re.compile(rf"(?:金额|数额|发生额|余额|款额)的?{_FILL}(?:以|按|用|依|照|为|是|口径|单位|[:=]){_FILL}"
+# 为 in 为主, 为准, 为限, 为宜, 为止, 为由, 为例 assigns nothing (以账户余额为主).
+_ASSIGNED = re.compile(rf"(?:金额|数额|发生额|余额|款额)的?{_FILL}(?:以|按|用|依|照|为(?!主|准|限|宜|止|由|例)|是|口径|单位|[:=]){_FILL}"
                        rf"(?P<obj>[0-9a-z{_CJK}]{{1,10}})")
 
 
@@ -142,6 +146,9 @@ def features(text):
 def bare_scale(text):
     """Rule 3: only a scale is left once brackets, marks, the default currency, 元 and 单位 are removed."""
     spaced, compact = normalize(text)
+    # A plain number (9.99, -1,200.00, with spaces or tabs around) is a value, never a scale.
+    if re.fullmatch(r"[+-]?[0-9][0-9,]*(?:\.[0-9]+)?|[+-]?\.[0-9]+", compact):
+        return False
     rest = re.sub(r"人民币|rmb|cny|元|圆|单位|整|[^0-9a-z{0}]".format(_CJK), "", compact)
     if not rest:
         return False
@@ -233,7 +240,7 @@ def wb(text, amounts):
     for match in quantities:
         try:
             value = Decimal(match["number"].replace(",", "")) * _SCALES.get(match["scale"], Decimal(1))
-        except InvalidOperation:
+        except (InvalidOperation, ArithmeticError):  # an over-long number cannot be compared
             return False
         if value not in amounts:
             return False
