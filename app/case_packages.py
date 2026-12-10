@@ -50,7 +50,13 @@ JOURNAL_PKG_COLS = {
 # without the column restores sources that record none.
 SOURCE_READINGS_COL = "readings_json"
 READINGS_FORMAT = 10
-PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "readings": READINGS_FORMAT}
+# The cells no heading names and the members whose such cells were read
+# (review of df74368, H1; import_posting_overlap.UNNAMED): the
+# "unnamed_numbers" layer, format 12 (format 11 is main's trace_state layer),
+# beside the same-side layer. A package without it restores members whose
+# unnamed text is unknown.
+UNNAMED_FORMAT = 12
+PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "readings": READINGS_FORMAT, "unnamed_numbers": UNNAMED_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 EVIDENCE_PKG_COLS = {"evidence_sources": "source_id, batch_id, active"}
 OPERATION_PKG_COLS = {"import_source_operations": "source_id, batch_id, active"}
@@ -69,6 +75,11 @@ SAME_SIDE_PKG_COLS = {
     "source_number_members": "source_id, member_path",
     "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
+}
+# The unnamed_numbers layer: both tables together, declared or absent.
+UNNAMED_PKG_COLS = {
+    "source_number_unnamed": "source_id, member_path",
+    "source_number_unnamed_cells": SAME_SIDE_PKG_COLS["source_number_cells"],
 }
 # Tracing state (F31, F32), the "trace_state" layer: verification evidence
 # read from an original row while it was available, the dots of undecided
@@ -93,7 +104,7 @@ TRACE_FORMAT = 11
 PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
     "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
@@ -170,6 +181,22 @@ def export_package(case_id):
             # complete-member marks of such tables travel only beside cells.
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
+            # Sources whose readings say a commit read their complete members
+            # with their unnamed cells (B1, review of 1866aa1): a restored case
+            # knows those members from the reading, so without number cells
+            # the members are restored complete. Only a member such a source
+            # could not read whole travels, beside the cells.
+            from .services import import_posting_overlap
+            readers = sorted(row[0] for row in con.execute(
+                "select source_id,readings_json from import_sources where case_id=? and readings_json is not null",
+                [case_id]).fetchall()
+                if import_posting_overlap.posting_identity_version(row[1]) >= import_posting_overlap.UNNAMED_READ_IDENTITY)
+            has_cells = has_cells or bool(readers and con.execute("""select 1 from import_records r
+                    where r.case_id=? and r.source_id in (select unnest(?::varchar[]))
+                      and r.disposition in ('imported','duplicate')
+                      and not exists(select 1 from source_number_members n where n.case_id=r.case_id
+                                     and n.source_id=r.source_id and n.member_path=r.member_path) limit 1""",
+                                                       [case_id, readers]).fetchone())
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
             # Tracing state (the trace_state layer): receipts read from
             # originals the package does not carry, dots, judgments, removals.
@@ -184,6 +211,15 @@ def export_package(case_id):
             traced.update(trace_status=status, trace_unfinished=unfinished)
             has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
                                             [case_id]).fetchone())
+            # Unnamed cells and their read marks travel beside the number cells
+            # in their own layer, so a restored case reads them as the case did.
+            # The unnamed_numbers layer only where the reading cannot say it:
+            # unnamed cells stored, or read marks of a source recording no such
+            # reading (a former source classified by its receipt's header).
+            has_unnamed = has_cells and bool(con.execute("""select 1 from source_number_cells where case_id=? and kind='unnamed'
+                    union all select 1 from source_number_unnamed where case_id=?
+                      and source_id not in (select unnest(?::varchar[])) limit 1""",
+                                                         [case_id, case_id, readers]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -193,8 +229,9 @@ def export_package(case_id):
                 metadata["base_format"] = base_format
             # Each layer the case has is declared; the number is the highest layer's.
             layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
-                      *(("readings",) if has_readings else ()), *(("trace_state",) if verifications else ())]
-            if has_readings or verifications:
+                      *(("readings",) if has_readings else ()), *(("unnamed_numbers",) if has_unnamed else ()),
+                      *(("trace_state",) if verifications else ())]
+            if has_readings or has_unnamed or verifications:
                 metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -236,6 +273,8 @@ def export_package(case_id):
                 if table.startswith("source_") and table in SAME_SIDE_PKG_COLS and not has_cells \
                         or table.startswith("same_side_") and not same_side:
                     continue
+                if table in UNNAMED_PKG_COLS and not has_unnamed:
+                    continue
                 if table in TRACE_PKG_COLS and not verifications:
                     continue
                 path = Path(tmp) / f"{table}.parquet"
@@ -273,6 +312,10 @@ def export_package(case_id):
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, same_side]).write_parquet(str(path))
+                elif table in ("source_number_cells", "source_number_unnamed_cells"):
+                    con.sql(f"select {cols} from source_number_cells where case_id = ? and "
+                            + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),
+                            params=[case_id]).write_parquet(str(path))
                 else:
                     con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
                 rows += _parquet_row_count(con, path)
@@ -335,6 +378,10 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
         _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
     if "readings" in layers and "import_sources.parquet" not in names:
         _invalid("读法层须带来源追溯表")
+    unnamed = {f"{table}.parquet" for table in UNNAMED_PKG_COLS} & set(names)
+    if ("unnamed_numbers" in layers) != bool(unnamed) or unnamed and (
+            len(unnamed) != len(UNNAMED_PKG_COLS) or "same_side" not in layers):
+        _invalid("无列名原格层的两张表须随声明成对提供，且与同侧待核层同在")
     core = {f"{table}.parquet" for table in TRACE_PKG_COLS if table not in TRACE_OPTIONAL}
     if not (core <= set(trace_members) if "trace_state" in layers else not trace_members):
         _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
@@ -1093,6 +1140,9 @@ def _table_journals(check, paths):
                          if profile in table_import.VERIFIED_REFERENCE_PROFILES}
     tiered_sources = {source_id: digest for source_id, profile, _time, digest in tables if profile in table_import.TIERED_PROFILES}
     has_cancellation_profile = bool(table_archive.CANCELLATION_PROFILES.intersection(source_profiles.values()))
+    # A duplicate link of these carriers (an ordinary table, an archive or a
+    # folder member) may name its flow under the other date/clock separator.
+    respelled_duplicate_profiles = table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES
 
     for table, limit in (("import_members", table_archive.EVIDENCE_MAX_MEMBERS),
                          ("import_records", table_archive.EVIDENCE_MAX_RECORDS)):
@@ -1671,14 +1721,14 @@ def _table_journals(check, paths):
                     _invalid("原始观察与解析版本不符")
                 if ledger_entry["header_scope"] != header_regions.get((source_id, path)):
                     _invalid("来源记账范围与来源表头不一致")
-                # As below, only an ordinary table's duplicate link may name
-                # its flow under the other date/clock separator.
+                # As below, only a duplicate link may name its flow under the
+                # other date/clock separator.
                 if flow_id is not None and (ledger_entry["kind"] == "context"
                         or not (import_validation.duplicate_digest_matches(
-                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)))
+                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)),
+                                    (ledger_entry["row"].get("trade_no") or "",),
+                                    respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
-                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
                                 else table_import.flow_digest(ledger_entry["row"])
                                 == table_import.flow_digest(dict(zip(flow_fields, facts))))
                         or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
@@ -1949,12 +1999,16 @@ def _table_journals(check, paths):
                 if (linked_disposition != disposition or flow_id is None
                         or flow["amount"] is None or flow["amount"] <= 0
                         or flow["trade_time"] is None
-                        # Only an ordinary table's duplicate link may name its
-                        # flow under the other date/clock separator.
-                        or not (import_validation.duplicate_digest_matches(digest, flow)
+                        # Only a duplicate link (an ordinary table, archive or
+                        # folder member) may name its flow under the other
+                        # date/clock separator.
+                        # A duplicate may also name a flow whose transaction
+                        # number is another placeholder (F77, duplicate
+                        # reading v7): its field evidence states its own.
+                        or not (import_validation.duplicate_digest_matches(
+                                    digest, flow, import_validation.stated_trade_numbers(details),
+                                    respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
-                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
                                 else digest == table_import.flow_digest(flow))):
                     _invalid("自动表格流水与来源规范事实不一致")
                 if adopted_reference is not None:
@@ -2181,6 +2235,8 @@ def _validate_package(content, directory):
                 meta["format"] = meta["base_format"]
             elif mirror_members or same_side_members or trace_members or "base_format" in meta:
                 _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9，追踪状态须声明为层")
+            if layers is None and {f"{table}.parquet" for table in UNNAMED_PKG_COLS} & set(names):
+                _invalid("无列名原格层须随声明提供")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2258,8 +2314,9 @@ def _validate_package(content, directory):
                        else "source_id,record_no" if table == "import_records"
                        else "decision_id" if table in ("mirror_decisions", "same_side_decisions")
                        else "decision_id,flow_id,source_id,source_row" if table == "mirror_decision_members"
-                       else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
-                       else "source_id,member_path" if table == "source_number_members"
+                       else "source_id,member_path,source_row,column_index"
+                       if table in ("source_number_cells", "source_number_unnamed_cells")
+                       else "source_id,member_path" if table in ("source_number_members", "source_number_unnamed")
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
                        if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications"
                        else "canvas_id,anchor_id,direction" if table == "trace_pending"
@@ -2327,13 +2384,14 @@ def _validate_package(content, directory):
                 ]
                 if any(check.execute(query).fetchone() for query in checks):
                     _invalid("同笔认定表引用无效")
-            same_side_tables = {"source_number_cells", "source_number_members"} & paths.keys()
+            same_side_tables = {"source_number_cells", "source_number_members", *UNNAMED_PKG_COLS} & paths.keys()
             if same_side_tables and ("import_records" not in paths or "import_members" not in paths):
                 _invalid("同侧编号原格须与来源日志一同提供")
             # Every same-side column is required but a decision's supersedes:
             # a comparison with NULL would pass the checks below (review item 8).
-            for table in SAME_SIDE_PKG_COLS.keys() & paths.keys():
-                required = [column.strip() for column in SAME_SIDE_PKG_COLS[table].split(",") if column.strip() != "supersedes"]
+            for table in {**SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS}.keys() & paths.keys():
+                required = [column.strip() for column in {**SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS}[table].split(",")
+                            if column.strip() != "supersedes"]
                 if check.execute(f"select 1 from {table} where " + " or ".join(f"{column} is null" for column in required)
                                  + " limit 1").fetchone():
                     _invalid(f"{table} 含空值")
@@ -2354,6 +2412,29 @@ def _validate_package(content, directory):
                                         and r.member_path=c.member_path and r.source_row=c.source_row)
                         limit 1""").fetchone():
                     _invalid("同侧编号原格引用无效")
+            if "source_number_unnamed_cells" in paths:
+                # Cells no heading names: their heading names the column only
+                # (import_posting_overlap.unnamed_heading), the references as
+                # for the number cells.
+                if any(not isinstance(row[0], str) or not re.fullmatch(r"（无列名）C[1-9][0-9]{0,4}", row[0])
+                       or row[0] != f"（无列名）C{row[1]}" for row in check.execute(
+                            "select distinct heading,column_index from source_number_unnamed_cells").fetchall()):
+                    _invalid("无列名原格表头无效")
+                if check.execute("""select 1 from source_number_unnamed_cells c
+                        where length(c.literal) not between 1 and 512 or c.source_row < 2 or c.header_row < 1
+                          or c.header_row >= c.source_row or c.header_width not between 1 and 16384
+                          or c.column_index not between 1 and c.header_width
+                          or not exists(select 1 from import_records r where r.source_id=c.source_id
+                                        and r.member_path=c.member_path and r.source_row=c.source_row)
+                          or exists(select 1 from source_number_cells n where n.source_id=c.source_id
+                                    and n.member_path=c.member_path and n.source_row=c.source_row
+                                    and n.column_index=c.column_index)
+                        limit 1""").fetchone():
+                    _invalid("无列名原格引用无效")
+            if "source_number_unnamed" in paths and check.execute("""select 1 from source_number_unnamed n
+                    where not exists(select 1 from import_members m where m.source_id=n.source_id and m.member_path=n.member_path)
+                    limit 1""").fetchone():
+                _invalid("无列名原格的已读成员引用无效")
             if "source_number_members" in paths and check.execute("""select 1 from source_number_members n
                     where not exists(select 1 from import_members m where m.source_id=n.source_id and m.member_path=n.member_path)
                     limit 1""").fetchone():
@@ -2689,6 +2770,33 @@ def import_package(content):
                             select ?,s.new_id,p.member_path from read_parquet(?) p
                             join {mappings['import_sources']} s on s.old_id=p.source_id""",
                             [new_cid, str(paths["source_number_members"])])
+                    elif "import_records" in paths and "import_sources" in mappings:
+                        # No number cell travelled: every member of a source whose
+                        # readings say its commit read it whole was complete (the
+                        # exporter carries members whenever one was not), so the
+                        # restored case reads them as the case did (B1).
+                        from .services import import_posting_overlap
+                        readers = sorted(row[0] for row in con.execute(
+                            "select source_id,readings_json from import_sources where case_id=? and readings_json is not null",
+                            [new_cid]).fetchall()
+                            if import_posting_overlap.posting_identity_version(row[1]) >= import_posting_overlap.UNNAMED_READ_IDENTITY)
+                        if readers:
+                            con.execute("""insert or ignore into source_number_members(case_id,source_id,member_path)
+                                select distinct ?,r.source_id,r.member_path from import_records r
+                                where r.case_id=? and r.source_id in (select unnest(?::varchar[]))
+                                  and r.disposition in ('imported','duplicate')""", [new_cid, new_cid, readers])
+                    if "source_number_unnamed" in paths:
+                        # The unnamed_numbers layer: read marks and the cells.
+                        con.execute(f"""insert into source_number_unnamed(case_id,source_id,member_path)
+                            select ?,s.new_id,p.member_path from read_parquet(?) p
+                            join {mappings['import_sources']} s on s.old_id=p.source_id""",
+                            [new_cid, str(paths["source_number_unnamed"])])
+                        con.execute(f"""insert into source_number_cells(case_id,source_id,member_path,source_row,header_row,
+                                header_width,column_index,heading,literal,kind)
+                            select ?,s.new_id,p.member_path,p.source_row,p.header_row,p.header_width,p.column_index,
+                                p.heading,p.literal,'unnamed'
+                            from read_parquet(?) p join {mappings['import_sources']} s on s.old_id=p.source_id""",
+                            [new_cid, str(paths["source_number_unnamed_cells"])])
                     if "same_side_decisions" in paths:
                         # Decisions name original rows; the rebuild below finds
                         # the restored flows holding them.
@@ -2763,11 +2871,15 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 trial_review_receipts.delete_case(case_id)
+                from .services.decisions import registry as decision_registry
+                decision_registry.delete_case(con, case_id)
+                from .services import upgrade_reread
+                snapshots = upgrade_reread.forget_case(case_id)
                 con.execute("delete from cases where id=?", [case_id])
         except BaseException:
             if had_photos:
@@ -2781,6 +2893,7 @@ def delete_package_case(case_id):
             imports.purge_deleted_case_uploads()
         except Exception:
             pass
+        upgrade_reread.remove_folders(snapshots)
     return {"ok": True, "deleted_flows": deleted}
 
 

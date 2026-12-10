@@ -41,6 +41,16 @@ def _listed(rows):
     return _table([LISTED_HEAD, *([*PAYMENT_ROW, number, ordinal] for number, ordinal in rows)], "csv")
 
 
+def _maybe(count):
+    """``count`` rows whose numbers may all be one (SYN-1, SYN-01, SYN-001 ...): two payments each pair, a dot.
+
+    Ruling D3 (2026-12-04) leaves only such rows of one file pending: one number on two rows apart by
+    their ordinal is one payment, rows without a number or a balance are two payments without a dot.
+    The tests of the user's answers used a list of one number apart by its ordinal; they use these rows.
+    """
+    return _numbered(["SYN-" + "0" * index + "1" for index in range(count)])
+
+
 def _upload(client, case_id, name, blob):
     view = _send(client, case_id, name, blob)
     return view, _commit(client, case_id, view)
@@ -110,7 +120,9 @@ def _decide(client, case_id, rows, verdict):
 A2, B2, C2, C3 = (("A.csv", 2),), (("B.csv", 2),), (("C.csv", 2),), (("C.csv", 3),)
 # Four payments as the rows state them; C/R2 may be a copy of A/R2 or of B/R2,
 # never of both (A and B differ part by part); SYN999 is told apart from all.
-REVIEW_STATE = (4, "400.00", [A2, B2, C2, C3], [[(A2, C2), (B2, C2)]])
+# Ruling 2026-12-04 (Codex recheck of 99d0198, item 2): A and B are cut at
+# different places but merge alike, so A–B is pending too (formerly distinct).
+REVIEW_STATE = (4, "400.00", [A2, B2, C2, C3], [[(A2, B2), (A2, C2), (B2, C2)]])
 
 
 @pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("ABC")])
@@ -196,7 +208,8 @@ def test_rows_of_a_file_in_reverse_order_meet_the_same_reading(client, make_case
     _import(client, case_id, "C.csv", _numbered(("SYN999", "SYN123")))
     _import(client, case_id, "A.csv", _numbered(REVIEW_FILES["A.csv"]))
     _import(client, case_id, "B.csv", _numbered(REVIEW_FILES["B.csv"]))
-    assert _state(client, case_id) == (4, "400.00", [A2, B2, C2, C3], [[(A2, C3), (B2, C3)]])
+    # Ruling 2026-12-04 (item 2): A–B pending as well (formerly distinct).
+    assert _state(client, case_id) == (4, "400.00", [A2, B2, C2, C3], [[(A2, B2), (A2, C3), (B2, C3)]])
 
 
 def test_a_number_in_one_piece_beside_one_number_in_parts_is_no_longer_folded_unseen(client, make_case):
@@ -208,14 +221,16 @@ def test_a_number_in_one_piece_beside_one_number_in_parts_is_no_longer_folded_un
 
 
 def test_a_user_verdict_on_the_ambiguous_row_holds_through_withdrawal_and_package(client, make_case):
-    """The user's receipt shows C/R2 is A/R2's copy: 300. C/R2 cannot also be B/R2, which A/R2 is not."""
+    """The user's receipt shows C/R2 is A/R2's copy: 300. Ruling 2026-12-04 (item 2): A/R2 and B/R2 may
+    be one number, so B/R2 stays open beside that payment until the user says it is another (formerly
+    A–B were distinct and B≡C was refused): then 300, nothing open."""
     case_id = make_case()
     uploads = {name: _upload(client, case_id, name, _numbered(REVIEW_FILES[name])) for name in ("A.csv", "B.csv", "C.csv")}
     answered = _decide(client, case_id, [A2[0], C2[0]], "same")
     assert answered.status_code == 200, answered.text
+    assert _state(client, case_id)[:2] == (3, "300.00")
+    assert _decide(client, case_id, [B2[0], C2[0]], "separate").status_code == 200
     assert _state(client, case_id) == (3, "300.00", [A2, B2, C2, C3], [])
-    refused = _decide(client, case_id, [B2[0], C2[0]], "same")
-    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")
     _withdraw(client, case_id, uploads["C.csv"])
     assert _state(client, case_id)[:2] == (2, "200.00")
     _import(client, case_id, "C.csv", _numbered(REVIEW_FILES["C.csv"]))
@@ -228,7 +243,8 @@ def test_a_user_verdict_on_the_ambiguous_row_holds_through_withdrawal_and_packag
     ("SYN-0001", "SYN0001", "csv"),      # one digit segment: the separator only marks the letters' end
     ("SYN0001", "syn0001", "csv"),       # letter case
     ("SYN-1-23", "SYN_1_23", "csv"),     # another separator, the same parts
-    ("000123", 123, "xlsx"),             # an Excel copy keeps the number, not the leading zeros of the whole
+    # ("000123", 123, "xlsx") moved to tests/test_recheck_numbers.py: ruling 2026-12-04 (item 1)
+    # reads leading zeros as possibly the same number, two payments and a dot (formerly one).
 ])
 def test_spellings_the_rule_proves_one_number_stay_one_payment_without_a_dot(client, make_case, first, second, kind):
     """Control: these are decided by the rule, on main and after the second stage."""
@@ -244,31 +260,25 @@ L2, L3 = (("list.csv", 2),), (("list.csv", 3),)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_one_number_listed_twice_apart_only_by_its_ordinal_is_two_pending_rows(client, make_case, reverse):
-    """Review item 8: SYN-A0001 on rows numbered 1 and 2. The 12-02 ruling keeps 200; the pair is now pending.
+def test_one_number_listed_twice_apart_only_by_its_ordinal_is_one_payment(client, make_case, reverse):
+    """Review item 8: SYN-A0001 on rows numbered 1 and 2.
 
-    A receipt shows one payment: the user answers "same" and the canvas reads
-    100. The verdict follows the original rows through a withdrawal and the
-    same bytes uploaded again, and through a package; answering "separate"
-    returns to 200 without a dot.
+    Ruling D3 (2026-12-04): one issuer number on two rows of equal facts that differ only by their
+    ordinal is one payment, no dot (formerly two payments under a dot, 100 once the user answered
+    "same"). It stays one through a withdrawal and the same bytes uploaded again, and a package.
     """
     case_id = make_case()
     rows = [("SYN-A0001", "1"), ("SYN-A0001", "2")]
     blob = _listed(rows[::-1] if reverse else rows)
+    one = (1, "100.00", [L2 + L3], [])
     upload = _upload(client, case_id, "list.csv", blob)
-    assert (upload[1]["ok"], upload[1]["rows_dup"]) == (2, 0)
-    assert _state(client, case_id) == (2, "200.00", [L2, L3], [[(L2, L3)]])
-    answered = _decide(client, case_id, [L2[0], L3[0]], "same")
-    assert answered.status_code == 200, answered.text
-    assert _state(client, case_id) == (1, "100.00", [L2, L3], [])
+    assert (upload[1]["ok"], upload[1]["rows_dup"]) == (1, 1)
+    assert _state(client, case_id) == one
     _withdraw(client, case_id, upload)
     _import(client, case_id, "list.csv", blob)
-    assert _state(client, case_id) == (1, "100.00", [L2, L3], [])
+    assert _state(client, case_id) == one
     _, restored = export_import(client, case_id)
-    assert _state(client, restored) == (1, "100.00", [L2, L3], [])
-    answered = _decide(client, restored, [L2[0], L3[0]], "separate")
-    assert answered.status_code == 200, answered.text
-    assert _state(client, restored) == (2, "200.00", [L2, L3], [])
+    assert _state(client, restored) == one
 
 
 @pytest.mark.parametrize("rows,paid", [
@@ -287,11 +297,12 @@ X2, X3, Y2, Y3 = (("x.csv", 2),), (("x.csv", 3),), (("y.csv", 2),), (("y.csv", 3
 
 
 @pytest.mark.parametrize("y_first", [False, True])
-def test_two_files_listing_one_number_apart_by_ordinals_count_every_row_until_judged(client, make_case, y_first):
-    """Review line 72: a ledger numbered 1, 2 on one page and 3, 4 on the next is four payments; main counts 200.
+def test_two_files_listing_one_number_apart_by_ordinals_are_one_payment_in_either_order(client, make_case, y_first):
+    """Review line 72: SYN-A0001 numbered 1, 2 on one page and 3, 4 on the next.
 
-    Ruling R1 (2026-12-03): the rows of a number its own list repeats are not
-    claimed one to one across files; all four count and are one pending group.
+    Ruling D3 (2026-12-04): in each file the two rows of one number are one payment, and the two files
+    align as multisets (R1 yields): one payment holding all four rows, no dot, in either order
+    (formerly R1 counted four payments in one pending group).
     """
     case_id = make_case()
     files = {"x.csv": _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]),
@@ -299,8 +310,8 @@ def test_two_files_listing_one_number_apart_by_ordinals_count_every_row_until_ju
     for name in (("y.csv", "x.csv") if y_first else ("x.csv", "y.csv")):
         _import(client, case_id, name, files[name])
     count, total, flows, pending = _state(client, case_id)
-    assert (count, total, flows) == (4, "400.00", [X2, X3, Y2, Y3])
-    assert pending == [sorted(tuple(sorted(pair)) for pair in itertools.combinations([X2, X3, Y2, Y3], 2))]
+    assert (count, total, flows) == (1, "100.00", [tuple(sorted(X2 + X3 + Y2 + Y3))])
+    assert pending == []
 
 
 # Review of the design (B1): every heading of the closed list counts, a missing or blank cell as a value.
@@ -344,7 +355,8 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
 
 @pytest.mark.parametrize("left,right,relation", [
     ("PAY-0001", "PAY0001", "same"), ("PAY0001", "pay0001", "same"), ("PAY-1-23", "PAY_1_23", "same"),
-    ("000123", "123", "same"), ("NO.PAY0001", "PAY0001", "same"),
+    ("000123", "123", "possible"),  # ruling 2026-12-04, item 1 (formerly "same")
+    ("NO.PAY0001", "PAY0001", "same"),
     # L2: a label read without regard to case or the separator after it.
     ("no.123", "NO.123", "same"), ("NO-123", "NO123", "same"), ("No:PAY1", "pay1", "same"),
     # L3: spaces separate; full-width characters read as their ASCII forms.
@@ -354,7 +366,8 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
     ("PAY-01-23", "PAY-1-23", "possible"), ("PAY0001", "PAY1", "possible"), ("0012-3456", "00123456", "possible"),
     ("01-23", "0123", "possible"), ("000-123", "000123", "possible"), ("PAY-01-23", "PAY123", "possible"),
     ("PAY-1-23", "PAY0123", "possible"), ("付款一号", "付款二号", "possible"), ("付款一号", "付款一号", "same"),
-    ("PAY-1-23", "PAY-12-3", "distinct"), ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
+    ("PAY-1-23", "PAY-12-3", "possible"),  # ruling 2026-12-04, item 2 (formerly "distinct")
+    ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
 ])
 def test_the_relation_of_two_number_cells(left, right, relation):
     from app.services.import_posting_overlap import number_relation
@@ -375,13 +388,16 @@ XL2, XL3, YL2 = (("x.csv", 2),), (("x.csv", 3),), (("y.csv", 2),)
 
 
 @pytest.mark.parametrize("y_first", [False, True])
-def test_a_single_row_and_a_list_repeating_its_number_count_every_row_in_either_order(client, make_case, y_first):
-    """L1: x lists SYN-A0001 on rows numbered 1 and 2; y states it once. Three rows, one pending group."""
+def test_a_single_row_and_a_list_repeating_its_number_are_one_payment_in_either_order(client, make_case, y_first):
+    """L1: x lists SYN-A0001 on rows numbered 1 and 2; y states it once.
+
+    Ruling D3 (2026-12-04): x's two rows are one payment and y's row is the same payment: one, no dot,
+    in either order (formerly three rows counted in one pending group)."""
     files = {"x.csv": _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]), "y.csv": _numbered(("SYN-A0001",))}
     case_id = make_case()
     for name in (("y.csv", "x.csv") if y_first else ("x.csv", "y.csv")):
         _import(client, case_id, name, files[name])
-    assert _state(client, case_id) == (3, "300.00", [XL2, XL3, YL2], [[(XL2, XL3), (XL2, YL2), (XL3, YL2)]])
+    assert _state(client, case_id) == (1, "100.00", [tuple(sorted(XL2 + XL3 + YL2))], [])
 
 
 @pytest.mark.parametrize("packaged", [False, True])
@@ -416,15 +432,16 @@ def test_rows_of_one_archive_member_that_may_share_a_number_are_pending_as_in_a_
 
 @pytest.mark.parametrize("card_stale", [False, True])
 def test_a_database_written_before_the_cells_were_stored_reads_them_once_on_start(client, database, make_case, card_stale):
-    """Legacy: a list split by its ordinal before numbers were stored. The first start reads the retained
-    original and stores the cells; the pair becomes pending from them.
+    """Legacy: two rows whose numbers may be one, imported before numbers were stored (ruling D3: formerly
+    a list split by its ordinal, now one payment). The first start reads the retained original and stores
+    the cells; the pair becomes pending from them.
 
     ``card_stale``: the card projection of that database is also stale, so an
     earlier startup step rebuilds the case first; the read still happens
     (review item 4).
     """
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]))
+    _upload(client, case_id, "list.csv", _maybe(2))
     for table in ("source_number_cells", "source_number_members", "same_side_state"):
         database.x(f"delete from {table} where case_id=?", [case_id])
     from app import same_side_pairs
@@ -441,7 +458,8 @@ def test_a_database_written_before_the_cells_were_stored_reads_them_once_on_star
         database._con = None
     database.con()
     assert _state(client, case_id) == (2, "200.00", [L2, L3], [[(L2, L3)]])
-    assert database.q_raw("select count(*) n from source_number_cells where case_id=?", [case_id]) == [{"n": 4}]
+    # One number cell per row (formerly the number and the ordinal: 4).
+    assert database.q_raw("select count(*) n from source_number_cells where case_id=?", [case_id]) == [{"n": 2}]
     assert database.q_raw("select numbers_version from same_side_state where case_id=?", [case_id]) == [
         {"numbers_version": same_side_pairs.NUMBERS_VERSION}]
 
@@ -596,7 +614,8 @@ def test_exports_state_the_same_side_groups_they_show(client, make_case):
     from test_ledger_mirror_pairs import track_all
     note = "另有同侧可能重复的记录 1 组"
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]))
+    # Ruling D3: rows that may be one number (formerly one number apart by its ordinal, now one payment).
+    _upload(client, case_id, "list.csv", _maybe(2))
     ids = [int(value) for value in track_all(client, case_id)]
     png, pdf = descriptions(client, case_id, ids)
     assert note in png and note in pdf
@@ -611,7 +630,8 @@ def test_exports_state_the_same_side_groups_they_show(client, make_case):
 
 def _judged_list(client, make_case):
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]))
+    # Ruling D3: rows that may be one number (formerly one number apart by its ordinal, now one payment).
+    _upload(client, case_id, "list.csv", _maybe(2))
     assert _decide(client, case_id, [L2[0], L3[0]], "same").status_code == 200
     return case_id
 
@@ -655,13 +675,14 @@ def test_a_payment_judged_one_counts_once_in_case_analysis(client, make_case):
 
 
 def test_an_oversized_group_is_marked_whole_and_answered_pair_by_pair(client, make_case):
-    """70 rows of one number apart only by their ordinal: one group past the 64-member limit.
+    """70 rows whose numbers may be one (ruling D3: formerly one number apart by its ordinal, now one
+    payment): one group past the 64-member limit.
 
     The canvas marks it without listing pairs; the pair pages count all
     2,415 pairs; one pair answered "same" counts 69 payments.
     """
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 71)]))
+    _upload(client, case_id, "list.csv", _maybe(70))
     items = client.get(f"/api/v1/cases/{case_id}/flows", params={"page_size": 100}).json()["items"]
     assert len(items) == 70
     graph = _graph(client, case_id, [item["id"] for item in items])
@@ -806,14 +827,15 @@ def _pages(client, case_id, anchor=("list.csv", 2)):
 
 
 def test_a_group_answered_all_apart_closes_every_pair_and_can_be_withdrawn(client, make_case):
-    """Review item 6: eight rows of one number apart only by their ordinal, 28 pairs on two pages.
+    """Review item 6: eight rows whose numbers may be one, 28 pairs on two pages (ruling D3: formerly
+    one number apart by its ordinal, now one payment).
 
     One pair judged one payment; then 其余全部不是同一笔 closes the other
     pairs at once: 7 payments, no dot, no export note. The pairs it closes
     are withdrawn on the group, not one by one; withdrawing it reopens them.
     """
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 9)]))
+    _upload(client, case_id, "list.csv", _maybe(8))
     group, total, pairs = _pages(client, case_id)
     assert (total, len(pairs), group["open"]) == (28, 28, True)
     assert _decide(client, case_id, [("list.csv", 2), ("list.csv", 3)], "same").status_code == 200
@@ -843,9 +865,10 @@ def test_a_group_answered_all_apart_closes_every_pair_and_can_be_withdrawn(clien
 
 def test_a_pair_joined_through_other_answers_names_them_when_told_apart(client, make_case):
     """Review low item 11: R2≡R3 and R3≡R4 make R2 and R4 one payment through those answers; that pair
-    offers no withdrawal of its own, and telling it apart is refused naming answers 1 and 2."""
+    offers no withdrawal of its own, and telling it apart is refused naming answers 1 and 2. Ruling D3:
+    three rows whose numbers may be one (formerly one number apart by its ordinal, now one payment)."""
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 4)]))
+    _upload(client, case_id, "list.csv", _maybe(3))
     for pair in ([("list.csv", 2), ("list.csv", 3)], [("list.csv", 3), ("list.csv", 4)]):
         assert _decide(client, case_id, pair, "same").status_code == 200
     _, _, pairs = _pages(client, case_id)
@@ -857,9 +880,10 @@ def test_a_pair_joined_through_other_answers_names_them_when_told_apart(client, 
 
 
 def test_an_oversized_group_answered_all_apart_carries_no_dot(client, make_case):
-    """Review item 6: seventy rows of one number; 其余全部不是同一笔 settles the group: 70 payments, no dot."""
+    """Review item 6: seventy rows whose numbers may be one (ruling D3: formerly one number apart by its
+    ordinal); 其余全部不是同一笔 settles the group: 70 payments, no dot."""
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 71)]))
+    _upload(client, case_id, "list.csv", _maybe(70))
     items = client.get(f"/api/v1/cases/{case_id}/flows", params={"page_size": 100}).json()["items"]
     answered = _decide_group(client, case_id, "separate", anchor=str(items[0]["id"]))
     assert answered.status_code == 200, answered.text
@@ -874,9 +898,10 @@ def test_an_oversized_group_answered_all_apart_carries_no_dot(client, make_case)
 
 def test_uploading_the_same_bytes_again_keeps_the_group_key(client, make_case):
     """Review low item 10: the group key digests each original row once, so a repeat upload of the same
-    bytes (each row now held by two sources) names the same group."""
+    bytes (each row now held by two sources) names the same group. Ruling D3: rows whose numbers may be
+    one (formerly one number apart by its ordinal, now one payment)."""
     case_id = make_case()
-    blob = _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")])
+    blob = _maybe(2)
     _upload(client, case_id, "list.csv", blob)
     before = _group(client, case_id, _flow_of(client, case_id, ("list.csv", 2)))["group_key"]
     again = _import(client, case_id, "list.csv", blob)
@@ -985,19 +1010,25 @@ def test_a_table_wrapped_as_an_archive_member_reads_as_the_table_itself(client, 
     assert [_canonical_t(state) for state in zipped] == [_canonical_t(state) for state in plain]
 
 
-def test_a_list_apart_only_by_its_ordinal_in_an_archive_member_is_pending_and_can_be_judged(client, make_case):
-    """Review of 4720ea7, item 3: two rows of one member apart only by their ordinal are two payments
-    with a dot, as in a standalone table, and the user may judge them one."""
+def test_a_list_apart_only_by_its_ordinal_in_an_archive_member_is_one_payment(client, make_case):
+    """Review of 4720ea7, item 3: two rows of one member read as in a standalone table.
+
+    Ruling D3 (2026-12-04): SYN-P1 on two rows apart only by their ordinal is one payment, no dot
+    (formerly two payments with a dot, judged one by the user); without the number the two rows are
+    two payments, no dot."""
     case_id = make_case()
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr("T.csv", _listed([("SYN-P1", "1"), ("SYN-P1", "2")]))
     _import(client, case_id, "T.zip", out.getvalue())
     first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
-    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
-    answered = _decide(client, case_id, [first[0], second[0]], "same")
-    assert answered.status_code == 200, answered.text
-    assert _state(client, case_id)[:2] == (1, "100.00")
+    assert _state(client, case_id) == (1, "100.00", [first + second], [])
+    bare = make_case("Synthetic member without a number")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("T.csv", _table([[*PAYMENT_HEAD, "行号"], [*PAYMENT_ROW, "1"], [*PAYMENT_ROW, "2"]], "csv"))
+    _import(client, bare, "T.zip", out.getvalue())
+    assert _state(client, bare) == (2, "200.00", [first, second], [])
 
 
 MONTHS = {"jan.csv": [("100.00", "SYN-P1"), ("200.00", "SYN-J1")], "feb.csv": [("100.00", "SYN_P1"), ("300.00", "SYN-F1")]}
@@ -1142,11 +1173,11 @@ def test_an_evidence_table_row_and_a_table_row_read_alike_in_either_order(client
 
 @pytest.mark.parametrize("exclusion", ["voucher", "institutions", "one_institution"])
 def test_a_verified_voucher_or_institutions_declared_apart_carry_no_dot(client, database, make_case, exclusion):
-    """Low item 6 (M4 under derived edges): a list of one number, apart only by its ordinal, is pending;
-    a verified voucher on one row, or the two rows declared under two institutions, end it. One
-    institution declared on both keeps it."""
+    """Low item 6 (M4 under derived edges): two rows whose numbers may be one are pending (ruling D3:
+    formerly a list of one number apart by its ordinal, now one payment); a verified voucher on one row,
+    or the two rows declared under two institutions, end it. One institution declared on both keeps it."""
     case_id = make_case()
-    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]))
+    _upload(client, case_id, "list.csv", _maybe(2))
     assert _state(client, case_id)[3] == [[(L2, L3)]]
     from app import same_side_pairs, table_import
     if exclusion == "voucher":
@@ -1207,11 +1238,11 @@ def _by_original(kind, variant):
 @pytest.mark.parametrize("variant", ["same", "possible"])
 @pytest.mark.parametrize("source_first", [True, False], ids=["source-first", "table-first"])
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
-def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_order(
+def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_and_pending_in_either_order(
         client, database, make_case, kind, source_first, variant):
-    """Review of 4720ea7, item 2: whichever comes second, its row is held for review beside the first
-    (the source's own rule compares originals cell by cell; numbers alone prove nothing): one payment
-    counted, one row pending review, no dot, in either order."""
+    """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
+    prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
+    and pending beside each other (a dot), in either order; nothing is held in silence."""
     case_id = make_case()
     files = list(_by_original(kind, variant))
     for name, blob in (files if source_first else files[::-1]):
@@ -1226,14 +1257,20 @@ def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_o
         on s.case_id=r.case_id and s.source_id=r.source_id
         where r.case_id=? and s.filename=? and r.disposition not in ('imported','duplicate') and r.source_row=2""",
                           [case_id, second])[0]["n"]
-    assert (count, same_side_pairs.undecided_count(case_id), held) == (1, 0, 1)
+    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 5): numbers decide beside such a source; item 1
+    # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
+    # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
+    # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
+    assert (count, same_side_pairs.undecided_count(case_id), held) == (2, 1, 0)
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
 @pytest.mark.parametrize("trial_first", [True, False], ids=["trial-first", "table-first"])
-def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, database, make_case, monkeypatch, trial_first, variant):
-    """Review of 4720ea7, item 1: a trial table (v95) keeps its own rule; whichever comes second is held
-    for review beside the first, in either order."""
+def test_a_trial_table_row_and_a_table_row_alike_are_counted_and_pending_in_either_order(
+        client, database, make_case, monkeypatch, trial_first, variant):
+    """Review of 4720ea7, item 1: a trial table (v95) keeps its own rule for its own copies; beside a
+    table row it does not prove a copy of, both rows are counted and pending (coordinator ruling
+    2026-12-04, item 1), in either order."""
     from test_automatic_table_import import complete, preview
     case_id = make_case()
     source, table = _by_original("bank39", variant)
@@ -1251,13 +1288,20 @@ def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, datab
     from app import same_side_pairs
     count = database.q_raw("""select count(*) n from flows where case_id=?
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
-    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
+    # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1);
+    # item 1 of the later ruling: so does the same number unproved, and both carry a dot (27b3468: (1, 0)
+    # for "same", (2, 0) for "possible").
+    assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):
     """Final review of d95b76e, low 3: an archive imported when each physical row was its own flow keeps
-    its two cell-for-cell equal rows apart (history is not rewritten). After the startup read of their
-    cells they are pending, labelled as split by the former import, not as rows apart by an ordinal."""
+    its two cell-for-cell equal rows apart (history is not rewritten).
+
+    Ruling D3 (same-side policy v6): the former "historical" pair is gone. Two rows of one number are
+    one payment by rule, so the old flows stay two without a dot; uploading the bytes again replays each
+    row onto its own flow and says so, and withdrawing every import of the original and importing it
+    again counts one payment (formerly a "historical" pair the user could judge one)."""
     from app import same_side_pairs
     from app.services import import_posting_overlap
     case_id = make_case()
@@ -1271,14 +1315,21 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
         same_side_pairs.backfill(case_id)
         same_side_pairs.rebuild(case_id)
     first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
-    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
-    group = _group(client, case_id, _flow_of(client, case_id, first[0]))
-    [pair] = group["pair_page"]["items"]
-    assert (pair["relation"], pair["judged"]) == ("historical", None)
-    assert same_side_pairs.RELATIONS["historical"] == "旧版导入时各自成笔、编号原格相同"
-    assert "旧版导入时各自成笔" in same_side_pairs.note(1)
-    assert _decide(client, case_id, [first[0], second[0]], "same").status_code == 200
-    assert _state(client, case_id)[:2] == (1, "100.00")
+    assert _state(client, case_id) == (2, "200.00", [first, second], [])
+    # F47 (same-side policy v7) adds "related" (a related number naming another row's own number, the
+    # other facts matching in part), v8 "unproved" (a special source's row it cannot prove a copy of,
+    # coordinator ruling 2026-12-04 item 1); "historical" stays gone.
+    assert (set(same_side_pairs.RELATIONS) == {"possible", "related", "unproved"}
+            and "旧版导入时各自成笔" not in same_side_pairs.note(1))
+    view, receipt = _upload(client, case_id, "T.zip", out.getvalue())
+    assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)
+    assert _state(client, case_id) == (2, "200.00", [first, second], [])
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert ["D3" in record["details"].get("reason", "") for record in records] == [False, True]
+    for source in database.q_raw("select source_id,batch_id from import_source_operations where case_id=?", [case_id]):
+        _withdraw(client, case_id, ({"import_id": source["source_id"]}, {"batch_id": source["batch_id"]}))
+    _import(client, case_id, "T.zip", out.getvalue())
+    assert _state(client, case_id) == (1, "100.00", [first + second], [])
 
 
 def test_a_pair_split_across_two_edges_is_listed_and_one_record_alone_says_where_the_other_is(client, database, make_case):

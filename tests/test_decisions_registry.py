@@ -63,3 +63,13 @@ def test_only_codes_booleans_counts_and_digests_are_recorded(make_case, change):
     with pytest.raises(ValueError):
         registry.record(case, domain, position, **values)
     assert db.q_raw("select count(*) as n from model_attempts")[0]["n"] == 0
+
+
+def test_deleting_a_case_through_the_product_removes_its_attempts(make_case):
+    from app import case_packages
+    first, second = make_case("Synthetic attempts deleted"), make_case("Synthetic attempts kept")
+    for case in (first, second):
+        registry.record(case, "import", "m1:h2:c5", binding_sha256=BINDING, outcome="undecided", reason="first_disagree")
+    case_packages.delete_package_case(first)
+    assert db.q_raw("select count(*) as n from model_attempts where case_id=?", [first])[0]["n"] == 0
+    assert registry.terminal(second, "import", "m1:h2:c5", BINDING)["reason"] == "first_disagree"
