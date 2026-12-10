@@ -87,7 +87,7 @@ jobs:
         shell: powershell
         run: |
           $python = (Get-Command python).Source
-          powershell -NoProfile -ExecutionPolicy Bypass -File w2kit/run_w2.ps1 -Repo (Get-Location).Path -Resources $env:W2_RESOURCES -Python $python -Out (Join-Path $env:RUNNER_TEMP 'w2-out')
+          powershell -NoProfile -ExecutionPolicy Bypass -File w2kit/run_w2.ps1 -Repo (Get-Location).Path -Resources $env:W2_RESOURCES -Python $python -Out (Join-Path $env:RUNNER_TEMP 'w2-out') -StageAsNormalUser
       - name: Keep the dry-run evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

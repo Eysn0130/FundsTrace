@@ -1,4 +1,4 @@
-# W2 formal evidence, the administrator side. Windows PowerShell 5.1 or later.
+﻿# W2 formal evidence, the administrator side. Windows PowerShell 5.1 or later.
 #
 # Run in the terminal user's interactive session. The tested processes run under a
 # Safer normal-user token (Administrators deny-only, Medium integrity); this script
@@ -15,7 +15,8 @@ param(
     [string]$Installer = '',
     [string]$Phases = 'facts,matrix,failure,crash',
     [switch]$NoCapture,
-    [switch]$KeepFirewallOn
+    [switch]$KeepFirewallOn,
+    [switch]$StageAsNormalUser
 )
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version 2
@@ -126,6 +127,17 @@ Save-Json 'baseline.json' $Baseline
 $OriginalFirewall = @{}
 foreach ($Profile in Get-NetFirewallProfile) { $OriginalFirewall[$Profile.Name] = $Profile.Enabled }
 
+if ($StageAsNormalUser) {
+    # See stage_copy in w2_run.py: the files must be owned by the user the review runs as.
+    $Staged = Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace 复审\resources'
+    $Summary.staged_exit = Invoke-AsNormalUser 'stage' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+        '--out', $Out, '--label', 'stage', '--stage-to', $Staged)
+    if ($Summary.staged_exit -ne 0) { throw 'Staging the review runtime as the normal user failed.' }
+    $Resources = $Staged
+    $ReviewRoot = Join-Path $Resources 'review-runtime'
+    $Summary.staged = $true
+}
+
 # ---- item 7: capture
 $AuditGuids = @('{0CCE922B-69AE-11D9-BED3-505054503030}', '{0CCE9226-69AE-11D9-BED3-505054503030}')
 $CaptureStart = (Get-Date).ToUniversalTime()
@@ -177,7 +189,7 @@ if (-not $NoCapture) {
     foreach ($Event in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $CaptureStart.ToLocalTime() } -ErrorAction SilentlyContinue)) {
         $Xml = [xml]$Event.ToXml(); $Data = @{}
         foreach ($Node in $Xml.Event.EventData.Data) { $Data[$Node.Name] = [string]$Node.'#text' }
-        if ($Data['Application'] -notmatch 'fundstrace-review-node|\\control\\node\.exe') { continue }
+        if ($Data['Application'] -notmatch 'fundstrace-review-node|\\control(-node)?\\node\.exe') { continue }
         $Image = Split-Path -Leaf $Data['Application']
         $Class = if ($Data['DestAddress'] -match '^(127\.|::1$|::ffff:127\.)') { 'loopback' } elseif ($Data['DestAddress'] -eq $TestAddress) { 'test' } else { 'other' }
         $Key = '{0}|{1}|{2}|{3}|{4}' -f $(if ($Event.Id -eq 5157) { 'blocked' } else { 'allowed' }), $Image, $Data['Direction'], $Class, $Data['DestPort']

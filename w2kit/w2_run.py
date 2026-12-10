@@ -325,11 +325,15 @@ def phase_matrix(s):
     try:
         # Positive control: the same probe outside the container, same user, no Job.
         folder = s.folder("outside")
+        control = folder / "control-node"
+        control.mkdir()
+        shutil.copyfile(s.node, control / "node.exe")
         config = {**base, "role": "outside", "dns_name": f"w2-out-{secrets.token_hex(6)}.invalid", "spawn": False}
         (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
         shutil.copyfile(KIT / "w2_probe.cjs", folder / "w2_probe.cjs")
         before = snapshot()
-        done = subprocess.run([*s.start(folder), str(folder / "w2_probe.cjs"), str(folder / "config.json")],
+        done = subprocess.run([str(control / "node.exe"), *s.start(folder)[1:], str(folder / "w2_probe.cjs"),
+                               str(folder / "config.json")],
                               capture_output=True, timeout=180, cwd=folder)
         # curl outside, as the visible-on-the-wire control for pktmon.
         curl = subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "curl.exe"), "--max-time", "3",
@@ -525,6 +529,30 @@ def phase_crash(s):
     return report
 
 
+def stage_copy(source, target):
+    """Copy the installed review runtime to a folder this user owns, and check every byte arrived.
+
+    On an acceptance PC whose user is an administrator with UAC off, files written by an
+    administrator token are owned by Administrators, which the normal-user token holds
+    deny-only: it can then not grant the container access. A per-user installation by a
+    standard user owns its files, which is what this copy reproduces.
+    """
+    import hashlib
+    source, target = Path(source) / "review-runtime", Path(target) / "review-runtime"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+
+    def digests(root):
+        return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(root.rglob("*")) if path.is_file()}
+
+    same = digests(source) == digests(target)
+    if not same:
+        raise RuntimeError("the staged copy differs from the installation")
+    return {"files": len(list(target.rglob("*"))), "identical": same}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
@@ -532,7 +560,13 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--phases", default="facts,matrix,failure,crash")
+    parser.add_argument("--stage-to")
     args = parser.parse_args()
+    if args.stage_to:
+        result = stage_copy(args.resources, args.stage_to)
+        write(Path(args.out).resolve() / "staged.json", result)
+        print(json.dumps(result))
+        return
     s = Setup(args)
     summary = {"label": args.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     phases = {"facts": phase_facts, "matrix": phase_matrix, "failure": phase_failure, "crash": phase_crash}
