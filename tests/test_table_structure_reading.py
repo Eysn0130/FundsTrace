@@ -1003,18 +1003,14 @@ def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
 
 
 def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
-    # A row with the card but no account was endpoint evidence (v158); since
-    # the same-class identity reading (I1, review H-1) the own account and
-    # card columns are read by tier in the ordinary profile.
+    # A row with the card but no account is genuine endpoint evidence (v158).
+    # First-tier account and card columns alone keep this layout under the
+    # same-class identity reading (I1), which reads the row's own identity.
     rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
     case = make_case()
     view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))
     summary = view["table_summary"]
-    assert summary["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
-    with identity_complement.reading(False):
-        former = preview(client, make_case("former endpoint footer"),
-                         lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))["table_summary"]
-    assert former["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert summary["profile"] == table_import.TYPED_ENDPOINT_PROFILE
     assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON) == 1
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})

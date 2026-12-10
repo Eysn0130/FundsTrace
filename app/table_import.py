@@ -2264,6 +2264,10 @@ def _same_class_roles(names, found, *, family=False):
             if item.get("index") is not None and item["index"] not in present:
                 card = field == "self_card" or item.get("identity_kind") == "card" or names[item["index"]] in _CARD_HEADERS
                 present[item["index"]] = ("card" if card else "account", 1)
+    if len({names[index] for index in present}) != len(present):
+        # A heading written twice proves no owner (identity safety): the
+        # former reading, which leaves such a field unmapped, decides.
+        return False
     tiers = {tier for _kind, tier in present.values()}
     # Two or more own columns of either class (even 本方账号 and 本方卡号 alone)
     # are read by tier, as is a near-end column (H-1 of the review of 95d5c5bb).
@@ -2281,6 +2285,10 @@ def _same_class_roles(names, found, *, family=False):
                     **({"identity_kind": "card"} if field == "counter_card" else
                        {"identity_kind": "account"} if field == "counter_account" else {})})
     merchant = not counterparty and any("商户" in name or "终端" in name for name in names)
+    # Whether a query, bare or near-end column is read: only then does the
+    # class leave the reported-endpoint layout (v158) that reads first-tier
+    # account and card columns as endpoint evidence (full-ci of 354e90df).
+    beyond_first = bool(tiers - {1}) or bool(_NEAR_END_HEADINGS.intersection(names[index] for index in present))
     # In a query feedback the merchant and terminal fields are empty extras:
     # a row that writes one lets tier 2 and 3 only mark it (review of af656bc1).
     # Every other column the template does not name and the rules did not
@@ -2308,7 +2316,7 @@ def _same_class_roles(names, found, *, family=False):
             item = {"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                     "unit_currency": "", "basis": identity_complement.BASIS}
             found.setdefault("self_card" if kind == "card" else "self_account", []).append(item)
-        item.update(identity_kind=kind, identity_rank=tier, identity_fill=fill,
+        item.update(identity_kind=kind, identity_rank=tier, identity_fill=fill, identity_tiers=beyond_first,
                     **({"merchant_columns": merchant_columns} if merchant_columns and tier > 1 else {}))
     identity_complement.mark_used()
     return True
@@ -5135,6 +5143,18 @@ def _identity_balance_alert(plan, identity_rows):
     clearly more than the grouping (ALERT_FLOOR, ALERT_GAP).
     """
     from . import balance_chain
+    # Decide from the rows read by tier first: a table with fewer rows or one
+    # own account is never marked, and its (possibly staged) journal is not
+    # read again (full-ci of 354e90df).
+    per_member = defaultdict(lambda: (set(), [0]))
+    for (path, _row), (account, _cards) in identity_rows.items():
+        keys, count = per_member[path]
+        if account:
+            keys.add(_alert_key(account))
+        count[0] += 1
+    if not any(len(keys) >= 2 and count[0] >= identity_complement.ALERT_MIN_ROWS
+               for keys, count in per_member.values()):
+        return
     by_record = {result["_source_row"]: result for result in plan["rows"]}
     members = defaultdict(list)
     for record in plan["records"]:
@@ -5199,6 +5219,8 @@ def _identity_balance_alert(plan, identity_rows):
         for record in records_of:
             if record["disposition"] == "accepted":
                 record["details"][identity_complement.BALANCE_FIELD] = question
+                counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
+                counted[identity_complement.BALANCE_FIELD] = counted.get(identity_complement.BALANCE_FIELD, 0) + 1
 
 
 def _ledger_sign(result):
@@ -7112,11 +7134,14 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     raise TableImportError("所选币种原列与交易币种职责不符")
                 error = "region_mapping_conflict"
                 continue
-        if field in {"self_account", "self_card"} and any(
-                item.get("index") == index and "identity_rank" in item and item.get("identity_fill") != "dot"
-                for items in (candidates.get("self_account", ()), candidates.get("self_card", ())) for item in items):
-            # Naming a same-class column (as a repeated preview mapping does)
-            # keeps the class read by tier (identity_complement).
+        if field in {"self_account", "self_card"} and _ranked(candidates) and index in {
+                next((item["index"] for item in items if item.get("index") is not None
+                      and item.get("identity_fill") == "primary"), None)
+                for items in _identity_columns(candidates, "self_account")}:
+            # Naming the column the preview shows for the class (as a repeated
+            # preview mapping does) keeps the class read by tier. Choosing any
+            # other column is an explicit remap: only that column is read
+            # (identity safety, full-ci of 354e90df).
             pinned_mapping[field] = column
             continue
         if index in proved_columns:
@@ -8257,7 +8282,7 @@ def _reported_endpoint_scope(rows):
     if any(_text(_value(row, {"index": col})) for col in note_columns for row in rows[1:]):
         return True
     sides = [_endpoint_groups(candidates, side) for side in ("self", "counter")]
-    if _ranked(candidates):
+    if any(item.get("identity_tiers") for field in ("self_account", "self_card") for item in candidates.get(field, ())):
         # Same-class own columns are read by tier (identity_complement), not
         # as reported endpoint columns that compete.
         sides[0] = {role: [] for role in sides[0]}
@@ -10609,6 +10634,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 account = next((text for item in accounts if item.get("index") is not None
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
+            if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
+                counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
+                counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             if posting_evidence is not None:

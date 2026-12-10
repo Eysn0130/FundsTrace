@@ -1446,11 +1446,17 @@ def _table_summary(plan, filename=None):
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
-    # Counted rows a same-class identity column or the balance alert marks (I1).
-    for field in (identity_reading.CONFLICT_FIELD, identity_reading.BALANCE_FIELD):
-        if marked := sum(1 for record in plan["records"]
-                         if record["disposition"] == "accepted" and field in record["details"]):
-            question_counts[field] = marked
+    # Counted rows a same-class identity column or the balance alert marks
+    # (I1): counted while parsing; an archive's plain journal is counted here.
+    # A staged journal is never read again for them.
+    marks = dict(plan.get(identity_reading.QUESTION_COUNTS) or {})
+    if not marks and isinstance(plan["records"], list):
+        for record in plan["records"]:
+            if record["disposition"] == "accepted":
+                for field in (identity_reading.CONFLICT_FIELD, identity_reading.BALANCE_FIELD):
+                    if field in record["details"]:
+                        marks[field] = marks.get(field, 0) + 1
+    question_counts.update({field: count for field, count in marks.items() if count})
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
