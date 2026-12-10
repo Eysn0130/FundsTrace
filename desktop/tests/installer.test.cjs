@@ -65,6 +65,37 @@ test('installed electron-builder hooks gate replacement and both uninstall entry
   assert.match(installer, /MessageBox MB_RETRYCANCEL[^\n]+IDRETRY FundsTraceCheckInstallDirectory/);
 });
 
+test('a failed old uninstaller ends a silent install with an error instead of an unseen dialog', () => {
+  const util = fs.readFileSync(path.join(templates, 'include/installUtil.nsh'), 'utf8');
+  const handler = util.split('Function handleUninstallResult')[1].split('FunctionEnd')[0];
+  // The template's own failure dialog has no /SD default; the hook must replace it for the shell context.
+  assert.match(handler, /"\$rootKey_uninstallResult" == "SHELL_CONTEXT"\s+!ifmacrodef customUnInstallCheck\s+!insertmacro customUnInstallCheck\s+Return/);
+  assert.match(handler, /MessageBox MB_OK\|MB_ICONEXCLAMATION "\$\(uninstallFailed\): \$R0"\n/);
+  const hook = installer.split('!macro customUnInstallCheck\n')[1].split('!macroend')[0];
+  assert.match(hook, /\$\{elseif\} \$R0 != 0[\s\S]*\$\{ifNot\} \$\{Silent\}\s+MessageBox[^\n]+\n\s+\$\{endif\}\s+SetErrorLevel 2\s+Quit/);
+  assert.doesNotMatch(hook.split('${ifNot} ${Silent}')[0], /MessageBox/);
+});
+
+test('old files move aside entry by entry on update and are deleted without the MAX_PATH limit', () => {
+  const uninstall = fs.readFileSync(path.join(templates, 'uninstaller.nsh'), 'utf8');
+  assert.match(uninstall, /!ifmacrodef customRemoveFiles\s+!insertmacro customRemoveFiles\s+!else/);
+  const hook = installer.split('!macro customRemoveFiles\n')[1].split('!macroend')[0];
+  const [before, updated] = hook.split('${if} ${isUpdated}');
+  assert.match(before, /^\s*SetOutPath \$TEMP/, 'leave the installation directory before moving it');
+  assert.match(before, /StrCpy \$R1 "\$INSTDIR\\\.removing"/, 'stage inside the installation: its working-directory handle does not block');
+  // The installation folder itself is never renamed: the installer and the app may hold it as current directory.
+  assert.doesNotMatch(hook, /Rename "\$INSTDIR" /);
+  assert.match(updated, /\$\{andIf\} \$R5 != "\.removing"\s+\$\{andIf\} \$R5 != "\$\{UNINSTALL_FILENAME\}"/,
+    'the running uninstaller and the staging folder stay put');
+  const [move, rollback] = updated.split('${if} $R4 != ""');
+  assert.match(move, /Rename "\$INSTDIR\\\$R3" "\$R1\\\$R3"\s+\$\{if\} \$\{Errors\}\s+StrCpy \$R4 \$R3/);
+  assert.match(rollback, /Rename "\$R1\\\$R3" "\$INSTDIR\\\$R3"[\s\S]*RMDir \$R1\s+Abort/, 'a busy file puts back what moved');
+  assert.match(rollback, /RMDir \/r \$R1\s+(;[^\n]*\n\s+)*Delete "\$INSTDIR\\\$\{UNINSTALL_FILENAME\}"\s+RMDir \$INSTDIR\s+\$\{else\}/,
+    'an update into another folder leaves no old uninstaller behind');
+  assert.equal((hook.match(/rd \/s \/q "\\\\\?\\\$(R1|INSTDIR)"/g) || []).length, 3);
+  assert.doesNotMatch(hook, /atomicRMDir/);
+});
+
 test('process gate requires a directory boundary and requests normal closure without name killing', () => {
   assert.match(processes, /\$prefix = \$root \+ \[System\.IO\.Path\]::DirectorySeparatorChar/);
   assert.match(processes, /\.StartsWith\(\$prefix, \[System\.StringComparison\]::OrdinalIgnoreCase\)/);
