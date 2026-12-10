@@ -62,7 +62,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v18"
+POLICY = "ledger-mirror-pairs-v19"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1018,6 +1018,11 @@ def _rule_key(row):
     return row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["basis"]
 
 
+def _window_key(row):
+    """A record's relation, amount, currency and day: date-only records of it lie in any of its windows."""
+    return row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["trade_time"].date()
+
+
 def _pending_key(row):
     """The key a record waits under: its own, or the one its counterparty's name links it to."""
     return (row["link_payer"] or row["payer_account"], row["link_payee"] or row["payee_account"],
@@ -1135,9 +1140,22 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
 
     result, taken = [], set()
     by_key = defaultdict(list)
+    # Records written with their date only, by relation and day, per side: in the 120-second window of
+    # every timed record of that relation and day (P0-M).
+    undated = defaultdict(lambda: [0, 0])
     for row in rows:
         if row["id"] not in dated:
             by_key[_rule_key(row)].append(row)
+        elif row["trade_time"] is not None:
+            undated[_window_key(row)][row["self_account"] != row["payer_account"]] += 1
+
+    def unequal(left, right):
+        """Whether one window holds unequal counts of the relation's records in the two ledgers (P0-M)."""
+        extra = [0, 0]
+        for key in {_window_key(row) for row in (*left, *right)}:
+            extra[0] += undated[key][0]
+            extra[1] += undated[key][1]
+        return len(left) + extra[0] != len(right) + extra[1]
     for group in _spanning(sorted(by_key.items(), key=_key_order)):
         # Components of the 120-second relation, linked as in _components, and
         # across relations only through a same-side payment's records: one
@@ -1170,7 +1188,9 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 continue
             [members] = part.values()
             left, right = sides(members)
-            if not left or not right:
+            if not left or not right or unequal(left, right):
+                # One ledger lacks a record of this window, or holds one more: the least gap is no evidence
+                # of which record has no counterpart, so none of them folds by the rule (P0-M); they wait.
                 continue
             by_id = {row["id"]: row for row in members}
             if len(left) + len(right) > GROUP_LIMIT and _unnumbered(left, right, rules):
@@ -1226,6 +1246,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             [(_, members)] = group
             members = [row for row in members if row["cls"] not in taken]
             payers, payees = sides(members)
+            if len(payers) != len(payees):
+                continue  # Unequal counts on the day: none folds by the rule (P0-M).
             if len(members) > GROUP_LIMIT:
                 allowed = _listed(payers, payees, _same_day(dated),
                                   lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)
@@ -3065,44 +3087,13 @@ def rule_pairs(case_id, flow_ids):
     return result
 
 
-def _contested(case_id, first, second, rule):
-    """Whether a record of the same ends, amount and currency competes with this folded pair in the rule's
-    own window (_Serials._within; a record written with its date only, on the same day): one on either
-    ledger, other than the pair's two. The canvas keeps the rule's fold (the least gap; counts and money do
-    not change), but the rule's choice among such records is no answer for a review of the pair."""
-    columns = """id,payer_account,payee_account,self_account,amount,currency,trade_time,trade_time_utc,
-        case when trade_time_utc is not null then 'utc' else 'unqualified' end basis"""
-    pair = db.q_raw(f"select {columns} from effective_flows where case_id=? and id in (?,?)", [case_id, first, second])
-    if len(pair) != 2 or any(row["trade_time"] is None for row in pair):
-        return False
-    left, right = pair
-    low = min(row["trade_time"] for row in pair) - RULE_DAYS - DAY
-    high = max(row["trade_time"] for row in pair) + RULE_DAYS + DAY
-    others = db.q_raw(f"""select {columns} from effective_flows where case_id=? and id not in (?,?)
-        and payer_account=? and payee_account=? and amount=? and currency=? and self_account in (?,?)
-        and trade_time between ? and ?""", [case_id, first, second, left["payer_account"], left["payee_account"],
-                                            left["amount"], left["currency"], left["self_account"],
-                                            right["self_account"], low, high])
-    if not others:
-        return False
-    dated = _precision(case_id, [*pair, *others])
-    for row, other in ((left, right), (right, left)):
-        for rival in others:
-            if rival["self_account"] != other["self_account"] or rival["trade_time"] is None:
-                continue
-            undated = (rival["id"] in dated or row["id"] in dated) and _day(rival) == _day(row)
-            if undated or _Serials._within(rule, row, rival):
-                return True
-    return False
-
-
 def rule_conclusions(case_id, flow_ids):
-    """rule_pairs without the pairs a competing record contests (_contested): what a review of the pair
-    answers by the rule. Every review entry reads this one function, so both ends of a pair, and the
-    native pair review and the source-row comparison, give one answer."""
-    found = rule_pairs(case_id, flow_ids)
-    return {flow_id: rule for flow_id, rule in found.items()
-            if not _contested(case_id, flow_id, int(rule["peer_id"]), rule["rule"])}
+    """The pairs a review of these records answers by the rule: every pair the rules folded (rule_pairs).
+
+    Competition is judged once, where the rules fold (P0-M): a window holding unequal counts of a
+    relation's records in the two ledgers folds nothing, so the canvas and every review (both ends of a
+    pair, the native pair review and the source-row comparison) read one conclusion."""
+    return rule_pairs(case_id, flow_ids)
 
 
 def rule_groups(case_id, flow_ids):
