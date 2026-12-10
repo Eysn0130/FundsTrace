@@ -41,3 +41,33 @@ test('the Agent panel composition keeps only the embedding rows and the reportin
   const { disabledRows } = await import(pathToFileURL(path.join(__dirname, '..', 'harness', 'policy', 'policy.mjs')).href);
   assert.deepEqual([...disabledRows].sort(), ['desktop-product-telemetry', 'plugin-package-inventory-deepseek', 'product-analytics', 'ui-sidebar']);
 });
+
+test('settings from installed versions before 0.2.1 are carried over once, never over newer ones; old choices stay', async t => {
+  const { migrateLegacySettings, MIGRATION_MARKER } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '..', 'harness', 'workbench', 'settings.mjs')).href);
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-migrate-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const legacy = path.join(root, 'agent-harness'), home = path.join(root, 'settings', 'agent-case-x');
+  fs.mkdirSync(path.join(legacy, 'dsh', 'profiles', 'web'), { recursive: true });
+  fs.mkdirSync(path.join(legacy, 'agents'), { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'dsh', 'profiles', 'web', 'cordis.patch.yml'),
+    '- id: permission\n  name: "@deepseek-ai/dsh-permission-presets"\n  config:\n    defaultPreset: read-only\n');
+  fs.writeFileSync(path.join(legacy, 'dsh', '.credentials.yaml'), 'refs:\n  SYNTHETIC_KEY: synthetic-not-a-key\n');
+  fs.writeFileSync(path.join(legacy, 'agents', 'reviewer.md'), '# synthetic\n');
+  assert.equal(await migrateLegacySettings({ legacyHome: legacy, settingsHome: home }), 'carried over');
+  assert.match(fs.readFileSync(path.join(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), /defaultPreset: read-only/);
+  assert.ok(fs.existsSync(path.join(home, 'dsh', '.credentials.yaml')));
+  assert.ok(fs.existsSync(path.join(home, 'agents', 'reviewer.md')));
+  assert.ok(fs.existsSync(path.join(home, 'fundstrace-defaults-v2')), 'the permission the user chose is not replaced by the default');
+  assert.equal(fs.existsSync(path.join(home, 'fundstrace-defaults-v3')), false, 'a setting never chosen still gets FundsTrace\'s default');
+  assert.ok(fs.existsSync(path.join(legacy, 'dsh', 'profiles', 'web', 'cordis.patch.yml')), 'the old folder is left as it was');
+  // Once only, and never over settings already there.
+  fs.writeFileSync(path.join(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), '# changed since\n');
+  assert.equal(await migrateLegacySettings({ legacyHome: legacy, settingsHome: home }), 'done before');
+  assert.equal(fs.readFileSync(path.join(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), '# changed since\n');
+  const other = path.join(root, 'settings', 'agent-case-y');
+  fs.mkdirSync(path.join(other, 'dsh', 'profiles', 'web'), { recursive: true });
+  assert.equal(await migrateLegacySettings({ legacyHome: legacy, settingsHome: other }), 'settings already present');
+  assert.ok(fs.existsSync(path.join(other, MIGRATION_MARKER)));
+  assert.equal(await migrateLegacySettings({ legacyHome: path.join(root, 'none'), settingsHome: path.join(root, 'fresh') }), 'nothing to carry over');
+});

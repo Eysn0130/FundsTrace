@@ -19,9 +19,17 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-// The Agent panel: opt-in (--agent in the installed app, --agent-workbench for synthetic development runs) until its
-// conversations and files are kept across restarts; today they live in a per-run folder removed on exit.
-let agentWorkbench = app.isPackaged ? process.argv.includes('--agent') : synthetic && process.argv.includes('--agent-workbench');
+// The Agent panel in the installed app: --agent or --no-agent for this start, else the user's switch in 设置 → 关于与更新
+// (fund_agent_panel), else the default. The default stays off until Windows process clean-up and installer evidence
+// are in place (docs/desktop-delivery.md); then it turns on. Synthetic development runs opt in with --agent-workbench.
+const AGENT_PANEL_DEFAULT = false;
+function agentPanelWanted() {
+  if (process.argv.includes('--no-agent')) return false;
+  if (process.argv.includes('--agent')) return true;
+  const chosen = synthetic ? null : preferenceStore(app.getPath('userData')).getItem('fund_agent_panel');
+  return chosen === null ? AGENT_PANEL_DEFAULT : chosen === '1';
+}
+let agentWorkbench = app.isPackaged ? agentPanelWanted() : synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
 const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
@@ -448,7 +456,11 @@ else {
           // Main's own requests keep going to the data service; the windows load through the gateway.
           backendOrigin = origin;
           workbenchStartHost = startHost;
-          const { workbenchSettings, SETTINGS_IDENTITY } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          const { workbenchSettings, SETTINGS_IDENTITY, migrateLegacySettings } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          // Settings, keys and agents of installed versions before 0.2.1 (userData/agent-harness) are carried over once.
+          if (app.isPackaged) await migrateLegacySettings({legacyHome:path.join(app.getPath('userData'), 'agent-harness'),
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)})
+            .catch(error => console.warn('[agent-workbench] earlier settings not carried over:', error?.message));
           harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
             settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           origin = agentGateway.origin;

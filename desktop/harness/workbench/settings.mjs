@@ -1,7 +1,7 @@
 // The Agent workbench's settings Host: the same Harness runtime and composition as the case Hosts, with the settings
 // bridge plugin added. Its profile (upstream's user layer: plugins, providers, permission and every other setting)
 // is what each case Host starts from, so the settings page edits what conversations actually run with.
-import {access, open} from 'node:fs/promises';
+import {access, cp, mkdir, open, readFile, rename, rm} from 'node:fs/promises';
 import path from 'node:path';
 import {startHarnessSettings} from '../settings-service.mjs';
 
@@ -31,6 +31,43 @@ export async function seedDefaults(home, service) {
   }
   return seeded;
 }
+// Installed versions before 0.2.1 kept their settings Host (DeepSeek Harness 0.2.2-rc.5) in userData/agent-harness,
+// laid out as upstream's home (dsh/profiles/web, dsh/.credentials.yaml and .env, agents). The first time the settings
+// home is prepared, that user layer, keys and agents are carried over once; a settings home that already has a
+// profile is never overwritten, and the old folder (with its old sessions) is left as it was. A choice already in the
+// old layer (permission, session log) is the user's: FundsTrace's default for it is not written over it.
+export const MIGRATION_MARKER = 'fundstrace-migrated-rc5';
+export async function migrateLegacySettings({legacyHome, settingsHome}) {
+  const exists = file => access(file).then(() => true, () => false);
+  const marker = path.join(settingsHome, MIGRATION_MARKER);
+  if (await exists(marker)) return 'done before';
+  const source = path.join(legacyHome, 'dsh', 'profiles', 'web');
+  const target = path.join(settingsHome, 'dsh', 'profiles', 'web');
+  let result = 'nothing to carry over';
+  if (await exists(target)) result = 'settings already present';
+  else if (await exists(source)) {
+    await mkdir(path.dirname(target), {recursive: true, mode: 0o700});
+    const incoming = target + '.incoming';
+    await rm(incoming, {recursive: true, force: true});
+    await cp(source, incoming, {recursive: true, verbatimSymlinks: true});
+    for (const name of ['.credentials.yaml', '.env']) {
+      await cp(path.join(legacyHome, 'dsh', name), path.join(settingsHome, 'dsh', name), {force: false, errorOnExist: false}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+    }
+    await cp(path.join(legacyHome, 'agents'), path.join(settingsHome, 'agents'), {recursive: true, force: false, errorOnExist: false, verbatimSymlinks: true}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+    const patch = await readFile(path.join(incoming, 'cordis.patch.yml'), 'utf8').catch(() => '');
+    const chosen = [
+      ['fundstrace-defaults-v2', /^- id: permission$[\s\S]*?^\s+defaultPreset:/m],
+      ['fundstrace-defaults-v3', /^- id: session-log-deepseek$/m],
+    ];
+    for (const [seed, pattern] of chosen) if (pattern.test(patch)) await (await open(path.join(settingsHome, seed), 'a', 0o600)).close();
+    await rename(incoming, target);
+    result = 'carried over';
+  }
+  await mkdir(settingsHome, {recursive: true, mode: 0o700});
+  await (await open(marker, 'a', 0o600)).close();
+  return result;
+}
+
 const seededIn = async home => (await Promise.all(SEEDS.map(seed => access(path.join(home, seed.marker)).then(() => true, () => false)))).every(Boolean);
 
 // The settings Host runs on demand: started by the settings page (or a case before the defaults exist) and stopped

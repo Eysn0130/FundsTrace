@@ -81,7 +81,11 @@ test('storage rejects arbitrary payloads and recovers from invalid state without
   assert.equal(store.removeItem('token'), false);
   assert.equal(store.setItem('fund_case', '2'), true);
   assert.equal(store.setItem('fund_case_file_pins', '["excel","terminal"]'), true);
+  // The Agent panel switch: on or off only.
+  assert.equal(store.setItem('fund_agent_panel', 'yes'), false);
+  assert.equal(store.setItem('fund_agent_panel', '0'), true);
   const saved = JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.fund_agent_panel, '0');
   assert.equal(saved.fund_case, '2');
   assert.equal(Object.hasOwn(saved, 'token'), false);
 });

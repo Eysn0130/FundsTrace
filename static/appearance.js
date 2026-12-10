@@ -214,12 +214,21 @@
         <section data-settings-panel="about" hidden>
           <div class="fta-product"><img alt="" src="/static/favicon-32.png"><strong data-product-version>循迹 FundsTrace · 预览版</strong></div>
           <div class="fta-update"><p data-update-state role="status"></p><button type="button" data-check-updates disabled>检查更新</button></div>
+          <label class="fta-visual-row fta-material fta-agent-panel" hidden><span class="ft-pref-text"><strong>Agent 面板</strong><small>在右侧显示案件助手。重新打开应用后生效。</small></span><input type="checkbox" data-agent-panel role="switch" aria-label="Agent 面板"></label>
           <a class="fta-license" href="/license" target="_blank" rel="noopener">版本与许可</a>
           ${integrated?'<div class="fta-contribution" data-conversation-settings="about"></div>':''}
         </section>
       </div>
     </div>`;
     if(!root.FundsDesktopUpdates)dialog.querySelector('.fta-update').hidden=true;
+    // The desktop app's Agent panel switch (Main reads it at start-up); unset, it shows whether the panel is on now.
+    const agentSwitch=dialog.querySelector('[data-agent-panel]');
+    if(root.FundsDesktopPreferences){
+      agentSwitch.closest('label').hidden=false;
+      const saved=root.FundsDesktopPreferences.getItem('fund_agent_panel');
+      agentSwitch.checked=saved===null?Boolean(root.FundsAgentWorkbench):saved==='1';
+      agentSwitch.onchange=()=>{try{root.FundsDesktopPreferences.setItem('fund_agent_panel',agentSwitch.checked?'1':'0')}catch{agentSwitch.checked=!agentSwitch.checked}};
+    }
     const compact=root.matchMedia('(max-width:640px)');
     const categories=dialog.querySelector('#fta-categories');
     const orientTabs=()=>categories.setAttribute('aria-orientation',compact.matches?'horizontal':'vertical');
@@ -249,7 +258,7 @@
     const matches=dialog.querySelector('[data-settings-results]');
     const fixed=[
       ['appearance','颜色模式','[name=ft-theme]:checked','主题 浅色 深色 跟随系统'],['appearance','重点色','[name=ft-accent]:checked','颜色'],
-      ['appearance','半透明材质','[data-translucency]',''],['about','版本与许可','.fta-license','许可证'],
+      ['appearance','半透明材质','[data-translucency]',''],['about','版本与许可','.fta-license','许可证'],['about','Agent 面板','[data-agent-panel]','案件助手 循迹 关闭 开启'],
     ];
     fixed.push(['archives','已归档的会话','input[type=search]','恢复 归档 聊天']);
     if(root.FundsConversationShortcuts)fixed.push(['shortcuts','快捷键','.ft-shortcuts button','键盘 按键']);
