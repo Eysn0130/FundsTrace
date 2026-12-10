@@ -662,6 +662,88 @@
         "title": "CleanupResult",
         "type": "object"
       },
+      "ColumnDecisionChoice": {
+        "additionalProperties": false,
+        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice.",
+        "properties": {
+          "confirmed_by_user": {
+            "default": false,
+            "title": "Confirmed By User",
+            "type": "boolean"
+          },
+          "receipt_id": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id"
+        ],
+        "title": "ColumnDecisionChoice",
+        "type": "object"
+      },
+      "ColumnMemory": {
+        "additionalProperties": false,
+        "description": "Column uses the user confirmed on this machine, by whole heading row (digests only).",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMemoryEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "ColumnMemory",
+        "type": "object"
+      },
+      "ColumnMemoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "confirmed_at": {
+            "title": "Confirmed At",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Header Sha256",
+            "type": "string"
+          },
+          "heading_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Heading Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "header_sha256",
+          "field",
+          "column",
+          "heading_sha256",
+          "confirmed_at"
+        ],
+        "title": "ColumnMemoryEntry",
+        "type": "object"
+      },
       "ColumnUseAskRequest": {
         "additionalProperties": false,
         "description": "The original mapping cell asks the background models again, first in line.",
@@ -732,7 +814,10 @@
             "type": "string"
           },
           "basis": {
-            "const": "model_header_choice",
+            "enum": [
+              "model_header_choice",
+              "remembered_confirmation"
+            ],
             "title": "Basis",
             "type": "string"
           },
@@ -766,6 +851,18 @@
             },
             "title": "Gate",
             "type": "object"
+          },
+          "header_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Sha256"
           },
           "heading_sha256": {
             "pattern": "^[0-9a-f]{64}$",
@@ -823,6 +920,16 @@
           "scope": {
             "$ref": "#/components/schemas/ColumnUseScope"
           },
+          "status": {
+            "default": "suggested",
+            "enum": [
+              "suggested",
+              "frozen",
+              "superseded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
           "version": {
             "const": 1,
             "title": "Version",
@@ -859,6 +966,11 @@
             },
             "title": "Decisions",
             "type": "array"
+          },
+          "pending": {
+            "default": 0,
+            "title": "Pending",
+            "type": "integer"
           },
           "revision": {
             "title": "Revision",
@@ -951,6 +1063,22 @@
       "CommitRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -3777,6 +3905,70 @@
         "title": "ImportMemberResult",
         "type": "object"
       },
+      "ImportModelMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "enum": [
+              "model_verified",
+              "manual_override"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "decided_by": {
+            "enum": [
+              "two_plus_one",
+              "user_memory"
+            ],
+            "title": "Decided By",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "model_suggested": {
+            "title": "Model Suggested",
+            "type": "boolean"
+          },
+          "proof_kind": {
+            "title": "Proof Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "member_path",
+          "header_row",
+          "column",
+          "basis",
+          "model_suggested",
+          "decided_by",
+          "proof_kind"
+        ],
+        "title": "ImportModelMapping",
+        "type": "object"
+      },
       "ImportOriginalCell": {
         "additionalProperties": false,
         "properties": {
@@ -3926,6 +4118,12 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "column_questions": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Column Questions",
+            "type": "integer"
           },
           "columns": {
             "items": {
@@ -6392,6 +6590,13 @@
             "title": "Member Readings",
             "type": "object"
           },
+          "model_mapping": {
+            "items": {
+              "$ref": "#/components/schemas/ImportModelMapping"
+            },
+            "title": "Model Mapping",
+            "type": "array"
+          },
           "ok": {
             "title": "Ok",
             "type": "integer"
@@ -7652,6 +7857,22 @@
       "ImportSavedRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -9788,6 +10009,22 @@
       "RepreviewRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -20114,6 +20351,210 @@
           }
         },
         "summary": "Trace Ledgers",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/import-column-memory": {
+      "get": {
+        "description": "Column uses the user confirmed on this machine, offered again under the same heading row.",
+        "operationId": "v1_column_memory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnMemory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Memory",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/import-column-memory/{header_sha256}/{field}": {
+      "delete": {
+        "operationId": "v1_forget_column_memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "header_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Header Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "enum": [
+                "direction",
+                "self_account",
+                "self_name",
+                "counter_account",
+                "counter_name"
+              ],
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Forget Column Memory",
         "tags": [
           "v1"
         ]
