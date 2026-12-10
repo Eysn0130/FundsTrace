@@ -7,6 +7,8 @@ const backend = path.resolve(__dirname, '../build/desktop/backend/funds-trace-ba
 const harnessStage = path.resolve(__dirname, '../build/desktop/harness/stage');
 const harnessNode = path.resolve(__dirname, '../build/desktop/harness/node');
 const panelUi = path.resolve(__dirname, '../docs/prototypes/agent-workbench');
+// Built by scripts/build-windows.ps1 from the stage above (app/services/official_review_runtime.py).
+const reviewRuntime = path.resolve(__dirname, '../build/desktop/review-runtime');
 const windowsIcon = path.join(__dirname, 'assets/icon.ico');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
@@ -43,6 +45,18 @@ module.exports = {
     await verifyStage(path.join(resources, 'harness-runtime'), { mode: 'full' });
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
+    // The background review's own tree (Windows only): the review subset of the stage above, its profile and
+    // support files, and the same Node under the name excluded from Windows Error Reporting. The backend
+    // checks the subset file by file before every first review; here it is only copied whole and its Node compared.
+    if (process.platform === 'win32') {
+      const review = path.join(resources, 'review-runtime');
+      await fs.promises.rm(review, { recursive: true, force: true });
+      await fs.promises.cp(reviewRuntime, review, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
+      const NODE_NAME = 'fundstrace-review-node.exe';
+      const digest = async file => require('node:crypto').createHash('sha256').update(await fs.promises.readFile(file)).digest('hex');
+      if (await digest(path.join(review, NODE_NAME)) !== await digest(path.join(resources, 'harness-node', 'bin', 'node.exe')))
+        throw new Error('The review Node differs from the Harness Node');
+    }
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },
