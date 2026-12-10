@@ -133,6 +133,11 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false  # the exit codes are checked here
           $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2022'
+          # The runner's Docker service is sometimes not yet running when the job reaches this step.
+          Start-Service docker
+          $deadline = (Get-Date).AddMinutes(3)
+          do { docker version --format '{{.Server.Version}}' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 5 } while ((Get-Date) -lt $deadline)
+          if ($LASTEXITCODE -ne 0) { throw 'The Docker engine did not start.' }
           docker pull -q $image | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'No clean Windows container image.' }
           $bare = Join-Path $env:RUNNER_TEMP 'llama-without-runtime'
