@@ -42,7 +42,7 @@ if (isolatedRoot) {
   app.setPath('sessionData', storage);
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
-// Read after the name is set, so userData is the app's own folder.
+// Decided once the app's name is set (startup flags only; there is no settings switch).
 if (app.isPackaged) agentWorkbench = agentPanelWanted();
 app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
