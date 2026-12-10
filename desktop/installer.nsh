@@ -109,3 +109,11 @@ Var FundsTraceInstallerFailureMessage
     ${endif}
   !endif
 !macroend
+
+; The local model server is kept out of Windows Error Reporting for this user (its memory holds case values); the
+; backend adds the exclusion before it first starts a model. A real uninstall removes it, an upgrade keeps it.
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    DeleteRegValue HKCU "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications" "funds-trace-llama-server.exe"
+  ${endIf}
+!macroend

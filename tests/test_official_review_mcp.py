@@ -10,6 +10,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Thread
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -1417,3 +1418,39 @@ def test_first_failure_the_gate_recorded_outlives_the_hosts_reason():
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(PROMPT, ONE_PAGE, Source().read, lambda: None, BINDING, tool_budget=1)
     assert provider.last_review_stage == "tool_budget_exceeded"
+
+
+def _late_review(replies, *, late, offers=ONE_PAGE, **options):
+    """A review whose host returns after (or before) the gate's deadline."""
+    holder = {}
+
+    class Late(Host):
+        def run(self, material, **kwargs):
+            done = super().run(material, **kwargs)
+            if late:
+                holder["provider"].deadline = monotonic() - 1
+            return done
+
+    source = Source()
+    with _model(replies) as (port, _seen):
+        provider = holder["provider"] = OfficialReviewProvider(
+            {MODEL: ("127.0.0.1", port)}, Late(Session.review), wire.CHAT)
+        try:
+            answer = provider.review_counterparty(PROMPT, offers, source.read if offers else None,
+                                                  lambda: None, BINDING, **options)
+        except models.ProviderError:
+            answer = None
+    return answer, provider.last_review_stage
+
+
+def test_unfinished_review_after_the_deadline_is_interrupted():
+    assert _late_review([asks("P1")], late=True, offers=ONE_PAGE) == (None, "review_interrupted")
+
+
+def test_named_failure_outlives_the_deadline():
+    replies = [asks("P1"), asks("P1", "call_2"), says(ANSWER)]
+    assert _late_review(replies, late=True, tool_budget=1) == (None, "tool_budget_exceeded")
+
+
+def test_unfinished_review_before_the_deadline_stays_unavailable():
+    assert _late_review([asks("P1")], late=False, offers=ONE_PAGE) == (None, "review_unavailable")

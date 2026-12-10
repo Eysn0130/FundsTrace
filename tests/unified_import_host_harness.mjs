@@ -21,7 +21,8 @@ function harness(url = 'http://synthetic.test/?case_id=1', loader, ports = {}) {
     loadImportModule: loader || (async () => ({ mountImport(element, options) { mounted.push({ element, options }); return { dispose() {}, settled() {} }; } })),
     caseContext: () => ({ ...context }), isCurrentCase: value => value.caseId === context.caseId && value.generation === context.generation,
     toast: value => warnings.push(value), fetch: async path => { requests.push(path); return ports.fetch ? ports.fetch(path) : { ok: true, json: async () => ({ case_id: '1', items: [] }) }; },
-    setTimeout: callback => { Promise.resolve().then(callback); return 0; }, localStorage: ports.localStorage };
+    setTimeout: (callback, delay) => { ports.delays?.push(delay); Promise.resolve().then(callback); return 0; },
+    localStorage: ports.localStorage };
   vm.runInNewContext(source, sandbox);
   return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners,
     replacement: () => replacement, switchCase(value) { context = value; listeners.get('funds:feedback-binding')?.(); } };
@@ -82,4 +83,69 @@ test('an import redone after an update is announced with the line the service gi
   const h = harness(undefined, undefined, ports);
   await h.api.restore(); await settle();
   assert.deepEqual(h.warnings.filter(text => text.startsWith('该导入曾因')), [updated + '：合成 更新后.csv']);
+});
+
+test('a case an upgrade re-read is announced once per revision, after the re-read finishes', async () => {
+  const message = '本次升级改了 1 笔：新增 1，移除 0，金额变化 0。';
+  const done = { case_id: '1', generation: 1, state: 'current', progress: null, message, revert_available: true, revert_blocked: null,
+    needs_review: [], summary: { completed_at_utc: '2026-12-04T00:00:00Z', total: 1 } };
+  let reads = 0;
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
+    ? (++reads < 2 ? { ...done, state: 'running', message: null, summary: null, progress: { done: 0, total: 1 } } : done)
+    : { case_id: '1', items: [] } }) };
+  const settle = async () => { for (let turn = 0; turn < 30; turn++) await new Promise(next => setImmediate(next)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  assert.deepEqual(h.warnings, [message + ' 可在“案件与导入 → 导入记录”中查看明细或退回。']);
+  assert(h.requests.includes('/api/v1/cases/1/reread'));
+  const again = harness(undefined, undefined, ports);
+  await again.api.restore(); await settle();
+  assert.equal(again.warnings.length, 0);
+  const other = harness(undefined, undefined, { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
+    ? { ...done, case_id: '2' } : { case_id: '1', items: [] } }) });
+  await other.api.restore(); await settle();
+  assert.equal(other.warnings.length, 0); // a status for another case is never shown
+});
+
+test('a case marked for a re-read before the first screen is announced once the re-read finishes', async () => {
+  const message = '本次升级改了 1 笔：新增 1，移除 0，内容变化 0。';
+  const done = { case_id: '1', generation: 1, state: 'current', progress: null, message, revert_available: true, revert_blocked: null,
+    needs_review: [], summary: { completed_at_utc: '2026-12-04T01:00:00Z', total: 1 } };
+  const states = ['pending', 'pending', 'running', 'current'];
+  let reads = 0;
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, fetch: path => ({ ok: true, json: async () => {
+    if (!path.endsWith('/reread')) return { case_id: '1', items: [] };
+    const state = states[Math.min(reads++, states.length - 1)];
+    return state === 'current' ? done : { ...done, state, message: null, summary: null, progress: { done: 0, total: 1 } };
+  } }) };
+  const settle = async () => { for (let turn = 0; turn < 40; turn++) await new Promise(next => setImmediate(next)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  assert.equal(reads, 4);
+  assert.deepEqual(h.warnings, [message + ' 可在“案件与导入 → 导入记录”中查看明细或退回。']);
+});
+
+test('a long re-read is followed to its end, backing off to a read a minute, never given up', async () => {
+  const message = '本次升级改了 1 笔流水（按不同流水计）：新增 1，移除 0，内容变化 0。';
+  const done = { case_id: '1', generation: 1, state: 'current', progress: null, message, revert_available: true, revert_blocked: null,
+    needs_review: [], summary: { completed_at_utc: '2026-12-04T02:00:00Z', total: 1 } };
+  let reads = 0;
+  const delays = [];
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, delays, fetch: path => ({ ok: true, json: async () => {
+    if (!path.endsWith('/reread')) return { case_id: '1', items: [] };
+    // Longer than the former limit of 900 reads (30 minutes at 2 s).
+    return ++reads <= 1000 ? { ...done, state: 'running', message: null, summary: null, progress: { done: 0, total: 1 } } : done;
+  } }) };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore();
+  for (let turn = 0; turn < 20000 && reads <= 1000; turn++) await new Promise(next => setImmediate(next));
+  for (let turn = 0; turn < 40; turn++) await new Promise(next => setImmediate(next));
+  assert.equal(reads, 1001);
+  assert.deepEqual(h.warnings, [message + ' 可在“案件与导入 → 导入记录”中查看明细或退回。']);
+  const waits = delays.filter(delay => delay !== undefined);
+  assert.deepEqual(waits.slice(0, 7), [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+  assert.equal(Math.max(...waits), 60000);
 });

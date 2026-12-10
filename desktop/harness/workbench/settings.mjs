@@ -1,7 +1,7 @@
 // The Agent workbench's settings Host: the same Harness runtime and composition as the case Hosts, with the settings
 // bridge plugin added. Its profile (upstream's user layer: plugins, providers, permission and every other setting)
 // is what each case Host starts from, so the settings page edits what conversations actually run with.
-import {access, open} from 'node:fs/promises';
+import {access, cp, mkdir, open, readFile, rename, rm} from 'node:fs/promises';
 import path from 'node:path';
 import {startHarnessSettings} from '../settings-service.mjs';
 
@@ -31,6 +31,47 @@ export async function seedDefaults(home, service) {
   }
   return seeded;
 }
+// Installed versions before 0.2.1 kept their settings Host (DeepSeek Harness 0.2.2-rc.5) in userData/agent-harness,
+// laid out as upstream's home (dsh/profiles/web, dsh/.credentials.yaml and .env, agents). The first time the settings
+// home is prepared, that user layer, keys and agents are carried over once; a settings home that already has a
+// profile is never overwritten, and the old folder (with its old sessions) is left as it was. A choice already in the
+// old layer (permission, session log) is the user's: FundsTrace's default for it is not written over it.
+export const MIGRATION_MARKER = 'fundstrace-migrated-rc5';
+const UNVERIFIED = 'fundstrace-migrated-rc5-unverified';
+export async function migrateLegacySettings({legacyHome, settingsHome}) {
+  const exists = file => access(file).then(() => true, () => false);
+  const marker = path.join(settingsHome, MIGRATION_MARKER);
+  if (await exists(marker)) return 'done before';
+  const source = path.join(legacyHome, 'dsh', 'profiles', 'web');
+  const target = path.join(settingsHome, 'dsh', 'profiles', 'web');
+  let result = 'nothing to carry over';
+  if (await exists(target)) result = 'settings already present';
+  else if (await exists(source)) {
+    await mkdir(path.dirname(target), {recursive: true, mode: 0o700});
+    const incoming = target + '.incoming';
+    await rm(incoming, {recursive: true, force: true});
+    await cp(source, incoming, {recursive: true, verbatimSymlinks: true});
+    for (const name of ['.credentials.yaml', '.env']) {
+      await cp(path.join(legacyHome, 'dsh', name), path.join(settingsHome, 'dsh', name), {force: false, errorOnExist: false}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+    }
+    await cp(path.join(legacyHome, 'agents'), path.join(settingsHome, 'agents'), {recursive: true, force: false, errorOnExist: false, verbatimSymlinks: true}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+    // Earlier users keep the permission they had: FundsTrace's 完全权限 default is for new installs only. The session
+    // log default (off) is skipped only when the old layer sets it explicitly.
+    const patch = await readFile(path.join(incoming, 'cordis.patch.yml'), 'utf8').catch(() => '');
+    const entry = id => (patch.split(/^(?=- )/m).find(block => new RegExp('^- id: ["\']?' + id + '["\']?\\s*$', 'm').test(block)) || '');
+    const seeds = ['fundstrace-defaults-v2'];
+    if (/^\s+enabled:\s*(true|false)\s*$/m.test(entry('session-log-deepseek'))) seeds.push('fundstrace-defaults-v3');
+    for (const seed of seeds) await (await open(path.join(settingsHome, seed), 'a', 0o600)).close();
+    // Until a settings Host has started on it, the carried-over layer is on trial (see workbenchSettings).
+    await (await open(path.join(settingsHome, UNVERIFIED), 'a', 0o600)).close();
+    await rename(incoming, target);
+    result = 'carried over';
+  }
+  await mkdir(settingsHome, {recursive: true, mode: 0o700});
+  await (await open(marker, 'a', 0o600)).close();
+  return result;
+}
+
 const seededIn = async home => (await Promise.all(SEEDS.map(seed => access(path.join(home, seed.marker)).then(() => true, () => false)))).every(Boolean);
 
 // The settings Host runs on demand: started by the settings page (or a case before the defaults exist) and stopped
@@ -50,6 +91,22 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     idle.unref?.();
   };
   async function launch() {
+    try { return await launchOnce(); }
+    catch (error) {
+      // A carried-over layer from an earlier version that this Harness cannot start with is set aside (kept, not
+      // deleted) and the settings start fresh, so the settings page and the case conversations still work.
+      if (retired || !await access(path.join(settingsHome, UNVERIFIED)).then(() => true, () => false)) throw error;
+      const profile = path.join(settingsHome, 'dsh', 'profiles', 'web');
+      // If it cannot be moved (a file held open), nothing is cleared: the next start tries again.
+      try { await rename(profile, profile + '.earlier-' + new Date().toISOString().replace(/[:.]/g, '-')); }
+      catch { throw error; }
+      for (const seed of SEEDS) await rm(path.join(settingsHome, seed.marker), {force: true});
+      await rm(path.join(settingsHome, UNVERIFIED), {force: true});
+      console.warn('[agent-workbench] earlier settings could not start and were set aside:', error?.message);
+      return launchOnce();
+    }
+  }
+  async function launchOnce() {
     if (stopping) await stopping;
     if (retired) throw Error('Harness stopped');
     controller = new AbortController();
@@ -63,6 +120,7 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     // Defaults are in place before anyone sees this Host; a Host that could not seed them is not kept.
     try { await seedDefaults(path.dirname(host.work), service); }
     catch (error) { stopWatching(); service.close(); await host.stop(); throw error; }
+    await rm(path.join(settingsHome, UNVERIFIED), {force: true});
     active = record;
     return record;
   }

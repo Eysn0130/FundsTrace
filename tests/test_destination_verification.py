@@ -261,7 +261,8 @@ def test_tracing_state_is_a_declared_layer(client, make_case, database):
     for content in broken:
         response = client.post("/api/cases/import", files={"file": ("broken.fundcase", content)})
         assert response.status_code == 400, response.text
-    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=12)))})
+    # Format 12 is the unnamed_numbers layer's (merged after trace_state took 11): 13 is newer.
+    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=13)))})
     assert newer.status_code == 400 and "较新" in newer.json()["detail"]
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
     # The layer's own number carries it.

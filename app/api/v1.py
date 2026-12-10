@@ -11,14 +11,14 @@ from urllib.parse import quote
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
-from app.services import assistance, cases, imports, import_ready_evidence, import_report
+from app.services import assistance, cases, imports, import_ready_evidence, import_report, upgrade_reread
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
@@ -26,7 +26,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import DecisionStatus
+from .models import ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -319,6 +319,29 @@ def cleanup(case_id: CaseId, body: CleanupRequest):
     return imports.cleanup_uploads(case_id=case_id, dry_run=body.dry_run)
 
 
+@router.get("/cases/{case_id}/reread", response_model=RereadStatus, operation_id="v1_reread_status")
+def reread_status(case_id: CaseId):
+    return upgrade_reread.status(int(case_id))
+
+
+@router.post("/cases/{case_id}/reread/revert", response_model=RereadStatus, operation_id="v1_reread_revert")
+def reread_revert(case_id: CaseId):
+    return upgrade_reread.revert(int(case_id))
+
+
+@router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply")
+def reread_apply(case_id: CaseId, body: RereadApplyRequest | None = None):
+    return upgrade_reread.apply(int(case_id), force_large=bool(body and body.force_large))
+
+
+@router.post("/cases/{case_id}/reread/sources/{source_id}/preview", response_model=ImportPreview,
+             operation_id="v1_reread_review_preview")
+async def reread_review_preview(case_id: CaseId, source_id: ImportId):
+    """Preview an original the re-read left for review; confirming it replaces its old registration."""
+    with imports._naming_redo_preview():
+        return await imports._execute_preview(upgrade_reread.review_preview_sync, int(case_id), source_id)
+
+
 @router.get("/cases/{case_id}/resolution", response_model=ResolutionRegistry, operation_id="v1_resolution")
 def resolution(case_id: CaseId):
     return evidence_resolution.registry(case_id)
@@ -330,7 +353,19 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
         return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
                                                                   preview_id=preview_id), request)
-    return await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id)
+    return _ask_columns(request, await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+
+
+def _ask_columns(request, value):
+    """Product path: after a ready preview, ask the background 2+1 about the
+    columns the rules left open. Runs off the request and never changes the preview."""
+    from app.services import decisions
+
+    if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
+        from app.services.decisions import import_queue
+
+        import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
+    return value
 
 
 def _mark_trial_preview(value, request):
@@ -385,7 +420,7 @@ async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)
         if ordinary_posting_review.active and ordinary_posting_review.active.file.exists():
             value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
         from app.services.ordinary_book_review import active
-        return await run_in_threadpool(active.observe,case_id,value) if active is not None else value
+        return _ask_columns(request, await run_in_threadpool(active.observe,case_id,value) if active is not None else value)
     value = _mark_trial_preview(await imports.upload(case_id, file, intake_trial=True, receive=request.receive,
                                                      preview_id=preview_id), request)
     prepared = value
@@ -460,6 +495,8 @@ def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, requ
         from app.services import import_trial_rules
 
         return import_trial_rules.prepare_upload(value, describe_only=True)
+    if getattr(request.app.state, "desktop_model_trial", None) is None:
+        _ask_columns(request, value)
     return value
 
 
@@ -540,6 +577,30 @@ def review_assistance(case_id: CaseId, body: ReviewAssistanceRequest, response: 
     if body.ledger_binding is not None:
         raise cases.ServiceError(422, "trial_trace_binding_only", "账簿查询证明仅供当前隔离追踪核证")
     return assistance.review_assistance(case_id, body)
+
+
+@router.get("/cases/{case_id}/imports/{import_id}/column-decisions", response_model=ColumnUseDecisions,
+            operation_id="v1_column_use_decisions")
+def column_use_decisions(case_id: CaseId, import_id: ImportId, response: Response,
+                         revision: Annotated[str, Query(min_length=1, max_length=64)]):
+    """Background 2+1 column answers staged for this preview revision, awaiting proof or the user's confirmation."""
+    from app.services.decisions import import_queue
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision)}
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/column-decisions", response_model=ColumnUseAsked,
+             operation_id="v1_ask_column_use")
+def ask_column_use(case_id: CaseId, import_id: ImportId, body: ColumnUseAskRequest, request: Request, response: Response):
+    from app.services import decisions
+    from app.services.decisions import import_queue
+
+    response.headers["Cache-Control"] = "no-store"
+    if not decisions.runtime_present(request.app.state):
+        raise cases.ServiceError(404, "model_runtime_absent", "本机模型未启用")
+    return {"queued": import_queue.ask(request.app, case_id, import_id, body.revision, body.member_path,
+                                       body.header_row, body.field)}
 
 
 @router.get("/cases/{case_id}/decisions/status", response_model=DecisionStatus, operation_id="v1_decision_status")

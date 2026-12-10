@@ -189,9 +189,17 @@ class ReviewHost:
             raise ReviewEnded(UNAVAILABLE)
         try:
             if self._cli is None:
-                self._cli = runtime.verify(self._files, self._node, self._profile)
+                cli = runtime.verify(self._files, self._node, self._profile)
+                if self._container is not None:
+                    # Access for the container and the crash-report exclusion, once and outside any review.
+                    self._container.prepare([str(self._files.absolute()), str(self._node.absolute())],
+                                            str(self._node))
+                self._cli = cli
             else:
                 runtime.verify_profile(self._profile)
+        except isolation.Unavailable as stopped:
+            self.facts = {**stopped.facts, "stopped": stopped.reason}
+            raise ReviewEnded(UNAVAILABLE) from None
         except ProviderError:
             raise ReviewEnded(UNAVAILABLE) from None
         return self._cli
