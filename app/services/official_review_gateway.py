@@ -315,6 +315,10 @@ class _ReviewExchange:
                 "answer_format": answer}
 
 
+def _unbound():
+    pass
+
+
 class OfficialReviewProvider(models._LoopbackProvider):
     """First answers stay native. The official host handles only the approved review."""
 
@@ -331,6 +335,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.first_transport = {}
         self.official_review_receipt = None
         self.last_review_stage = None
+        self._forwarding = None
 
     def _request(self, tag, route, payload):
         result = super()._request(tag, route, payload)
@@ -345,7 +350,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             self.first_transport[tag] = proof
         return result
 
-    def _completion(self, material, schema, *, before_request):
+    def _completion(self, material, schema, *, before_request=None):
         return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
                             answer_schema=schema)
 
@@ -363,6 +368,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
+        # A caller that binds no changeable source has nothing to check again.
+        fresh = fresh or _unbound
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
                                      answer_schema=answer_schema)
         secret = secrets.token_hex(24)
@@ -421,8 +428,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
             thread.start()
             try:
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
-                                       client_key=secret, page_choices=session.pages, before_request=fresh)
+                                       client_key=secret, page_choices=session.pages, before_request=fresh,
+                                       deadline=self.deadline)
             finally:
+                # The host is gone: a model turn still in flight has no reader.
+                if (abandoned := self._forwarding) is not None:
+                    models._shutdown(abandoned)
                 server.shutdown()
                 thread.join()
                 with guard:
@@ -449,6 +460,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
+            self._forwarding = conn.sock
             timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
             timer.daemon = True
             timer.start()
@@ -463,4 +475,5 @@ class OfficialReviewProvider(models._LoopbackProvider):
             finally:
                 timer.cancel()
         finally:
+            self._forwarding = None
             conn.close()

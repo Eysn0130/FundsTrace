@@ -309,7 +309,7 @@ class Host:
     def __init__(self, script, prompt=PROMPT, protocol=wire.CHAT):
         self.script, self.prompt, self.protocol = script, prompt, protocol
 
-    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request):
+    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline):
         assert (material, protocol) == (self.prompt, self.protocol)
         return SimpleNamespace(returncode=0, stdout=self.script(Session(gate_port, client_key)).encode())
 

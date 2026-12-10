@@ -3,12 +3,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
+from types import SimpleNamespace
 
+from . import official_review_runtime as runtime, official_review_wire as wire
 from .desktop_model_trial import ProviderError
 
 
@@ -86,7 +92,7 @@ class LocalOfficialReviewHost:
         install.verify()
         self.install = install
 
-    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request,
+    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
         if protocol not in _PROTOCOLS or not 1 <= gate_port <= 65535:
             raise ProviderError("unapproved official review transport")
@@ -133,3 +139,111 @@ class LocalOfficialReviewHost:
             if inspect_session is not None:
                 inspect_session(workspace, result)
             return result
+
+
+UNAVAILABLE = "review_isolation_unavailable"
+_SECONDS = 90
+
+
+class ReviewHost:
+    """The product's background review: the reviewed Harness, the review profile, no network but its gate.
+
+    The Harness starts from its official one-shot entry with the task on stdin.
+    It holds no FundsTrace code; its model and its one tool are the gate's two
+    HTTP routes. A failed or cancelled run never selects another release.
+    """
+
+    install = SimpleNamespace(revision=runtime.UPSTREAM)
+
+    def __init__(self, files, node, profile):
+        self._files, self._node, self._profile = Path(files), Path(node), Path(profile)
+        self._guard = Lock()
+        self._running = None
+        self._cancelled = False
+        # What isolated the latest run. The gate copies it into the review receipt.
+        self.facts = None
+
+    def available(self):
+        """None when a review can start here, otherwise the reason. Starts no process."""
+        if sys.platform != "darwin":
+            return UNAVAILABLE
+        try:
+            runtime.verify(self._files, self._node, self._profile)
+        except ProviderError:
+            return UNAVAILABLE
+        return None
+
+    def cancel(self):
+        """End the running review at once and refuse later ones. Safe from any thread."""
+        with self._guard:
+            self._cancelled = True
+            if self._running is not None:
+                _end(self._running)
+
+    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
+            inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
+        if protocol != wire.CHAT or not 1 <= gate_port <= 65535 or sys.platform != "darwin":
+            raise ProviderError("unapproved official review transport")
+        payload = material.encode()
+        if not 1 <= len(payload) <= 65536:
+            raise ProviderError("official review input outside local budget")
+        cli = runtime.verify(self._files, self._node, self._profile)
+        seconds = _SECONDS if deadline is None else min(_SECONDS, deadline - monotonic())
+        if seconds <= 0:
+            raise ProviderError("official review runtime unavailable")
+        with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
+            workspace = Path(dirname).resolve()
+            home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
+            profile = home / "profiles" / runtime.PROFILE
+            for folder in (cache, empty, profile):
+                folder.mkdir(parents=True, mode=0o700)
+            for name, digest in runtime.PROFILE_FILES.items():
+                shutil.copyfile(self._profile / name, profile / name)
+                Artifact(profile / name, digest).verify()
+            sandbox = workspace / "review.sb"
+            sandbox.write_text(_SANDBOX)
+            command = [
+                "/usr/bin/sandbox-exec", "-f", str(sandbox),
+                "-D", f"FUNDS_TRACE_REVIEW_DIR={workspace}", "-D", f"FUNDS_TRACE_REVIEW_GATE=localhost:{gate_port}",
+                str(self._node.absolute()), str(cli), "--profile", runtime.PROFILE,
+            ]
+            environment = {
+                "HOME": str(empty), "DSH_HOME": str(home), "TMPDIR": str(cache), "XDG_CACHE_HOME": str(cache),
+                "PATH": "/usr/bin:/bin", "DSH_TELEMETRY_DISABLED": "1",
+                "FUNDS_TRACE_REVIEW_GATE": str(gate_port), "FUNDS_TRACE_REVIEW_KEY": client_key,
+                "FUNDS_TRACE_REVIEW_MS": str(max(1, int(seconds * 1000))),
+            }
+            if before_request is not None:
+                before_request()
+            try:
+                with self._guard:
+                    if self._cancelled:
+                        raise ProviderError("official review runtime unavailable")
+                    process = self._running = subprocess.Popen(
+                        command, cwd=empty, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, start_new_session=True)
+                try:
+                    output, errors = process.communicate(payload, timeout=seconds)
+                except subprocess.TimeoutExpired:
+                    _end(process)
+                    process.communicate()
+                    raise ProviderError("official review runtime unavailable") from None
+                finally:
+                    with self._guard:
+                        self._running = None
+                        # A model or tool process the Harness started must not outlive its review.
+                        _end(process)
+            except OSError:
+                raise ProviderError("official review runtime unavailable") from None
+            result = subprocess.CompletedProcess(command, process.returncode, output, errors)
+            self.facts = {"isolation": "macos-sandbox", "profile": runtime.PROFILE, "harness": runtime.VERSION}
+            if inspect_session is not None:
+                inspect_session(workspace, result)
+            return result
+
+
+def _end(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
