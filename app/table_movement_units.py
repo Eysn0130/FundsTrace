@@ -153,7 +153,13 @@ def _narrative(word):
 
 # g. 计价 and 计量 with what they name (计价:卢比, 金额计价为里拉, 金额折合卢比计价).
 _SUBJECT = r"(?:交易金额|金额|余额|收入|支出|手续费|数额|发生额)"
-_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])?\s*{_FILL}(?!的|方式|方法|标准|规则|依据|原则)"
+# 计量 or 计价 in a name of a body or a thing (某某计量检测公司, 天成计量检定中心,
+# 计价器具) names no measure.
+_PRICED_THING = ("检测", "检定", "校准", "测试", "技术", "服务", "器具", "仪器", "仪表", "设备", "公司", "中心",
+                 "研究", "院", "所", "站", "局", "协会", "有限")
+_PRICED_BODY = re.compile(r"(?:计价|计量).{0,6}?(?:公司|中心|研究院|研究所|有限|集团|检测站)")
+_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])?\s*{_FILL}(?!的|方式|方法|标准|规则|依据|原则|"
+                           rf"{'|'.join(_PRICED_THING)})"
                            rf"(?P<obj>[\u4e00-\u9fff]{{1,6}})|"
                            rf"{_SUBJECT}的?(?:计价|计量)(?:为|是)?{_FILL}(?P<obj2>[\u4e00-\u9fff]{{1,6}})")
 _PRICED_BEFORE = re.compile(rf"{_SUBJECT}{_FILL}(?:折合|以|按|为|是|用)?{_FILL}(?P<obj>[\u4e00-\u9fff]{{1,6}}?){_FILL}(?:计价|计量)")
@@ -183,6 +189,8 @@ def _counted_object(value):
                 amounts or ending and not re.sub(_FILL, "", rest[word.end():])):
             return True
     for priced in _PRICED_AFTER.finditer(value):
+        if priced["obj"] and _PRICED_BODY.match(value, priced.start()):
+            continue
         if not _narrative(priced["obj"] or priced["obj2"]):
             return True
     return any(not _narrative(priced["obj"]) for priced in _PRICED_BEFORE.finditer(value))

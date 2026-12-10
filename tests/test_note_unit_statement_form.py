@@ -89,6 +89,8 @@ RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为
             # Real-case review of 693ac4c: a business object after 以; a key and its value.
             "以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "按交易记录核对",
             "交易金额不足以支付手续费",
+            # Real-case review of 24d88ec: 计量 and 计价 in the name of a body or a thing.
+            "支付某某计量检测公司服务费", "天成计量检定中心年费", "计价器具维修",
             # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
             "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款",
             # 可用, 依据 and a narrative object made of narrative words.
