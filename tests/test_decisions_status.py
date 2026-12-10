@@ -48,7 +48,7 @@ def test_status_lists_the_positions_being_decided_until_they_finish(client, make
         first = {"d1-2b": Choice("C5", 0.9), "d3-nano": Choice("C3", 0.9)}
         return Decision(gates.first_agreement(first, threshold=0.75), first, {}, "e" * 64)
 
-    item = Pending(case, "import", "m1:h2:c5", lambda: Evidence({"preview_revision": "pv"}, "d" * 64),
+    item = Pending(case, "import", "m1:h2:c5", lambda: Evidence({"source_revision": "s", "analysis_revision": "a", "preview_revision": "pv", "policy": "p", "packet_version": "1", "question_version": "1", "threshold": "0.75"}, "d" * 64),
                    answer, lambda decision, evidence: None)
     queue = decision_queue.for_app(client.app)
     try:

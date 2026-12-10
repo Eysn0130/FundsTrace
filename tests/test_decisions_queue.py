@@ -41,7 +41,8 @@ class Domain:
 
     def evidence(self):
         return Evidence({"source_revision": "src-1", "analysis_revision": self.revision,
-                         "preview_revision": "pv-1"}, self.digest)
+                         "preview_revision": "pv-1", "policy": "synthetic-v1", "packet_version": "1",
+                         "question_version": "1", "threshold": "0.75"}, self.digest)
 
     def answer(self, provider, evidence):
         self.asked.append((provider, evidence))
@@ -364,3 +365,183 @@ def test_the_runtime_revision_follows_the_static_server_build_not_running_proces
     assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
     assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
     assert decision_queue.runtime_revision(Facts()) is None
+
+
+# ---- Astra review of f7fc65e (2026-12-10): retries, bindings and refusals.
+
+def test_an_incomplete_reply_is_retried_even_when_the_two_answers_differ(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case(), first=(("C6", 0.9), ("C7", None)))
+    run(queue, domain.item())
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "confidence_invalid")
+    domain.first = (("C6", 0.8), ("C6", 0.8))
+    assert run(queue, domain.item(), front=True) == [True]
+    assert domain.adopted
+
+
+@pytest.mark.parametrize("reason, outcome, retried_by", [
+    ("confidence_invalid", "failed", "click"),
+    ("stale", "stale", "trigger"),
+    ("model_not_enabled", "not_enabled", "trigger"),
+    ("first_disagree", "undecided", None),
+])
+def test_a_reason_returned_by_the_domain_follows_the_same_retry_rule(make_queue, make_case, reason, outcome, retried_by):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+    answer = domain.answer
+    domain.answer = lambda provider, evidence: reason
+    run(queue, domain.item())
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == (outcome, reason)
+    domain.answer = answer
+    if retried_by == "trigger":
+        assert run(queue, domain.item()) == [True]
+    else:
+        assert run(queue, domain.item()) == [False]
+        assert run(queue, domain.item(), front=True) == [retried_by == "click"]
+    assert bool(domain.adopted) is (retried_by is not None)
+
+
+def test_a_binding_without_the_agreed_keys_is_refused(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+    evidence = domain.evidence
+
+    def without(key):
+        value = evidence()
+        return Evidence({k: v for k, v in value.binding.items() if k != key}, value.digest)
+
+    for key in ("threshold", "preview_revision", "question_version"):
+        domain.evidence = lambda key=key: without(key)
+        with pytest.raises(ValueError, match=key):
+            queue.submit(domain.item())
+    assert domain.asked == []
+
+
+def test_a_new_threshold_is_a_new_question(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case(), first=(("C6", 0.8), ("C6", 0.8)))
+    evidence = domain.evidence
+
+    def at(threshold):
+        value = evidence()
+        return Evidence({**value.binding, "threshold": threshold}, value.digest)
+
+    domain.evidence = lambda: at("0.90")
+    answer = domain.answer
+    domain.answer = lambda provider, ev: "confidence_below_gate"
+    run(queue, domain.item())
+    assert receipt(domain)["outcome"] == "undecided"
+    domain.answer, domain.evidence = answer, lambda: at("0.75")
+    assert run(queue, domain.item()) == [True] and domain.adopted
+
+
+def test_a_new_binding_asked_while_the_old_one_runs_is_decided_next(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+    release = threading.Event()
+    domain.during_answer = release.wait
+    assert queue.submit(domain.item())
+    while not domain.asked:
+        threading.Event().wait(0.01)
+    old = domain.evidence()
+    domain.digest = "f" * 64
+    assert queue.submit(domain.item(), front=True) is True
+    assert queue.submit(domain.item(), front=True) is False
+    domain.during_answer = None
+    release.set()
+    assert queue.wait_idle(10)
+    assert [evidence.digest for _, evidence in domain.adopted] == ["f" * 64]
+    assert [evidence for _, evidence in domain.asked] == [old, domain.evidence()]
+
+
+def test_a_refused_adoption_rolls_back_what_the_domain_wrote(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+
+    def adopt(decision, evidence):
+        db.x("insert into model_attempts values (?,?,?,?,?,?,?,?,?,?,current_timestamp)",
+             [domain.case_id, "import", "m9:written", "0" * 64, "adopted", None, True, "{}", None, None])
+        return "proof_failed"
+
+    domain.adopt = adopt
+    run(queue, domain.item())
+    assert db.q_raw("select count(*) as n from model_attempts where position='m9:written'")[0]["n"] == 0
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("undecided", "proof_failed")
+
+
+def test_the_queued_binding_is_a_copy_the_domain_cannot_change(make_queue, make_case, monkeypatch):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+    live = dict(domain.evidence().binding)
+    domain.evidence = lambda: Evidence(live, domain.digest)
+    monkeypatch.setattr(db, "_busy", True)
+    item = domain.item()
+    assert queue.submit(item)
+    live["preview_revision"] = "pv-2"
+    assert item.snapshot.binding["preview_revision"] == "pv-1"
+    with pytest.raises(TypeError):
+        item.snapshot.binding["preview_revision"] = "pv-3"
+    monkeypatch.setattr(db, "_busy", False)
+    assert queue.wait_idle(10)
+    assert domain.asked == [] and receipt(domain)["reason"] == "evidence_changed"
+
+
+def test_deleting_a_case_stops_its_queued_decisions(client, make_case):
+    case = make_case("Synthetic deleted case")
+    runtime = Runtime()
+    client.app.state.model_runtime = runtime
+    queue = decision_queue.for_app(client.app)
+    try:
+        domain = Domain(case)
+        db.set_busy(True)
+        assert queue.submit(domain.item())
+        assert client.delete(f"/api/cases/{case}").status_code == 200
+        db.set_busy(False)
+        assert queue.wait_idle(10)
+        assert domain.asked == [] and runtime.leases == []
+        assert queue.state(case) == {"busy": False, "pending": []}
+    finally:
+        db.set_busy(False)
+        queue.close()
+        del client.app.state.decision_queue
+        del client.app.state.model_runtime
+
+
+def test_resubmitting_the_running_item_never_rebinds_its_answer(make_queue, make_case):
+    queue = make_queue(Runtime())
+    domain = Domain(make_case())
+    release = threading.Event()
+    domain.during_answer = release.wait
+    item = domain.item()
+    assert queue.submit(item)
+    while not domain.asked:
+        threading.Event().wait(0.01)
+    asked, binding = item.snapshot, item.binding_sha256
+    domain.digest = "f" * 64
+    assert queue.submit(item, front=True) is False
+    assert (item.snapshot, item.binding_sha256) == (asked, binding)
+    release.set()
+    assert queue.wait_idle(10)
+    # Answered on the old packet, which changed: nothing adopted, recorded against the old binding.
+    assert domain.adopted == []
+    row = db.q_raw("select outcome, reason from model_attempts where binding_sha256=?", [binding])
+    assert row == [{"outcome": "stale", "reason": "evidence_changed"}]
+
+
+def test_a_newer_binding_from_the_background_does_not_jump_the_queue(make_queue, make_case):
+    queue = make_queue(Runtime())
+    case = make_case()
+    release, order = threading.Event(), []
+    running, other = Domain(case, "m1:h2:c1"), Domain(case, "m1:h2:c2")
+    running.during_answer = lambda: (order.append("c1"), release.wait())
+    other.during_answer = lambda: order.append("c2")
+    assert queue.submit(running.item())
+    while not order:
+        threading.Event().wait(0.01)
+    assert queue.submit(other.item())
+    running.digest = "f" * 64
+    running.during_answer = lambda: order.append("c1-new")
+    assert queue.submit(running.item())
+    release.set()
+    assert queue.wait_idle(10)
+    assert order == ["c1", "c2", "c1-new"]
