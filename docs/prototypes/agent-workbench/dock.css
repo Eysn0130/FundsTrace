@@ -1,0 +1,101 @@
+#appShell { position: relative; }
+#agentPreviewDock {
+  position: relative;
+  flex: 0 0 var(--agent-pane-width, 320px);
+  min-width: 0;
+  margin: 0 var(--app-page-inset) var(--app-page-inset) 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #151517;
+}
+#agentPreviewDock iframe { display: block; width: 100%; height: 100%; border: 0; }
+#agentPreviewDock[hidden], #agentPreviewDock iframe[hidden], #agentPreviewReopen[hidden] { display: none; }
+#agentPreviewReopen { margin-inline-start: auto; height: 28px; padding-inline: 12px; border-radius: 9px; cursor: pointer; }
+#appShell > #agentPreviewReopen {
+  position: absolute; right: 8px; top: 50%; z-index: 10; transform: translateY(-50%);
+  background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border-strong);
+}
+#appShell[data-agent-overlay] #appPageHost { isolation: isolate; }
+#appShell[data-agent-overlay] #agentPreviewDock {
+  position: absolute; inset: 0 0 0 auto; width: var(--agent-pane-width);
+  z-index: 9; box-shadow: -6px 0 18px #0003;
+}
+
+#agentPreviewSplitter {
+  --splitter-ink: color-mix(in srgb, var(--text-primary) 46%, var(--muted));
+  position: absolute; z-index: 10; top: 0; bottom: var(--app-page-inset);
+  right: calc(var(--agent-pane-width) + 1.5 * var(--app-page-inset));
+  width: 14px; transform: translateX(50%); cursor: col-resize;
+  touch-action: none; user-select: none; outline: none;
+}
+#agentPreviewSplitter[hidden] { display: none; }
+#agentPreviewSplitter::before {
+  content: ""; position: absolute; inset: 9px auto 9px 50%; width: 2px;
+  transform: translateX(-50%); border-radius: 2px; background: var(--splitter-ink); opacity: 0;
+}
+.splitter-grip {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  display: grid; place-items: center; width: 3px; height: 28px; border-radius: 9px;
+  background: var(--splitter-ink); opacity: .38;
+}
+.splitter-grip svg { width: 16px; height: 16px; opacity: 0; }
+#agentPreviewSplitter:is(:hover,:focus-visible)::before,
+#appShell[data-agent-dragging] #agentPreviewSplitter::before { opacity: .65; }
+#agentPreviewSplitter:is(:hover,:focus-visible) .splitter-grip,
+#appShell[data-agent-dragging] .splitter-grip {
+  width: 20px; height: 32px; opacity: 1; color: var(--text-primary);
+  background: var(--surface-raised); box-shadow: 0 0 0 1px var(--splitter-ink),0 2px 5px #0003;
+}
+#agentPreviewSplitter:is(:hover,:focus-visible) svg,
+#appShell[data-agent-dragging] .splitter-grip svg { opacity: 1; }
+#agentPreviewSplitter[data-limit="min"] path:last-child,
+#agentPreviewSplitter[data-limit="max"] path:first-child { visibility: hidden; }
+#agentPreviewSplitter[data-limit="min"] svg { transform: translateX(2px); }
+#agentPreviewSplitter[data-limit="max"] svg { transform: translateX(-2px); }
+#agentPreviewSplitter:focus-visible .splitter-grip { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#appShell[data-agent-dragging] { cursor: col-resize; user-select: none; }
+#appShell[data-agent-dragging] iframe { pointer-events: none; }
+@media (pointer: coarse) {
+  .splitter-grip::after { content: ""; position: absolute; width: 44px; height: 44px; }
+  .splitter-grip { opacity: .8; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #agentPreviewSplitter::before,.splitter-grip,.splitter-grip svg { transition: opacity 120ms ease; }
+}
+@media (forced-colors: active) {
+  #agentPreviewSplitter::before,.splitter-grip { background: ButtonText; }
+  #agentPreviewSplitter:is(:hover,:focus-visible) .splitter-grip { color: ButtonText; background: Canvas; outline: 1px solid ButtonText; }
+}
+
+/* The dock's resting composer sits 12px above the pane edge and is 44px tall. */
+#canvasWrap {
+  --workbench-control-axis: 34px;
+}
+#legend {
+  transform: none;
+  bottom: calc(var(--workbench-control-axis) - 14px);
+  min-height: 28px;
+  max-width: calc(100% - 192px);
+  padding: 3px 7px;
+  gap: 4px;
+}
+#legend .graph-legend { gap: 3px 7px; }
+#legend .lg { gap: 3px; font-size: 8.5px; }
+#legend .dot { width: 6px; height: 6px; }
+#graphMinimapPanel {
+  --mm-width: 156px;
+  --mm-controls-height: 28px;
+  --mm-map-height: 97px;
+  bottom: calc(var(--workbench-control-axis) - var(--mm-controls-height) / 2);
+}
+#graphMinimap { width: 100%; height: auto; }
+.minimap-capsule .minimap-button { width: 24px; min-width: 24px; height: 24px; }
+.minimap-capsule .ui-icon { width: 12px; height: 12px; }
+@container graph-slot (max-width: 340px) {
+  #legend { anchor-name: --preview-legend; max-width: calc(100% - 32px); }
+  #canvasWrap:not(.case-empty):has(> #legend:not([hidden])) #graphMinimapPanel {
+    bottom: calc(anchor(--preview-legend top) + 6px);
+  }
+}
+
+#agentPreviewDock > #agentDesignPage{position:absolute;inset:0;z-index:1;background:var(--surface)}

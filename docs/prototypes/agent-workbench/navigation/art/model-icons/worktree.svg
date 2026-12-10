@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img">
+  <title>变更请求与工作树</title>
+  <style>
+    @media (prefers-color-scheme: light) {
+      .tone-1 { stop-color: #cad0d5; }
+      .tone-2 { stop-color: #a3b0bb; }
+      .tone-3 { stop-color: #708090; }
+      .tone-4 { stop-color: #7c8d9a; }
+      .tone-5 { stop-color: #596e80; }
+      .tone-6 { stop-color: #3a5267; }
+      .tone-7 { stop-color: #805023; }
+      .tone-8 { stop-color: #ba7a30; }
+      .tone-9 { stop-color: #8d581d; }
+      .tone-10 { fill: #f5f6f5; }
+      .tone-10 { stroke: #c7ced1; }
+      .tone-12 { stroke: #d3dce3; }
+    }
+  </style>
+  <defs>
+    <linearGradient gradientUnits="userSpaceOnUse" id="B-worktree-face" x1="17" y1="17" x2="80" y2="80">
+      <stop offset="0.000" stop-color="#f6f0e5" class="tone-1" />
+      <stop offset="0.500" stop-color="#d2d0cf" class="tone-2" />
+      <stop offset="1.000" stop-color="#9da5ae" class="tone-3" />
+    </linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="B-worktree-flank" x1="17" y1="17" x2="80" y2="80">
+      <stop offset="0.000" stop-color="#b2b2af" class="tone-4" />
+      <stop offset="0.500" stop-color="#80878d" class="tone-5" />
+      <stop offset="1.000" stop-color="#5f6771" class="tone-6" />
+    </linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="B-worktree-cut" x1="17" y1="17" x2="80" y2="80">
+      <stop offset="0.000" stop-color="#9f6427" class="tone-7" />
+      <stop offset="0.500" stop-color="#efb964" class="tone-8" />
+      <stop offset="1.000" stop-color="#c18037" class="tone-9" />
+    </linearGradient>
+  </defs>
+  <g font-family="system-ui,-apple-system,PingFang SC,Microsoft YaHei,sans-serif">
+    <rect x="1" y="1" width="94" height="94" rx="21" fill="#1c2024" stroke="#41474f" stroke-width="1.3" class="tone-10" />
+    <path d="m15 34 11-12 25 16 21-14 10 10-24 19v21l-12 8-9-8V52z" fill="url(#B-worktree-face)" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="m15 34 12 10 15 6 4-7-20-12z" fill="url(#B-worktree-flank)" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="m46 44 27-18-4 10-18 13v28l-6 5z" fill="url(#B-worktree-cut)" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="m55 53 27-19-6 11-17 13v16l-8 5V54z" fill="url(#B-worktree-flank)" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="m17 33 9-10 21 14" fill="none" stroke="#f0eeea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" class="tone-12" />
+  </g>
+</svg>

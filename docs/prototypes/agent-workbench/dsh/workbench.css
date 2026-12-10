@@ -1,0 +1,55 @@
+@import url("/static/appearance.css") layer(funds-appearance);
+/* The transcript is a separate document. Map its native type roles to the shell. */
+body, body[data-ds-dark-theme] {
+  --dsw-font-family: var(--font-family-ui);
+  --ds-font-family-code: var(--font-family-mono);
+  --dsh-content-font-size: var(--font-size-body);
+  --dsh-content-font-size-secondary: var(--font-size-meta);
+  --dsw-font-markdown-base: var(--font-size-body)/var(--line-height-body) var(--font-family-ui);
+  --dsw-font-markdown-base-strong: 600 var(--font-size-body)/var(--line-height-body) var(--font-family-ui);
+  --dsw-font-markdown-table: var(--dsw-font-markdown-base);
+  --dsw-font-markdown-table-head: 600 var(--font-size-meta)/var(--line-height-meta) var(--font-family-ui);
+  --dsw-font-markdown-code-block-small: var(--conversation-code-size,var(--font-size-meta))/var(--line-height-meta) var(--font-family-mono);
+  --dsw-font-markdown-code-block: var(--conversation-code-size,var(--font-size-body))/var(--line-height-body) var(--font-family-mono);
+  --dsw-font-markdown-code: var(--conversation-code-size,1em)/1.5 var(--font-family-mono);
+  --dsw-font-markdown-h1: 600 var(--font-size-section-title)/var(--line-height-section-title) var(--font-family-ui);
+  --dsw-font-markdown-h2: var(--dsw-font-markdown-h1);
+  --dsw-font-markdown-h3: var(--dsw-font-markdown-base-strong);
+  --dsw-font-markdown-h4: var(--dsw-font-markdown-base-strong);
+  font: var(--dsw-font-markdown-base);
+  --dsw-alias-bg-document-selection: var(--selection-surface);
+  --dsw-alias-border-selected: var(--accent);
+  --dsw-focus-ring-color: var(--focus-ring);
+}
+#sample ::selection { background: var(--selection-surface); color: var(--text-primary); }
+#sample :is([aria-selected=true],button[aria-pressed=true]) {
+  background-color: var(--selection-surface);
+  color: var(--text-primary);
+}
+
+.UserMessageBubble_bubble, .AssistantMarkdown_root {
+  line-height: var(--line-height-body);
+}
+.TurnProcessNodeView_root, .TurnProcessNodeView_label,
+.ToolRow_row, .ToolRow_title, .ToolRow_summary, .ToolRow_summarySuffix {
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-meta);
+}
+/* Generic tools can return Chinese prose and amounts as well as structured text. */
+.ToolRow_ioCard {
+  font: var(--font-size-meta)/var(--line-height-meta) var(--font-family-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Upstream pins inline code to a relative size with !important. Only the code text
+   adopts the shared code preference; labels and the surrounding message keep their roles. */
+.MarkdownText_markdown :not(pre) > code {
+  font-size: var(--conversation-code-size, .875em) !important;
+}
+.MarkdownText_markdown pre,
+.MarkdownText_markdown pre code,
+.ToolRow_ioText {
+  font-family: var(--font-family-mono);
+  font-size: var(--conversation-code-size, var(--font-size-meta));
+  line-height: 1.5;
+}

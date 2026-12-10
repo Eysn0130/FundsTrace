@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <g id="page"><path fill="currentColor" d="M4 2h10l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path fill="#fff" opacity=".43" d="M14 2v4a2 2 0 0 0 2 2h4z"/></g>
+  </defs>
+  <symbol id="document" viewBox="0 0 24 24"><use href="#page"/><path d="M14.5 12v4.5a3 3 0 0 1-6 0v-5a1.7 1.7 0 0 1 3.4 0v5a.5.5 0 0 1-1 0v-4" fill="none" stroke="white" stroke-width="1.35" stroke-linecap="round"/></symbol>
+  <symbol id="spreadsheet" viewBox="0 0 24 24"><use href="#page"/><g fill="none" stroke="white" stroke-width="1.45"><rect x="7.2" y="10.5" width="9.6" height="7.5" rx="1.2"/><path d="M7.4 13.4h9.2m-6.2-2.7v7.2"/></g></symbol>
+  <symbol id="presentation" viewBox="0 0 24 24"><use href="#page"/><g stroke="white" fill="none" stroke-width="1.45" stroke-linecap="round"><rect x="7" y="11" width="10" height="6.4" rx="1.3"/><path d="M9 11l1-2h4l1 2"/></g></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><use href="#page"/><path d="m12 9 4.6 2.6v5L12 19l-4.6-2.4v-5zM7.5 11.6l4.5 2.5 4.5-2.5M12 14v5" stroke="white" fill="none" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="video" viewBox="0 0 24 24"><use href="#page"/><path d="M9.5 10v7l6-3.5z" fill="white" stroke="white" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="image" viewBox="0 0 24 24"><use href="#page"/><g fill="none" stroke="white" stroke-width="1.4"><rect x="7" y="10" width="10" height="8" rx="1.2"/><path d="m7 16 3-3 3 3 1-1 3 2"/></g></symbol>
+</svg>

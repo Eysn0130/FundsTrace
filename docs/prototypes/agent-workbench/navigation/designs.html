@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>独立功能页 · 循迹设计对照</title>
+<link rel="stylesheet" href="designs.css">
+<script src="/static/appearance.js"></script>
+</head>
+<body>
+<header><div class="identity"><svg aria-hidden="true"><use href="art/icons.svg#i-brand"/></svg><strong>循迹</strong><span>界面设计稿</span></div>
+<a id="return" href="../index.html">返回工作台</a></header>
+<main>
+<nav id="variants" aria-label="设计方案">
+<a data-v="A" href="?variant=A&view=plugins">A　会话列表</a><a data-v="B" href="?variant=B&view=plugins">B　工具轨</a><a data-v="C" href="?variant=C&view=plugins">C　案件概览</a>
+</nav>
+<div class="review-tools"><nav id="screens" aria-label="设计页面">
+<a data-page="threads" href="?view=threads">导航</a><a data-page="plugins" href="?view=plugins">插件</a><a data-page="tasks" href="?view=tasks">自动化</a><a data-page="plugin-more" href="?view=plugin-more">更多实验项</a><a data-page="plugin-controls" href="?view=plugin-controls">插件按钮</a><a data-page="install" href="?view=install">添加插件</a><a data-page="rule" href="?view=rule">新建任务</a><a data-page="icons" href="?view=icons">图标</a>
+</nav><a id="original" target="_blank" rel="noopener">打开原尺寸 SVG ↗</a></div>
+<figure><img id="board" width="1440" height="810" alt=""><iframe id="scheduleBoard" title="可操作的周计划" hidden></iframe><figcaption id="caption"></figcaption></figure>
+<details id="coverage"><summary>DSH 功能与 FundsTrace 入口对照</summary>
+<p>设计基线为本机 DSH 0.2.3-alpha.2。导航可在工作台试用，插件首页按本机配置项绘制；子智能体详情中的 1 和 8 为本次观察值。任务和运行记录为合成样例。</p>
+<table><thead><tr><th>DSH 能力</th><th>FundsTrace 设计去向</th></tr></thead><tbody>
+<tr><td>工作区与会话</td><td>一个案件对应一个项目，本案工作台提供新建、搜索、手动／最近更新排序、置顶、未读、重命名、分叉、复制 ID、归档／恢复和展开剩余会话。历史引用保留原画布；换案切换会话范围。</td></tr>
+<tr><td>插件发现与管理</td><td>工作台级独立页先呈现子智能体、网页搜索与获取、Agent 循环和终端。实验性插件分别提供详情入口和启停开关，其他条目进入「更多」。已有安装包按宿主返回呈现，继续保留组件配置、版本更新、卸载、刷新和重启状态。启用市场扩展时展示发现、索引源和版本目录。添加方式保留 npm、Git 和本地目录，执行前展示来源与兼容性。</td></tr>
+<tr><td>自动化与交付</td><td>案件级独立页面承接状态筛选、搜索、手动／会话创建、指令、关联会话、时区、一次／周期／自定义规则、暂停恢复、立即执行和运行记录。运行中冲突、最小间隔、失败及记录留存随上游结果展示。</td></tr>
+<tr><td>对话与操作</td><td>模型、权限、附件、斜线命令、目标、计划、审批、待回答问题、反馈、停止及恢复继续留在会话。运行轨迹、后台作业、子 Agent／团队、工作流和交付物从会话详情进入。</td></tr>
+<tr><td>附属工具与设置</td><td>文件、文档预览、浏览器、终端按宿主能力进入工具页或详情。保留技能、连接器、设置、快捷键、账号和会话日志入口。上游注册的新面板和附加动作由「更多」接收。</td></tr>
+<tr><td>语音输入</td><td>三个方案均移除麦克风入口与语音录入。附件、文本输入及上游其他可用能力分别保留。</td></tr>
+</tbody></table><p>正式接入按上游注册 ID 和能力状态映射。包安装、权限、调度、执行和持久化由 DSH 处理。来源见 <a href="https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/client" target="_blank" rel="noopener">固定版 DSH 客户端</a>。</p></details>
+</main><script type="module" src="designs.js"></script>
+</body></html>

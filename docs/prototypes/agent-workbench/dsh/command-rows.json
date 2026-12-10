@@ -1,0 +1,49 @@
+[
+  {
+    "label": "文件",
+    "name": "file",
+    "section": "添加"
+  },
+  {
+    "label": "目标",
+    "name": "goal",
+    "section": "添加",
+    "description": "设置或查看长期任务目标"
+  },
+  {
+    "label": "计划",
+    "name": "plan",
+    "section": "添加",
+    "description": "进入或退出计划模式"
+  },
+  {
+    "label": "反馈",
+    "name": "feedback",
+    "section": "添加",
+    "description": "发送关于当前会话的反馈"
+  },
+  {
+    "label": "压缩",
+    "name": "compact",
+    "section": "指令",
+    "description": "压缩以上对话内容"
+  },
+  {
+    "label": "权限",
+    "name": "permission",
+    "section": "指令",
+    "description": "切换权限预设（沙箱模式与审批策略）"
+  },
+  {
+    "label": "模型",
+    "name": "model",
+    "section": "指令",
+    "description": "选择本会话使用的模型"
+  },
+  {
+    "label": "下载日志",
+    "name": "export",
+    "section": "指令",
+    "description": "将当前会话内容导出为 ZIP"
+  }
+]
