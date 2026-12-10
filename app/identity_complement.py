@@ -68,6 +68,9 @@ BASIS = "same_class_identity"
 COLUMNS_FIELD = "identity_columns"
 CONFLICT_FIELD = "identity_conflict"
 BALANCE_FIELD = "identity_balance_question"
+# Counted marks of a parsed plan ({detail field: counted rows}), kept with the
+# plan so a summary never reads a staged journal again to count them.
+QUESTION_COUNTS = "_identity_question_counts"
 # Set on a parsed plan: read with this reading on, and a header it reads otherwise.
 PLAN_FLAG = "_identity_complement_read"
 AFFECTED = "_identity_complement_affected"
