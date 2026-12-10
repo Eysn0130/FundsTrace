@@ -26,9 +26,11 @@ from datetime import datetime
 import json
 import re
 import threading
+from xml.etree.ElementTree import ParseError
 from typing import Mapping, NamedTuple
 import unicodedata
 import zipfile
+import zlib
 
 from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
     table_tiered_headers
@@ -95,7 +97,9 @@ class Region(NamedTuple):
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments;
-    `timed` counts the proven rows whose time reads to the time of day.
+    `timed` counts the proven rows whose time reads to the time of day;
+    `doubted` the steps left unproven because their date-ordered segment meets
+    a settled direction the other way (see `settle`).
     """
     member_path: str
     header_row: int
@@ -109,6 +113,7 @@ class Region(NamedTuple):
     chain: str | None = "no_balance_column"
     segments: int = 0
     timed: int = 0
+    doubted: int = 0
 
 
 def region(member_path, header_row, headings, rows, **parts):
@@ -263,6 +268,22 @@ def compare_columns(region, left, right):
     return Finding(text, numbers, cited, cut)
 
 
+_OPEN, _CLOSE = "（(", "）)"
+
+
+def _trim(text):
+    """A statement value without the separators after it; a bracket at its end goes only when unpaired."""
+    text = text.strip()
+    while text:
+        last = text[-1]
+        if last in _CLOSE and sum(text.count(mark) for mark in _CLOSE) <= sum(text.count(mark) for mark in _OPEN):
+            break
+        if last not in _SEPARATORS and not last.isspace():
+            break
+        text = text[:-1].rstrip()
+    return text
+
+
 def _statements(region):
     """Each statement written outside the table: (place, row, label cell, value cell or None, label, value, shown).
 
@@ -287,13 +308,15 @@ def _statements(region):
                 continue
             for number, match in enumerate(labels):
                 end = labels[number + 1].start() if number + 1 < len(labels) else len(text)
-                value = text[match.end():end].strip().rstrip(_SEPARATORS + " ")
+                raw = text[match.end():end].strip()
+                value = _trim(raw)
                 if value:
                     found.append((place, row, column, None, match[1], value,
-                                  f"「{text[match.start():end].strip().rstrip(_SEPARATORS + ' ')}」"))
-                elif following is not None and number + 1 == len(labels):
+                                  f"「{_trim(text[match.start():end])}」"))
+                elif not raw and following is not None and number + 1 == len(labels):
                     value = str(cells[following]).strip()
-                    if not value or value in _DECLARED or value[-1] in ":：":
+                    if (not value or value in _DECLARED or value[-1] in ":："
+                            or any(_LETTER.search(label[1]) for label in _LABEL.finditer(value))):
                         continue
                     found.append((place, row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
     return found
@@ -352,9 +375,11 @@ def direction_balance(region, column):
     own-account and currency stream, every row offered both ways), so a ledger
     in mixed order, a break or a clock running backwards leaves rows unproven.
     A step against a direction the rules read as written is counted apart
-    ("反"), never as proven. Known edge (D4): on a ledger with dates only, a
+    ("反"), never as proven, and so are the other steps of a date-ordered
+    segment it falls in. Known edge (D4): on a ledger with dates only, a
     day's rows may close either way and the chain takes the balance as the
-    one after each row, as the rules do; `numbers["timed"]` is 0 there.
+    one after each row, as the rules do; the text then says 仅日期定序 and
+    `numbers["timed"]` is 0, which a caller adopting a direction must check.
     """
     column = _column(region, column)
     if region.steps is None:
@@ -370,14 +395,17 @@ def direction_balance(region, column):
     proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
     against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
     head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
-            + (f"；另{against}行余额与写明方向相反，不计" if against else "") + "）：")
+            + ("，仅日期定序" if proven and not region.timed else "")
+            + (f"；另{against}行余额与规则已定方向相反，不计" if against else "")
+            + (f"；另{region.doubted}行与之同段、仅日期定序，不计" if region.doubted else "") + "）：")
     parts = [f"{'；' if index else ''}{'空' if value == '' else _show(value)} "
              + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in _STEPS
                         if step != CONFLICT or table[value][step])
              for index, value in enumerate(values)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个取值未列）" if dropped else ""), SHORT)
     numbers = {"rows": len(region.rows), "proven": proven, "conflict": against, "segments": region.segments,
-               "timed": region.timed, "values": len(values)}
+               "timed": region.timed, "doubted": region.doubted,
+               "values": len(values)}
     for index, value in enumerate(values[:shown], 1):
         numbers.update({f"value{index}_{step or 'unproven'}": table[value][step] for step in _STEPS})
     rest = values[shown:]
@@ -395,21 +423,55 @@ def chain_steps(entries):
     physical order, each row offered both ways (`(+a, -a)`); a None key breaks
     every stream there.
     """
-    steps, segments = {}, 0
-    for stream in balance_chain.streams([(key, row, entry) for row, key, entry in entries]).values():
+    steps, joined = _chain(entries)
+    return steps, len(set(joined.values()))
+
+
+def _chain(entries):
+    """The proven steps and, per proven row, its segment (unique across streams)."""
+    steps, joined = {}, {}
+    for number, stream in enumerate(balance_chain.streams(
+            [(key, row, entry) for row, key, entry in entries]).values()):
         chain = balance_chain.analyse(entry for _row, entry in stream)
-        segments += len({segment for segment in chain.segment if segment is not None})
-        for (row, _entry), movement in zip(stream, chain.movement):
+        for (row, _entry), movement, segment in zip(stream, chain.movement, chain.segment):
             if movement is not None:
                 steps[row] = _STEP[(movement > 0) - (movement < 0)]
-    return steps, segments
+                if segment is not None:
+                    joined[row] = (number, segment)
+    return steps, joined
+
+
+def settle(entries, written, breaks):
+    """(steps, segments, timed, doubted) of a region once the rules' directions are weighed; pure.
+
+    A step against a direction the rules have settled, or on a row they record
+    as a chain breakpoint, is CONFLICT. A segment ordered by dates only has
+    taken one reading of each day's order; once one of its steps meets a
+    settled direction the other way, that reading is doubtful, so none of its
+    steps stands as proven (`doubted` counts them). A segment with a row read
+    to the time of day keeps its other steps: one wrong flag there blames only
+    its own row.
+    """
+    steps, joined = _chain(entries)
+    steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
+             for row, step in steps.items()}
+    clocked = {row for row, _key, entry in entries if entry.clock is not None and not entry.clock[2]}
+    against = {joined[row] for row, step in steps.items() if step == CONFLICT and row in joined}
+    timed_segments = {joined[row] for row, step in steps.items()
+                      if step != CONFLICT and row in clocked and row in joined}
+    doubtful = against - timed_segments
+    doubted = [row for row, step in steps.items() if step != CONFLICT and joined.get(row) in doubtful]
+    for row in doubted:
+        del steps[row]
+    timed = sum(1 for row, step in steps.items() if step != CONFLICT and row in clocked)
+    return steps, len(set(joined.values())), timed, len(doubted)
 
 
 class ArgumentError(ValueError):
     """A tool call whose target cannot be read; the message says what to send instead, in one line."""
 
 
-_READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile)
+_READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile, ParseError, zlib.error)
 _BOUND = ("case_id", "import_id", "preview_revision", "source_sha256", "member_path", "header_row",
           "region_last_row")
 # One investigation reads one region at a time.
@@ -577,16 +639,11 @@ def _load(session, member_path, header_row, last):
         chain = (None if len(balances) == 1 and balance_chain.eligible_heading(headings.get(balances[0]) or "")
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
-        steps, segments, timed = None, 0, 0
+        steps, segments, timed, doubted = None, 0, 0, 0
         if chain is None:
             entries = _entries(plan, member_path, header_row, last)
             if any(key is not None for _row, key, _entry in entries):
-                steps, segments = chain_steps(entries)
-                written, breaks = _written(plan, member_path, header_row, last)
-                steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
-                         for row, step in steps.items()}
-                timed = sum(1 for row, _key, entry in entries if steps.get(row) not in (None, CONFLICT)
-                            and entry.clock is not None and not entry.clock[2])
+                steps, segments, timed, doubted = settle(entries, *_written(plan, member_path, header_row, last))
             else:
                 chain = "no_own_account"
     finally:
@@ -597,7 +654,8 @@ def _load(session, member_path, header_row, last):
     outside = tuple((row, cells, WITHIN if place[row] == FOOTER and row < end else place[row])
                     for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
-                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed=timed)
+                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed=timed,
+                  doubted=doubted)
 
 
 def _read(binding):
@@ -637,7 +695,7 @@ def _read(binding):
             cached = _load(session, member_path, header_row, last)
         except Unavailable:
             raise
-        except (*_READ_ERRORS, import_originals.ET.ParseError, ServiceError):
+        except (*_READ_ERRORS, ServiceError):
             raise Unavailable("source_unreadable") from None
         current()
         with _CACHE_LOCK:
