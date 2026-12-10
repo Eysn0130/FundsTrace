@@ -14,7 +14,7 @@ from test_cross_source_support import register
 def _row(id, way, stamp, amount, *, day_only=False, counterpart="SYN-C", balance=None):
     return Record(id=id, side="payee" if way == "in" else "payer", way=way, account="SYN-B", counterpart=counterpart,
                   time=stamp, day_only=day_only, utc=False, amount=amount, currency="CNY", balance=balance,
-                  source=("S", int(id)))
+                  source=("S", int(id)), wall=stamp)
 
 
 _IN = _row("1", "in", datetime(2026, 1, 1, 10), "100.00", counterpart="SYN-A")
@@ -33,17 +33,17 @@ def test_window_outflows_list_the_outflows_in_order_and_count_the_arrivals_betwe
     day = window_outflows(_LEDGER, "day")
     three = window_outflows(_LEDGER, "3days")
 
-    assert day.text == ('"SYN-B"于2026-01-01 10:00:00收100.00CNY（来自"SYN-A"），当天本账本流出2笔（其中与收入同额1笔），'
+    assert day.text == ('"SYN-B"于2026-01-01 10:00:00收100.00CNY（来自"SYN-A"），当天本账本同币种流出2笔（其中与收入同额1笔），'
                         '其间另有收入0笔：2026-01-01 10:00:00 出30.00CNY（同一时刻） 去向"SYN-C"；'
                         '2026-01-01（仅日期） 出100.00CNY（仅日期，先后不定） 去向"SYN-C"。')
     assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1, "order_unknown": 1,
-                             "same_instant": 1, "listed": 3}
+                             "other_basis": 0, "same_instant": 1, "listed": 3}
     assert three.cited == (("S", 1), ("S", 2), ("S", 3), ("S", 5))
     assert window_outflows(_LEDGER, "7days").numbers["outflows"] == 4
 
 
 def test_a_wrong_window_gets_one_actionable_line():
-    for target in ({}, {"window": "week"}):
+    for target in ({}, {"window": "week"}, {"window": []}):
         with pytest.raises(ArgumentError) as raised:
             evidence_trace.check("window_outflows", target)
         assert str(raised.value) in ("window_outflows 的参数须正好是：window。", "window 须是 day、3days、7days 之一。")
@@ -71,3 +71,32 @@ def test_a_bound_arrival_reads_its_ledger_from_the_case(client, make_case):
     with pytest.raises(evidence.Unavailable) as raised:
         evidence_trace.TOOLS["window_outflows"].run({**binding, "analysis_revision": "0" * 32}, {"window": "day"})
     assert raised.value.args == ("stale",)
+
+
+def test_an_arrival_with_only_a_date_says_it_is_the_arrival_whose_time_is_missing():
+    arrival = _IN._replace(time=datetime(2026, 1, 1), day_only=True, wall=datetime(2026, 1, 1))
+    found = window_outflows(Ledger(arrival, (arrival, _row("2", "out", datetime(2026, 1, 1, 10), "30.00"))), "day")
+
+    assert "（到账仅日期，先后不定）" in found.text and found.numbers["order_unknown"] == 1
+
+
+def test_rows_under_the_other_time_basis_are_listed_and_never_ordered_against_the_arrival(client, make_case):
+    cid = make_case("Synthetic trace mixed basis")
+    register(client, cid, ledger("b1.csv", ["2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00",
+                                            "2026-01-01 09:00:00,SYN-B-0002,SYN-C-0003,借,5.00,500.00"]))
+    register(client, cid, ledger("b2.csv", ["2026-01-01T12:00:00+08:00,SYN-B-0002,SYN-C-0003,借,100.00,500.00",
+                                            "2026-01-01T09:30:00+08:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00"]))
+    rows = {(row["amount"], row["utc"]): str(row["id"]) for row in db.q_raw(
+        "select id,cast(amount as varchar) amount,trade_time_utc is not null utc from effective_flows where case_id=?",
+        [cid])}
+    revision = analysis_snapshot.revision(cid)
+
+    plain = evidence_trace.TOOLS["window_outflows"].run(
+        {"case_id": cid, "anchor_id": rows["100.00", False], "analysis_revision": revision}, {"window": "day"})
+    offset = evidence_trace.TOOLS["window_outflows"].run(
+        {"case_id": cid, "anchor_id": rows["100.00", True], "analysis_revision": revision}, {"window": "day"})
+
+    assert (plain.numbers["outflows"], plain.numbers["other_basis"], plain.numbers["equal_amount"]) == (1, 2, 1), \
+        plain.text
+    assert "（时间基准不同，先后不可比）" in plain.text
+    assert (offset.numbers["outflows"], offset.numbers["other_basis"]) == (2, 2), offset.text

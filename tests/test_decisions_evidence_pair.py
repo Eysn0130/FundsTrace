@@ -6,6 +6,7 @@ import pytest
 from app import analysis_snapshot, db, mirror_pairs
 from app.services.decisions import evidence, evidence_pair
 from app.services.decisions.evidence_pair import Group, Record, compare_numbers, group_list, same_time
+from test_cross_source_support import register
 from test_ledger_mirror_pairs import ledger, pair_case
 
 
@@ -14,7 +15,8 @@ def _rec(id, side, stamp, amount="100.00", *, day_only=False, trade_no=None, sum
     return Record(id=id, side=side, way=way or ("out" if side == "payer" else "in"),
                   account="SYN-A" if side == "payer" else "SYN-B", counterpart="SYN-B" if side == "payer" else "SYN-A",
                   time=stamp, day_only=day_only, utc=False, amount=amount, currency="CNY", balance=balance,
-                  trade_no=trade_no, summary=summary, source=source or ("S" + id, int(id)), ends=("SYN-A", "SYN-B"))
+                  trade_no=trade_no, summary=summary, source=source or ("S" + id, int(id)), ends=("SYN-A", "SYN-B"),
+                  wall=stamp)
 
 
 _T = datetime(2026, 1, 1, 10, 0, 0)
@@ -44,7 +46,7 @@ def test_same_time_splits_the_rows_of_the_ledger_into_group_like_and_other():
     assert found.text == ("#2（收方账本，2026-01-01 10:00:05）本账本同一时刻（含只写日期的同日行）另有3笔：组内#3；"
                           "组外同额同向 2026-01-01 10:00:05 入100.00CNY；组外其它 2026-01-01 10:00:05 入5.00CNY。")
     assert found.numbers == {"same_instant": 3, "in_group": 1, "outside_same_amount": 1, "outside_other": 1,
-                             "day_only": 0}
+                             "other_basis": 0, "day_only": 0}
     assert found.cited == (("S2", 2), ("S9", 9), ("S8", 8))
 
 
@@ -58,11 +60,10 @@ def test_compare_numbers_lists_shared_same_shape_and_one_side_numbers():
     shared = compare_numbers(_GROUP, 1, 2)
     differ = compare_numbers(_GROUP, 1, 3)
 
-    assert shared.text == ('#1与#2号码比对：流水号不同；共同号码1个："ORDER-20260001"（摘要／摘要）；'
-                           '仅#1有"P0001"（流水号）；仅#2有"B9999"（流水号）。')
-    assert differ.text == ('#1与#3号码比对：仅#1有流水号；没有共同号码；'
-                           '同形不同值："ORDER-20260001"（#1摘要）／"ORDER-20260002"（#3摘要）；仅#1有"P0001"（流水号）。')
-    assert (differ.numbers["shared"], differ.numbers["same_shape_differ"], differ.numbers["only_record"]) == (0, 1, 1)
+    assert shared.text == '#1与#2号码比对：流水号不同；共同号码1个："ORDER-20260001"（摘要／摘要）。'
+    assert differ.text == ('#1与#3号码比对：仅#1有可比的流水号；没有共同号码；'
+                           '同前缀同长不同值："ORDER-20260001"（#1摘要）／"ORDER-20260002"（#3摘要）。')
+    assert (differ.numbers["shared"], differ.numbers["same_shape_differ"], differ.numbers["only_record"]) == (0, 1, 0)
 
 
 def test_dates_short_counters_and_end_accounts_are_no_numbers():
@@ -71,7 +72,44 @@ def test_dates_short_counters_and_end_accounts_are_no_numbers():
     group = group._replace(records=tuple(record._replace(ends=("SYN-B", "6222020200112233"))
                                          for record in group.records))
 
-    assert compare_numbers(group, 1, 2).text == "#1与#2号码比对：两条都没有流水号；没有共同号码。"
+    assert compare_numbers(group, 1, 2).text == "#1与#2号码比对：两条都没有可比的流水号；没有共同号码。"
+
+
+@pytest.mark.parametrize("left,right", [
+    ("转账 1000.00 元", "收款 1000.00"), ("2026-01-01 转账", "2026-01-01 入账"), ("2026.01.01", "2026.01.01"),
+    ("20260101100000", "20260101100000"), ("202601011000", "202601011000"), ("2026/1/1", "2026/1/1"),
+    ("转 6222-0202-0011-2233", "6222 0202 0011 2233"), ("金额100000", "100000"),
+])
+def test_dates_times_amounts_and_end_accounts_written_any_way_are_no_numbers(left, right):
+    group = Group(tuple(_rec(id, side, _T, "100000.00" if "100000" in left else "1000.00", summary=text)._replace(
+        ends=("SYN-A", "6222020200112233")) for id, side, text in (("1", "payer", left), ("2", "payee", right))))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert found.numbers["shared"] == found.numbers["only_record"] == found.numbers["only_other"] == 0, found.text
+
+
+@pytest.mark.parametrize("serial,expected", [
+    ("-", "两条都没有可比的流水号"), ("无", "两条都没有可比的流水号"), ("0000", "两条都没有可比的流水号"),
+    ("12", "流水号相同（短号，不计为共同号码）"), ("SN123456", "流水号相同"),
+])
+def test_placeholder_and_short_serials_are_not_shared_numbers(serial, expected):
+    group = Group((_rec("1", "payer", _T, trade_no=serial), _rec("2", "payee", _T, trade_no=serial)))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert found.numbers["serial"] == expected
+    assert found.numbers["shared"] == (1 if serial == "SN123456" else 0)
+
+
+def test_bare_digit_numbers_of_one_length_are_not_paired_and_each_number_pairs_once():
+    group = Group((_rec("1", "payer", _T, summary="13800000001 PAY-000001 PAY-000002"),
+                   _rec("2", "payee", _T, summary="13900000002 PAY-000003")))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert found.numbers == {"shared": 0, "same_shape_differ": 1, "only_record": 2, "only_other": 1,
+                             "serial": "两条都没有可比的流水号"}
 
 
 def test_a_long_group_is_cut_whole_records_and_marked():
@@ -157,10 +195,39 @@ def test_each_tool_carries_its_description_and_target_schema():
 
     for module in (evidence_pair, evidence_trace):
         for name, tool in module.TOOLS.items():
-            assert tool.description == module.DESCRIPTIONS[name] and tool.limit == 1_500
+            assert tool.description == module.DESCRIPTIONS[name]
+            assert tool.limit == (300 if name == "compare_numbers" else 1_500)
             assert tool.target_schema["additionalProperties"] is False
 
 
 def test_no_finding_number_is_none():
     for found in (group_list(_GROUP), same_time(_GROUP, 1), same_time(_GROUP, 2), compare_numbers(_GROUP, 1, 3)):
         assert all(value is not None for value in found.numbers.values())
+
+
+def test_a_record_under_the_other_time_basis_is_counted_apart_never_dropped(client, make_case):
+    cid = make_case("Synthetic pair mixed basis")
+    register(client, cid, ledger("a1.csv", ["2026-01-01T10:00:00+08:00,SYN-A-0001,SYN-B-0002,借,100.00,900.00"]))
+    register(client, cid, ledger("a2.csv", ["2026-01-01 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,800.00"]))
+    register(client, cid, ledger("b.csv", ["2026-01-01 10:00:05,SYN-B-0002,SYN-A-0001,贷,100.00,600.00"]))
+    members = _ids(cid)
+    offset = next(str(row["id"]) for row in db.q_raw(
+        "select id from effective_flows where case_id=? and trade_time_utc is not null", [cid]))
+    group = evidence_pair._read(_bind(cid, members))
+    number = next(index for index, record in enumerate(group.records, 1) if record.id == offset)
+
+    found = evidence_pair.TOOLS["same_time"].run(_bind(cid, members), {"record": number})
+
+    assert (found.numbers["same_instant"], found.numbers["other_basis"]) == (0, 1), found.text
+    assert "同日另有1笔时间基准不同（不带时区），先后不可比" in found.text and "基准不同、组内#" in found.text
+
+
+def test_ties_are_named_only_within_one_ledger_and_several_accounts_of_a_side_are_shown():
+    group = Group((_rec("1", "payer", _T), _rec("2", "payee", _T),
+                   _rec("3", "payer", _T)._replace(account="SYN-Z")))
+
+    found = group_list(group)
+
+    assert '付方账本"SYN-A"、"SYN-Z"2笔' in found.text and "按原件位置" not in found.text, found.text
+    tied = group_list(Group((_rec("1", "payer", _T), _rec("2", "payee", _T), _rec("3", "payer", _T))))
+    assert "#3付方账本 2026-01-01 10:00:00 出100.00CNY（与#1同刻，按原件位置排在后）" in tied.text, tied.text

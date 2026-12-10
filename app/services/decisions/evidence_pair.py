@@ -22,6 +22,7 @@ from .evidence import Finding, Tool, Unavailable, render
 
 VERSION = "evidence-pair-v1"
 LIST = 1_500
+SHORT = 300
 MAX_ITEMS = 12
 _VALUE_CHARS = 32
 # A number worth comparing: letters and digits, joined by - _ . only, with a
@@ -57,13 +58,17 @@ class Record(NamedTuple):
     summary: str = ""
     source: tuple = None
     ends: tuple = ()
+    wall: datetime = None
 
 
 class Group(NamedTuple):
     """A pending same-pair group: `records` in time order and, per record
-    index, the other rows its own ledger books at the same instant."""
+    index, the other rows its own ledger books at the same instant (`around`)
+    and, on its day, under the other time basis (`apart`: an offset beside a
+    plain wall clock, whose order against it cannot be told)."""
     records: tuple
     around: Mapping[int, tuple] = {}
+    apart: Mapping[int, tuple] = {}
 
 
 def _show(value):
@@ -104,10 +109,17 @@ def _instant(record):
 
 
 def _tie(records, index):
-    """Where records share an instant (a day, for dates only), their numbers follow the original's positions; say so."""
-    if index and _instant(records[index - 1]) == _instant(records[index]) and \
-            records[index - 1].day_only == records[index].day_only:
-        return f"（与#{index}同{'日' if records[index].day_only else '刻'}，按原件位置排在后）"
+    """Where records of one ledger share an instant (a day, for dates only), their numbers follow the original's
+    positions; say so, naming the nearest earlier one."""
+    own = records[index]
+    for earlier in range(index - 1, -1, -1):
+        other = records[earlier]
+        if _instant(other) != _instant(own) or other.day_only != own.day_only:
+            if other.time < own.time:
+                break
+            continue
+        if other.account == own.account:
+            return f"（与#{earlier + 1}同{'日' if own.day_only else '刻'}，按原件位置排在后）"
     return ""
 
 
@@ -115,11 +127,16 @@ def group_list(group):
     """The group's records in time order, numbered, each with its own ledger's reading."""
     records = group.records
     sides = Counter(record.side for record in records)
-    accounts = {record.side: record.account for record in records}
+    accounts = {}
+    for record in records:
+        accounts.setdefault(record.side, {}).setdefault(record.account, None)
     head = (f"待判组{len(records)}笔：" + "，".join(
-        f"{_SIDE[side]}{_show(accounts[side])}{sides[side]}笔" for side in ("payer", "payee", None) if sides[side])
-            + "。")
-    parts = [f"{'；' if index else ''}#{index + 1}{_SIDE[record.side]} {_line(record)}{_tie(records, index)}"
+        f"{_SIDE[side]}{'、'.join(_show(account) for account in accounts[side])}{sides[side]}笔"
+        for side in ("payer", "payee", None) if sides[side]) + "。")
+    several = {side for side, found in accounts.items() if len(found) > 1}
+    parts = [f"{'；' if index else ''}#{index + 1}{_SIDE[record.side]}"
+             + (_show(record.account) if record.side in several else "")
+             + f" {_line(record)}{_tie(records, index)}"
              for index, record in enumerate(records)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"records": len(records), "payer_records": sides["payer"], "payee_records": sides["payee"],
@@ -135,11 +152,12 @@ def _record(group, number):
 
 
 def same_time(group, record):
-    """Every other row the record's own ledger books at its instant (its day, when it has only a date)."""
+    """Every other row the record's own ledger books at its instant (its day, when it has only a date), and the
+    rows of its day under the other time basis, whose order against it cannot be told."""
     index = _record(group, record)
     own = group.records[index]
     members = {item.id: number for number, item in enumerate(group.records, 1)}
-    around = group.around.get(index, ())
+    around, apart = group.around.get(index, ()), group.apart.get(index, ())
     inside = [members[item.id] for item in around if item.id in members]
     outside = [item for item in around if item.id not in members]
     alike = [item for item in outside if item.amount == own.amount and item.currency == own.currency
@@ -148,15 +166,14 @@ def same_time(group, record):
     span = "同一天" if own.day_only else "同一时刻（含只写日期的同日行）"
     head = (f"#{record}（{_SIDE[own.side]}，{_when(own)}）本账本{span}另有{len(around)}笔"
             + (f"：组内{'、'.join(f'#{number}' for number in inside)}" if inside else "")
-            + ("" if around else "。"))
-    listed = [("同额同向", item) for item in alike] + [("其它", item) for item in others]
-    parts = [f"；组外{kind} {_line(item)}" for kind, item in listed]
-    if not inside and parts:
-        parts[0] = "：" + parts[0][1:]
-    text, cut, shown = _fit(head, parts, lambda dropped: ("。" if around else "")
-                            + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+            + (f"；同日另有{len(apart)}笔时间基准不同（{'不带' if own.utc else '带'}时区），先后不可比" if apart else ""))
+    listed = ([("组外同额同向", item) for item in alike] + [("组外其它", item) for item in others]
+              + [("基准不同" + ("、组内#" + str(members[item.id]) if item.id in members else ""), item)
+                 for item in apart])
+    parts = [f"；{kind} {_line(item)}" for kind, item in listed]
+    text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"same_instant": len(around), "in_group": len(inside), "outside_same_amount": len(alike),
-               "outside_other": len(others), "day_only": int(own.day_only)}
+               "outside_other": len(others), "other_basis": len(apart), "day_only": int(own.day_only)}
     cited = tuple(item.source for item in (own, *(item for _kind, item in listed[:shown])) if item.source)
     return Finding(text, numbers, cited, cut)
 
@@ -165,32 +182,51 @@ def _fold(value):
     return unicodedata.normalize("NFKC", value or "").strip().upper()
 
 
+_DATED = re.compile(r"((?:19|20)[0-9]{2})[-./]?([0-9]{1,2})[-./]?([0-9]{1,2})([0-9]{2})?([0-9]{2})?([0-9]{2})?")
+_MONEY = re.compile(r"[0-9]+\.[0-9]{1,2}")
+_JOINS = str.maketrans("", "", "-_. /")
+
+
 def _is_date(token):
-    if len(token) != 8 or not token.isdigit() or token[:2] not in {"19", "20"}:
+    """A calendar date, written 20260101, 2026-01-01, 2026.1.1 or 2026/01/01, maybe followed by hh, mm and ss."""
+    found = _DATED.fullmatch(token)
+    if found is None:
+        return False
+    year, month, day, *clock = found.groups()
+    written = [part for part in clock if part is not None]
+    if not any(mark in token for mark in "-./") and (len(month) != 2 or len(day) != 2):
         return False
     try:
-        datetime.strptime(token, "%Y%m%d")
+        datetime(int(year), int(month), int(day), *(int(part) for part in written))
     except ValueError:
         return False
     return True
 
 
-def _tokens(record, ends):
-    """The numbers a record writes: its serial, and each long token of its summary that is no date or end account."""
+def _usable(serial):
+    """A serial worth comparing: not blank, a placeholder or one repeated character."""
+    return bool(serial) and serial not in _PLACEHOLDERS and len(set(serial)) > 1
+
+
+def _tokens(record, ends, amounts):
+    """The numbers a record writes: its serial when it is usable and long enough, and each long token of its
+    summary that is no date or time, no amount and no endpoint account (compared without separators)."""
     found = {}
     serial = _fold(record.trade_no)
-    if serial and serial not in _PLACEHOLDERS and len(set(serial)) > 1:
+    if _usable(serial) and len(serial) >= _MIN_TOKEN:
         found[serial] = "流水号"
     for token in _TOKEN.findall(_fold(record.summary)):
         if (len(token) >= _MIN_TOKEN and any(char.isdigit() for char in token) and not _is_date(token)
-                and token not in ends):
+                and not _MONEY.fullmatch(token) and token not in amounts and token.translate(_JOINS) not in ends):
             found.setdefault(token, "摘要")
     return found
 
 
 def _shape(token):
+    """A lettered number's shape: its letter prefix and length. Bare digits have none: two banks' serials of one
+    length are no pair."""
     digit = next((index for index, char in enumerate(token) if char.isdigit()), len(token))
-    return token[:digit], len(token)
+    return (token[:digit], len(token)) if any(char.isalpha() for char in token[:digit]) else None
 
 
 def compare_numbers(group, record, other):
@@ -199,28 +235,36 @@ def compare_numbers(group, record, other):
     if first == second:
         raise ArgumentError("record 与 other 须是两条不同的记录。")
     left, right = group.records[first], group.records[second]
-    ends = {_fold(value) for item in (left, right) for value in item.ends if value}
-    ours, theirs = _tokens(left, ends), _tokens(right, ends)
+    ends = {_fold(value).translate(_JOINS) for item in (left, right) for value in item.ends if value}
+    amounts = {text for item in (left, right) if item.amount
+               for text in (item.amount, item.amount.rstrip("0").rstrip("."), item.amount.split(".")[0])}
+    ours, theirs = _tokens(left, ends, amounts), _tokens(right, ends, amounts)
     shared = sorted(set(ours) & set(theirs))
-    shapes = {}
-    for token in theirs:
-        shapes.setdefault(_shape(token), []).append(token)
-    differ = sorted((token, match) for token in ours if token not in theirs
-                    for match in sorted(shapes.get(_shape(token), ())) if match not in ours)
+    waiting = {}
+    for token in sorted(theirs):
+        if token not in ours and _shape(token) is not None:
+            waiting.setdefault(_shape(token), []).append(token)
+    differ = []
+    for token in sorted(ours):
+        if token not in theirs and waiting.get(_shape(token)):
+            differ.append((token, waiting[_shape(token)].pop(0)))
     paired = {token for pair in differ for token in pair}
     only_left = sorted(token for token in ours if token not in theirs and token not in paired)
     only_right = sorted(token for token in theirs if token not in ours and token not in paired)
-    serials = (_fold(left.trade_no), _fold(right.trade_no))
-    serial = ("两条都没有流水号" if not any(serials) else
-              f"仅#{record if serials[0] else other}有流水号" if not all(serials) else
-              "流水号相同" if serials[0] == serials[1] else "流水号不同")
+    serials = [_fold(item.trade_no) for item in (left, right)]
+    usable = [_usable(serial) for serial in serials]
+    short = "（短号，不计为共同号码）" if all(usable) and min(map(len, serials)) < _MIN_TOKEN else ""
+    serial = ("两条都没有可比的流水号" if not any(usable) else
+              f"仅#{record if usable[0] else other}有可比的流水号" if not all(usable) else
+              "流水号相同" + short if serials[0] == serials[1] else "流水号不同")
     head = f"#{record}与#{other}号码比对：{serial}；"
     parts = ([f"共同号码{len(shared)}个：" + "、".join(f"{_show(token)}（{ours[token]}／{theirs[token]}）"
                                                     for token in shared)] if shared else ["没有共同号码"])
-    parts += [f"；同形不同值：{_show(a)}（#{record}{ours[a]}）／{_show(b)}（#{other}{theirs[b]}）" for a, b in differ]
+    parts += [f"；同前缀同长不同值：{_show(a)}（#{record}{ours[a]}）／{_show(b)}（#{other}{theirs[b]}）"
+              for a, b in differ]
     parts += [f"；仅#{record}有{_show(token)}（{ours[token]}）" for token in only_left]
     parts += [f"；仅#{other}有{_show(token)}（{theirs[token]}）" for token in only_right]
-    text, cut, _shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), LIST)
+    text, cut, _shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), SHORT)
     numbers = {"shared": len(shared), "same_shape_differ": len(differ), "only_record": len(only_left),
                "only_other": len(only_right), "serial": serial}
     return Finding(text, numbers, tuple(item.source for item in (left, right) if item.source), cut)
@@ -243,7 +287,7 @@ _AROUND_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.am
         f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card
     from effective_flows f where f.case_id=? and f.self_account=?
-      and cast(coalesce(f.trade_time_utc,f.trade_time) as date) = ?"""
+      and (cast(coalesce(f.trade_time_utc,f.trade_time) as date) = ? or cast(f.trade_time as date) = ?)"""
 
 _SOURCE_SQL = """select fs.flow_id,fs.source_id,fs.source_row
     from flow_sources fs
@@ -282,7 +326,8 @@ def _records(case_id, rows, ends_of):
             time=row["trade_time_utc"] if utc else row["trade_time"], day_only=str(row["id"]) in dated, utc=utc,
             amount=_money(row["amount"]), currency=row["currency"] or "", balance=_money(row["balance"]),
             trade_no=row["trade_no"] or None, summary=row["summary"] or "",
-            source=sources.get(int(row["id"])), ends=tuple(row.get(column) or "" for column in ends_of)))
+            source=sources.get(int(row["id"])), ends=tuple(row.get(column) or "" for column in ends_of),
+            wall=row["trade_time"] or row["trade_time_utc"]))
     return found
 
 
@@ -299,20 +344,21 @@ def load(case_id, member_ids):
                                                for row in rows):
         raise Unavailable("stale")
     records = sorted(_records(case_id, rows, _ENDS), key=_order)
-    around = {}
-    days = {}
-    for index, record in enumerate(records):
-        days.setdefault((record.account, record.time.date()), []).append(index)
-    for (account, day), indexes in sorted(days.items(), key=lambda item: (item[0][0], item[0][1])):
-        ledger = _records(case_id, db.q_raw(_AROUND_SQL, [case_id, account, day]), _ENDS)
-        for index in indexes:
-            own = records[index]
-            around[index] = tuple(sorted(
-                (item for item in ledger if item.id != own.id and (
-                    own.day_only or item.day_only or item.time.replace(microsecond=0) == own.time.replace(microsecond=0))
-                 and item.utc == own.utc),
-                key=_order))
-    return Group(tuple(records), around)
+    around, apart, read = {}, {}, {}
+    for index, own in enumerate(records):
+        key = (own.account, own.time.date(), own.wall.date())
+        if key not in read:
+            read[key] = _records(case_id, db.q_raw(_AROUND_SQL, [case_id, *key]), _ENDS)
+        ledger = [item for item in read[key] if item.id != own.id]
+        around[index] = tuple(sorted(
+            (item for item in ledger if item.utc == own.utc and (
+                own.day_only or item.day_only or item.time.replace(microsecond=0) == own.time.replace(microsecond=0))
+             and (not (own.day_only or item.day_only) or item.time.date() == own.time.date())),
+            key=_order))
+        # The other basis: an offset beside a plain wall clock on the same written day.
+        apart[index] = tuple(sorted((item for item in ledger if item.utc != own.utc
+                                     and item.wall.date() == own.wall.date()), key=_order))
+    return Group(tuple(records), around, apart)
 
 
 def _read(binding):
@@ -347,7 +393,7 @@ _TARGETS = {"group_list": (), "same_time": ("record",), "compare_numbers": ("rec
 DESCRIPTIONS = {
     "group_list": "列出待判组各笔记录（按时间编号 #1…）：哪个账本、时间、出入、金额、余额、流水号、摘要。",
     "same_time": "某条记录所在账本在同一时刻（只有日期的取同一天）另记的各笔：组内的、组外同额同向的、其它的。",
-    "compare_numbers": "比对两条记录写的流水号和摘要里的号码：共同号码、同形不同值、只有一方有。",
+    "compare_numbers": "比对两条记录写的流水号和摘要里的号码（日期、金额、账号不算）：共同号码、同前缀同长不同值、只有一方有。",
 }
 
 
@@ -395,16 +441,14 @@ def _target_schema(name):
             "properties": {field: {"type": "integer", "minimum": 1} for field in _TARGETS[name]}}
 
 
-TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
+TOOLS = {name: Tool(SHORT if name == "compare_numbers" else LIST, _run(name), DESCRIPTIONS[name],
+                    _target_schema(name)) for name in _TARGETS}
 
 
 def _revision(case_id):
-    """The case's current analysis revision; a case gone is a stale question."""
-    from fastapi import HTTPException
+    """The case's current analysis revision, read only; a case gone or never analysed is a stale question."""
+    from ... import analysis_snapshot, db
 
-    from ... import analysis_snapshot
-
-    try:
-        return analysis_snapshot.revision(case_id)
-    except HTTPException:
-        raise Unavailable("stale") from None
+    if not db.q_raw("select 1 from analysis_state where case_id=?", [case_id]):
+        raise Unavailable("stale")
+    return analysis_snapshot.revision(case_id)

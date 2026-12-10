@@ -30,41 +30,52 @@ class Ledger(NamedTuple):
 
 
 def _after(arrival, row):
-    """'after', 'same' (same instant) or 'unknown' (a date beside a time on one day) for a row on or after the arrival's day."""
+    """Where a row on or after the arrival's written day stands against it: 'after', 'same' (same instant),
+    'undated_arrival' or 'undated' (one of the two has only a date that day), 'other_basis' (an offset beside a
+    plain wall clock: no order between them), or None (before it)."""
+    if row.utc != arrival.utc:
+        return "other_basis"
     if row.time.date() > arrival.time.date():
         return "after"
-    if arrival.day_only or row.day_only:
-        return "unknown"
+    if row.time.date() < arrival.time.date():
+        return None
+    if arrival.day_only:
+        return "undated_arrival"
+    if row.day_only:
+        return "undated"
     if row.time.replace(microsecond=0) == arrival.time.replace(microsecond=0):
         return "same"
     return "after" if row.time > arrival.time else None
 
 
-_MARK = {"after": "", "same": "（同一时刻）", "unknown": "（仅日期，先后不定）"}
+_MARK = {"after": "", "same": "（同一时刻）", "undated_arrival": "（到账仅日期，先后不定）",
+         "undated": "（仅日期，先后不定）", "other_basis": "（时间基准不同，先后不可比）"}
 
 
 def window_outflows(ledger, window):
     """The ledger's outflows from the arrival to the window's end, and how many other arrivals fall between."""
-    if window not in WINDOWS:
+    if not isinstance(window, str) or window not in WINDOWS:
         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
     label, span = WINDOWS[window]
     arrival = ledger.arrival
-    last = arrival.time.date() + span
+    # The window counts written days, so rows of either time basis share it.
+    first, last = arrival.wall.date(), arrival.wall.date() + span
     placed = [(row, _after(arrival, row)) for row in ledger.rows
-              if row.id != arrival.id and row.time.date() <= last]
+              if row.id != arrival.id and first <= row.wall.date() <= last]
     placed = [(row, where) for row, where in placed if where is not None]
     out = [(row, where) for row, where in placed if row.way == "out"]
     arrivals = [row for row, where in placed if row.way == "in"]
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
     head = (f"{_show(arrival.account)}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
             + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
-            + f"，{label}本账本流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔")
+            + f"，{label}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔")
     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
              + (f" 去向{_show(row.counterpart)}" if row.counterpart else "")
              for index, (row, where) in enumerate(out)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"outflows": len(out), "equal_amount": equal, "other_arrivals": len(arrivals),
-               "order_unknown": sum(1 for _row, where in placed if where == "unknown"),
+               "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival")),
+               "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
                "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
     cited = tuple(row.source for row in (arrival, *(row for row, _where in out[:shown])) if row.source)
     return Finding(text, numbers, cited, cut)
@@ -90,12 +101,12 @@ def load(case_id, anchor_id):
     arrival, = _records(case_id, found, _ENDS)
     if arrival.way != "in":
         raise Unavailable("not_an_arrival")
-    first = arrival.time.date()
-    utc = "f.trade_time_utc" if arrival.utc else "f.trade_time"
-    rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=? and {utc} is not null
-        and cast({utc} as date) between ? and ? order by {utc},f.id limit {_MOST_ROWS + 1}""",
-                    [case_id, arrival.account, arrival.currency, first, first + max(span for _l, span in
-                                                                                    WINDOWS.values())])
+    first = arrival.wall.date()
+    rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
+        and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
+        order by coalesce(f.trade_time,f.trade_time_utc),f.id limit {_MOST_ROWS + 1}""",
+                    [case_id, arrival.account, arrival.currency, first,
+                     first + max(span for _label, span in WINDOWS.values())])
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
     return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)))
@@ -133,7 +144,7 @@ def check(name, target):
         raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
     if not isinstance(target, Mapping) or set(target) != {"window"}:
         raise ArgumentError(f"{name} 的参数须正好是：window。")
-    if target["window"] not in WINDOWS:
+    if not isinstance(target["window"], str) or target["window"] not in WINDOWS:
         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
     return dict(target)
 
