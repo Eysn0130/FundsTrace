@@ -30,6 +30,27 @@ try {
     Push-Location frontend
     try { Invoke-Checked { npm.cmd ci }; Invoke-Checked { npm.cmd run build } } finally { Pop-Location }
     Invoke-Checked { & $PythonExe scripts/build_desktop_backend.py }
+    # The Agent panel's Harness: official Node 24.22.3 (checked against the release's SHA-256) and the reviewed
+    # npm stage built from desktop/harness/runtime's lock for win32-x64. electron-builder packs both beside app.asar.
+    $HarnessRoot = Join-Path $ProjectRoot "build/desktop/harness"
+    if (Test-Path -LiteralPath $HarnessRoot) { Remove-Item -LiteralPath $HarnessRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $HarnessRoot | Out-Null
+    $NodeZip = Join-Path $HarnessRoot "node-v24.22.3-win-x64.zip"
+    Invoke-WebRequest -Uri "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip" -OutFile $NodeZip -UseBasicParsing
+    if ((Get-Sha256 $NodeZip) -ne "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f") { throw "Unexpected Node 24.22.3 archive." }
+    Expand-Archive -LiteralPath $NodeZip -DestinationPath (Join-Path $HarnessRoot "node-src")
+    $NodeSrc = Join-Path $HarnessRoot "node-src/node-v24.22.3-win-x64"
+    New-Item -ItemType Directory -Path (Join-Path $HarnessRoot "node/bin") | Out-Null
+    Copy-Item -LiteralPath (Join-Path $NodeSrc "node.exe") -Destination (Join-Path $HarnessRoot "node/bin/node.exe")
+    Copy-Item -LiteralPath (Join-Path $NodeSrc "LICENSE") -Destination (Join-Path $HarnessRoot "node/LICENSE")
+    $HarnessNode = (Resolve-Path (Join-Path $HarnessRoot "node/bin/node.exe")).Path
+    $StageOut = (& $PythonExe desktop/harness/runtime/stage.py --node $HarnessNode --target win32-x64)
+    if ($LASTEXITCODE -ne 0) { throw "The Harness stage did not build." }
+    # The stage is built in a temporary folder (often another volume): copy it, then remove it.
+    $StageDir = ($StageOut | Select-Object -Last 1).Trim()
+    Copy-Item -LiteralPath $StageDir -Destination (Join-Path $HarnessRoot "stage") -Recurse
+    Remove-Item -LiteralPath $StageDir -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
     Push-Location desktop
     try {
         Invoke-Checked { npm.cmd ci }
