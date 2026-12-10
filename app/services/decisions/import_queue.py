@@ -358,7 +358,11 @@ def staged(case_id, import_id, revision):
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
-    return [{"position": row["position"], **json.loads(row["decision_json"])} for row in rows]
+    from .. import import_column_decision, imports
+
+    request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
+    return ([{"position": row["position"], **json.loads(row["decision_json"]), "status": "suggested"} for row in rows]
+            + import_column_decision.listed(request))
 
 
 def _prune(case_id):

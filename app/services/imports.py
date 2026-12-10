@@ -35,7 +35,7 @@ from app import long_number_reading
 from app import identity_complement as identity_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
-from . import import_ready_evidence
+from . import import_column_decision, import_ready_evidence
 from .main_accounts import detect_without_own_column, mark_automatic
 
 
@@ -406,14 +406,16 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, **options):
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
     reads otherwise was met (identity_complement.AFFECTED, from headers only),
     for archive members too: every member is parsed inside this block.
     """
-    with identity_reading.reading(identity_complement), identity_reading.recording() as used:
+    frozen_columns = (contextlib.nullcontext() if model_columns is None
+                      else table_import.model_columns(model_columns))
+    with identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns:
         enabled = identity_reading.active()
         parsed = _parse_read(source, mode, mapping, **options)
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
@@ -615,6 +617,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
         mapping = _mapping(mode, mapping, list(frame.columns))
         rows, stats = importer.build_rows(frame, mode, mapping)
         return frame, sheet, mode, mapping, rows, stats
+    except table_import.ModelColumnError as error:
+        raise ServiceError(422, "column_decision_invalid", str(error)) from None
     except (feedback_import.FeedbackImportError, table_import.TableImportError) as error:
         code = "invalid_feedback_archive" if isinstance(error, feedback_import.FeedbackImportError) else "invalid_table_file"
         failure = ServiceError(400, code, str(error))
@@ -2486,6 +2490,19 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             if not supported or surface != "v1" or not revision or apply_physical_layout:
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
+        column_choice = getattr(body, "column_decision", None)
+        if (apply_physical_layout or column_edits is not None or body.mode != session["mode"]
+                or body.mapping != json.loads(session["mapping_json"] or "{}")):
+            # The user decides this mapping now; a frozen model choice no longer applies.
+            if column_choice is not None:
+                raise ServiceError(422, "column_decision_invalid", "模型映射须按同一预览的映射确认")
+            import_column_decision.supersede(request)
+        if column_choice is not None:
+            if surface != "v1" or profile not in table_import.SUPPORTED_PROFILES or any(
+                    (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
+                     financial_scope)):
+                raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用模型映射")
+            import_column_decision.admit(case_id, import_id, session, request, column_choice, revision)
         refresh_short_header = profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE
         if refresh_short_header:
             profile = table_import.CSV_SHORT_HEADER_BANK_PROFILE
@@ -2639,8 +2656,12 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             use_request_mapping = not layout and (not is_table or overrides)
             refresh_ordinary_money = (previous_ordinary_money and not refresh_endpoints and not overrides
                                       and not (explicit_reference_policy or reference_trial))
+            if use_request_mapping and chosen_mapping is not None:
+                # The frozen fields' own echo stays a model choice, not a manual one.
+                chosen_mapping = import_column_decision.mapping_without_frozen(request, chosen_mapping)
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
+                            model_columns=import_column_decision.regions(request),
                             source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
@@ -2663,6 +2684,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             if (reference_trial is not None and not (reference_rule and expected_numbers is not None)
                     and parsed[5]["accepted"] <= reference_trial["previous_accepted"]):
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")
+            if import_column_decision.frozen(request):
+                import_column_decision.check_applied(request, parsed[0].attrs.get("table_plan"))
             evidence_resolution.operation_context(parsed, session["sha256"])
             _bind_feedback_plan(session["case_id"], parsed)
             _bind_table_plan(session["case_id"], parsed, source=session)
@@ -2748,7 +2771,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             result = _preview_result(session, parsed, legacy=surface == "legacy")
             from .import_posting_overlap import HOLD
             if (posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
-                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY)):
+                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
@@ -2837,7 +2860,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped", "trace_withdrawn", "readings"):
+                "trace_skipped", "trace_withdrawn", "readings", "model_mapping"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -3045,6 +3068,7 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
+        model_columns=import_column_decision.regions(request),
         **_member_reading_options(request))
 
 
@@ -3082,7 +3106,8 @@ def _run(import_id):
                 run_options = _run_options(session, request, is_table=is_table, layout=layout,
                                            financial_scope=financial_scope)
                 run_mode = request["mode"] if not is_table or overrides else None
-                run_mapping = request["mapping"] if not is_table or overrides else None
+                run_mapping = (import_column_decision.mapping_without_frozen(request, request["mapping"])
+                               if not is_table or overrides else None)
                 try:
                     if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
@@ -3272,6 +3297,8 @@ def _run(import_id):
             receipt["source_id"] = import_id
             if "readings" in provenance:
                 receipt["readings"] = provenance["readings"]
+            if model_mapping := import_column_decision.receipt(request):
+                receipt["model_mapping"] = model_mapping
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if "readings" in provenance:
@@ -3731,6 +3758,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         session = _session(case_id, import_id, surface, bind=True)
         if getattr(body, "column_edits", None) is not None:
             raise ServiceError(409, "preview_changed", "原列用途修改后请先重新预览")
+        if getattr(body, "column_decision", None) is not None:
+            raise ServiceError(422, "column_decision_invalid", "模型映射须在预览中确认")
         revision = getattr(body, "ready_revision", None)
         manifest = None
         if surface == "v1" and session["stage"] not in (*_active_stages, "done") and revision is not None:
@@ -3803,7 +3832,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if (stored.get(_REFRESHED_MONEY_READY) and revision is None
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
-            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
+            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.KEY in stored
+                    or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
                     table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
@@ -3932,6 +3962,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
+                if import_column_decision.KEY in stored:
+                    request[import_column_decision.KEY] = stored[import_column_decision.KEY]
                 if layout:
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:
@@ -4941,7 +4973,9 @@ def _fresh_upload_reproduces(session, frozen):
     return (session["surface"] in ("v1", "legacy") and session["filename"] != _DIRECTORY_ORIGINAL
             and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
             and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
-                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH})
+                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH}
+            # Proved under the reading it was frozen with: never replayed by a newer program.
+            and not import_column_decision.needs_proof(frozen))
 
 
 def _commit_after_update(case_id, import_id, surface, frozen):

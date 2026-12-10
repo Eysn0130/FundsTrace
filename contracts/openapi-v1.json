@@ -662,6 +662,27 @@
         "title": "CleanupResult",
         "type": "object"
       },
+      "ColumnDecisionChoice": {
+        "additionalProperties": false,
+        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice.",
+        "properties": {
+          "confirmed_by_user": {
+            "default": false,
+            "title": "Confirmed By User",
+            "type": "boolean"
+          },
+          "receipt_id": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id"
+        ],
+        "title": "ColumnDecisionChoice",
+        "type": "object"
+      },
       "ColumnUseAskRequest": {
         "additionalProperties": false,
         "description": "The original mapping cell asks the background models again, first in line.",
@@ -823,6 +844,16 @@
           "scope": {
             "$ref": "#/components/schemas/ColumnUseScope"
           },
+          "status": {
+            "default": "suggested",
+            "enum": [
+              "suggested",
+              "frozen",
+              "superseded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
           "version": {
             "const": 1,
             "title": "Version",
@@ -951,6 +982,16 @@
       "CommitRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnDecisionChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -3777,6 +3818,67 @@
         "title": "ImportMemberResult",
         "type": "object"
       },
+      "ImportModelMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "enum": [
+              "model_verified",
+              "manual_override"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "decided_by": {
+            "const": "two_plus_one",
+            "title": "Decided By",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "model_suggested": {
+            "title": "Model Suggested",
+            "type": "boolean"
+          },
+          "proof_kind": {
+            "title": "Proof Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "member_path",
+          "header_row",
+          "column",
+          "basis",
+          "model_suggested",
+          "decided_by",
+          "proof_kind"
+        ],
+        "title": "ImportModelMapping",
+        "type": "object"
+      },
       "ImportOriginalCell": {
         "additionalProperties": false,
         "properties": {
@@ -6392,6 +6494,13 @@
             "title": "Member Readings",
             "type": "object"
           },
+          "model_mapping": {
+            "items": {
+              "$ref": "#/components/schemas/ImportModelMapping"
+            },
+            "title": "Model Mapping",
+            "type": "array"
+          },
           "ok": {
             "title": "Ok",
             "type": "integer"
@@ -7652,6 +7761,16 @@
       "ImportSavedRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnDecisionChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -9778,6 +9897,16 @@
       "RepreviewRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnDecisionChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "column_edits": {
             "anyOf": [
               {

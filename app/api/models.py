@@ -855,6 +855,14 @@ class ImportSourceColumnEdit(ContractModel):
     primary: Literal["reported_transaction_place", "summary", "channel"] | None = None
 
 
+class ColumnDecisionChoice(ContractModel):
+    """Use one staged 2+1 column choice of this preview (`receipt_id` is its
+    position). An unproved choice needs the user's confirmation in its mapping
+    cell and is then the user's own choice."""
+    receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    confirmed_by_user: bool = False
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -864,6 +872,8 @@ class RepreviewRequest(ContractModel):
     reference_policy: Literal["transaction-reference-v1"] | None = None
     ready_revision: ReadyEvidenceRevision | None = None
     column_edits: list[ImportSourceColumnEdit] | None = Field(default=None, max_length=256)
+    # Repreview only: a commit uses what the preview froze.
+    column_decision: ColumnDecisionChoice | None = None
 
 
 class CommitRequest(RepreviewRequest):
@@ -906,6 +916,17 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+class ImportModelMapping(ContractModel):
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    member_path: str
+    header_row: int
+    column: int
+    basis: Literal["model_verified", "manual_override"]
+    model_suggested: bool
+    decided_by: Literal["two_plus_one"]
+    proof_kind: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -934,6 +955,8 @@ class ImportResult(ContractModel):
     member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
     readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
                                      description="Session-level readings this source was read by, name to version.")
+    # Column uses frozen from 2+1 into this import (codes only).
+    model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):
@@ -1926,6 +1949,9 @@ class ColumnUseDecision(ContractModel):
     material_counts: dict[str, Any]
     runtime_revision: str | None
     gate: dict[str, str]
+    # suggested: staged beside this preview; frozen: in the import session
+    # (proved, or confirmed by the user); superseded: the user remapped since.
+    status: Literal["suggested", "frozen", "superseded"] = "suggested"
 
 
 class ColumnUseDecisions(ContractModel):
