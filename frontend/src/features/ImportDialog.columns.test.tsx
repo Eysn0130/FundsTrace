@@ -95,7 +95,7 @@ describe('columns mapped by the models\' agreement', () => {
 
 describe('which suggestions start ticked', () => {
   it('ticks a counterparty name for the user but never a direction or own account', async () => {
-    const name = { ...decision('model_header_choice'), field: 'counter_name', column: 3, position: `${revision.slice(0, 12)}:0:1:counter_name` };
+    const name = { ...decision('model_header_choice'), field: 'counter_name', column: 2, position: `${revision.slice(0, 12)}:0:1:counter_name` };
     const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice'), name] as ColumnSuggestions['decisions'] }]);
     show(client);
     await waitFor(() => expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy());
