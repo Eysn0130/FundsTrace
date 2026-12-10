@@ -54,20 +54,42 @@ MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.
 _ISO_WORDS = "|".join(sorted((code.casefold() for code in source._ISO_CURRENCIES), key=len, reverse=True))
 _CURRENCY_WORDS = "|".join(sorted((re.escape(name.casefold()) for name in source._CURRENCY if not name.isascii()),
                                   key=len, reverse=True))
+# Scale characters (十 to 亿 in common and formal writing), units, numerals
+# and the letter scales (k, w, m) a unit assignment can name.
+_SCALE_CHARS = "十拾百佰千仟万萬亿億"
+_UNIT_CHARS = "分角厘元圆"
+_NUMERALS = "一二两三四五六七八九十壹贰貳叁參肆伍陆陸柒捌玖拾"
+_LETTER_SCALE = r"(?<![a-z])[0-9.]*(?:k|w|m|mn|mm|bn)(?![a-z])"
 # A unit or scale word. A one-character unit (分, 元) or a bare scale (千, 万)
 # must end its word, so 分期, 分行, 元旦, 万科 are not one.
-_UNIT_WORD = (rf"(?:{_CURRENCY_WORDS}|美分|欧分|(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan)(?![a-z])|"
-              rf"(?:十|百|千|万|百万|千万|亿)(?=$|[^\u4e00-\u9fff]|[元计为列位表记整]|{_CURRENCY_WORDS})|"
-              r"(?:分|角|厘|元)(?=$|[^\u4e00-\u9fff]|计|为单位|列示|表示|记载|计量|计价|记账|填列|人民币|整))")
+_UNIT_WORD = (rf"(?:{_CURRENCY_WORDS}|美分|欧分|(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan)(?![a-z])|{_LETTER_SCALE}|"
+              rf"(?:[0-9.]+|[{_NUMERALS}])?[{_SCALE_CHARS}]{{1,2}}"
+              rf"(?=$|[^一-鿿]|[元圆计为列位表记整欧美港日英镑]|{_CURRENCY_WORDS})|"
+              rf"[{_UNIT_CHARS}](?=$|[^一-鿿]|计|为单位|列示|表示|记载|计量|计价|记账|填列|人民币|整))")
+_UNIT_FILL = r"(?:[^一-鿿]|均|统一|全部|一律|都|为|是|系|按|以|用|人民币)"
+# 单位 with a scale after it; or 单位 followed by :, =, 为, 是 or a bracket
+# and then any number, scale, unit, letter scale or currency (单位：仟元,
+# 单位：一万元, 单位：W, 单位：10K): never a less reaching statement.
+_UNIT_CAPTION = re.compile(
+    rf"单位{_UNIT_FILL}{{0,12}}{_UNIT_WORD}|"
+    rf"单位(?:均|统一|全部|一律|都)?(?:[:=]|为|是|[(\[【〔「“\"'])"
+    rf".*?(?:[0-9]|[{_SCALE_CHARS}{_UNIT_CHARS}{_NUMERALS}]|{_LETTER_SCALE}|{_CURRENCY_WORDS}|"
+    rf"(?<![a-z])(?:{_ISO_WORDS}|cents?)(?![a-z]))")
 _UNIT_ASSIGNMENT = re.compile(
-    # 单位 with a scale after it, through marks, quotes, 均/统一/为, a number or a currency.
-    rf"单位(?:[^\u4e00-\u9fff]|均|统一|全部|一律|都|为|是|系|按|以|用|人民币){{0,12}}{_UNIT_WORD}|"
-    rf"(?:以|按|为|是|用)(?:[^\u4e00-\u9fff0-9]|人民币){{0,4}}{_UNIT_WORD}|"
+    rf"{_UNIT_CAPTION.pattern}|"
+    rf"(?:以|按|为|是|用)(?:[^一-鿿0-9]|人民币){{0,4}}{_UNIT_WORD}|"
+    # 以w为单位, 以K计, 以10K计: a letter or number scale with 计 or 为单位.
+    r"(?:以|按|用)\s*(?:[0-9.]+\s*[a-z]{0,2}|[a-z]{1,2})\s*(?:计|为单位)|"
+    # 万元为单位, 金额均万元为单位: a scale or unit before 为单位, with or without 以.
+    rf"(?:[{_SCALE_CHARS}{_UNIT_CHARS}]|[a-z0-9])\s*为单位|"
     r"(?:乘以?|乘上|×|\*|除以?|/)\s*(?:10|100|1000|10000)(?![0-9])|(?:扩大|放大|缩小)了?(?:10|100|1000|10000)倍|"
     rf"面额|计量|计价|(?<![a-z])(?:cents?|unit|units|scaled?|denominat[a-z]*)(?![a-z])|"
     rf"(?<![a-z])in\s*(?:thousands?|millions?|{_ISO_WORDS})(?![a-z])")
-_UNIT_CAPTION = re.compile(rf"单位(?:[^\u4e00-\u9fff]|均|统一|全部|一律|都|为|是|系|按|以|用|人民币){{0,12}}{_UNIT_WORD}")
-_OWN_RECORD = re.compile(r"此笔|该笔|这笔|本笔|本行|此行|该行")
+# Words that reach beyond one record: a cell with any of them governs its region.
+_REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同")
+# A record named as such: 此笔, 该笔, 这笔, 本笔; 本行, 此行, 该行 (本行 is also
+# "our bank") only right before an amount word or 以, 按.
+_OWN_RECORD = re.compile(r"此笔|该笔|这笔|本笔|(?:本行|此行|该行)(?:(?:交易|发生|收入|支出)?金额|数额|余额|发生额|以|按)")
 _AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*\)?(?:元)?")
 _TIME_LIKE = re.compile(r"(?:19|20)[0-9]{2}\D{0,2}[01]?[0-9]\D{0,2}[0-3]?[0-9]")
 
@@ -81,7 +103,8 @@ def record_scope(text):
     value = _plain(text)
     if not _UNIT_ASSIGNMENT.search(value):
         return "none"
-    if _OWN_RECORD.search(value) and not _UNIT_CAPTION.search(value):
+    if (_OWN_RECORD.search(value) and not _UNIT_CAPTION.search(value)
+            and not _REGION_WORDS.search(value)):
         return "row"
     return "region"
 

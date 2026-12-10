@@ -95,6 +95,12 @@ DECLARATIONS = [
     "以下单位均为万元", "以万元为单位填列", "特别说明：金额单位为万元", "温馨提示：金额单位为万元",
     "请注意：金额单位为万元", "注意：以下金额以分计", "金额以分计 请核对", "金额除以100为元", "单位-万元",
     "单位—万元",
+    # Quick review of 18acdca (high 1): other scale spellings.
+    "单位：仟元", "金额单位：仟元", "单位：萬元", "单位：一万元", "单位：壹万元", "单位：k", "单位：W", "单位：10K",
+    "金额以w为单位", "金额以K计", "金额以万欧计", "万元为单位", "金额均万元为单位",
+    # (high 2): 本行 is also "our bank"; words reaching beyond one record.
+    "注：本行流水金额均以分计", "以下金额以分计（本行系统导出）", "说明：本行导出数据金额已乘100",
+    "本行提示：本表金额均以万元计", "该行金额及以下各行均以万元计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -197,11 +203,13 @@ def test_single_file_zip_directory_and_case_package_agree(client, database, make
         assert database.q_raw(query, [restored]) == database.q_raw(query, [case])
 
 
-def _former(database, view):
-    """The ready session as a build before this reading saved it."""
+def _former(database, view, *names):
+    """The ready session as a build before these readings saved it."""
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored["_readings"].pop(unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.VERSION
+    for name in names or (unit_statement_reading.RECEIPT_KEY,):
+        assert name in stored["_readings"], name
+        stored["_readings"].pop(name)
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
 
 
@@ -230,3 +238,52 @@ def test_a_former_session_the_reading_leaves_alike_commits(client, database, mak
     _former(database, view)
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
+
+
+@pytest.mark.parametrize("recorded,conflicts", [({}, [3]), ({"unit_statement": "unit-statement-reading-v1"}, [])])
+def test_zero_scale_review_reads_a_committed_original_as_its_source_did(monkeypatch, recorded, conflicts):
+    """trace_review rechecks a committed original's zero rows by the unit reading its source records:
+    a source committed before R1 keeps the former reading (the remark withheld the region)."""
+    import contextlib
+    from app import db, import_originals
+    from app.services import trace_review
+
+    physical = [HEADER, *records([NARRATIVES[0], "", ""])]
+    physical[2][5] = "0.00"
+
+    @contextlib.contextmanager
+    def originals(*_args):
+        yield iter(physical)
+
+    monkeypatch.setattr(import_originals, "csv_original_records", originals)
+    monkeypatch.setattr(db, "q_raw", lambda sql, params: [{"readings_json": json.dumps(recorded)}])
+    locator = {"encoding": "utf-8", "parser_version": table_import.VOUCHER_REFERENCE_PROFILE, "source_id": "SYN-SRC"}
+    zeros = {3: physical[2]}
+    comparisons = {2: physical[1], 4: physical[3]}
+    assert trace_review._bank_csv_zero_scale_conflicts(io.BytesIO(), locator, {}, zeros, comparisons) == conflicts
+
+
+def _ledger(balances, notes):
+    header = "交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,余额,币种,备注\n"
+    rows = [("2026-04-01 09:00:00", "收", "100.00"), ("2026-04-01 09:10:00", "收", "80.00")]
+    return (header + "".join(f'{stamp},SYN-0001,0000-SYN-PEER,合成乙,{direction},{amount},"{balance}",CNY,{note}\n'
+                             for (stamp, direction, amount), balance, note in zip(rows, balances, notes))).encode()
+
+
+@pytest.mark.parametrize("balances,code", [
+    # Only the unit reading reads these rows otherwise: its own code.
+    (["1,100.00", "1,180.00"], unit_statement_reading.REPREVIEW),
+    # An unreadable balance the former balance reading also held: both readings changed them.
+    (["1,100.00", "abc"], "reading_repreview"),
+])
+def test_balance_and_unit_readings_pending_together(client, database, make_case, balances, code):
+    cid = make_case("Synthetic former balance and unit readings")
+    raw = _ledger(balances, [NARRATIVES[0]] * 2)
+    view = preview(client, cid, raw)
+    _former(database, view, unit_statement_reading.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY)
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", code), job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    view = preview(client, cid, raw)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2, job

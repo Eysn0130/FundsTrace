@@ -775,7 +775,7 @@ def _bank_csv_verified_zero(ledger_evidence, original_amount, account, currency,
 def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons):
     if not zeros:
         return []
-    from .. import table_movement_units
+    from .. import table_movement_units, unit_statement_reading
 
     # A registered single table shares its declared scale unless an original
     # row has a documentary assignment. Recheck those with the importer's
@@ -786,8 +786,14 @@ def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons
     with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
         physical = list(records)
     candidates = table_import._candidates(physical[0], locator["parser_version"])
-    claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
-                                         single_sheet=True, signed_contract=None, endpoint_notes={})
+    # Read the original's unit statements as its source was committed: by the
+    # unit-statement reading only when the source records it (R1).
+    stored = db.q_raw("select readings_json from import_sources where source_id=?", [locator["source_id"]])
+    readings = json.loads(stored[0]["readings_json"] or "{}") if stored else {}
+    with unit_statement_reading.reading(
+            readings.get(unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.POLICY):
+        claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
+                                             single_sheet=True, signed_contract=None, endpoint_notes={})
 
     def factor(number, row):
         resolved, issue, _ = table_movement_units.apply(claims, 1, number, row, candidates)
