@@ -65,6 +65,22 @@ test('installed electron-builder hooks gate replacement and both uninstall entry
   assert.match(installer, /MessageBox MB_RETRYCANCEL[^\n]+IDRETRY FundsTraceCheckInstallDirectory/);
 });
 
+test('per-user traces are removed by a real uninstall and kept by the uninstaller an update runs', () => {
+  assert.equal(require('app-builder-lib/package.json').version, '26.15.3');
+  const util = fs.readFileSync(path.join(templates, 'include/installUtil.nsh'), 'utf8');
+  assert.match(util, /\$\{if\} \$\{isDeleteAppData\}\s+StrCpy \$0 "\$0 --delete-app-data"\s+\$\{else\}[\s\S]*?StrCpy \$0 "\$0 --updated"/);
+  const uninstall = fs.readFileSync(path.join(templates, 'uninstaller.nsh'), 'utf8');
+  assert.match(uninstall, /Section "un\.\$\{UNINSTALL_SECTION_NAME\}"[\s\S]*!ifmacrodef customUnInstall\s+!insertmacro customUnInstall[\s\S]*!ifmacrodef customRemoveFiles/);
+  const body = installer.split('!macro customUnInstall\n')[1].split('!macroend')[0];
+  const guarded = body.split('${ifNot} ${isUpdated}')[1].split('${endIf}')[0];
+  for (const call of ['DeleteRegValue HKCU "Software\\Microsoft\\Windows\\Windows Error Reporting\\ExcludedApplications" "funds-trace-llama-server.exe"',
+    'userenv::DeleteAppContainerProfile(w "FundsTrace.BackgroundReview")',
+    'wer::WerRemoveExcludedApplication(w "fundstrace-review-node.exe", i 0)']) {
+    assert.ok(guarded.includes(call), call);
+    assert.equal(body.split(call).length, 2, call);
+  }
+});
+
 test('a failed old uninstaller ends a silent install with an error instead of an unseen dialog', () => {
   const util = fs.readFileSync(path.join(templates, 'include/installUtil.nsh'), 'utf8');
   const handler = util.split('Function handleUninstallResult')[1].split('FunctionEnd')[0];

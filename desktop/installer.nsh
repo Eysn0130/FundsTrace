@@ -110,11 +110,19 @@ Var FundsTraceInstallerFailureMessage
   !endif
 !macroend
 
-; The local model server is kept out of Windows Error Reporting for this user (its memory holds case values); the
-; backend adds the exclusion before it first starts a model. A real uninstall removes it, an upgrade keeps it.
+; Per-user traces outside the installation directory, kept by the uninstaller an update runs and removed
+; by a real uninstall; none needs administrator rights.
+; - The local model server is kept out of Windows Error Reporting for this user (its memory holds case
+;   values); the backend adds the exclusion before it first starts a model.
+; - The background review's AppContainer profile and its Node's crash-report exclusion; the next start
+;   prepares them again.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DeleteRegValue HKCU "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications" "funds-trace-llama-server.exe"
+    System::Call 'userenv::DeleteAppContainerProfile(w "FundsTrace.BackgroundReview") i .r0'
+    DetailPrint "FundsTrace background review container removal result $0."
+    System::Call 'wer::WerRemoveExcludedApplication(w "fundstrace-review-node.exe", i 0) i .r0'
+    DetailPrint "FundsTrace background review crash-report exclusion removal result $0."
   ${endIf}
 !macroend
 
