@@ -20,6 +20,8 @@ on:
       - scripts/llama_runtime.py
       - scripts/harvest-vc-runtime.ps1
       - desktop/llama-runtime.json
+      - desktop/host-policy.cjs
+      - desktop/backend.cjs
       - .github/workflows/model-runtime-windows.yml
   workflow_dispatch:
 
@@ -128,5 +130,6 @@ jobs:
         run: >-
           "$PY" -m pytest tests/test_model_runtime.py tests/test_model_runtime_real_windows.py
           "tests/test_desktop_backend.py::test_model_runtime_bootstrap_shape"
+          "tests/test_desktop_backend.py::test_model_runtime_from_the_installed_host_is_what_the_backend_accepts"
           "tests/test_desktop_backend.py::test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof"
           -v --tb=short -rs -s
