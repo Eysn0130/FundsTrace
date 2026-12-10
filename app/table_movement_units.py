@@ -44,110 +44,90 @@ _TERMINAL_ACTIVITY = re.compile(
 _MONETARY_MODIFIER = re.compile(r"额|币|元|分|角|厘|单位|计|按|以|倍|乘|除|万|千|表|段|笔|行|之前|之后")
 MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.01"))}
 
-# Ruling R1 (2026-12-10; unit_statement_reading; structure of the review of
-# 8113721): a cue in a valid record row governs its whole region unless it is
-# shown to be less. It states no unit only when every unit or scale word in it
-# counts a quantity (2万元, 500元, 三千元: an amount the remark mentions) and
-# it holds no word that assigns or converts a measure; a remark with neither
-# is no statement either. It withholds only its row when it names only its
-# own record and nothing reaching further. Everything else keeps the region.
+# Ruling R1 (2026-12-10; unit_statement_reading; final review of 5403cc9): a
+# unit cue in a valid record row has two outcomes only. It states no unit
+# when the cell passes every narrow test of record_scope; otherwise it keeps
+# the former reading's rule for the region. Nothing is withheld for one row.
 _ISO_WORDS = "|".join(sorted((code.casefold() for code in source._ISO_CURRENCIES), key=len, reverse=True))
 _CURRENCY_WORDS = "|".join(sorted((re.escape(name.casefold()) for name in source._CURRENCY if not name.isascii()),
                                   key=len, reverse=True))
 _SCALE_CHARS = "十拾百佰千仟万萬亿億"
-_LATIN_SCALE = r"(?<![a-z])(?:cents?|k|w|m|mn|bn)(?![a-z])"
-_LATIN_UNIT = rf"(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan|k|w|m|mn|bn)(?![a-z])"
-# One-character units and scales. Each is a unit or scale word wherever it
-# stands (integration review of 1c7895b: 金额以元表示, 金额以分填列), except
-# inside a word of this closed list, which names no unit. Kept short: a word
-# missing from it only withholds a region, never reads an amount wrongly.
-_UNIT_CHARS = "元圆块角分厘" + _SCALE_CHARS
+_UNIT_CHARS = "元圆圓块角分厘" + _SCALE_CHARS
+# The ASCII unit words of the table reader (yuan, cny, cent, jiao, ...) and the letter scales.
+_LATIN_UNIT = ("(?<![a-z])(?:" + "|".join(sorted({key for key in source._UNIT if key.isascii()} | {
+    "k", "w", "m", "mn", "bn", "cents"}, key=len, reverse=True)) + ")(?![a-z])")
+# A word of this closed list names no unit although it holds a unit or scale
+# character. Kept short: a missing word only withholds a region.
 NON_UNIT_WORDS = ("元旦", "元宵", "元月", "元素", "元件", "单元", "公元", "分期", "分行", "分公司", "分店", "分部",
                   "分支", "分钟", "分别", "分配", "分析", "分类", "部分", "充分", "百货", "百姓", "万科", "万达", "千万")
 _NON_UNIT = re.compile("|".join(sorted(NON_UNIT_WORDS, key=len, reverse=True)))
-# A currency (人民币, USD; 原币, 外币, 本位币, 本币, 折算币 without naming
-# which) does not change a magnitude: it is a unit word only where something
-# is counted in it.
-_CURRENCY_TERM = rf"(?:{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|(?<![a-z])(?:{_ISO_WORDS}|yuan)(?![a-z]))"
-_UNIT_WORD = re.compile(
-    rf"[{_UNIT_CHARS}]|美分|欧分|{_LATIN_SCALE}|"
-    rf"(?:以|按|为|為|是|用|依|照|单位|單位)[\s:=]*(?:人民币)?{_CURRENCY_TERM}|{_CURRENCY_TERM}\s*(?:计|計|为单位|列示)")
-# 以, 按, 用, 依 or 照 right before a unit, scale or currency counts the
-# amounts in it, whatever follows (以分期 included): the region's rule.
-_COUNTED_IN = re.compile(rf"(?:以|按|用|依|照)\s*(?:人民币\s*)?(?:[{_UNIT_CHARS}]|{_CURRENCY_TERM})")
-# A quantity with its unit or scale: 2万元, 500元, 1.5万, 三千元, 人民币2万元.
-# A Chinese quantity begins with a digit numeral (一 to 九), never a bare scale.
-_QUANTITY = re.compile(
-    rf"(?:{_CURRENCY_WORDS}|rmb|cny|[¥$])?\s?"
-    r"(?:[0-9][0-9,]*(?:\.[0-9]+)?|[零〇一二两三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖][零〇一二两三四五六七八九十百千万亿壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]*)\s?"
-    rf"(?:[{_SCALE_CHARS}]{{1,2}}(?:元|圆|块|{_CURRENCY_WORDS})?|(?:元|圆|块|角|分|厘|美分|欧分|{_CURRENCY_WORDS}|{_LATIN_UNIT}))"
-    rf"(?:{_CURRENCY_WORDS})?")
-# Words that change a magnitude in themselves (real-case review of 0d16a3e):
-# a multiplier, divisor, ratio, denomination or 单位. Words that only count,
-# record or show (计, 列示, 表示, 记载, 填列, 计量, 计价, 换算, 折, 为单位)
-# state a unit only with a unit word (_UNIT_WORD): 可追溯计量的业务,
-# 按规定计价 and 已列示于对账单 state none. 扣除 and 除外 divide nothing.
+# Letters a remark may hold that name no unit or currency.
+LATIN_WORDS = ("atm", "pos", "app", "etc", "vip", "nfc", "qr", "id")
+# a. Words that reach beyond one record.
+_REGION_WORDS = re.compile(r"本表|全表|整表|表内|本页|以下|以上|各行|各笔|每笔|每行|其余|其他|均|统一|一律|"
+                           r"(?:下|余|后|上表|全表|以下)同|同(?:上|下|前)|适用|类推|自.{0,12}起|[本此该这]笔起|开始|之后|以后|后续")
+# b. A quantity a remark mentions: a number with its unit right after it (2万元,
+# 500元, 三千元), unless the number is what something is counted in.
+_NUMBER = r"(?:[0-9][0-9,]*(?:\.[0-9]+)?|[零〇一二两三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖][零〇一二两三四五六七八九十百千万亿壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬億]*)"
+_QUANTITY = re.compile(rf"{_NUMBER}\s?(?:[{_SCALE_CHARS}]{{1,2}}[元圆圓块]?|[元圆圓块角分厘])")
+_COUNTED_BEFORE = re.compile(r"(?:以|按|用|依|照|为|為|是|每|代表|等于|折合|[:=])\s*$")
+# c. Unit and currency words left after the quantities.
+_DEFAULT_CURRENCY = re.compile(r"(?<![以按用依照为為是:=(])(?:人民币|人民幣|rmb|cny)")
+_CURRENCY_LEFT = re.compile(rf"[{_UNIT_CHARS}]|{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|"
+                            rf"[币幣圓圆镑磅铢布盾郎索]|(?<![a-z])(?:{_ISO_WORDS})(?![a-z])|{_LATIN_UNIT}|美分|欧分")
+_LATIN_RUN = re.compile(r"[a-z]{2,}")
+# d. Words that change a magnitude in themselves. 扣除 and 除外 divide nothing.
 _SCALING = re.compile(
-    r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|倍|面额|缩小|放大|扩大|比例|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
+    r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|倍|面额|缩小|放大|扩大|比例|代表|等于|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
     r"(?<![a-z])(?:cents?|units?|scaled?|denominat[a-z]*)(?![a-z])|(?<![a-z])in\s*(?:thousands?|millions?)(?![a-z])")
-# Words that reach beyond one record: a cell that assigns a unit and has any
-# of them governs its region (同 only as 下同, 同上, 同下, 后同; 起 only as 自…起,
-# 本笔起, 此笔起; 及 only before 以下, 之后, 以后, 后续).
-_REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同|同上|同下|后同|自.{0,12}起|[本此该这]笔起|"
-                           r"开始|之后|以后|后续")
-# A record named as such: 此笔, 该笔, 这笔, 本笔; 本行, 此行, 该行 (本行 is also
-# "our bank") only right before an amount word or 以, 按.
-_OWN_RECORD = re.compile(r"此笔|该笔|这笔|本笔|(?:本行|此行|该行)(?:(?:交易|发生|收入|支出)?金额|数额|余额|发生额|以|按)")
+# e. Words that only count, record or show; with any number they withhold.
+# The 计 of 共计, 合计, 总计, 累计, 小计, 计息, 计费, 计提, 计收, 统计, 会计,
+# 设计, 计划 and 计算机 counts nothing.
+_COUNTING = re.compile(r"(?<![共合总累小统會会设])计(?!息|费|提|收|划|算机)|計|列示|表示|记载|填列|换算|換算|折(?!扣)|为单位")
+_DIGIT = re.compile(r"[0-9零〇一二两三四五六七八九壹贰貳叁參肆伍陆陸柒捌玖]")
 _AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*\)?(?:元)?")
-_TIME_LIKE = re.compile(r"(?:19|20)[0-9]{2}\D{0,2}[01]?[0-9]\D{0,2}[0-3]?[0-9]")
+_TIME_WHOLE = re.compile(r"(?:19|20)[0-9]{2}(?:[-/.年]?[01]?[0-9][-/.月]?[0-3]?[0-9]日?)"
+                         r"(?:[ t]*[0-2]?[0-9][:时][0-5][0-9](?:[:分][0-5][0-9](?:\.[0-9]+)?秒?)?)?"
+                         r"|(?:19|20)[0-9]{12}")
 
 
 def _plain(text):
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().casefold()
 
 
-_AMOUNT_SUBJECT = re.compile(r"金额|数额|发生额")
-_ASSIGNED_QUANTITY = re.compile(r"(?:以|按)\s?$")
-
-
-def _counts_unit(value):
-    """Whether the cell names a unit beyond the quantities it mentions. With an
-    amount subject, a quantity right after 以 or 按 is what the amounts are
-    counted in (金额以1万元, 金额按10000元): that is a unit."""
-    keep = bool(_AMOUNT_SUBJECT.search(value))
-    remainder, assigned = [], False
-    last = 0
+def record_scope(text):
+    """How far a cue in a valid record row reaches (R1): "none" or "region"."""
+    value = _plain(text)
+    if _REGION_WORDS.search(value) or _SCALING.search(value):
+        return "region"
+    if _COUNTING.search(value) and _DIGIT.search(value):
+        return "region"
+    remainder, last = [], 0
     for match in _QUANTITY.finditer(value):
+        if _COUNTED_BEFORE.search(value[:match.start()]):
+            return "region"
         remainder.append(value[last:match.start()])
-        if keep and _ASSIGNED_QUANTITY.search(value[:match.start()]):
-            assigned = True
         remainder.append(" ")
         last = match.end()
     remainder.append(value[last:])
-    return (assigned or bool(_COUNTED_IN.search(value))
-            or bool(_UNIT_WORD.search(_NON_UNIT.sub(" ", "".join(remainder)))))
-
-
-def record_scope(text):
-    """How far a cue in a valid record row reaches (R1): "none", "row" or "region"."""
-    value = _plain(text)
-    if not _SCALING.search(value) and not _counts_unit(value):
-        return "none"
-    if _OWN_RECORD.search(value) and not _REGION_WORDS.search(value) and "单位" not in value:
-        return "row"
-    return "region"
+    left = _DEFAULT_CURRENCY.sub(" ", _NON_UNIT.sub(" ", "".join(remainder)))
+    for word in LATIN_WORDS:
+        left = re.sub(rf"(?<![a-z]){word}(?![a-z])", " ", left)
+    if _CURRENCY_LEFT.search(left) or _LATIN_RUN.search(left):
+        return "region"
+    return "none"
 
 
 def _record_row(row, columns):
-    """Whether a physical row is itself a transaction record: an amount or a time in its region's columns."""
+    """Whether a physical row is itself a transaction record: a whole amount or a whole time in its region's columns."""
     for index in columns:
         value = source._raw(row[index]) if index < len(row) else None
         if isinstance(value, bool) or value is None:
             continue
         if isinstance(value, (int, float, Decimal, datetime.date)):
             return True
-        text = unicodedata.normalize("NFKC", str(value)).strip()
-        if _AMOUNT_LIKE.fullmatch(text) or _TIME_LIKE.search(text):
+        text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
             return True
     return False
 
@@ -284,19 +264,18 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 # _financial_candidates; it declares nothing about other rows.
                 continue
         # R1 (unit_statement_reading): a cell of a valid record row that
-        # assigns no unit states none; one that names only its own record
-        # withholds that row. Every other cue keeps the region's rule.
+        # passes record_scope states no unit. Every other cue keeps the
+        # region's rule; one scoped to this row (本行, 本笔) is read for the
+        # region too, since wording naming this row can still state the table's.
         if unit_statement_reading.active() and scope in {"本行", "本笔"} and _REGION_WORDS.search(_plain(value)):
-            # 本笔起按万元计: a row-scoped wording that reaches the rows after it.
+            # 本笔起按万元计, 本笔及其余各笔…: a row-scoped wording that reaches other rows, wherever it stands.
             scope, subject = "", ""
-        if (unit_statement_reading.active() and pos > region and scope not in {"本行", "本笔", "另表", "本文件"}
+        if (unit_statement_reading.active() and pos > region and scope not in {"另表", "本文件"}
                 and _record_row(rows[pos - 1], record_scopes[region])):
-            reach = record_scope(value)
-            if reach == "none":
+            if record_scope(value) == "none":
                 continue
-            if reach == "row":
-                by_region[region, pos].append((pos, col, "", "", "", bool(signed_contract)))
-                continue
+            if scope in {"本行", "本笔"}:
+                scope, subject = "", ""
         # A business field can carry a competing statement, but its
         # position alone does not make it an applicable scale ruling.
         headings = rows[region - 1]

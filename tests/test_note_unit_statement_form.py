@@ -72,40 +72,25 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 @pytest.mark.parametrize("profile", PROFILES)
 def test_row_naming_remarks_with_a_quantity_never_withhold_the_region(profile):
     """Every unit word counts a quantity the remark mentions, and nothing assigns a measure."""
-    notes = ["本行ATM存款2万元", "本笔金额为5万元", "本行代发工资3笔共计5千元", "扣除手续费5元"]
+    notes = ["本行ATM存款2万元", "本笔是元旦促销款", "本行代发工资3笔共计5千元", "扣除手续费5元"]
     amounts, held = read(csv_bytes(records(notes)), profile)
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
 
 
-@pytest.mark.parametrize("note", ["余额以2万元为限", "手续费按2元收取", "本笔金额为5万元", "2026-07-01 10:00:00到账，余额以实际为准"])
-def test_a_remark_counting_a_quantity_without_an_amount_subject_keeps_every_row(note):
-    amounts, held = read(csv_bytes(records(["", note, "", ""])))
-    assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
-
-
-RELEASED = ["本行人民币活期转账", "合同款人民币转入", "同城人民币跨行转账", "活期计息入账", "本行同名账户人民币转入",
-            "以上款项均已到账，余额以实际为准",
-            # A counting word with no unit word (real-case review of 0d16a3e).
-            "可追溯计量的业务", "按规定计价", "已列示于对账单",
-            # A word of the closed non-unit list (元旦, 分期, 分行) names no unit; a currency alone changes none.
-            "本笔是元旦促销款", "分期付款", "本行分行转入", "本币转账", "折算币种转入"]
+# The narrow release (final review of 5403cc9): kept by the real-case replays.
+RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为准", "本行人民币活期转账", "合同款人民币转入",
+            "可追溯计量的业务", "本行ATM存款2万元", "本笔是元旦促销款", "分期付款", "本行分行转入", "活期计息入账",
+            "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
+            "2026-07-01 10:00:00到账，余额以实际为准"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
 @pytest.mark.parametrize("note", RELEASED)
-def test_a_currency_or_an_ordinary_word_in_a_remark_states_no_unit(note, place):
-    """A currency changes no magnitude; 合同, 同城, 计息 and a scope word without any unit are plain words."""
+def test_an_ordinary_remark_states_no_unit(note, place):
+    """人民币 is the default currency; 合同, 同城, 计息, 元旦, 分期 and 分行 are plain words."""
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME}[place]
     amounts, held = read(csv_bytes(records([note] * 4, column)))
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
-
-
-@pytest.mark.parametrize("profile", PROFILES)
-@pytest.mark.parametrize("note", ["此笔按万元列示", "这笔余额以万元为准"])
-def test_a_remark_naming_only_its_record_withholds_only_its_row(note, profile):
-    amounts, held = read(csv_bytes(records(["", note, "", ""])), profile)
-    assert amounts == ["1.03", "3.03", "4.03"]
-    assert held == [(2, "transaction_valid"), (3, "unknown_unit"), (4, "transaction_valid"), (5, "transaction_valid")]
 
 
 # Review of 0b5030c (B1): wordings that must keep the region's rule.
@@ -144,30 +129,42 @@ DECLARATIONS = [
     "金额以元表示", "金额以元记载", "金额按元取整", "金额以分填列", "金额以分折算", "金额以万填列", "金额以千折算",
     "金额以分入账", "金额以元显示", "金额以元入账", "金额以分换算", "金额以分核算", "金额以分结算", "金额以分显示",
     "金额以千元填列", "金额用分记账", "金额以本币计", "以折算币计", "金额以圆计", "金额以块计",
+    # Final review of 5403cc9 (B1): a currency other than the default, named or generic, read as CNY.
+    "港币", "美元账户", "外币汇款", "本币转账", "折算币种转入", "USD", "泰铢转入", "金额折合港元", "币种为人民币",
+    "本表币种：港币", "交易金额以USDT结算", "韩元入账",
+    # (B2) a bare number that scales.
+    "金额以10000计", "每1元代表100元", "金额等于10000元", "按10000折合", "余额以2万元为限", "手续费按2元收取",
+    "本笔金额为5万元", "金额以K计",
+    # (B3) a statement of the table that also names this row.
+    "本笔金额以万元计", "本笔及其余各笔金额以万元计", "本行金额以万元列示", "此笔按万元列示", "这笔余额以万元为准",
+    "本笔与本表金额以分计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
 
 
-# Read by the former reading as this row's only (its 本笔 scope); it reaches the rows after it.
-TIGHTENED = {"本笔起按万元计"}
-# No unit cue of the former reading finds it, so no reading of R1 meets it (outside R1; see the PR's limits).
-NO_CUE = {"换算为万元", "金额用分记账", "以折算币计"}
-
-
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
 @pytest.mark.parametrize("statement", DECLARATIONS)
-def test_every_declaration_wording_reads_as_the_former_reading_did(statement, place):
+def test_every_declaration_wording_keeps_the_region(statement, place):
+    """No declaration wording passes the narrow release. Where the former reading's cue finds it, the
+    region reads as before; a wording the former reading scoped to this row (本笔金额以万元计) now
+    withholds the region too. A wording no cue finds (港币, 换算为万元) reads as before."""
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME, "footer": NOTE}[place]
     rows = records([""] * 4) if place == "footer" else records(["", "", statement, ""], column)
     if place == "footer":
         # A label cell and a statement cell after the records: no transaction of its own.
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
-    current = read(raw)
-    if statement not in TIGHTENED:
-        assert current == read(raw, reading=False)
-    if place in ("remark", "footer") and statement not in NO_CUE:
+    current, former = read(raw), read(raw, reading=False)
+    assert table_movement_units.record_scope(statement) == "region"
+    claim = table_movement_units._statement(statement)
+    if place != "footer" and claim and claim[0] in {"本行", "本笔"}:
+        assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
+    elif claim and claim[0] in {"本行", "本笔"} and table_movement_units._REGION_WORDS.search(statement):
+        assert current[0] == [], current
+    else:
+        assert current == former
+    if place in ("remark", "footer") and former[0] == []:
         assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
 
 
@@ -214,9 +211,24 @@ def test_a_workbook_reads_alike():
     assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
 
 
-def test_iso_codes_are_whole_words():
-    assert table_movement_units.record_scope("交易金额以USDT结算") == "none"
+def test_letters_other_than_the_closed_list_keep_the_region():
+    assert table_movement_units.record_scope("交易金额以USDT结算") == "region"
     assert table_movement_units.record_scope("交易金额以USD结算") == "region"
+    assert table_movement_units.record_scope("本行ATM存款2万元") == "none"
+
+
+def test_a_foreign_currency_remark_conflicts_with_a_heading_in_ten_thousands():
+    raw = csv_bytes(records(["本表币种：港币", "", "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1)
+    amounts, held = read(raw)
+    assert amounts == [] and {reason for _row, reason in held} <= {"unknown_unit", "conflicting_unit"}, held
+
+
+def test_a_labelled_date_is_no_record_row():
+    """制表日期：… in the time column does not make a footer line a record row."""
+    rows = records([""] * 4)
+    rows.append(["制表日期：2026-07-09", "", "", "", "", "", "", "", "本表金额以万元计"])
+    amounts, held = read(csv_bytes(rows))
+    assert read(csv_bytes(rows), reading=False) == (amounts, held)
 
 
 def _carried(client, make_case, raw):
@@ -247,7 +259,7 @@ def _carried(client, make_case, raw):
 
 @pytest.mark.parametrize("notes,expected", [
     ([NARRATIVES[0]] * 4, AMOUNTS),
-    (["本行ATM存款2万元", "", "此笔按万元列示", ""], ["1.03", "2.03", "4.03"]),
+    (["本行ATM存款2万元", "", "此笔按万元列示", ""], []),
     (["", "", "金额单位：万元（下同）", ""], []),
 ])
 def test_single_file_zip_directory_and_case_package_agree(client, database, make_case, notes, expected):
@@ -317,7 +329,7 @@ def test_zero_scale_review_reads_a_committed_original_as_its_source_did(monkeypa
     locator = {"encoding": "utf-8", "parser_version": table_import.VOUCHER_REFERENCE_PROFILE, "source_id": "SYN-SRC"}
     zeros = {3: physical[2]}
     comparisons = {2: physical[1], 4: physical[3]}
-    assert trace_review._bank_csv_zero_scale_conflicts(io.BytesIO(), locator, {}, zeros, comparisons) == conflicts
+    assert trace_review._bank_csv_zero_scale_conflicts(io.BytesIO(), locator, {}, zeros, comparisons, 7) == conflicts
 
 
 def _ledger(balances, notes):

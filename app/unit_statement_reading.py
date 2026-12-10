@@ -3,21 +3,19 @@
 Before this reading every cue a unit check found in a record row's cell (a
 remark such as 账户余额不足以扣款, which names a balance and later 以) made the
 whole table region's units unknown. Since this reading (maintainer ruling of
-2026-12-10, table_movement_units.collect):
+2026-12-10; table_movement_units.record_scope) such a cue has two outcomes
+only: it states no unit when the cell passes every test of a narrow release
+(no scope word, no unit, scale or currency word beyond the quantities it
+mentions, no word that scales, no counting word beside a number), and it
+keeps the region's former rule otherwise. A cue scoped to this row (本行,
+本笔) in a record row is read for the region as well.
 
-- a cell of a valid transaction row that assigns no unit at all (no 单位 with
-  a scale after it, no 以/按/为/是 with a unit term, no multiplier, divisor or
-  cents) is no unit statement and withholds nothing;
-- a cell naming only its own record (此笔, 该笔, 这笔, 本笔, 本行) with such an
-  assignment withholds its own row;
-- every other cue governs the region as before, whatever its wording.
-
-The reading is versioned on the prepared session (``SESSION_KEY``); parser
-profiles are unchanged. A ready session prepared before it whose rows it now
-reads otherwise is asked for a new preview (``REPREVIEW``; the import gate,
-services.imports._READING_GATES), and every committed table source read by it
-records it under ``RECEIPT_KEY`` (importer.SOURCE_READINGS, through
-table_import.source_readings).
+A prepared session records the version of this reading in its readings
+(services.imports._READING_GATES under ``RECEIPT_KEY``; ``SESSION_KEY`` is
+the stand-alone key the gate also accepts). A ready session prepared before
+it whose rows it now reads otherwise is asked for a new preview
+(``REPREVIEW``), and every committed table source read by it records it under
+``RECEIPT_KEY`` (importer.SOURCE_READINGS, through table_import.source_readings).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
