@@ -209,7 +209,8 @@ def test_a_member_outside_the_folder_is_refused_and_leaves_nothing(any_platform,
     review_host = _host(tmp_path, archive)
     review_host.prepare()
     assert review_host.prepared == {"failed": "unpack_failed"}
-    assert not (tmp_path / "escape.txt").exists() and list((tmp_path / "r").iterdir()) == []
+    # `../escape.txt` from inside `r/v-<id>` would land in `r`: nothing is there, not even the half-made folder.
+    assert list((tmp_path / "r").iterdir()) == []
 
 
 def test_a_full_disk_and_an_unsupported_target_are_latched_at_once(any_platform, tmp_path, monkeypatch):
@@ -274,6 +275,18 @@ def test_the_path_limit_admits_its_own_length(any_platform, tmp_path, monkeypatc
     monkeypatch.setattr(runtime, "MAX_PATH", len(str(folder)) + 1 + runtime.deepest_entry(archive))
     review_host.prepare()
     assert review_host.prepared["unpacked"] is True
+
+
+
+def test_an_unforeseen_error_is_latched_and_never_raised(any_platform, tmp_path, monkeypatch):
+    def refuse(root, keep):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(host, "_remove_trees", refuse)
+    review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
+    review_host.prepare()
+    assert review_host.prepared == {"failed": "prepare_failed"}
+    assert review_host.available() == host.UNAVAILABLE
 
 
 @installed
