@@ -433,7 +433,11 @@ else {
           await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
           const startHost = await prepareHosts({runtimeDir:paths.runtimeDir,
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
-            nodePath:paths.executable, temporaryRoot:temporaryRoot || await agentRunRoot(),
+            nodePath:paths.executable, temporaryRoot,
+            // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
+            // Recycle Bin. Development runs keep them in the run's temporary folder.
+            ...(app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', 'cases'),
+              dataDir:await fs.realpath(path.join(app.getPath('userData'), 'data')), trash:file => shell.trashItem(file)} : {}),
             localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
             fixture:!app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
               model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
@@ -553,17 +557,6 @@ else {
         if (!process.env.FT_HARNESS_STAGE || !process.env.FT_HARNESS_NODE) throw Error('Set FT_HARNESS_STAGE and FT_HARNESS_NODE (see desktop/harness/runtime/README.md)');
         return {runtimeDir:process.env.FT_HARNESS_STAGE, executable:process.env.FT_HARNESS_NODE,
           adapterRoot:path.join(__dirname, 'harness'), uiRoot:path.resolve(__dirname, '../docs/prototypes/agent-workbench')};
-      }
-      // Case and tools Host homes of this run (the installed app has no other temporary root); removed on exit.
-      async function agentRunRoot() {
-        const parent = path.join(app.getPath('userData'), 'agent-workbench');
-        await fs.mkdir(parent, { recursive: true, mode: 0o700 });
-        // This instance holds the single-instance lock: any run folder left here belongs to a run that crashed or was
-        // killed (it may hold a copy of the model keys), so it goes before a new one is made.
-        for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
-          if (entry.isDirectory() && /^run-[A-Za-z0-9]{6}$/.test(entry.name)) await fs.rm(path.join(parent, entry.name), { recursive: true, force: true }).catch(() => {});
-        }
-        return temporaryRoot = await fs.mkdtemp(path.join(parent, 'run-'));
       }
       notifyHarnessChangeSoon = () => notifyHarnessChange();
       function notifyHarnessChange() {
