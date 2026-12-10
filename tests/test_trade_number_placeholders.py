@@ -247,3 +247,39 @@ def test_a_reading_history_hold_restores_from_its_own_package(client, database, 
     assert [(record["source_row"], record["disposition"]) for record in again] == [(2, "duplicate"), (3, "unresolved")]
     _, restored = export_import(client, case)
     assert client.get(f"/api/v1/cases/{restored}/stats").json()["flows"] == 2
+
+
+# Review of e90e99eb (medium): one file with two rows under one number apart only in their summary
+# (货款, 退款) is two payments by D3; uploading the same file again, in any carrier, or after a package
+# round trip, finds each row's own registered row: two duplicates, nothing held. So does one archive
+# holding the file and its byte copy (formerly every row was held as conflicting_field).
+def _same_number_two_texts():
+    return _table([TEXT_HEAD, ["2026-03-01 10:00:00", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY", "SYN-000009", "货款"],
+                   ["2026-03-01 10:00:00", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY", "SYN-000009", "退款"]], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one", "directory"])
+def test_a_file_of_one_number_and_two_texts_uploaded_again_is_its_own_duplicate(client, make_case, carrier):
+    blob = _same_number_two_texts()
+    case_id = make_case(f"Synthetic one number two texts {carrier}")
+    _carry(client, case_id, carrier, [("SYN-F.csv", blob)])
+    assert _paid(client, case_id) == (2, "200.00", [])
+    # The directory entry refuses the same original twice (evidence_context_overlap): it comes again alone.
+    again = "table" if carrier == "directory" else carrier
+    _carry(client, case_id, again, [("SYN-F-again.csv", blob)])
+    assert _paid(client, case_id) == (2, "200.00", [])
+    assert ("unresolved", "conflicting_field") not in _records(case_id)
+    assert _records(case_id).count(("duplicate", "transaction_valid")) == 2
+    _, restored = export_import(client, case_id)
+    _carry(client, restored, again, [("SYN-F-third.csv", blob)])
+    assert _paid(client, restored) == (2, "200.00", [])
+    assert ("unresolved", "conflicting_field") not in _records(restored)
+
+
+@pytest.mark.parametrize("carrier", ["zip-one", "directory"])
+def test_one_container_of_a_file_and_its_copy_reads_the_copy_as_duplicates(client, make_case, carrier):
+    blob = _same_number_two_texts()
+    case_id = make_case(f"Synthetic file and copy {carrier}")
+    _carry(client, case_id, carrier, [("SYN-F.csv", blob), ("SYN-F-copy.csv", blob)])
+    assert _paid(client, case_id) == (2, "200.00", [])
+    assert ("unresolved", "conflicting_field") not in _records(case_id)

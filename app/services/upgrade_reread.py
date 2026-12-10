@@ -51,6 +51,11 @@ from .cases import ServiceError
 #      meaning balance-meaning-v3, the long-number reading
 #      xlsx-long-number-reading-v1 (F12) and the table decoding a family table
 #      records (F74). Sources recorded before them are read again here.
+#      The duplicate decisions of 2026-12-10 (review of ec995dc, medium 1:
+#      two members of one archive or directory meet as two uploads do; two
+#      exports stating the same real transaction number, apart only in text,
+#      hold the later row across uploads too) are rules of the same duplicate
+#      reading v7 and ride on this generation.
 REREAD_GENERATION = 5
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

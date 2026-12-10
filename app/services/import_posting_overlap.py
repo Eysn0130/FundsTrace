@@ -2038,11 +2038,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             # again, in every carrier (rulings of 2026-12-09/10 on the T3
             # merge; review of ec995dc, medium 1). Without such a number,
             # two members meet under the guard below, as two uploads do.
+            # A row that has a registered row (or an earlier member's row) of
+            # the very same facts is that row again: the copy and duplicate
+            # rules decide it, never this hold (review of e90e99eb: two rows of
+            # one file under one number, 货款 and 退款, uploaded again).
             stated = stated_trade_no(item)
-            if stated and (any(peer_member != member and stated_trade_no(peer) == stated
-                               and _text_only_difference(item, peer) for peer, peer_member, _, _ in ordered[:place])
-                           or any(stated_trade_no(entry[1]) == stated and _text_only_difference(item, entry[1])
-                                  for entry in history.get(key, ()))):
+            own_facts = importer._row_key(item, default_currency="CNY")
+            same_row = (any(importer._row_key(entry[1], default_currency="CNY") == own_facts
+                            for entry in history.get(key, ()))
+                        or any(peer_member != member and importer._row_key(peer, default_currency="CNY") == own_facts
+                               for peer, peer_member, _, _ in ordered[:place]))
+            if stated and not same_row and (
+                    any(peer_member != member and stated_trade_no(peer) == stated
+                        and _text_only_difference(item, peer) for peer, peer_member, _, _ in ordered[:place])
+                    or any(stated_trade_no(entry[1]) == stated and _text_only_difference(item, entry[1])
+                           for entry in history.get(key, ()))):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
         source_notes = {}

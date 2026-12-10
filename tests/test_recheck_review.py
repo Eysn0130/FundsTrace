@@ -386,8 +386,8 @@ BALANCE_CASES = {
 
 @pytest.mark.parametrize("case", [
     "A-middle",
-    pytest.param("B-end", marks=pytest.mark.xfail(strict=True, reason="stand-in folds rows of one balance (T3 pending)")),
-    pytest.param("C-other-segment", marks=pytest.mark.xfail(strict=True, reason="stand-in folds rows of one balance (T3 pending)")),
+    pytest.param("B-end", marks=pytest.mark.xfail(strict=True, reason="T3 merged (e90e99eb), still open: at a segment end the reprint proof folds two rows of one balance; the balance chain does not decide reprints")),
+    pytest.param("C-other-segment", marks=pytest.mark.xfail(strict=True, reason="T3 merged (e90e99eb), still open: at a segment end the reprint proof folds two rows of one balance; the balance chain does not decide reprints")),
 ])
 def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client, make_case, case):
     blob, expected = BALANCE_CASES[case]
