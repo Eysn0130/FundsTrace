@@ -14,7 +14,7 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from app import case_packages, table_import, table_structure_reading
+from app import case_packages, identity_complement, table_import, table_structure_reading
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
@@ -557,7 +557,18 @@ def test_a_query_card_beside_an_explicit_own_account_changes_nothing(client, mak
             ["SYN-PAY-A", "SYN-QUERY-CARD", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "SYN-DEBIT"]]
     view = preview(client, case, lines(head, *rows))
     assert view["table_summary"]["accepted"] == 2 and view["mapping"]["self_account"] == "交易账号"
-    assert "查询卡号" not in view["mapping"].values()
+    # The same-class reading (I1) registers the query card as a lower-tier own
+    # card: it fills only a blank row and never becomes the row's own card (B1).
+    assert view["mapping"]["self_card"] == "查询卡号"
+    _job, flows, _stats = committed(client, case, view)
+    assert sorted((row["payer_account"], row["payee_account"]) for row in flows) == [
+        ("SYN-CREDIT", "SYN-PAY-A"), ("SYN-PAY-A", "SYN-DEBIT")]
+    from app import db
+    assert db.q("select card from card_account_bindings where case_id=?", [case]) == []
+    # The former reading, kept for sessions prepared before it, left it out.
+    with identity_complement.reading(False):
+        former = table_import.parse(io.BytesIO(lines(head, *rows)), suffix=".csv", _structure_reading=True)
+    assert len(former["rows"]) == 2 and "查询卡号" not in former["mapping"].values()
 
 
 def test_a_query_card_column_is_the_own_card_only_with_one_value(client, make_case):
@@ -571,9 +582,15 @@ def test_a_query_card_column_is_the_own_card_only_with_one_value(client, make_ca
     assert sorted((row["payer_account"], row["payee_account"]) for row in flows) == [
         ("SYN-CARD-1", "SYN-DEBIT"), ("SYN-CREDIT", "SYN-CARD-1")]
     rows[1][0] = "SYN-CARD-2"
+    # Since the same-class reading (I1, ruling of 2026-12-10) a query card
+    # holding several values is read row by row.
     summary = preview(client, make_case("two cards"), lines(head, *rows))["table_summary"]
-    assert summary["accepted"] == 0
-    [pending] = summary["documents"][0][table_structure_reading.PENDING_FIELD]
+    assert summary["accepted"] == 2 and not summary["documents"][0].get(table_structure_reading.PENDING_FIELD)
+    # The former reading (F48) left the own card for a selection.
+    with identity_complement.reading(False):
+        former = table_import.parse(io.BytesIO(lines(head, *rows)), suffix=".csv", _structure_reading=True)
+    assert not former["rows"]
+    [pending] = former["documents"][0][table_structure_reading.PENDING_FIELD]
     assert [(cell["row"], cell["value"]) for cell in pending["cells"]] == [(2, "SYN-CARD-1"), (3, "SYN-CARD-2")]
 
 
@@ -987,6 +1004,8 @@ def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
 
 def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
     # A row with the card but no account is genuine endpoint evidence (v158).
+    # First-tier account and card columns alone keep this layout under the
+    # same-class identity reading (I1), which reads the row's own identity.
     rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
     case = make_case()
     view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))

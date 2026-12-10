@@ -81,6 +81,21 @@ contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
 }));
 // App pages and exports that open their own window.
 contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({ open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)) }));
+// The Agent panel's runtime: off, idle, preparing (done/total), ready or failed (a reason code). No paths.
+const runtimeListeners = new Set();
+ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
+  if (!state || typeof state.state !== 'string') return;
+  const copy = Object.freeze({ state: state.state, done: Number(state.done) || 0, total: Number(state.total) || 0, ...(typeof state.reason === 'string' ? { reason: state.reason } : {}) });
+  for (const callback of runtimeListeners) { try { callback(copy); } catch { /* One subscriber cannot stop the others. */ } }
+});
+contextBridge.exposeInMainWorld('FundsRuntimeState', Object.freeze({
+  get: () => ipcRenderer.invoke('funds-trace:runtime-state'),
+  subscribe: callback => {
+    if (typeof callback !== 'function') return () => {};
+    runtimeListeners.add(callback);
+    return () => runtimeListeners.delete(callback);
+  },
+}));
 const harnessChannel = 'funds-trace:harness-settings';
 contextBridge.exposeInMainWorld('FundsDesktopHarnessSettings', Object.freeze({
   read: () => ipcRenderer.invoke(harnessChannel, 'read'),
