@@ -749,9 +749,18 @@ def _posting_key(r, default_currency=""):
     agree. The stored original text and ``flow_digest`` keep ``_row_key``.
     """
     key = _row_key(r, default_currency)
+    if key[0] and _trade_placeholder(key[0]):
+        # A placeholder transaction number states no number, as a blank one
+        # (F77; import_posting_overlap.is_placeholder): one kind of row.
+        key = ("", *key[1:])
     if r.get("trade_time_utc") is None:
         return key
     return (*key[:-2], comparable_time_original(key[-2]), key[-1])
+
+
+def _trade_placeholder(text):
+    from .services.import_posting_overlap import is_placeholder
+    return is_placeholder(text)
 
 
 # Marks a standalone row that an issued number in an unmapped source cell
@@ -792,25 +801,45 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, or v2 since F75). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
-# builds and are never committed.
+# builds and are never committed. "posting_identity": the duplicate reading
+# of a table source (review of 8fd8bad, L3). "amount_sign": the amount-sign
+# reading (table_amount_sign, S0). All are written through
+# table_import.source_readings.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
-                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
-                    # balance chain; earlier sources keep their record.
-                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
-                                              "amount-sign-reading-v3"}),
-                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
-                    "balance_reading": frozenset({"balance-reading-v1"}),
-                    # How a registered description's “余额” sentence was read
-                    # (services.trial_trace_decision.MEANING_EXTRACTOR).
-                    "balance_meaning": frozenset({"balance-meaning-v3"}),
-                    # long_number_reading.POLICY (F12).
-                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
-                    # The ordinary profile a table was decoded under before it was
-                    # selected into a family that keeps its own reading (F74).
-                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
-                                                 "funds-trace-table-v110", "funds-trace-table-v148",
-                                                 "funds-trace-table-v158", "funds-trace-table-v159"})}
+                   # v7 (F77): a placeholder transaction number states no number.
+                   "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
+                                                  "posting-identity-v7+unmapped-source-reference-v5"}),
+                   # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
+                   # balance chain; earlier sources keep their record.
+                   "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
+                                             "amount-sign-reading-v3"}),
+                   # table_import.BALANCE_READING (F11, F13, D4 step 3).
+                   "balance_reading": frozenset({"balance-reading-v1"}),
+                   # How a registered description's “余额” sentence was read
+                   # (services.trial_trace_decision.MEANING_EXTRACTOR).
+                   "balance_meaning": frozenset({"balance-meaning-v3"}),
+                   # long_number_reading.POLICY (F12).
+                   "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # The ordinary profile a table was decoded under before it was
+                   # selected into a family that keeps its own reading (F74).
+                   "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
+                                                "funds-trace-table-v110", "funds-trace-table-v148",
+                                                "funds-trace-table-v158", "funds-trace-table-v159"})}
+
+
+def reading_profiles(name):
+    """The parser profiles a registered reading applies to (``SOURCE_READINGS``), derived here, never at a call site.
+
+    ``posting_identity``: every table and archive profile the duplicate
+    reading reads at commit (``import_posting_overlap.held_rows``), PDF
+    profiles aside. Other readings name their profiles where they are kept.
+    """
+    if name == "posting_identity":
+        from . import pdf_import, pdf_text_import, pdf_text_observations, table_archive, table_import
+        pdf = {pdf_import.PROFILE, pdf_text_import.PROFILE, *pdf_text_observations.PROFILES}
+        return frozenset(table_import.SUPPORTED_PROFILES) | frozenset(table_archive.SUPPORTED_PROFILES) - pdf
+    raise KeyError(name)
 
 
 def valid_readings(readings):
@@ -1059,7 +1088,9 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             while candidates := cursor.fetchmany(4096):
                 for digest, position, fid, scope, *values in candidates:
                     stored = dict(zip(fields, values))
-                    key = (evidence_resolution.occurrence_key(digest, position), scope or "", _row_key(stored),
+                    # A time written with T or a space is one reading here, as in
+                    # the duplicate decision (Codex recheck of 99d0198, item 4).
+                    key = (evidence_resolution.occurrence_key(digest, position), scope or "", _posting_key(stored),
                            stored.get("self_account") or "", stored.get("self_name") or "")
                     existing.setdefault(key, fid)
         elif archive:
@@ -1181,7 +1212,9 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 # Stored columns are VARCHAR. Coercing a truthy scalar
                 # would invent matches absent from _row_key equality.
                 if all(isinstance(value, str) for value in key):
-                    requested.add(key)
+                    # A placeholder number states none (F77): it meets stored
+                    # blank and placeholder numbers, which _posting_key decides.
+                    requested.add(("", *key[1:]) if key[0] and _trade_placeholder(key[0]) else key)
             parameters = [[key[index] for key in requested] for index in range(3)] + [case_id]
             del requested
             trial_guard = ""
@@ -1203,7 +1236,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 select unnest(?::varchar[]) wanted_trade_no,
                        unnest(?::varchar[]) wanted_payer_account,
                        unnest(?::varchar[]) wanted_payee_account
-                ) wanted on coalesce(flows.trade_no,'')=wanted.wanted_trade_no
+                ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no or wanted.wanted_trade_no='')
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}
@@ -1247,12 +1280,12 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         for r in rows:
             # Match the value insertion will persist, without reinterpreting
             # genuinely unknown currency values in an existing database.
-            k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _row_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
+            k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _posting_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
                  if evidence_source else r.get("_source_posting_record_key", r["_record_key"]) if archive else None)
             position = r.get("_source_row")
             if alias := posting_keys.get(position):
                 if evidence_source:
-                    k = (alias[1],alias[2] or "",_row_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
+                    k = (alias[1],alias[2] or "",_posting_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
                 elif archive:
                     k = alias[0]
                 elif alias[0] == DISTINCT_REFERENCE:
@@ -1458,7 +1491,8 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
               "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary", "channel",
               "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]
     def identity(row, occurrence, scope, *, incoming=False):
-        facts = _row_key(row, default_currency="CNY" if incoming else "")
+        # T or a space in an explicit-offset time is one reading (Codex recheck of 99d0198, item 4).
+        facts = _posting_key(row, default_currency="CNY" if incoming else "")
         if occurrence.startswith(evidence_resolution.TRIAL_LEAF_OCCURRENCE_PREFIX):
             return occurrence, facts
         return occurrence, scope or "", facts, row.get("self_account") or "", row.get("self_name") or ""

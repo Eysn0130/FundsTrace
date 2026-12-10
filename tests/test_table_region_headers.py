@@ -129,7 +129,11 @@ def test_automatic_region_import_persists_exact_facts_source_positions_and_forma
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()["result"] == job["result"]
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert layered(json.loads(archive.read("meta.json"))) == 6
+        meta = json.loads(archive.read("meta.json"))
+        # S1 (review of 99d0198, M5): a committed table registers the number and unnamed cells of
+        # its rows (source_number_cells), which the same_side layer carries: format 9 over base
+        # format 6. A table without such cells keeps format 6 as before.
+        assert (layered(meta), meta["base_format"]) == (9, 6)
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before and coverage(client, restored) == coverage(client, cid)
     restored_source = database.q_raw(
