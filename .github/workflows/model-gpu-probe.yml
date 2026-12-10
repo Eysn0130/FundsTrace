@@ -45,59 +45,17 @@ jobs:
           foreach ($n in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') { Copy-Item (Join-Path $crt[0].FullName $n) $dir }
           $p = Start-Process (Join-Path $dir 'llama-server.exe') -ArgumentList '--version' -WorkingDirectory $dir -PassThru -Wait -NoNewWindow
           "server --version exit: $($p.ExitCode)"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\lic" | Out-Null
+          $p = Start-Process (Join-Path $dir 'llama-server.exe') -ArgumentList '--license' -WorkingDirectory $dir -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP\lic\server-license.txt" -RedirectStandardError "$env:RUNNER_TEMP\lic\server-license-err.txt"
+          "server --license exit: $($p.ExitCode)"
+          Get-Content "$env:RUNNER_TEMP\lic\server-license.txt" | Select-String -Pattern '^(=|-|#|\[|License|Copyright)' | Select-Object -First 80
+          Copy-Item "$env:RUNNER_TEMP\x\LICENSE-LLVM-OpenMP" "$env:RUNNER_TEMP\lic\"
           "== docker"
           docker version --format '{{.Server.Os}} {{.Server.Version}}' 2>&1
           docker images --format '{{.Repository}}:{{.Tag}}' 2>&1 | Select-Object -First 20
           [System.Environment]::OSVersion.Version.ToString()
-  upstream:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Toolchain evidence of the b12548 windows-cpu build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -u
-          api() { curl -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/ggml-org/llama.cpp/$1"; }
-          sha=$(api git/ref/tags/b12548 | jq -r .object.sha); echo "tag sha $sha"
-          api releases/tags/b12548 | jq -r '"published " + .published_at'
-          runs=$(api "actions/runs?head_sha=$sha&per_page=50")
-          echo "$runs" | jq -r '.workflow_runs[] | "\(.id) \(.name) \(.event) \(.conclusion) \(.created_at)"'
-          for run in $(echo "$runs" | jq -r '.workflow_runs[] | select(.name|test("[Rr]elease")) | .id'); do
-            api "actions/runs/$run/jobs?per_page=100" | jq -r '.jobs[] | "\(.id) \(.name) \(.runner_name) \(.labels|join(","))"' > jobs.txt; cat jobs.txt
-            for job in $(grep -i 'windows' jobs.txt | grep -i cpu | cut -d' ' -f1); do
-              echo "== log $job"
-              curl -sSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/ggml-org/llama.cpp/actions/jobs/$job/logs" -o log.txt; wc -c log.txt
-              grep -E 'Image:|Version:|Visual Studio|vcvars|VCTools|MSVC|clang version|lld|Microsoft \(R\)|14\.[45][0-9]\.' log.txt | head -60
-            done
-          done
-  licenses:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Licence texts of what the server links, at b12548
-        run: |
-          git clone -q --depth 1 --branch b12548 https://github.com/ggml-org/llama.cpp src
-          cd src; git rev-parse HEAD
-          ls vendor; ls tools/server 2>/dev/null | head -40
-          find . -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' | grep -v node_modules | sort
-          echo "== link lines"; grep -rn -E 'target_link_libraries|add_subdirectory|FetchContent|BORINGSSL|httplib|miniaudio|stb_image|subprocess|nlohmann|hash' tools/server/CMakeLists.txt common/CMakeLists.txt tools/mtmd/CMakeLists.txt vendor/*/CMakeLists.txt CMakeLists.txt 2>/dev/null | head -80
-          echo "== includes of vendor headers"; grep -rhn -o -E '#include [<"](miniaudio|stb_image|stb/[a-z_]+|subprocess|nlohmann/[a-z_]+|cpp-httplib/httplib|httplib|sheredom/[a-z_]+|hash/[a-z0-9_]+)[^>"]*' common tools/server tools/mtmd src ggml/src | sort | uniq -c | head -40
-          echo "== webui"; ls tools/server/public* tools/server/webui 2>/dev/null | head; 
-          echo "== boringssl"; grep -rn -i boringssl CMakeLists.txt vendor/cpp-httplib/CMakeLists.txt cmake/*.cmake 2>/dev/null | head -20
-          mkdir -p ../lic; for f in $(find . -iname 'LICENSE*' -o -iname 'COPYING*' | grep -v node_modules); do mkdir -p "../lic/$(dirname $f)"; cp "$f" "../lic/$f"; done
-          for f in vendor/*/*.h vendor/*/*.hpp; do head -40 "$f" > "../lic/$f.head" 2>/dev/null || true; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: llama-licenses
-          path: lic
+          path: ${{ runner.temp }}/lic
           retention-days: 3
-  gguf:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Pin a tiny public GGUF
-        run: |
-          curl -sSfL -o s.gguf "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf"
-          sha256sum s.gguf; stat -c %s s.gguf
-          curl -sSf https://huggingface.co/api/models/ggml-org/models | jq -r .sha
