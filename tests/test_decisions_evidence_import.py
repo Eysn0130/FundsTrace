@@ -651,3 +651,12 @@ def test_an_unreadable_original_an_oversized_region_and_a_moved_region_are_unava
     first = tool.run(binding, {})
     evidence_import._CACHE.clear()
     assert tool.run(binding, {}) == first
+
+
+def test_each_tool_carries_its_description_and_an_open_target_schema_that_schema_closes():
+    for name, tool in evidence_import.TOOLS.items():
+        closed = evidence_import.schema(name, [1, 2, 3])
+        assert tool.limit == evidence_import.SHORT and tool.description == evidence_import.DESCRIPTIONS[name]
+        assert tool.target_schema["required"] == closed["required"]
+        assert set(tool.target_schema["properties"]) == set(closed["properties"])
+        assert tool.target_schema["additionalProperties"] is False

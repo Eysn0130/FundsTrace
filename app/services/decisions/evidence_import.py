@@ -798,4 +798,11 @@ def _run(name):
     return run
 
 
-TOOLS = {name: Tool(SHORT, _run(name)) for name in _TARGETS}
+def _target_schema(name):
+    """The target's JSON schema before a question's candidates are known; `schema` closes the columns per question."""
+    keys = _TARGETS[name]
+    return {"type": "object", "properties": {key: {"type": "integer", "minimum": 1} for key in keys},
+            "required": list(keys), "additionalProperties": False}
+
+
+TOOLS = {name: Tool(SHORT, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
