@@ -32,7 +32,7 @@ def read_bootstrap(stream):
         raise ValueError("Invalid desktop bootstrap")
     value = json.loads(line)
     required = {"protocol", "token", "dataDir", "synthetic"}
-    optional = {"modelTrial", "referenceReviewScopeFile", "bookScopeFile", *_OFFICIAL_REVIEW_FIELDS}
+    optional = {"modelTrial", "modelRuntime", "referenceReviewScopeFile", "bookScopeFile", *_OFFICIAL_REVIEW_FIELDS}
     if (not isinstance(value, dict) or not required <= set(value) <= required | optional
             or type(value["protocol"]) is not int or value["protocol"] != PROTOCOL
             or not isinstance(value["token"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["token"])
@@ -41,6 +41,9 @@ def read_bootstrap(stream):
         raise ValueError("Invalid desktop bootstrap")
     if value["synthetic"] and getattr(sys, "frozen", False):
         raise ValueError("Synthetic mode is unavailable in distributed applications")
+    if "modelRuntime" in value and (value["synthetic"] or "modelTrial" in value
+                                    or not _valid_model_runtime(value["modelRuntime"])):
+        raise ValueError("Invalid local model runtime")
     if "modelTrial" in value:
         trial = value["modelTrial"]
         directory = Path(value["dataDir"]).resolve()
@@ -64,6 +67,29 @@ def read_bootstrap(stream):
                 or not Path(scope).is_absolute() or len(scope.encode("utf-8")) > 1024):
             raise ValueError("Official review requires a private Mac model trial scope")
     return value
+
+
+_MODEL_ROLES = ("d1-2b", "d3-nano", "qwen35-4b")
+
+
+def _valid_model_runtime(value):
+    """The shape Main sends: one server, three expected weights, the memory verdict."""
+    def absolute(path):
+        return type(path) is str and Path(path).is_absolute()
+
+    if (type(value) is not dict or not {"server", "lowMemory", "weights"} <= value.keys()
+            <= {"server", "lowMemory", "weights", "review"} or not absolute(value["server"])
+            or type(value["lowMemory"]) is not bool or type(value["weights"]) is not dict
+            or set(value["weights"]) != set(_MODEL_ROLES)):
+        return False
+    review = value.get("review")
+    if review is not None and (type(review) is not dict or set(review) != {"runtime", "node"}
+                               or not all(absolute(path) for path in review.values())):
+        return False
+    return all(type(weight) is dict and set(weight) == {"path", "bytes", "sha256"} and absolute(weight["path"])
+               and type(weight["bytes"]) is int and weight["bytes"] > 0
+               and type(weight["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", weight["sha256"])
+               for weight in value["weights"].values())
 
 
 def _read_private_review_file(path, limit):
@@ -175,6 +201,11 @@ def main():
     from app.services import imports as import_service
     # An import redone at start writes after this window's first screen (P6).
     import_service.expect_first_screen()
+    runtime = None
+    if "modelRuntime" in bootstrap:
+        from app.services import model_runtime
+
+        runtime = app.state.model_runtime = model_runtime.from_bootstrap(bootstrap["modelRuntime"])
     if sys.platform == "darwin" and not bootstrap["synthetic"] and "modelTrial" not in bootstrap:
         from app.services import ordinary_book_review
         ordinary_book_review.active = ordinary_book_review.BookReview(directory, _read_private_review_file)
@@ -286,12 +317,18 @@ def main():
                 for _ in sys.stdin:
                     break
             finally:
+                # The host waits only seconds for this process before it gives
+                # up on an update: end the models first, failing their requests.
+                if runtime is not None:
+                    runtime.close()
                 server.should_exit = True
 
         threading.Thread(target=supervise, daemon=True, name="desktop-parent").start()
         try:
             server.run(sockets=[listener])
         finally:
+            if runtime is not None:
+                runtime.close()
             with db._lock:
                 if db._con is not None:
                     db._con.close()

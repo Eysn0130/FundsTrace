@@ -1,0 +1,581 @@
+"""Local model processes for the ordinary desktop backend (2+1).
+
+The desktop host hands the backend one llama-server executable and three
+verified weight files. This module starts each model on demand, proves that the
+loopback port it talks to belongs to the process it started, and hands callers
+an `OfficialReviewProvider` bound to those processes. It never hands out an
+endpoint: the first answers use the provider's native requests, and a review
+goes only through the review host.
+"""
+from collections.abc import Mapping
+from contextlib import contextmanager
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+from threading import Lock, RLock, Timer
+from time import monotonic, sleep
+from types import MappingProxyType, SimpleNamespace
+
+from .desktop_model_trial import ProviderError
+
+
+ROLES = ("d1-2b", "d3-nano", "qwen35-4b")
+FIRST = ROLES[:2]
+RECHECK = ROLES[2]
+REASONS = frozenset({"runtime_absent", "models_missing", "insufficient_memory", "runtime_failed",
+                     "review_isolation_unavailable"})
+# The llama.cpp release the host ships. /props must name it.
+BUILD = "b12548"
+# First load can read the weights from a cold disk cache.
+LOAD_SECONDS = 120
+IDLE_SECONDS = 300
+STOP_SECONDS = 5
+# Consecutive failed starts before the runtime reports itself failed until restart.
+MAX_FAILED_STARTS = 2
+CONTEXT = 8192
+# The start-up parameters are a contract with the callers' measurements: one
+# slot per model, no prompt cache, no web UI or slot endpoint, no download
+# switch, CPU only. A first-answer model evaluates a whole prompt in one batch,
+# so its batch is the full context; a smaller batch rejects wide tables on
+# /v1/systemone.
+PARAMETERS = MappingProxyType({
+    "common": ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
+               "--no-cache-prompt", "--ctx-size", str(CONTEXT), "--gpu-layers", "0", "--log-disable"),
+    "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
+    "per_start": ("--model", "--alias", "--port", "--threads"),
+})
+_PARAMETERS_SHA256 = sha256(json.dumps({key: list(value) for key, value in PARAMETERS.items()},
+                                       sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+_REVIEW_PENDING = "review_isolation_unavailable"
+_PROPS_BYTES = 1024 * 1024
+_VERIFIED_BYTES = 64 * 1024
+_CREATE_NO_WINDOW = 0x08000000
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+
+
+class Unavailable(ProviderError):
+    """The runtime cannot serve this lease. `reason` is one of REASONS."""
+
+    def __init__(self, reason):
+        if reason not in REASONS:
+            raise ValueError("Unregistered model runtime reason")
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _StartFailed(Exception):
+    pass
+
+
+class _PendingReviewHost:
+    """Stands in until the isolated review host is available on this platform."""
+
+    install = SimpleNamespace(revision="review-isolation-pending")
+    facts = MappingProxyType({})
+
+    def available(self):
+        return _REVIEW_PENDING
+
+    def run(self, *_args, **_kwargs):
+        raise ProviderError("official review unavailable")
+
+    def cancel(self):
+        pass
+
+
+def _review_host(review):
+    """The isolation line's host for this bootstrap, or the pending stand-in."""
+    if review is None:
+        return _PendingReviewHost()
+    from . import official_review_host
+
+    factory = getattr(official_review_host, "create_review_host", None)
+    return _PendingReviewHost() if factory is None else factory(review)
+
+
+def _provider(endpoints, host):
+    from .official_review_gateway import OfficialReviewProvider
+    from .official_review_wire import CHAT
+
+    return OfficialReviewProvider(endpoints, host, getattr(host, "protocol", CHAT))
+
+
+def _status(reason, review):
+    if reason is not None:
+        review = reason
+    return {"state": "ready" if reason is None else "unavailable", "reason": reason,
+            "review": {"state": "ready" if review is None else "unavailable", "reason": review}}
+
+
+def _roles(roles):
+    roles = tuple(roles)
+    if not roles or len(set(roles)) != len(roles) or not set(roles) <= set(ROLES):
+        raise ValueError("Unregistered model roles")
+    return roles
+
+
+# ---------------------------------------------------------------- platform
+
+_JOB = None
+_JOB_LOCK = Lock()
+
+
+def _windows_job():
+    """Put this backend in a kill-on-close job; every later child joins it.
+
+    The handle is never closed: when the backend ends for any reason, Windows
+    ends the models and the review host with it. No process count, memory
+    limit or breakaway is set (the review host nests its own job inside).
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Counters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", Counters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            or not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
+        return None
+    return job
+
+
+def _owned_job():
+    global _JOB
+    with _JOB_LOCK:
+        if _JOB is None and os.name == "nt":
+            _JOB = _windows_job()
+        return _JOB is not None or os.name != "nt"
+
+
+def _windows_listener(port, pid):
+    """Exactly one IPv4 listener on `port`, at 127.0.0.1, owned by `pid`."""
+    import ctypes
+    from ctypes import wintypes
+
+    table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    table.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG,
+                      ctypes.c_int, wintypes.ULONG)
+    table.restype = wintypes.DWORD
+    size = wintypes.DWORD(0)
+    for _ in range(5):
+        buffer = ctypes.create_string_buffer(max(size.value, 4096))
+        size.value = len(buffer)
+        code = table(buffer, ctypes.byref(size), False, socket.AF_INET, 3, 0)  # TCP_TABLE_OWNER_PID_LISTENER
+        if code == 0:
+            break
+        if code != 122:  # ERROR_INSUFFICIENT_BUFFER
+            return False
+    else:
+        return False
+    raw = buffer.raw[:size.value]
+    count = struct.unpack_from("<I", raw)[0]
+    if 4 + 24 * count > len(raw):
+        return False
+    rows = [struct.unpack_from("<6I", raw, 4 + 24 * index) for index in range(count)]
+    # dwLocalPort keeps the port in network byte order in its low 16 bits.
+    found = [row for row in rows if socket.ntohs(row[2] & 0xFFFF) == port]
+    return (len(found) == 1 and socket.inet_ntoa(struct.pack("<I", found[0][1])) == "127.0.0.1"
+            and found[0][5] == pid)
+
+
+def _mac_listener(port, pid):
+    """Exactly one TCP listener (any family) on `port`, at 127.0.0.1, owned by `pid`."""
+    try:
+        result = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn"],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                                env={"PATH": "/usr/bin:/bin"}, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    owner, names = None, []
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            owner = int(line[1:])
+        elif line.startswith("n"):
+            names.append((owner, line[1:]))
+    return names == [(pid, f"127.0.0.1:{port}")]
+
+
+def _default_owner_check():
+    if os.name == "nt":
+        return _windows_listener
+    if sys.platform == "darwin":
+        return _mac_listener
+    return None
+
+
+def _environment(directory):
+    """Only what the server needs to load; no LLAMA_ARG_*, proxy or FUND_* value."""
+    if os.name == "nt":
+        root = os.environ.get("SystemRoot") or r"C:\Windows"
+        return {"SystemRoot": root, "windir": root, "PATH": f"{directory};{Path(root) / 'System32'}"}
+    return {"PATH": "/usr/bin:/bin"}
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _get(port, path, limit, timeout=2):
+    conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path)
+        with conn.getresponse() as response:
+            return response.status, response.read(limit + 1)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- runtime
+
+class _Endpoints(Mapping):
+    """The provider's view of the three roles, valid only during its lease.
+
+    Looking up a role starts that model if needed; an unknown role is a
+    KeyError before anything starts, so membership tests stay side-effect free.
+    """
+
+    def __init__(self, runtime, lease):
+        self._runtime, self._lease = runtime, lease
+
+    def __getitem__(self, role):
+        if role not in ROLES:
+            raise KeyError(role)
+        return self._runtime._endpoint(role, self._lease)
+
+    def __contains__(self, role):
+        return role in ROLES
+
+    def __iter__(self):
+        return iter(ROLES)
+
+    def __len__(self):
+        return len(ROLES)
+
+
+class _Process:
+    def __init__(self, popen, port, build=None):
+        self.popen, self.port, self.build = popen, port, build
+
+    def alive(self):
+        return self.popen.poll() is None
+
+    def stop(self):
+        if self.popen.poll() is None:
+            self.popen.kill()
+        try:
+            self.popen.wait(STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+class ModelRuntime:
+    """Starts, checks and stops the three local models for one backend process.
+
+    `config` is the bootstrap's validated `modelRuntime` value. `owner_check`
+    and `launcher` exist for tests: the first replaces the platform's listener
+    ownership check, the second prefixes the server command (an interpreter
+    for a stub server).
+    """
+
+    def __init__(self, config, *, review_host=None, owner_check=None, launcher=()):
+        self._server = Path(config["server"])
+        self._low_memory = config["lowMemory"]
+        self._weights = {role: dict(config["weights"][role]) for role in ROLES}
+        self._host = review_host if review_host is not None else _review_host(config.get("review"))
+        self._owner_check = owner_check if owner_check is not None else _default_owner_check()
+        self._launcher = tuple(launcher)
+        self._threads = os.cpu_count() or 1
+        self._lease_lock = Lock()
+        self._start_lock = RLock()
+        self._state = Lock()
+        self._processes = {}
+        self._lease = None
+        self._idle = None
+        self._closed = False
+        self._failed_starts = 0
+        self._contained = self._owner_check is not None and _owned_job()
+
+    # -- state
+
+    def _weights_ready(self):
+        cache = {}
+        for role in ROLES:
+            expected = self._weights[role]
+            path = Path(expected["path"])
+            try:
+                entry = path.stat()
+                folder = path.parent
+                if folder not in cache:
+                    with (folder / "verified.json").open("rb") as source:
+                        raw = source.read(_VERIFIED_BYTES + 1)
+                    cache[folder] = json.loads(raw) if len(raw) <= _VERIFIED_BYTES else None
+                record = cache[folder]["files"][path.name]
+                if (cache[folder]["version"] != 1 or entry.st_size != expected["bytes"]
+                        or record["bytes"] != expected["bytes"] or record["sha256"] != expected["sha256"]
+                        or abs(record["mtimeMs"] - entry.st_mtime_ns / 1e6) >= 2):
+                    return False
+            except (OSError, ValueError, KeyError, TypeError):
+                return False
+        return True
+
+    def _reason(self):
+        if self._owner_check is None or not self._server.is_file():
+            return "runtime_absent"
+        if self._closed or not self._contained or self._failed_starts >= MAX_FAILED_STARTS:
+            return "runtime_failed"
+        if self._low_memory:
+            return "insufficient_memory"
+        if not self._weights_ready():
+            return "models_missing"
+        return None
+
+    def status(self):
+        """Never starts a process."""
+        reason = self._reason()
+        return _status(reason, None if reason else self._host.available())
+
+    def facts(self):
+        """Read-only facts for the review receipt."""
+        with self._state:
+            builds = {role: process.build for role, process in self._processes.items() if process.build}
+        return {"parameters_sha256": _PARAMETERS_SHA256, "threads": self._threads,
+                "weights": {role: self._weights[role]["sha256"] for role in ROLES},
+                "server_build": builds, "backend": "cpu", "device": "cpu"}
+
+    # -- leases
+
+    @contextmanager
+    def lease(self, roles=ROLES):
+        """An `OfficialReviewProvider` bound to these models for one unit of work.
+
+        The listed roles are loaded and checked before the provider (and so its
+        time limit) exists; another role loads only when the provider asks for
+        it. One lease at a time; a later caller waits.
+        """
+        roles = _roles(roles)
+        if reason := self._reason():
+            raise Unavailable(reason)
+        with self._lease_lock:
+            with self._state:
+                if self._idle is not None:
+                    self._idle.cancel()
+                    self._idle = None
+            token = object()
+            self._lease = token
+            try:
+                for role in roles:
+                    self._ensure(role)
+                yield _provider(_Endpoints(self, token), self._host)
+            finally:
+                self._lease = None
+                with self._state:
+                    if not self._closed:
+                        self._idle = Timer(IDLE_SECONDS, self._unload_idle)
+                        self._idle.daemon = True
+                        self._idle.start()
+
+    def _endpoint(self, role, lease):
+        if lease is not self._lease:
+            raise ProviderError("model lease ended")
+        return ("127.0.0.1", self._ensure(role))
+
+    def _ensure(self, role):
+        with self._start_lock:
+            with self._state:
+                if self._closed:
+                    raise Unavailable("runtime_failed")
+                process = self._processes.get(role)
+            if process is not None and process.alive():
+                return process.port
+            if process is not None:
+                self._stop(role)
+            if reason := self._reason():
+                raise Unavailable(reason)
+            try:
+                port = self._start(role)
+            except _StartFailed:
+                self._stop(role)
+                with self._state:
+                    self._failed_starts += 1
+                raise Unavailable("runtime_failed") from None
+            with self._state:
+                self._failed_starts = 0
+            return port
+
+    def _start(self, role):
+        port = _free_port()
+        weight = self._weights[role]["path"]
+        command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
+                   "--port", str(port), "--threads", str(self._threads), *PARAMETERS["common"]]
+        if role in FIRST:
+            command += PARAMETERS["first"]
+        directory = self._server.parent
+        options = {"creationflags": _CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else {}
+        try:
+            popen = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, cwd=directory, env=_environment(directory),
+                                     **options)
+        except OSError:
+            raise _StartFailed from None
+        process = _Process(popen, port)
+        with self._state:
+            self._processes[role] = process
+            closed = self._closed
+        if closed:
+            raise _StartFailed
+        self._wait_healthy(process)
+        # Before any material is sent: the port must be held by the process we started.
+        if not self._owner_check(port, popen.pid):
+            raise _StartFailed
+        try:
+            status, raw = _get(port, "/props", _PROPS_BYTES)
+            props = json.loads(raw) if status == 200 and len(raw) <= _PROPS_BYTES else None
+        except (OSError, HTTPException, ValueError, RecursionError):
+            props = None
+        build = props.get("build_info") if isinstance(props, dict) else None
+        if (not isinstance(build, str) or not build.startswith(BUILD) or props.get("model_alias") != role
+                or props.get("total_slots") != 1 or not process.alive()):
+            raise _StartFailed
+        process.build = build
+        return port
+
+    def _wait_healthy(self, process):
+        deadline = monotonic() + LOAD_SECONDS
+        while monotonic() < deadline:
+            if self._closed or not process.alive():
+                raise _StartFailed
+            try:
+                status, _ = _get(process.port, "/health", 4096, timeout=1)
+            except (OSError, HTTPException):
+                status = None
+            if status == 200:
+                return
+            sleep(0.1)
+        raise _StartFailed
+
+    def _stop(self, role):
+        with self._state:
+            process = self._processes.pop(role, None)
+        if process is not None:
+            process.stop()
+
+    def _unload_idle(self):
+        if not self._lease_lock.acquire(blocking=False):
+            return
+        try:
+            for role in ROLES:
+                self._stop(role)
+        finally:
+            self._lease_lock.release()
+
+    def close(self):
+        """End every model process now; later leases are refused. Safe from any thread."""
+        with self._state:
+            self._closed = True
+            if self._idle is not None:
+                self._idle.cancel()
+                self._idle = None
+            processes = list(self._processes.values())
+            self._processes.clear()
+        try:
+            self._host.cancel()
+        except Exception:
+            pass
+        for process in processes:
+            process.stop()
+
+
+class _AbsentRuntime:
+    """No models were handed to this backend (source run, CI, synthetic)."""
+
+    def status(self):
+        return _status("runtime_absent", None)
+
+    @contextmanager
+    def lease(self, roles=ROLES):
+        _roles(roles)
+        raise Unavailable("runtime_absent")
+        yield  # pragma: no cover
+
+    def facts(self):
+        return {}
+
+    def close(self):
+        pass
+
+
+ABSENT = _AbsentRuntime()
+
+
+class StubRuntime:
+    """For synthetic regressions: no processes, the caller's loopback stubs as models."""
+
+    def __init__(self, endpoints, *, review_host=None):
+        if set(endpoints) != set(ROLES) or any(host != "127.0.0.1" for host, _ in endpoints.values()):
+            raise ValueError("Stub runtime needs three loopback endpoints")
+        self._endpoints = dict(endpoints)
+        self._host = review_host if review_host is not None else _PendingReviewHost()
+        self._lock = Lock()
+        self._closed = False
+
+    def status(self):
+        reason = "runtime_failed" if self._closed else None
+        return _status(reason, None if reason else self._host.available())
+
+    @contextmanager
+    def lease(self, roles=ROLES):
+        _roles(roles)
+        with self._lock:
+            if self._closed:
+                raise Unavailable("runtime_failed")
+            yield _provider(dict(self._endpoints), self._host)
+
+    def facts(self):
+        return {"parameters_sha256": _PARAMETERS_SHA256, "backend": "stub"}
+
+    def close(self):
+        self._closed = True
+        self._host.cancel()
+
+
+def from_bootstrap(config):
+    return ModelRuntime(config)
+
+
+def current(app):
+    return getattr(app.state, "model_runtime", None) or ABSENT

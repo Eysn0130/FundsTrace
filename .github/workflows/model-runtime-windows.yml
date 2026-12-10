@@ -1,0 +1,56 @@
+name: Model runtime (Windows and macOS)
+
+# The local model runtime's platform code (Windows job object and listener
+# table, macOS lsof) cannot run on the Linux checks. Synthetic stub servers
+# only: no model weights, no llama.cpp download, no case data.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - app/services/model_runtime.py
+      - desktop_backend.py
+      - tests/test_model_runtime.py
+      - tests/model_runtime_stub_server.py
+      - tests/test_desktop_backend.py
+      - .github/workflows/model-runtime-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-runtime-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install locked Python dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.5
+          uv venv --python 3.11 .venv
+          if [ -x .venv/Scripts/python.exe ]; then py=.venv/Scripts/python.exe; else py=.venv/bin/python; fi
+          uv pip sync --python "$py" --require-hashes requirements-dev.lock
+          echo "PY=$py" >> "$GITHUB_ENV"
+      - name: Run model runtime and backend exit-path tests
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: >-
+          "$PY" -m pytest tests/test_model_runtime.py
+          "tests/test_desktop_backend.py::test_model_runtime_bootstrap_shape"
+          "tests/test_desktop_backend.py::test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof"
+          -v --tb=short -rs
