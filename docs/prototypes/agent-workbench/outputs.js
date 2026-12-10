@@ -591,7 +591,8 @@
         meta.initialized = true; saveMeta();
         const before = view?.id && fileById(view.id)?.mtime;
         files = next; loaded = true;
-        if (view?.id && before !== undefined && fileById(view.id)?.mtime !== before && !running()) reloadFrame();
+        // A board saves itself while shown: never reload it under the user's hands.
+        if (view?.id && !/\.canvas$/i.test(view.id) && before !== undefined && fileById(view.id)?.mtime !== before && !running()) reloadFrame();
         paintDot();
         if (menu.matches(':popover-open')) draw();
       } catch { if (want === caseId) loaded = true; }
@@ -632,6 +633,12 @@
     saveMeta();
     refresh(true);
   }
+  // The case folder is the project folder: files anyone puts there (the Agent, the user, another program) show up
+  // while 「···」 or the file area is in view, not only when a turn reports them.
+  setInterval(() => {
+    if (document.visibilityState !== 'visible' || !caseId) return;
+    if (menu.matches(':popover-open') || list.matches(':popover-open') || page.classList.contains('is-active') || !page.hidden) void refresh(true);
+  }, 3000);
   function activity(list) {
     sync();
     const was = running();
