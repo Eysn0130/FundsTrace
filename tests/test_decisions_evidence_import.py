@@ -99,9 +99,10 @@ def test_declarations_name_all_competing_columns_and_read_label_cells_without_a_
 def test_signed_values_and_accounts_split_elsewhere_are_not_the_same():
     found = compare_columns(region(_M, 1, {1: "甲", 2: "乙"}, [
         (2, {1: "-100", 2: "100"}), (3, {1: "100-", 2: "100"}), (4, {1: "SYN-A1-23", 2: "SYN-A12-3"}),
-        (5, {1: "SYN-A1-23", 2: "SYNA123"}), (6, {1: "1.50", 2: "1.5"})]), 1, 2)
+        (5, {1: "SYN-A1-23", 2: "SYNA123"}), (6, {1: "1.50", 2: "1.5"}), (7, {1: "'-100", 2: "100"}),
+        (8, {1: '="-100"', 2: "100"}), (9, {1: "'6222000011112222", 2: "6222000011112222"})]), 1, 2)
 
-    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (1, 4)
+    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (2, 6)
 
 
 def test_a_later_page_lists_its_own_statement_first_and_the_sheet_head_marked():
@@ -130,6 +131,7 @@ def test_direction_balance_counts_the_chain_steps_per_value():
                           "\"贷\" 增0 减0 平0 未证1；空 增1 减0 平0 未证0。")
     assert (found.numbers["proven"], found.numbers["value1_down"], found.numbers["rest_up"]) == (3, 2, 0)
     assert found.cited == ((_M, 3, 2), (_M, 3, 3), (_M, 3, 4), (_M, 5, 2), (_M, 4, 2), (_M, 7, 2))
+    assert direction_balance(_LEDGER, 3).cited[:2] == ((_M, 3, 3), (_M, 3, 4))
 
 
 def test_direction_balance_says_why_a_balance_is_not_read():
@@ -162,6 +164,17 @@ def test_chain_steps_do_not_read_a_balance_against_its_clock():
         return balance_chain.clock(datetime(2026, 1, 1, 10, minute))
     # The balance is the one before each row: read oldest first it closes backwards.
     entries = [_both(1, 10, 100, at(1)), _both(2, 5, 110, at(2)), _both(3, 20, 105, at(3))]
+
+    steps, _segments = chain_steps(entries)
+
+    assert steps == {}
+
+
+def test_a_row_with_no_account_read_breaks_its_neighbours_chain():
+    def account(row, amount, balance, key):
+        amount = Decimal(amount)
+        return row, key, balance_chain.Entry(Decimal(balance), (amount, -amount))
+    entries = [account(1, 50, 1050, ("P", "CNY")), account(2, 100, 1150, None), account(3, 7, 1057, ("P", "CNY"))]
 
     steps, _segments = chain_steps(entries)
 
@@ -373,3 +386,35 @@ def test_a_second_statement_in_one_sheet_reads_its_own_holder(client, make_case)
 
     assert found.text.index("SYN乙") < found.text.index("SYN甲")
     assert "0000555566667777" in found.text and "（表首）「户名：SYN甲」" in found.text
+
+
+@needs_reader
+def test_a_page_of_pending_rows_still_ends_where_its_transactions_end(client, make_case):
+    head = "交易时间,交易金额,收付标志,余额,摘要\n"
+    original = ("户名：SYN甲,,,,\n" + head
+                + "2026-01-01 10:00:00,1.00,X,101.00,对方账号：0000999988887777\n"
+                + "2026-01-01 10:01:00,2.00,X,103.00,附言：货款\n"
+                + "户名：SYN乙,,,,\n" + head
+                + "2026-01-02 10:00:00,3.00,X,203.00,\n").encode()
+    view = preview(client, make_case("SYN pending pages"), original, filename="SYN-pending.csv")
+    [entry] = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])["_ready_evidence_v1"]["layout_members"]
+    second = entry["document"]["header_rows"][1]
+
+    found = evidence_import.TOOLS["declarations"].run(_binding(view, second), {})
+
+    assert "0000999988887777" not in found.text and "货款" not in found.text
+    assert "「户名：SYN乙」" in found.text
+
+
+@needs_reader
+def test_pending_rows_keep_their_time_so_a_balance_before_each_row_proves_nothing(client, make_case):
+    original = ("交易时间,交易金额,收付标志,余额,本方账号\n"
+                "2026-01-01 10:00:00,10.00,X,100.00,SYN-A\n"
+                "2026-01-01 10:01:00,5.00,Y,110.00,SYN-A\n"
+                "2026-01-01 10:02:00,20.00,X,105.00,SYN-A\n").encode()
+    binding = _binding(preview(client, make_case("SYN before"), original, filename="SYN-before.csv"))
+
+    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
+
+    assert found.numbers["proven"] == 0
