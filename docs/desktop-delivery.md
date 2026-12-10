@@ -343,6 +343,8 @@ Release除原生报告外，提供[普通账户证据ZIP](https://github.com/Eys
 
 ### 会话设置运行时
 
-外观、会话、模型、权限与隐私、快捷键和关于与更新使用 FundsTrace 的原生工作台表单。Main 通过私有进程管道访问应用自己的 Harness 配置，密钥只写入凭据服务。当前运行时固定为 DeepSeek Harness 0.2.2-rc.5 及其配套 Node 24.21.0。构建阶段按目标平台校验原包文件清单、Node 和许可证，并在应用资源目录复核。Windows 构建可通过 `FUNDS_TRACE_HARNESS_INSTALLER` 指定同一摘要的离线安装器，或者使用 staging 脚本已校验的缓存。升级运行时时应核对配置 schema、修订冲突、预设与插件清单，并对已保存的模型配置做重开验证。
+外观、会话、模型、权限与隐私、快捷键和关于与更新使用 FundsTrace 的原生工作台表单，运行在 Agent 工作台的设置 Host 上。Agent 面板（含设置页）用 npm `@deepseek-ai/dsh` 0.2.3-alpha.4，配官方 Node 24.22.3（收据见 [desktop/harness/runtime](../desktop/harness/runtime/README.md)）；后台 2+1 暂时仍用 `official_review_host.py` 里另行固定的版本，收敛到同一份运行包后才算全产品一个 Harness。安装版目前要加启动参数 `--agent` 才开 Agent 面板，不加时设置页的会话、模型、权限分区显示不可用；开发态仍只在合成模式下用 `--agent-workbench` 打开，并用 `FT_HARNESS_STAGE`、`FT_HARNESS_NODE` 指定 stage。
+
+安装包把 stage 放在 `resources/harness-runtime`，Node 放在 `resources/harness-node/bin`，适配层和面板界面放在 `resources/harness-adapter`（界面在其中的 `ui/`），都在 asar 之外。`scripts/build-windows.ps1` 下载官方 node-v24.22.3-win-x64.zip 并核对 SHA-256，再用 `desktop/harness/runtime/stage.py` 构建 win32-x64 stage。electron-builder 不会复制 node_modules，所以 stage 由 afterPack 复制进包，并在那里全量校验；每次启动只做快速校验，即核对清单、文件齐全、CLI 和原生文件的摘要。Harness 起不来时只停用 Agent 面板，其余照常启动。原先的 0.2.2-rc.5 运行时已移除。安装版的案件对话和 Agent 写出的文件，目前只保存在本次运行的目录（userData/agent-workbench/run-*）里，退出即删；崩溃留下的目录在下次启动时清掉。**这个状态不得发版**：对话持久保存、旧设置迁移和默认开启要在后续阶段完成；`build-windows.ps1` 新增的 Harness 构建段也还没有在 Windows 上跑过。
 
 全局搜索从应用自有 DSH 配置的持久会话读取用户消息和助手回复。工作台按案件 ID 和创建时间绑定工作区；已有原生工作区可在对应案件的「设置 → 会话 → 历史会话」关联或解除关联。检索和打开时分别核对案件归属，结果用原生会话 ID、事件序号与消息 ID 定位。打开早期消息时可继续向前、向后翻阅。仅存在于旧预览内存的聊天无法在退出后恢复。
