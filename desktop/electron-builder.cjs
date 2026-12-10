@@ -8,6 +8,10 @@ const harnessStage = path.resolve(__dirname, '../build/desktop/harness/stage');
 const harnessNode = path.resolve(__dirname, '../build/desktop/harness/node');
 const panelUi = path.resolve(__dirname, '../docs/prototypes/agent-workbench');
 const windowsIcon = path.join(__dirname, 'assets/icon.ico');
+// The local review models' llama.cpp server (Windows only), staged by scripts/build-windows.ps1 from
+// desktop/llama-runtime.json: the pinned upstream files and the harvested Visual C++ runtime, with its receipt.
+const llamaStage = path.resolve(__dirname, '../build/desktop/llama');
+const llamaReceipt = path.resolve(__dirname, '../build/desktop/llama-receipt.json');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
   directories: { output: '../build/desktop/electron' },
@@ -43,8 +47,10 @@ module.exports = {
     await verifyStage(path.join(resources, 'harness-runtime'), { mode: 'full' });
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
+    if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
   },
-  win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false },
+  win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,
+    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }] },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },
   publish: { provider: 'generic', url: 'https://analytix.top/fundstrace/' }
 };
