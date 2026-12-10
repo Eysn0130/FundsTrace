@@ -2533,13 +2533,28 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # chain prove the visible rows, not that no net-zero pair is missing between them, so a pair of two
     # days folds only when the two records also name one number (the same serial, a declared reference,
     # an order number, or the other bank's serial); otherwise it waits with a dot.
+    # One number names one transfer only when each side writes it once on this relation.
+    written = Counter((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                       row["self_account"] == row["payer_account"], kind, value)
+                      for row in rows for kind, value in (("serial", _plain_serial(row)),
+                                                          ("cell", (row.get("summary") or "").strip())) if value)
+
+    def once(row, kind, value):
+        return written[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                       row["self_account"] == row["payer_account"], kind, value] == 1
+
     def named(payer, payee):
         ours, theirs = (payer.get("summary") or "").strip(), (payee.get("summary") or "").strip()
         if not (ours == theirs or not ours or not theirs):
             return False
-        return (_plain_serial(payer) is not None and _plain_serial(payer) == _plain_serial(payee)
+        if _numbers_contradict(references, payer["id"], payee["id"]):
+            return False
+        serial = _plain_serial(payer)
+        return (serial is not None and serial == _plain_serial(payee) and once(payer, "serial", serial)
+                and once(payee, "serial", serial)
                 or _shares(references, payer["id"], payee["id"])
-                or ours == theirs and any(unicodedata.numeric(char, None) is not None for char in ours))
+                or ours == theirs and any(unicodedata.numeric(char, None) is not None for char in ours)
+                and once(payer, "cell", ours) and once(payee, "cell", theirs))
     pairs = [(payer, payee) for payer, payee in pairs if named(payer, payee)]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]

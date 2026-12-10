@@ -4,6 +4,7 @@ is proven, only on evidence the rows give; otherwise each record counts and wait
 import pytest
 
 from test_cross_source_support import register
+from test_folder_evidence import accepted
 from test_mirror_second_review import A, B, DAY, Z, book, gap_books, row, state, trace_step
 
 C = "SYN-C-0003"
@@ -99,3 +100,54 @@ def test_serials_along_the_two_ledgers_time_order_fold(client, make_case):
     register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, 120, "SYN-X1"),
                                          row("10:00:35", B, A, "贷", 20, 140, "SYN-X2")]))
     assert state(client, cid) == (2, "40.00", 0)
+
+
+def scoped_gap(client, make_case, payer_reference, payee_reference, payee_day="2026-01-04"):
+    """Two ledgers whose balances chain around 100.00 posted on two days between bookends of 1.00, both rows
+    of 100.00 writing the very same serial and a declared reference of one scope."""
+    from test_core_trace_review_15 import SCOPE
+    from test_event_import import csv_rows, transaction
+    blank = {"参考号机构": "", "参考号渠道": "", "参考号业务域": "", "跨账簿事件参考号": ""}
+
+    def posting(own, stamp, payer, payee, amount, balance, order, serial, reference=None):
+        return transaction(own, **{"交易时间": stamp, "付款账号": payer, "收款账号": payee, "交易金额": amount,
+                                   "本笔交易后账面余额": balance, "记账顺序号": order, "交易流水号": serial,
+                                   **({**SCOPE, "跨账簿事件参考号": reference} if reference else blank)})
+    payer = [posting("SYN-A", "2026-01-01 09:00:00", "SYN-A", "SYN-Z", "1.00", "999.00", "1", "SYN-A-001"),
+             posting("SYN-A", "2026-01-03 10:00:00", "SYN-A", "SYN-B", "100.00", "899.00", "2", "SYN-SAME-0001", payer_reference),
+             posting("SYN-A", "2026-01-06 09:00:00", "SYN-A", "SYN-Z", "1.00", "898.00", "3", "SYN-A-003")]
+    payee = [posting("SYN-B", "2026-01-01 09:00:00", "SYN-Z", "SYN-B", "1.00", "501.00", "1", "SYN-B-001"),
+             posting("SYN-B", f"{payee_day} 10:00:00", "SYN-A", "SYN-B", "100.00", "601.00", "2", "SYN-SAME-0001", payee_reference),
+             posting("SYN-B", "2026-01-06 09:00:00", "SYN-Z", "SYN-B", "1.00", "602.00", "3", "SYN-B-003")]
+    cid = make_case("SYN scoped three days")
+    accepted(client, cid, [("payer.csv", csv_rows(payer)), ("payee.csv", csv_rows(payee))], scope_bank=None)
+    return state(client, cid)
+
+
+@pytest.mark.parametrize("payee_day", ["2026-01-03", "2026-01-04"])
+def test_differing_scoped_references_keep_a_cross_day_pair_apart(client, make_case, payee_day):
+    """Advisor's closing review of ad1c6e3, item 1: one issuer's references PAY-0001 and PAY-0002 are two
+    documents, whatever serial both rows write: six records, 204.00, one dot."""
+    assert scoped_gap(client, make_case, "PAY-0001", "PAY-0002", payee_day) == (6, "204.00", 1)
+
+
+def test_the_same_serial_without_references_folds_a_cross_day_pair(client, make_case):
+    """Control: no declared reference, the very same serial written once on each side, balances closed:
+    one transfer of 100.00 and four bookends, 104.00, no dot."""
+    assert scoped_gap(client, make_case, None, None) == (5, "104.00", 0)
+
+
+@pytest.mark.parametrize("serial,direction", [("SYN-A100", "target"), ("SYN-A999", "source")])
+def test_a_date_only_end_spans_its_day_against_other_ledgers(client, make_case, serial, direction):
+    """Advisor's closing review of ad1c6e3, item 2: 甲 receives 100.00 on 2 March at 09:00 and pays 100.00
+    on 3 March, date only; 乙's ledger has 甲 receive and return 500.00 at 10:00 and 10:05 on 3 March. The
+    debit may stand at 23:59: the net-zero pair may lie between, so the step is not proven."""
+    a = [row("2041-03-01 08:00:00", A, B, "借", 1, 0, "SYN-P001"), row("09:00:00", A, B, "贷", 100, 100, "SYN-A100"),
+         row("2041-03-03", A, B, "借", 100, 0, "SYN-A999")]
+    b = [row("2041-03-01 08:00:00", B, A, "贷", 1, 1000, "SYN-R001"),
+         row("2041-03-03 10:00:00", B, A, "借", 500, 500, "SYN-B501"), row("2041-03-03 10:05:00", B, A, "贷", 500, 1000, "SYN-B502")]
+    cid = make_case("SYN date-only trace end")
+    for item in (book("a.csv", a), book("b.csv", b)):
+        register(client, cid, item)
+    found = trace_step(client, cid, serial, direction)
+    assert (found["status"], found["rule"]) == ("pending", "order_unknown")

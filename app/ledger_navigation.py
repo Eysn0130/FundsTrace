@@ -446,11 +446,15 @@ def proven(case_id, account, anchor, direction):
         # Another ledger of the case may record the account's money moving between the anchor and the chosen
         # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
         # the step is then not proven (second external review of 2026-12-10, item 1).
-        ends = [transaction_time.clock(row) for row in chosen]
+        # A record that states only its date may stand anywhere in its day (anchor and chosen alike).
+        stated = _dated(case_id, [anchor, *chosen])
+        ends = [(datetime.combine(clock.date(), time.min), datetime.combine(clock.date(), time.max))
+                if int(row["id"]) in stated else (clock, clock)
+                for row in [anchor, *chosen] for clock in [transaction_time.clock(row)]]
         # A record of another ledger that may be the anchor's or a chosen record's own counterpart, not folded
         # with it, may as well be another transfer: it counts too (the pair waits with its dot).
         shown = [int(row["id"]) for row in [anchor, *chosen]]
-        if _other_ledgers_between(case_id, account, anchor, min([at, *ends]), max([at, *ends]), shown):
+        if _other_ledgers_between(case_id, account, anchor, min(low for low, _ in ends), max(high for _, high in ends), shown):
             return pending("order_unknown", window)
         # Nor may another ledger hold a record of the anchor's amount (for a run, of any amount) anywhere the
         # account's own ledger would have to show one for the match to stay unique (its reverse bound to the
