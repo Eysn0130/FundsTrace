@@ -175,7 +175,7 @@ def as_prior_format(members, version):
     from app import case_packages
     from package_formats import without_readings
     without_readings(members)
-    for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS):
+    for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS, *case_packages.UNNAMED_PKG_COLS):
         members.pop(f"{table}.parquet", None)
     meta = json.loads(members["meta.json"])
     meta.pop("base_format", None)
