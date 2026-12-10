@@ -502,27 +502,13 @@ def _other_basis_between(case_id, account, zoned, low, high):
 
 def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=None):
     """Whether another ledger of the case records a transfer of the account in the anchor's currency, folded
-    with none of the account's own records, that could stand between ``low`` and ``high`` (the anchor's
-    clocks): on any day from ``low``'s to ``high``'s, so a record stating only its date or a few seconds off
-    the account's own clock counts; a record of the other clock basis a day further either way; one with no
-    time at all always. With ``amount``, only records of that amount count, and a missing bound is the first
-    (last) day of the account's own ledger; records of the account with no own account count as its own.
-    The step's own records (``shown``: the anchor and the chosen) are not counted."""
+    with none of the account's own records, that may stand between ``low`` and ``high`` (the anchor's clocks;
+    None: no bound, the own ledger gives none there). Each record is read at what it states: its second
+    (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
+    clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount."""
     zoned = anchor.get("trade_time_utc") is not None
     clock = transaction_time.sql_clock("f")
-    if low is None or high is None:
-        first, last = db.q_raw("""select min(cast(trade_time as date)) first_day,max(cast(trade_time as date)) last_day
-            from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
-              and (payer_account=? or payee_account=?) and trade_time is not null""",
-            [case_id, account, account, account])[0].values()
-        if first is None:
-            return False
-        low = low or datetime.combine(first, time.min)
-        high = high or datetime.combine(last, time.min)
-    low_day, high_day = low.date(), high.date()
-    if low_day > high_day:
-        return False
-    return bool(db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
+    rows = db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
             or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
         joined as (
             select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
@@ -530,16 +516,28 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
             union all
             select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
-        select 1 from effective_flows f where f.case_id=? and coalesce(f.self_account,'')<>''
+        select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from effective_flows f
+        where f.case_id=? and coalesce(f.self_account,'')<>''
         and f.self_account<>? and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
-        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
-        and (f.trade_time is null
-             or f.trade_time_utc is {'not null' if zoned else 'null'} and cast({clock} as date) between cast(? as date) and cast(? as date)
-             or f.trade_time_utc is {'null' if zoned else 'not null'} and cast({clock} as date) between cast(? as date) and cast(? as date))
-        limit 1""", [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
-                     anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []),
-                     low_day.isoformat(), high_day.isoformat(),
-                     (low_day - timedelta(days=1)).isoformat(), (high_day + timedelta(days=1)).isoformat()]))
+        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}""",
+        [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
+         anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else [])])
+    if any(row["stamp"] is None for row in rows):
+        return True
+    dated = _dated(case_id, [{"id": row["id"], "trade_time": row["stamp"], "trade_time_utc": row["trade_time_utc"]}
+                             for row in rows])
+    for row in rows:
+        first = last = transaction_time.parsed(row["stamp"])
+        if int(row["id"]) in dated:
+            first, last = datetime.combine(first.date(), time.min), datetime.combine(first.date(), time.max)
+        if (row["trade_time_utc"] is not None) != zoned:
+            first, last = (first - _AHEAD, last + _BEHIND) if zoned else (first - _BEHIND, last + _AHEAD)
+        if (high is None or first - _SKEW <= high) and (low is None or last + _SKEW >= low):
+            return True
+    return False
+
+
+_SKEW = timedelta(seconds=120)
 
 
 def _source_ordered(case_id, window, before):

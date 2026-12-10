@@ -14,7 +14,7 @@ from test_same_side_split_edges import _judge_rows
 
 HEAD = "交易时间 本方账号 本方户名 对方账号 对方户名 借贷标志 交易金额 余额 币种 交易流水号 交易类型 摘要".split()
 A, B, Z = "SYN-A-0001", "SYN-B-0002", "SYN-Z-0009"
-NAMES = {A: "合成甲", B: "合成乙", Z: ""}
+NAMES = {A: "合成甲", B: "合成乙", Z: "", "SYN-C-0003": "合成丙"}
 DAY = "2041-03-02"
 
 
@@ -114,15 +114,14 @@ def cross_books(notes):
 
 
 def test_the_serial_a_receipt_names_for_this_time_pairs_not_the_original(client, make_case):
-    """Item 5: each receipt names the original payment and, for this time, the other one: the pairs cross.
-    Two transfers of 20.00 and four bookends (1+1+2+2): 6, 46.00, no dot."""
+    """Item 5: each receipt names the original payment and, for this time, the other one. Since v20 the
+    summaries are no positive evidence and the coded receipts' notes, unlike the payments' empty ones, are
+    no proof of one transfer (text gate): four records of 20.00 and four bookends: 8, 86.00, one dot."""
     cid = make_case("SYN original and this time")
     for item in cross_books(["原付款行交易流水号 SYN-P001；本次付款行交易流水号 SYN-P002",
                              "原付款行交易流水号 SYN-P002；本次付款行交易流水号 SYN-P001"]):
         register(client, cid, item)
-    assert state(client, cid) == (6, "46.00", 0)
-    found = peers(client, cid)
-    assert (found["SYN-P001"], found["SYN-P002"]) == ("SYN-R002", "SYN-R001")
+    assert state(client, cid) == (8, "86.00", 1)
 
 
 def test_a_receipt_naming_two_payments_pairs_with_neither_by_its_numbers(client, make_case):
@@ -138,14 +137,17 @@ def test_a_receipt_naming_two_payments_pairs_with_neither_by_its_numbers(client,
 
 def test_a_date_only_payment_writing_a_receipts_serial_keeps_that_receipt_from_another_payment(client, make_case):
     """Item 7: the 08:00:10 receipt's serial is the date-only payment's own: the 08:00:09 payment, one
-    second away, is no proven counterpart of it. Nothing folds against the serial: 4 records of 20.00."""
+    second away, is no proven counterpart of it. Since v20 the same serial proves the receipt and the
+    date-only payment one transfer; the 08:00:09 payment and the 08:00:36 receipt are then the only two left
+    and pair in order within 120 seconds: two transfers, 40.00, no dot."""
     cid = make_case("SYN serial of a date-only payment")
     register(client, cid, book("a.csv", [row("08:00:09", A, B, "借", 20, 980, "SYN-P001"),
                                          row(DAY, A, B, "借", 20, 960, "SYN-P002")]))
     register(client, cid, book("b.csv", [row("08:00:10", B, A, "贷", 20, 120, "SYN-P002"),
                                          row("08:00:36", B, A, "贷", 20, 140, "SYN-R998")]))
-    assert peers(client, cid)["SYN-P001"] is None
-    assert state(client, cid) == (4, "80.00", 1)
+    found = peers(client, cid)
+    assert found["SYN-P001"] == "SYN-R998" and found["SYN-P002"] == "SYN-P002"
+    assert state(client, cid) == (2, "40.00", 0)
 
 
 @pytest.mark.parametrize("kind", ["转账冲正", "转账"])
@@ -211,10 +213,11 @@ def joint_case(client, make_case, name, books):
 @pytest.mark.parametrize("payee_clock", [DAY, "10:00:25"])
 def test_a_judged_payment_across_two_relations_pairs_each_order_once(client, make_case, payee_clock):
     """Item 6: three orders, each with one counterpart, on two relations linked by the judged payment (with
-    a date-only row on one relation only, or on both): 15 rows less the judged copy, three pairs folded:
-    11 transfers, 80.00, no dot."""
+    a date-only row on one relation only, or on both). Since v20 a window holding a payment judged one
+    across relations waits whole (no rule folds a joint component): 15 rows less the judged copy, nothing
+    folded: 14 transfers, 140.00, a dot on each relation."""
     cid = joint_case(client, make_case, f"SYN joint {payee_clock}", joint_books(payee_clock=payee_clock))
-    assert state(client, cid) == (11, "80.00", 0)
+    assert state(client, cid) == (14, "140.00", 2)
 
 
 def test_a_judged_payment_across_two_relations_does_not_bypass_the_day_limit(client, make_case):
@@ -334,8 +337,9 @@ def test_another_ledgers_record_in_the_window_leaves_a_run_unproven(client, make
     ("订单号 PAY-0001 共 2 期", "订单号 PAY-0001"),
 ])
 def test_words_after_di_are_no_ordinals(client, make_case, payer_note, payee_note):
-    """第三方, 第一医院 and 共 2 期 name no instalment: one order, one transfer of 20.00 folds."""
+    """第三方, 第一医院 and 共 2 期 name no instalment, but since v20 two coded summaries that differ in any
+    character are no proof of one transfer (text gate): two records of 20.00, one dot."""
     cid = make_case("SYN no ordinal")
     register(client, cid, book("a.csv", [row("10:00:00", A, B, "借", 20, "", "SYN-P1", payer_note)]))
     register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, "", "SYN-R1", payee_note)]))
-    assert state(client, cid) == (1, "20.00", 0)
+    assert state(client, cid) == (2, "40.00", 1)
