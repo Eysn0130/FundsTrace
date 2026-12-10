@@ -1,8 +1,10 @@
 """Read-only evidence tools for the review's stepwise investigation (G1').
 
-The review model never calls a tool itself: between two tool-free review
-calls the product runs one tool on the original and hands its finding to the
-next step (advisor/2026-12-11-复审Agent分步调查-方案-定稿.md). Each domain's
+Two ways run the same tools: the product runs one between two tool-free
+review calls and hands its finding to the next step (the baseline,
+advisor/2026-12-11-复审Agent分步调查-方案-定稿.md), or the background agent in
+the official host calls them itself as read-only MCP tools, the host keeping
+the step limit, retries and time. Each domain's
 tools live in `evidence_import`, `evidence_pair` and `evidence_trace` and are
 listed in their module's `TOOLS`.
 
@@ -30,6 +32,13 @@ class Tool(NamedTuple):
     limit: int
     # run(binding, target) -> Finding; `target` names what the step looks at, e.g. {"column": 3}.
     run: Callable[[Mapping[str, Any], Mapping[str, Any]], Finding]
+    # One plain sentence for the model: what the tool looks at and what it returns.
+    description: str
+    # JSON schema of `target` (an object, no additional properties). The same
+    # tool is run by the product between two review calls, or offered to the
+    # background agent in the official host as a read-only MCP tool whose
+    # arguments are `target`; the binding is never the model's to choose.
+    target_schema: Mapping[str, Any]
 
 
 class Unavailable(Exception):
