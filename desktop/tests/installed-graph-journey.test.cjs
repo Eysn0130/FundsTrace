@@ -66,7 +66,14 @@ function automaticObservation() {
       mapping: { trade_no: '交易流水号', trade_time: '交易时间', payer_name: '付款户名', payer_account: '付款账号',
         payee_name: '收款户名', payee_account: '收款账号', amount: '交易金额', currency: '币种', summary: '摘要' },
       total: 3, ok: 3, skipped: 0, duplicates: 0, currencyTotals: { CNY: '12345678901579.70' } },
-    records: [1, 2, 3].map(record => ({ member: 'table.csv', row: record + 1, record, disposition: 'imported' })),
+    records: [
+      ['SYN-INST-1', '2026-01-01 10:00:00', 'SYN sender 0', 'SYN-INST-A', 'SYN recipient 0', 'SYN-INST-B', '12345678901234.01', 'SYN installed chain first'],
+      ['SYN-INST-2', '2026-01-01 10:01:00', 'SYN sender 1', 'SYN-INST-B', 'SYN recipient 1', 'SYN-INST-C', '0.02', 'SYN installed chain second'],
+      ['SYN-INST-3', '2026-01-01 10:02:00', 'SYN sender 2', 'SYN-INST-C', 'SYN recipient 2', 'SYN-INST-D', '345.67', 'SYN installed chain third'],
+    ].map(([trade_no, trade_time, payer_name, payer_account, payee_name, payee_account, amount, summary], i) => ({
+      member: 'table.csv', row: i + 2, record: i + 1, disposition: 'imported', flow: String(71 + i),
+      saved: { trade_no, trade_time, payer_name, payer_account, payee_name, payee_account, amount, currency: 'CNY', summary,
+        source_member: 'table.csv', source_row: i + 2, source_record_no: i + 1 } })),
     receipt: { mounted: true, complete: true, title: '自动处理完成', done: true,
       summary: '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条' },
   };
@@ -108,6 +115,36 @@ test('all nine automatic mappings must be exact and complete', () => {
   }
   const extra = automaticObservation(); extra.session.mapping.extra = '金额';
   assert.throws(() => assertAutomaticImportPreview(extra));
+});
+
+for (const [field, wrong] of [
+  ['trade_no', 'SYN-INST-WRONG'], ['trade_time', '2026-01-02 10:00:00'],
+  ['payer_name', 'Wrong payer'], ['payer_account', 'SYN-INST-Z'],
+  ['payee_name', 'Wrong payee'], ['payee_account', 'SYN-INST-Z'],
+  ['amount', '0.03'], ['currency', 'USD'], ['summary', 'Wrong summary'],
+  ['source_member', 'other.csv'], ['source_row', 99], ['source_record_no', 99],
+]) test(`automatic preview checks the saved ${field} of every transaction`, () => {
+  for (let i = 0; i < 3; i++) {
+    const value = automaticObservation(); value.records[i].saved[field] = wrong;
+    assert.throws(() => assertAutomaticImportPreview(value), `record ${i + 1}`);
+    const missing = automaticObservation(); delete missing.records[i].saved[field];
+    assert.throws(() => assertAutomaticImportPreview(missing), `record ${i + 1} missing`);
+  }
+});
+
+test('numeric amounts, string source indices, a missing transaction and reversed roles cannot pass automatic acceptance', () => {
+  for (let i = 0; i < 3; i++) {
+    for (const [field, wrong] of [['amount', [12345678901234.01, 0.02, 345.67][i]], ['source_row', String(i + 2)], ['source_record_no', String(i + 1)]]) {
+      const value = automaticObservation(); value.records[i].saved[field] = wrong;
+      assert.throws(() => assertAutomaticImportPreview(value), field);
+    }
+    for (const flow of [null, '0', 71 + i]) { const value = automaticObservation(); value.records[i].flow = flow; assert.throws(() => assertAutomaticImportPreview(value), String(flow)); }
+    const unsaved = automaticObservation(); unsaved.records[i].saved = null; assert.throws(() => assertAutomaticImportPreview(unsaved));
+    const value = automaticObservation(), row = value.records[i].saved;
+    [row.payer_account, row.payee_account] = [row.payee_account, row.payer_account];
+    [row.payer_name, row.payee_name] = [row.payee_name, row.payer_name];
+    assert.throws(() => assertAutomaticImportPreview(value), 'reversed roles');
+  }
 });
 
 for (const [field, wrong] of [['member', 'other.csv'], ['row', 99], ['record', 99], ['disposition', 'excluded']])
@@ -152,7 +189,8 @@ test('automatic probe only reads the import view and the case\'s own receipts, t
     requested.push(url); assert.equal(init?.method, undefined, 'reads only');
     const body = url.endsWith('/imports') ? { items: [session('2026-01-01T00:00:00Z', { mode: 'B' }), session('2026-01-02T00:00:00Z'),
       { ...session('2026-01-03T00:00:00Z'), filename: 'other.csv' }] }
-      : { items: value.records.map(item => ({ member_path: item.member, source_row: item.row, record_no: item.record, disposition: item.disposition })) };
+      : { items: value.records.map(item => ({ member_path: item.member, source_row: item.row, record_no: item.record, disposition: item.disposition,
+        flow_id: item.flow, preview: { ...item.saved, trade_time_basis: 'unqualified', balance: null } })) };
     return { ok: true, json: async () => body };
   };
   const status = { querySelector: selector => ({ textContent: selector === 'span' ? value.receipt.title : value.receipt.summary }) };
@@ -162,7 +200,7 @@ test('automatic probe only reads the import view and the case\'s own receipts, t
   const probe = () => new Function('state', 'document', 'fetch', '"use strict"; return ' + AUTOMATIC_IMPORT_PROBE)({ caseId: 7 }, document, fetch);
   const result = await probe();
   assert.deepEqual(result, value);
-  assert.deepEqual(requested, ['/api/v1/cases/7/imports', '/api/v1/cases/7/imports/SYN-SRC/records?page=1']);
+  assert.deepEqual(requested, ['/api/v1/cases/7/imports', '/api/v1/cases/7/imports/SYN-SRC/records?page=1&include_preview=true']);
   mount.querySelector = () => null; assert.throws(() => assertAutomaticImportCompletion(null));
   const unfinished = await probe(); assert.throws(() => assertAutomaticImportCompletion(unfinished.receipt));
 });

@@ -480,8 +480,19 @@ function assertAutomaticImportPreview(observation) {
   assert.deepEqual({ total: session.total, ok: session.ok, skipped: session.skipped, duplicates: session.duplicates },
     { total: 3, ok: 3, skipped: 0, duplicates: 0 });
   assert.deepEqual(session.currencyTotals, { CNY: '12345678901579.70' });
-  // Every saved record traces back to its file, original row and record number.
-  assert.deepEqual(records, AMOUNTS.map((_, i) => ({ member: 'table.csv', row: i + 2, record: i + 1, disposition: 'imported' })));
+  // Every saved record traces back to its file, original row and record number, and to the saved transaction made
+  // from it: all twelve fields exact (money as decimal strings, indices as numbers, payer and payee the right way round).
+  const fields = ['trade_no', 'trade_time', 'payer_name', 'payer_account', 'payee_name', 'payee_account',
+    'amount', 'currency', 'summary', 'source_member', 'source_row', 'source_record_no'];
+  assert.equal(records.length, AMOUNTS.length);
+  records.forEach((item, i) => {
+    assert.deepEqual({ member: item.member, row: item.row, record: item.record, disposition: item.disposition },
+      { member: 'table.csv', row: i + 2, record: i + 1, disposition: 'imported' }, `record ${i + 1}`);
+    assert.ok(typeof item.flow === 'string' && /^[1-9]\d*$/.test(item.flow), `record ${i + 1} is a saved transaction`);
+    assert.deepEqual(fields.map(field => item.saved?.[field]), [
+      `SYN-INST-${i + 1}`, `2026-01-01 10:0${i}:00`, `SYN sender ${i}`, ACCOUNTS[i], `SYN recipient ${i}`, ACCOUNTS[i + 1],
+      AMOUNTS[i], 'CNY', SUMMARIES[i], 'table.csv', i + 2, i + 1], `record ${i + 1} transaction`);
+  });
 }
 function assertAutomaticImportCompletion(receipt) {
   assert.equal(receipt.mounted, true); assert.equal(receipt.complete, true);
@@ -499,12 +510,14 @@ const AUTOMATIC_IMPORT_PROBE = `(async () => {
   const latest = (list?.items || []).filter(item => item.filename === 'synthetic-installed-chain.csv')
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
   const result = latest?.result, sourceId = result?.source_id;
-  const page = sourceId ? await read(base + '/' + encodeURIComponent(sourceId) + '/records?page=1').catch(() => null) : null;
+  const page = sourceId ? await read(base + '/' + encodeURIComponent(sourceId) + '/records?page=1&include_preview=true').catch(() => null) : null;
   return {
     session: latest ? { filename: latest.filename, mode: latest.mode, stage: latest.stage, mapping: latest.mapping,
       total: result?.total, ok: result?.ok, skipped: result?.skipped, duplicates: result?.rows_dup,
       currencyTotals: result?.table_summary?.currency_totals ?? null } : null,
-    records: (page?.items || []).map(item => ({ member: item.member_path, row: item.source_row, record: item.record_no, disposition: item.disposition })),
+    records: (page?.items || []).map(item => ({ member: item.member_path, row: item.source_row, record: item.record_no, disposition: item.disposition,
+      flow: item.flow_id ?? null, saved: item.preview ? Object.fromEntries(['trade_no', 'trade_time', 'payer_name', 'payer_account', 'payee_name',
+        'payee_account', 'amount', 'currency', 'summary', 'source_member', 'source_row', 'source_record_no'].map(field => [field, item.preview[field]])) : null })),
     receipt: { mounted: !!mount, complete: !!status,
       title: status?.querySelector('span')?.textContent ?? null, summary: status?.querySelector('p')?.textContent ?? null,
       done: [...(mount?.querySelectorAll('button') || [])].some(button => button.textContent.trim() === '完成' && !button.disabled) } };
