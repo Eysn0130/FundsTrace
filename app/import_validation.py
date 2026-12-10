@@ -53,9 +53,10 @@ _DATE_CLOCK_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](?=\d{2}:)")
 def time_text_variants(text):
     """An explicit-offset time text under the other date/clock separator (T or one space).
 
-    Only the link of an ordinary table's duplicate row may differ from its
-    flow in this one character. Written here, not taken from the importer:
-    this module does not use the deduplication key.
+    Only a duplicate link may differ from its flow in this one character,
+    whether its row came from an ordinary table or from an archive or folder
+    member. Written here, not taken from the importer: this module does not
+    use the deduplication key.
     """
     if not isinstance(text, str) or not _DATE_CLOCK_SEPARATOR.match(text):
         return ()
@@ -63,16 +64,44 @@ def time_text_variants(text):
                  if variant != text)
 
 
-def duplicate_digest_matches(digest, flow):
-    """Whether an ordinary duplicate record's fact digest names this flow.
+def duplicate_digest_matches(digest, flow, stated=(), respelled=True):
+    """Whether a duplicate record's fact digest names this flow.
 
     Exact, or equal once the flow's original time text takes another
-    separator: the duplicate row was the same reading written the other way.
+    separator (``respelled``): the duplicate row was the same reading written
+    the other way. Or, F77: the flow's transaction number is blank or a
+    placeholder and the record's was another placeholder (``stated``: the
+    record's own transaction number texts, e.g. from its field evidence; a
+    blank is always one), the facts otherwise equal.
     """
-    if digest == table_import.flow_digest(flow):
-        return True
-    return any(digest == table_import.flow_digest({**flow, "trade_time_original": variant})
-               for variant in time_text_variants(flow.get("trade_time_original")))
+    from .services.import_posting_overlap import is_placeholder
+    flows = [flow]
+    if is_placeholder(flow.get("trade_no")):
+        flows += [{**flow, "trade_no": text} for text in {"", *stated}
+                  if isinstance(text, str) and is_placeholder(text) and text != (flow.get("trade_no") or "")]
+    for candidate in flows:
+        if digest == table_import.flow_digest(candidate):
+            return True
+        if respelled and any(digest == table_import.flow_digest({**candidate, "trade_time_original": variant})
+                             for variant in time_text_variants(candidate.get("trade_time_original"))):
+            return True
+    return False
+
+
+def stated_trade_numbers(details):
+    """The transaction number texts a record's field evidence states (raw and trimmed), for F77 matching."""
+    import json
+    try:
+        evidence = json.loads(details.get("source_field_evidence") or "[]")
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(evidence, list):
+        return ()
+    texts = set()
+    for entry in evidence:
+        if isinstance(entry, dict) and entry.get("field") == "trade_no" and isinstance(entry.get("raw"), str):
+            texts.update((entry["raw"], entry["raw"].strip()))
+    return tuple(texts)
 
 
 def _facts(row):
@@ -96,10 +125,16 @@ def _facts(row):
         extra = [utc.isoformat(timespec="microseconds"), row["trade_time_original"], row["trade_time_offset"]]
     elif row.get("trade_time_original") or row.get("trade_time_offset"):
         raise IntegrityError("partial explicit time metadata")
-    return (_hash([*extra, timestamp.isoformat(timespec="microseconds"),
-                   *[_text(row[field]) for field in _TEXT_FIELDS],
-                   _money(row["amount"]), _money(row.get("balance"), nullable=True)]),
-            _hash([_text(row.get("self_account")), _text(row.get("self_name"))]))
+    texts = [_text(row[field]) for field in _TEXT_FIELDS]
+    facts = _hash([*extra, timestamp.isoformat(timespec="microseconds"), *texts,
+                   _money(row["amount"]), _money(row.get("balance"), nullable=True)])
+    from .services.import_posting_overlap import is_placeholder
+    # The duplicate decision's reading (F77): a placeholder transaction number
+    # is a blank one. Compared only where a duplicate links a stored flow.
+    stated = facts if not texts[0] or not is_placeholder(texts[0]) else _hash(
+        [*extra, timestamp.isoformat(timespec="microseconds"), "", *texts[1:],
+         _money(row["amount"]), _money(row.get("balance"), nullable=True)])
+    return facts, _hash([_text(row.get("self_account")), _text(row.get("self_name"))]), stated
 
 
 def _check_archive_csv_identity(record, members, position, standalone_csv_keys):
@@ -227,9 +262,11 @@ def verify_table_write(case_id, source_id, profile, manifest, money_only=None):
 
     Ordinary tables historically deduplicate thirteen facts, excluding self
     metadata. Preserve that rule for duplicates; inserted rows and all bank
-    envelope links must also preserve the supplied self metadata. A row an
-    earlier structure reading registered as the same money (``money_only``:
-    position -> money facts) is a duplicate whose money facts must agree (F75).
+    envelope links must also preserve the supplied self metadata. A duplicate
+    link of any carrier may name its flow under the other date/clock separator.
+    A row an earlier structure reading registered as the same money
+    (``money_only``: position -> money facts) is a duplicate whose money facts
+    must agree (F75).
     """
     from .importer import money_facts
     money_only = money_only or {}
@@ -249,16 +286,22 @@ def verify_table_write(case_id, source_id, profile, manifest, money_only=None):
                     raise IntegrityError("stored facts disagree")
                 continue
             actual = _facts(stored)
-            if actual[0] != expected[0] and disposition == "duplicate" and profile not in table_archive.SUPPORTED_PROFILES:
-                # An ordinary duplicate may link the same reading under the
-                # other date/clock separator; nothing else may differ.
+            if actual[0] != expected[0] and disposition == "duplicate" and actual[2] == expected[2]:
+                # A duplicate linking a flow whose transaction number is
+                # blank or another placeholder (F77): one fact otherwise.
+                actual = (expected[0], *actual[1:])
+            if actual[0] != expected[0] and disposition == "duplicate":
+                # A duplicate of an ordinary table, archive or folder member
+                # may link the same reading under the other date/clock
+                # separator. _facts still checks wall clock, instant and
+                # offset, and nothing else may differ.
                 for variant in time_text_variants(stored.get("trade_time_original")):
                     try:
                         candidate = _facts({**stored, "trade_time_original": variant})
                     except IntegrityError:
                         continue
-                    if candidate[0] == expected[0]:
-                        actual = candidate
+                    if candidate[0] == expected[0] or candidate[2] == expected[2]:
+                        actual = (expected[0], *candidate[1:])
                         break
             if (actual[0] != expected[0]
                     or (disposition == "imported" or profile in table_archive.SUPPORTED_PROFILES)

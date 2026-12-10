@@ -10,6 +10,10 @@ const panelUi = path.resolve(__dirname, '../docs/prototypes/agent-workbench');
 // Built by scripts/build-windows.ps1 from the stage above (app/services/official_review_runtime.py).
 const reviewRuntime = path.resolve(__dirname, '../build/desktop/review-runtime');
 const windowsIcon = path.join(__dirname, 'assets/icon.ico');
+// The local review models' llama.cpp server (Windows only), staged by scripts/build-windows.ps1 from
+// desktop/llama-runtime.json: the pinned upstream files and the harvested Visual C++ runtime, with its receipt.
+const llamaStage = path.resolve(__dirname, '../build/desktop/llama');
+const llamaReceipt = path.resolve(__dirname, '../build/desktop/llama-receipt.json');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
   directories: { output: '../build/desktop/electron' },
@@ -25,7 +29,7 @@ module.exports = {
         { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
     { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
       filter: ['workbench/**', 'policy/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
-        '*.mjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
+        '*.mjs', 'agent-model.cjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
     { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] }
   ],
   beforePack: async context => {
@@ -55,8 +59,10 @@ module.exports = {
       // The same reviewed Node bytes as harness-node, under the review's own file name.
       await verifyNode(path.join(review, require('./review-runtime.cjs').NODE_NAME));
     }
+    if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
   },
-  win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false },
+  win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,
+    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }] },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },
   publish: { provider: 'generic', url: 'https://analytix.top/fundstrace/' }
 };

@@ -382,10 +382,19 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 53
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 59
+    review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
+    assert review["operationId"] == "v1_reread_review_preview"
+    assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}
+    reread = "/api/v1/cases/{case_id}/reread"
+    for path, method, operation_id in ((reread, "get", "v1_reread_status"), (reread + "/revert", "post", "v1_reread_revert"),
+                                       (reread + "/apply", "post", "v1_reread_apply")):
+        operation = schema["paths"][path][method]
+        assert operation["operationId"] == operation_id
+        assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/RereadStatus"}
     assert {"v1_same_side_decision", "v1_same_side_group_pairs"} <= {operation["operationId"] for operation in operations}
     # The background 2+1 decision status of a case.
-    assert "v1_decision_status" in {operation["operationId"] for operation in operations}
+    assert {"v1_decision_status", "v1_column_use_decisions", "v1_ask_column_use"} <= {operation["operationId"] for operation in operations}
     # Four operations were added to the 44 of the previous contract, then the
     # same-pair decision (ticket P0-2) and its group's candidate pairs.
     assert {"v1_opening_name_response", "v1_read_recorded_clock", "v1_reported_residence",

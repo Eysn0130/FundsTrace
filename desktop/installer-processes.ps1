@@ -44,7 +44,7 @@ try {
             if ([string]::IsNullOrWhiteSpace($_.ExecutablePath)) {
                 # A name is never authority to close a process. It can only
                 # establish that missing path access makes an idle check unsafe.
-                if ($_.Name -in @('FundsTrace.exe', 'funds-trace-backend.exe')) {
+                if ($_.Name -in @('FundsTrace.exe', 'funds-trace-backend.exe', 'funds-trace-llama-server.exe')) {
                     throw 'A possible FundsTrace process path could not be checked.'
                 }
                 return $false

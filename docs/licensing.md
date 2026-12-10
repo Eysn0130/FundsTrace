@@ -64,5 +64,6 @@
 
 - 源码仓库、桌面后端资源及独立 Issuer 资源配置保留五项：双语 `LICENSE`、`LICENSES/MIT.txt`、`THIRD_PARTY_NOTICES.md`、`docs/licensing.md`、`docs/licensing.en.md`。
 - 主桌面及 Issuer 的应用包顶层另须携带同一双语 `LICENSE`，使 `package.json` 的 `SEE LICENSE IN LICENSE` 指向完整中英文条款。各第三方原许可及原有资源继续保留。
+- Windows 安装包的 `resources/llama` 随带 llama.cpp 官方二进制和微软 Visual C++ 运行库（`msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`，未修改，按 Visual Studio 许可条款的可再分发代码随本程序分发），携带 `NOTICE.txt` 与 `LICENSE-LLVM-OpenMP.txt`。它们各按原许可，不适用 FundsTrace 社区许可，也不受其源码公开或修改版发行条款约束，见 `THIRD_PARTY_NOTICES.md`。
 
 这些是持续适用的分发配置要求，不表示具体安装包已经构建或验收；既有发布物保留发布时许可。本文的本地链接指向随包材料，其他研发文档以源码仓库路径标明。许可背景见 [GitHub 许可指南](https://opensource.guide/legal/)。

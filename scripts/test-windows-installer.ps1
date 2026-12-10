@@ -342,6 +342,14 @@ function Assert-InstalledResources {
             throw 'Installed resource differs from the native manifest.'
         }
     }
+    # The local model server: the pinned files, and the Visual C++ runtime by this build's receipt or, where only the
+    # candidate is at hand (recheck, published upgrade), byte for byte as in it; Microsoft signature and version floor.
+    $LlamaArguments = @((Join-Path $ProjectRoot 'desktop/llama-runtime.cjs'), (Join-Path $InstallRoot 'resources/llama'))
+    $LlamaReceipt = Join-Path $ProjectRoot 'build/desktop/llama-receipt.json'
+    if (Test-Path -LiteralPath $LlamaReceipt -PathType Leaf) { $LlamaArguments += @('--receipt', $LlamaReceipt) }
+    else { $LlamaArguments += @('--same-as', (Join-Path $CandidateRoot 'resources/llama')) }
+    [void](Invoke-Native -FileName $NodeExe -Arguments $LlamaArguments -TimeoutSeconds 60)
+    [void](Invoke-Native -FileName (Join-Path $InstallRoot "resources/llama/$LlamaServerName") -Arguments @('--version') -TimeoutSeconds 60)
 }
 function Assert-PresentationPreferences {
     Assert-Sentinel
@@ -402,6 +410,8 @@ try {
     $PythonExe = Join-Path $ProjectRoot '.venv/Scripts/python.exe'
     $Stage = 'nodeLookup'
     $NodeExe = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Path
+    $LlamaServerName = 'funds-trace-llama-server.exe'
+    $WerExclusions = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
     if (-not [System.IO.File]::Exists($NodeExe)) { throw 'Node executable is unavailable.' }
     $Stage = 'pythonLookup'
     if (-not [System.IO.File]::Exists($PythonExe)) { throw 'The isolated Python executable is unavailable.' }
@@ -1024,11 +1034,20 @@ public static class FundsTraceUpdateWindowState {
         $Report.checks.installedInAppUpdate = 'passed'
     }
 
+    # The installed backend received its model runtime, held it in its job and kept the server out of Windows Error
+    # Reporting for this user; a real uninstall removes that exclusion.
+    $Stage = 'installedModelRuntime'
+    if ((Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue).$LlamaServerName -ne 1) {
+        throw 'The installed backend did not prepare its local model runtime.'
+    }
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
     $Traces = Test-ReviewTraces $ReviewSid
     if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'The review traces were gone before the uninstall.' }
     Invoke-Uninstall
+    if ($null -ne (Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue)) {
+        throw 'Uninstall left the model server''s error-reporting exclusion.'
+    }
     $MayHaveInstalled = $false
     $Report.checks.uninstallRegistrationRemoved = 'passed'
     $Report.checks.installedExecutableRemoved = 'passed'

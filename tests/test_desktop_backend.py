@@ -162,6 +162,13 @@ def test_desktop_front_door_rejects_missing_duplicate_cross_origin_and_wrong_hos
         assert_owned_desktop_csp(response)
         assert client.get("/__desktop/health", headers=HEADER).json() == {
             "protocol": 1, "service": "FundsTrace", "ready": True}
+        # The panel's default model is Main's alone: same front door, and without models it says why.
+        assert client.get("/__desktop/agent-model", headers={}).status_code == 403
+        for fetch in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Mode": "cors"}, {"Sec-Fetch-Dest": "empty"}):
+            page = client.get("/__desktop/agent-model", headers={**HEADER, **fetch})
+            assert page.status_code == 403 and "apiKey" not in page.text
+        assert client.get("/__desktop/agent-model", headers=HEADER).json() == {
+            "available": False, "reason": "runtime_absent"}
 
 
 @pytest.mark.parametrize("path", ["/", "/workspace/?embedded=1&surface=cases&case_id=2", "/analysis?embedded=1&case_id=2"])
@@ -389,6 +396,41 @@ def test_model_runtime_bootstrap_shape(tmp_path):
     with pytest.raises(ValueError):
         read_bootstrap(io.StringIO(json.dumps(dict(base, dataDir=str(trial), modelTrial=None,
                                                    modelRuntime=good)) + "\n"))
+
+
+def test_model_runtime_from_the_installed_host_is_what_the_backend_accepts(monkeypatch):
+    """Main's description (host-policy.cjs, backend.cjs) read back by the backend, at and past the line limit."""
+    import shutil
+    from pathlib import PureWindowsPath
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is not installed")
+    script = textwrap.dedent("""
+        const { modelRuntimeConfig } = require('./desktop/host-policy.cjs');
+        const { bootstrapLine } = require('./desktop/backend.cjs');
+        const base = { protocol: 1, token: 'a'.repeat(64), dataDir: 'C:\\\\Users\\\\张 三\\\\AppData\\\\Roaming\\\\FundsTrace\\\\data', synthetic: false };
+        const line = length => bootstrapLine(base, modelRuntimeConfig({ resourcesPath: 'C:\\\\Program Files\\\\FundsTrace\\\\resources',
+          localModels: { directory: 'C:\\\\' + '模'.repeat(length), totalMemory: 16 * 1024 ** 3 } }));
+        let length = 1;
+        while (JSON.parse(line(length + 1)).modelRuntime) length += 1;
+        const at = directory => bootstrapLine(base, modelRuntimeConfig({ resourcesPath: 'C:\\\\Program Files\\\\FundsTrace\\\\resources',
+          localModels: { directory, totalMemory: 16 * 1024 ** 3 } }));
+        const roots = ['\\\\\\\\srv\\\\share\\\\模型', '\\\\模型', 'C:模型', 'models'].map(at);
+        process.stdout.write(JSON.stringify([line(8), line(length), line(length + 1), ...roots]));
+    """)
+    lines = json.loads(subprocess.run([node, "-e", script], cwd=Path(__file__).resolve().parents[1], check=True,
+                                      capture_output=True, encoding="utf-8").stdout)
+    # Windows paths, read as the installed (Windows) backend reads them.
+    monkeypatch.setattr(desktop_backend, "Path", PureWindowsPath)
+    short, longest, past, unc, rootless, drive_relative, relative = (read_bootstrap(io.StringIO(line + "\n")) for line in lines)
+    assert short["modelRuntime"]["server"] == r"C:\Program Files\FundsTrace\resources\llama\funds-trace-llama-server.exe"
+    assert set(short["modelRuntime"]["weights"]) == set(desktop_backend._MODEL_ROLES)
+    assert len(lines[1] + "\n") <= 4096 and len(lines[1] + "\n") > 4096 - 3 and "modelRuntime" in longest
+    assert "modelRuntime" not in past
+    # Main offers exactly the roots the backend accepts: drive or UNC, never rooted-without-drive or relative.
+    assert unc["modelRuntime"]["weights"]["d1-2b"]["path"].startswith("\\\\srv\\share\\模型\\")
+    assert all("modelRuntime" not in value for value in (rootless, drive_relative, relative))
 
 
 def test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof(tmp_path):

@@ -120,7 +120,7 @@ test('Windows process gate treats an unreadable possible FundsTrace path as chec
       `PowerShell check did not complete: code=${result.error?.code || 'unknown'}; signal=${result.signal || 'none'}`);
     return result;
   }
-  for (const name of ['FundsTrace.exe', 'funds-trace-backend.exe', 'FUNDSTRACE.EXE']) {
+  for (const name of ['FundsTrace.exe', 'funds-trace-backend.exe', 'funds-trace-llama-server.exe', 'FUNDSTRACE.EXE']) {
     const result = inspect([{ ProcessId: 456, Name: name, ExecutablePath: null }]);
     assert.equal(result.status, 3, result.stderr || result.stdout);
     assert.match(result.stdout, /process state could not be checked/);
@@ -189,7 +189,7 @@ test('Windows process gate scopes exact directories, waits for owned executables
   assert.equal(checkDirectory(root).status, 0, 'an adjacent prefix is outside the installation');
   assert.equal(unrelated.exitCode, null);
 
-  for (const filename of ['FundsTrace.exe', 'funds-trace-backend.exe']) {
+  for (const filename of ['FundsTrace.exe', 'funds-trace-backend.exe', 'funds-trace-llama-server.exe']) {
     const child = await startIn(root, filename);
     const busy = checkDirectory(root);
     assert.equal(busy.status, 2, busy.stderr || busy.stdout);
