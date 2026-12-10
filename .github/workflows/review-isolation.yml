@@ -16,8 +16,6 @@ on:
       - desktop/harness/runtime/**
       - tests/test_official_review_*.py
       - .github/workflows/review-isolation.yml
-  push:
-    branches: ['claude/review-isolation-**']
   schedule:
     - cron: '17 19 * * *'
   workflow_dispatch:

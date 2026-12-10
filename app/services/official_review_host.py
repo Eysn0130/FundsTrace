@@ -310,6 +310,7 @@ class ReviewHost:
                 raise ReviewEnded(UNAVAILABLE)
             if self._running is not None:
                 raise ProviderError("official review host is busy")
+            self.facts = None
             self._running = self._container
         try:
             done = self._container.run(
@@ -320,14 +321,17 @@ class ReviewHost:
         except isolation.Unavailable as stopped:
             # The receipt of a review that never ran is not written; the facts say why, without paths or values.
             self.facts = {**stopped.facts, "stopped": stopped.reason}
-            raise ReviewEnded("review_interrupted" if stopped.reason == "cancelled" else UNAVAILABLE) from None
+            raise ReviewEnded("review_interrupted" if stopped.reason in ("cancelled", "deadline")
+                              else UNAVAILABLE) from None
         finally:
             with self._guard:
                 self._running = None
+        facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
         if done.returncode is None or self._cancelled:
+            self.facts = facts
             raise ReviewEnded("review_interrupted")
         result = subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
-        self.facts = result.facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
+        self.facts = result.facts = facts
         return result
 
 

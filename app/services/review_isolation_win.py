@@ -698,7 +698,10 @@ class _PipeRelay:
                     upstream.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
-            done.wait(30)
+            # The gate finishes its reply, unless the review ends meanwhile.
+            limit = time.monotonic() + 30
+            while not done.wait(0.2) and not self.stop.is_set() and time.monotonic() < limit:
+                pass
             upstream.close()
         worker.join(5)
         # Closing without DisconnectNamedPipe leaves buffered reply bytes readable by the client.
@@ -722,7 +725,11 @@ class _Canaries:
                                 (socket.AF_INET6, "::1")):
             listener = socket.socket(family, socket.SOCK_STREAM)
             try:
-                listener.bind((address, first or 0))
+                try:
+                    listener.bind((address, first or 0))
+                except OSError:
+                    # The shared port may be taken on this address; any free one will do.
+                    listener.bind((address, 0))
                 listener.listen(8)
             except OSError:
                 listener.close()
@@ -733,6 +740,13 @@ class _Canaries:
             threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
         if not self.sockets:
             raise Unavailable("canary")
+        try:
+            self._control()
+        except BaseException:
+            self.close()
+            raise
+
+    def _control(self):
         self.targets = [{"host": listener.getsockname()[0], "port": listener.getsockname()[1]}
                         for listener in self.sockets]
         # An address outside this machine (documentation range): it must stay unreachable too.
@@ -814,7 +828,7 @@ class Container:
         `FUNDS_TRACE_REVIEW_GATE` is set here to the relay's port inside the container.
         Any failure before the Harness ends raises `Unavailable` with its reason and the facts found so far.
         """
-        facts = {"isolation": "windows-appcontainer", "capabilities": 0, "links": 0, "granted": 0}
+        facts = {"isolation": "windows-appcontainer", "links": 0, "granted": 0}
         try:
             return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
         except Unavailable as stopped:
@@ -836,14 +850,14 @@ class Container:
         sid, expected = container_sid(self.name)
         facts["container_sid"] = expected
         try:
+            facts["links"] = sum(links_in(path) for path in readable if os.path.isdir(path))
+            if facts["links"]:
+                raise Unavailable("links_in_review_files")
             for path in readable:
-                facts["links"] += links_in(path) if os.path.isdir(path) else 0
                 facts["granted"] += grant(path, sid)
             grant(folder, sid, write=True)
         except OSError:
             raise Unavailable("container_access") from None
-        if facts["links"]:
-            raise Unavailable("links_in_review_files")
         canaries = pipe = job = None
         processes = []
         main = None
@@ -866,6 +880,8 @@ class Container:
                 "FUNDS_TRACE_REVIEW_PROBES": json.dumps([*canaries.targets, canaries.outside])}), sid, expected, job,
                 prefixes=("READY", "CHECK", "ERROR"))
             processes.append(side)
+            # Its token was checked: a container token without any capability.
+            facts["capabilities"] = 0
             if self._cancelled_now():
                 raise Unavailable("cancelled")
             limit = min(deadline, time.monotonic() + _READY_SECONDS)
@@ -877,6 +893,11 @@ class Container:
                 if not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved)):
                     raise TypeError
             except (TypeError, KeyError, ValueError):
+                # A review cancelled or out of time while the relay checked is not an isolation fault.
+                if self._cancelled_now():
+                    raise Unavailable("cancelled") from None
+                if time.monotonic() >= deadline:
+                    raise Unavailable("deadline") from None
                 raise Unavailable("container_relay") from None
             facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
                          pipe_check=answer[:16])
@@ -900,7 +921,8 @@ class Container:
         finally:
             with self._guard:
                 self._running = None
-            for step in (lambda: job is not None and w.k32.TerminateJobObject(job, _EXIT_TERMINATED),
+            for step in (lambda: pipe is not None and pipe.stop.set(),
+                         lambda: job is not None and w.k32.TerminateJobObject(job, _EXIT_TERMINATED),
                          *[(lambda process=process: (process.wait(5), process.close())) for process in processes],
                          lambda: pipe is not None and pipe.close(),
                          # Counted once every contained process is gone and before the listeners close.

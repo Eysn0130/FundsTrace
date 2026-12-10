@@ -458,11 +458,14 @@ def test_self_check_stops_a_container_that_was_let_out_to_loopback(subset):
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_isolation_unavailable")
     # The model never saw the prompt, and the host says why it stopped.
     assert list(done.seen) == []
-    assert done.host.facts["stopped"] in ("container_check", "container_relay")
+    facts = done.host.facts
+    assert facts["stopped"] == "container_check", facts
+    # The self-check reached a listener of this process: that is what stopped the review.
+    assert "connected" in facts["probes"] and facts["canary_hits"] >= 1, facts
 
 
 @windows
-def test_a_reach_from_outside_the_container_is_not_counted_as_the_containers():
+def test_the_hosts_own_control_connections_are_not_counted_as_the_containers():
     canaries = isolation._Canaries()
     try:
         assert canaries.control == len(canaries.targets) and canaries.hits - canaries.control == 0
