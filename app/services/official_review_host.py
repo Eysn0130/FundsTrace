@@ -339,3 +339,15 @@ def _end(process):
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def create_review_host(review):
+    """The product's review host for the runtime the desktop host hands over.
+
+    `review["runtime"]` is the review subset of the shipped Harness and
+    `review["node"]` its Node. The profile and the two support files sit beside
+    the subset folder, in `profile/` and the folder itself, as they do in this
+    repository's `desktop/review-runtime`.
+    """
+    files = Path(review["runtime"])
+    return ReviewHost(files, review["node"], files.parent / "profile")

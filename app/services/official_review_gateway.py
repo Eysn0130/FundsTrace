@@ -341,7 +341,7 @@ class _ReviewExchange:
         # What isolated this run travels with its result; a host shared by two
         # reviews may already hold the next run's facts.
         if isolation := getattr(result, "facts", None) or getattr(self.provider.host, "facts", None):
-            proof["isolation"] = deepcopy(isolation)
+            proof["isolation"] = dict(isolation)
         return proof
 
 
@@ -476,6 +476,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         session.failed = True
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            # A model turn left in flight ends on its own deadline. On Windows a shutdown
+            # does not wake its receive, so the review does not wait for that thread.
+            server.daemon_threads, server.block_on_close = True, False
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             ended = None
@@ -503,11 +506,6 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 # The host is gone: a model turn still in flight has no reader.
                 if (abandoned := self._forwarding) is not None:
                     models._shutdown(abandoned)
-                    # On Windows a shutdown does not wake a receive under way in another thread; a close does.
-                    try:
-                        abandoned.close()
-                    except OSError:
-                        pass
                 server.shutdown()
                 thread.join()
                 with guard:

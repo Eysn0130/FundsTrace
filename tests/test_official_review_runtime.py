@@ -475,3 +475,10 @@ def test_count_line_of_the_support_module_is_taken_only_in_its_shape():
     for raw in (b"[]", b'{"calls":-1,"native":0,"answered":0,"passed_on":{}}', b"x" * 3000,
                 b'{"calls":1,"native":0,"answered":1,"passed_on":{"' + b"A" * 40 + b'":1}}'):
         assert isolation._realpath_counts(raw) is None
+
+
+def test_runtime_factory_finds_the_profile_beside_the_review_subset(tmp_path):
+    review_host = host.create_review_host({"runtime": str(tmp_path / "review-runtime" / "files"), "node": "node"})
+
+    assert review_host._profile == tmp_path / "review-runtime" / "profile"
+    assert review_host.available() == host.UNAVAILABLE
