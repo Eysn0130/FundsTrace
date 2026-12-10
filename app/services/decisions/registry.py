@@ -23,6 +23,7 @@ _REASONS = {
     "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
     "model_not_enabled", "model_error", "decision_error", "runtime_failed", "review_isolation_unavailable",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
+    "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured",
 }
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _POSITION = re.compile(r"[a-z0-9][a-z0-9_.:/-]{0,199}")
@@ -104,3 +105,4 @@ def outcomes(case_id, domain):
 def delete_case(con, case_id):
     """Inside the case deletion transaction."""
     con.execute("delete from model_attempts where case_id=?", [int(case_id)])
+    con.execute("delete from import_column_decisions where case_id=?", [int(case_id)])
