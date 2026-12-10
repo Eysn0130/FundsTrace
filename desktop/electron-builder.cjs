@@ -2,6 +2,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const backend = path.resolve(__dirname, '../build/desktop/backend/funds-trace-backend');
+// The Agent panel's Harness (npm @deepseek-ai/dsh 0.2.3-alpha.4): the reviewed stage and official Node built for the
+// target by scripts/build-windows.ps1 (harness/runtime/stage.py), and FundsTrace's adapter and panel UI.
+const harnessStage = path.resolve(__dirname, '../build/desktop/harness/stage');
+const harnessNode = path.resolve(__dirname, '../build/desktop/harness/node');
+const panelUi = path.resolve(__dirname, '../docs/prototypes/agent-workbench');
 const windowsIcon = path.join(__dirname, 'assets/icon.ico');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
@@ -14,12 +19,27 @@ module.exports = {
   electronLanguages: ['en-US', 'zh-CN', 'zh-TW'],
   extraResources: [
     { from: backend, to: 'backend', filter: ['**/*'] },
-    { from: path.join(__dirname, 'licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
+    { from: path.join(__dirname, 'licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' },
+    { from: harnessStage, to: 'harness-runtime', filter: ['**/*'] },
+    { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
+    { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
+      filter: ['workbench/**', 'policy/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
+        '*.mjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
+    { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] }
   ],
   beforePack: async context => {
     const manifest = JSON.parse(fs.readFileSync(path.join(backend, 'build-manifest.json'), 'utf8'));
     const architectures = ['ia32', 'x64', 'armv7l', 'arm64', 'universal'];
     if (manifest.protocol !== 1 || manifest.platform !== context.electronPlatformName || manifest.arch !== architectures[context.arch]) throw new Error('Build the backend natively for the exact Electron platform and architecture first');
+  },
+  // The packed Harness is read in full once here (every start only checks its inventory and native files).
+  afterPack: async context => {
+    const resources = context.packager.getResourcesDir(context.appOutDir);
+    const { verifyStage, verifyNode } = require('./harness/runtime/verify.cjs');
+    if (context.electronPlatformName !== process.platform) throw new Error('Pack the Harness on its own platform (its receipts are per target)');
+    await verifyStage(path.join(resources, 'harness-runtime'), { mode: 'full' });
+    await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
+    await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },

@@ -19,10 +19,11 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-const agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
+// The Agent panel: on in the installed app (--no-agent turns it off), opt-in for synthetic development runs.
+let agentWorkbench = app.isPackaged ? !process.argv.includes('--no-agent') : synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
-const isolatedRoot = trialRoot || (agentWorkbench ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
+const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
 if (isolatedRoot) {
   const profile = path.join(isolatedRoot, 'profile');
   const storage = path.join(isolatedRoot, 'session');
@@ -418,30 +419,41 @@ else {
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {
-        const { createGateway } = await import('./harness/workbench/gateway.mjs');
-        const { prepareHosts, homeFor } = await import('./harness/workbench/host.mjs');
-        const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
-        // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
-        let workbenchSettingsService;
-        const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
-        await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
-        const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
-          settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
-          nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
-          localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
-          fixture:process.argv.includes('--agent-workbench-acceptance') ? {
-            model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
-            entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
-            overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
-          } : undefined});
-        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
-        // Main's own requests keep going to the data service; the windows load through the gateway.
-        backendOrigin = origin;
-        workbenchStartHost = startHost;
-        const { workbenchSettings, SETTINGS_IDENTITY } = await import('./harness/workbench/settings.mjs');
-        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
-          settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
-        origin = agentGateway.origin;
+        // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
+        // antivirus), the panel is unavailable and everything else carries on.
+        try {
+          const { createGateway } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'gateway.mjs')).href);
+          const { prepareHosts, homeFor } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'host.mjs')).href);
+          const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
+          // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
+          let workbenchSettingsService;
+          const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
+          await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
+          const paths = await runtimePaths();
+          const startHost = await prepareHosts({runtimeDir:paths.runtimeDir,
+            settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+            nodePath:paths.executable, temporaryRoot:temporaryRoot || await agentRunRoot(),
+            localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
+            fixture:process.argv.includes('--agent-workbench-acceptance') ? {
+              model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
+              entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
+              overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
+            } : undefined});
+          agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot});
+          // Main's own requests keep going to the data service; the windows load through the gateway.
+          backendOrigin = origin;
+          workbenchStartHost = startHost;
+          const { workbenchSettings, SETTINGS_IDENTITY } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
+          origin = agentGateway.origin;
+        } catch (error) {
+          console.error('[agent-workbench] unavailable:', error?.message);
+          await agentGateway?.dispose().catch(() => {});
+          agentGateway = null; workbenchStartHost = null; harnessSettings = null; agentWorkbench = false;
+        }
+      }
+      if (agentGateway) {
         ipcMain.handle('fundstrace:agent-tools', event => {
           if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
           return agentGateway.openTools(event.sender.id).catch(error => { console.error('[agent-workbench] tools failed:', error?.message); throw Error('工具未能启动'); });
@@ -527,23 +539,25 @@ else {
         return modelService.action(action, owner);
       });
       const harnessChannel = 'funds-trace:harness-settings';
-      const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
-      let harnessPaths;
+      // One Harness for the whole product (npm @deepseek-ai/dsh 0.2.3-alpha.4, receipts in harness/runtime/reviewed.json):
+      // the installed app carries it beside app.asar; development runs name a verified stage and Node.
       async function runtimePaths() {
+        const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
         if (app.isPackaged) return {
           runtimeDir:path.join(process.resourcesPath, 'harness-runtime'),
           executable:path.join(process.resourcesPath, 'harness-node', 'bin', nodeBinary),
+          adapterRoot:path.join(process.resourcesPath, 'harness-adapter'),
+          uiRoot:path.join(process.resourcesPath, 'harness-adapter', 'ui'),
         };
-        if (process.env.FUNDS_TRACE_HARNESS_RUNTIME && process.env.FUNDS_TRACE_HARNESS_NODE) {
-          const { verifyRuntime, verifyNode } = require('./harness/verify-runtime.cjs');
-          const runtimeDir = process.env.FUNDS_TRACE_HARNESS_RUNTIME;
-          const nodeDir = path.resolve(path.dirname(process.env.FUNDS_TRACE_HARNESS_NODE), '..');
-          await verifyRuntime(runtimeDir, process.platform, process.arch);
-          await verifyNode(nodeDir, process.platform, process.arch);
-          return {runtimeDir, executable:path.join(nodeDir, 'bin', nodeBinary)};
-        }
-        const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
-        return require('./harness/stage-runtime.cjs').stageRuntime(stage);
+        if (!process.env.FT_HARNESS_STAGE || !process.env.FT_HARNESS_NODE) throw Error('Set FT_HARNESS_STAGE and FT_HARNESS_NODE (see desktop/harness/runtime/README.md)');
+        return {runtimeDir:process.env.FT_HARNESS_STAGE, executable:process.env.FT_HARNESS_NODE,
+          adapterRoot:path.join(__dirname, 'harness'), uiRoot:path.resolve(__dirname, '../docs/prototypes/agent-workbench')};
+      }
+      // Case and tools Host homes of this run (the installed app has no other temporary root); removed on exit.
+      async function agentRunRoot() {
+        const parent = path.join(app.getPath('userData'), 'agent-workbench');
+        await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+        return temporaryRoot = await fs.mkdtemp(path.join(parent, 'run-'));
       }
       notifyHarnessChangeSoon = () => notifyHarnessChange();
       function notifyHarnessChange() {
@@ -566,17 +580,9 @@ else {
         const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
         if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
         try {
-          const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
-          const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
-          if (!isCurrent()) throw Error('设置不可用');
-          // With the Agent workbench, settings run on the workbench's own Harness (one version for the whole product).
-          if (!harnessSettings) {
-            harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
-            const paths = await harnessPaths;
-            if (!isCurrent()) throw Error('设置不可用');
-            harnessSettings ??= managedSettings({...paths,
-              profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
-          }
+          // Settings run on the Agent workbench's settings Host (one Harness version for the whole product); with the
+          // panel off or unavailable there are none.
+          if (!harnessSettings) throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
           if(action==='history'){
             // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
             const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
