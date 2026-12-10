@@ -62,8 +62,10 @@ Layout and mapping (reviews of 354e90df and 48caec55):
 The reading is versioned on the prepared session (``SESSION_KEY`` through the
 import gate, services.imports._READING_GATES) like the long-number reading. A
 source records it (``RECEIPT_KEY``) when its header had a column this reading
-reads otherwise (``AFFECTED``, computed from headers only); a committed source
-is never re-read.
+reads otherwise (``AFFECTED``, computed from headers only). The import gate
+never re-reads a committed source; after an upgrade the automatic re-read
+(services.upgrade_reread, generation 6) reads retained originals by this
+reading, and the user may revert it.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
