@@ -5,8 +5,8 @@ remark such as 账户余额不足以扣款, which names a balance and later 以)
 whole table region's units unknown. Since this reading (maintainer ruling of 2026-12-10; the advisor's
 conservative ruling on ebf339e) collecting unit statements and releasing
 record-row cues share one feature test (unit_suspicion). A suspect cell of a
-valid record row is released only as a pure narrative (WA) or a remark whose
-amounts are the row's own (WB); every other suspect cell, and any suspect
+valid record row is released only as a pure narrative (WA), a remark whose
+amounts are the row's own (WB), or one that only mentions a quantity (WC); every other suspect cell, and any suspect
 cell of a line with no transaction or before the header, keeps the region's
 former rule: converted where verified, otherwise held.
 

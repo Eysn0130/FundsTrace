@@ -4,8 +4,8 @@ Advisor's ruling of 2026-12-10 on ebf339e: collecting unit statements and
 releasing record-row cues share one feature function. ``features(text)``
 returns the scale hits (T1 to T5) and the hits pointing to amounts (M, S, V);
 ``suspect`` says whether a cell may be a unit statement (any of five rules);
-``wa`` and ``wb`` are the only two releases (a pure narrative, or a remark
-whose amounts are this row's own). Everything else keeps the region's rule:
+``wa``, ``wb`` and ``wc`` are the only releases (a pure narrative, a remark
+whose amounts are this row's own, or one only mentioning a quantity). Everything else keeps the region's rule:
 converted where the existing check verifies the scale, otherwise held.
 
 Pure functions over text; no state, no configuration.
