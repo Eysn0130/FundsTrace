@@ -12,6 +12,7 @@ window.addEventListener('funds-trace:workbench', event => {
 if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent-preview') && process.isMainFrame) {
   contextBridge.exposeInMainWorld('FundsAgentWorkbench', Object.freeze({
     open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),
+    tools: () => ipcRenderer.invoke('fundstrace:agent-tools'),
     revoke: () => ipcRenderer.sendSync('fundstrace:agent-revoke'),
   }));
 }

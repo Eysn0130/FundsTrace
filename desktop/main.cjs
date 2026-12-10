@@ -221,7 +221,7 @@ else {
         const contentsId = contents.id;
         if (agentWorkbench) {
           contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
-            if (mainFrame && !sameDocument) agentGateway?.close(contentsId);
+            if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
           });
           contents.once('destroyed', () => agentGateway?.forget(contentsId));
         }
@@ -442,6 +442,10 @@ else {
         harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
           settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
         origin = agentGateway.origin;
+        ipcMain.handle('fundstrace:agent-tools', event => {
+          if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
+          return agentGateway.openTools(event.sender.id).catch(error => { console.error('[agent-workbench] tools failed:', error?.message); throw Error('工具未能启动'); });
+        });
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
           return agentGateway.open(event.sender.id, caseId).catch(error => { console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动'); });
