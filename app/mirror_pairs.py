@@ -2149,6 +2149,14 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # A payment the 120-second or same-day rule withheld (unequal counts, numbers of a date-only record)
     # still competes here but never folds: the reason it waits holds across days too (item 5).
     pairs = [(payer, payee) for payer, payee in pairs if payer["cls"] not in withheld and payee["cls"] not in withheld]
+    # Candidate (external review of 2026-12-10, item 2; advisor ruling of the same day): balances that
+    # chain prove the visible rows, not that no net-zero pair is missing between them, so a pair of two
+    # days folds only when the two records also name one number (the same serial, a declared reference,
+    # an order number, or the other bank's serial); otherwise it waits with a dot.
+    pairs = [(payer, payee) for payer, payee in pairs
+             if any(_shares(table, payer["id"], payee["id"]) for table in (references, orders))
+             or _evident_serial(payer.get("trade_no")) is not None
+             and _evident_serial(payer.get("trade_no")) == _evident_serial(payee.get("trade_no"))]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
     # Each ledger must show it lacks no record between the two (P0-M): a
