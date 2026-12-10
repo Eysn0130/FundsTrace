@@ -83,6 +83,19 @@ def test_a_remark_counting_a_quantity_without_an_amount_subject_keeps_every_row(
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
 
 
+RELEASED = ["本行人民币活期转账", "合同款人民币转入", "同城人民币跨行转账", "活期计息入账", "本行同名账户人民币转入",
+            "以上款项均已到账，余额以实际为准"]
+
+
+@pytest.mark.parametrize("place", ["remark", "summary", "other"])
+@pytest.mark.parametrize("note", RELEASED)
+def test_a_currency_or_an_ordinary_word_in_a_remark_states_no_unit(note, place):
+    """A currency changes no magnitude; 合同, 同城, 计息 and a scope word without any unit are plain words."""
+    column = {"remark": NOTE, "summary": SUMMARY, "other": NAME}[place]
+    amounts, held = read(csv_bytes(records([note] * 4, column)))
+    assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
+
+
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("note", ["此笔按万元列示", "这笔余额以万元为准"])
 def test_a_remark_naming_only_its_record_withholds_only_its_row(note, profile):
@@ -117,9 +130,15 @@ DECLARATIONS = [
     # a scope word or a ratio never releases.
     "金额按10000元", "金额以1万元", "金额以一万元", "金额以人民币2万元", "本表金额均按1000元", "金额以1万元为一档",
     "数额按2万元一个数", "金额已按1:10000缩小",
+    # Real-case replay of c2a9d4b: a currency counted in, 下同, a counting 计.
+    "以人民币万元为单位", "金额以人民币计", "单位：人民币元", "以下同：单位万元", "本笔起按万元计",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
+
+
+# Read by the former reading as this row's only (its 本笔 scope); it reaches the rows after it.
+TIGHTENED = {"本笔起按万元计"}
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
@@ -132,7 +151,8 @@ def test_every_declaration_wording_reads_as_the_former_reading_did(statement, pl
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
     current = read(raw)
-    assert current == read(raw, reading=False)
+    if statement not in TIGHTENED:
+        assert current == read(raw, reading=False)
     if place in ("remark", "footer"):
         assert current[0] == [] and {reason for _row, reason in current[1]} == {"unknown_unit"}, current
 
