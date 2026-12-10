@@ -75,7 +75,7 @@ _ASSIGNING_MARK = re.compile(r"[:=(\[]\s*$")
 _ASSIGNING_WORD = re.compile(rf"(?:以|按|用|依|照|为|為|是){_FILL}$")
 # 4. Words that change a magnitude in themselves. 扣除 and 除外 divide nothing.
 _SCALING = re.compile(
-    r"单位|單位|乘|(?<!扣)除(?!外)|×|\*|÷|[0-9]\s*/\s*[0-9]|小数点|移位|右移|左移|位|倍|面额|缩小|放大|扩大|比例|"
+    r"单位|單位|乘|(?<![去扣剔删排免解清])除(?!外|另有|非|了|去)|×|\*|÷|[0-9]\s*/\s*[0-9]|小数点|移位|右移|左移|位|倍|面额|缩小|放大|扩大|比例|"
     r"代表|等于|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
     r"(?<![a-z])(?:cents?|units?|scaled?|denominat[a-z]*|in|thousands?|millions?|[0-9]*k|w)(?![a-z])|"
     # The ASCII unit words of the table reader (yuan, cny, cent, jiao, ...) and the letter scales.
@@ -90,7 +90,8 @@ _REGION_WORDS = re.compile(r"本表|全表|整表|表内|本页|以下|以上|�
 _SPACED_LETTERS = re.compile(r"(?<![a-z])[a-z](?:\s[a-z])+(?![a-z])")
 # A number may stand in the cell, never right after a word that counts in it,
 # and never beside a counting verb.
-_NUMBER_COUNTED = re.compile(rf"(?:以|按|用|依|照|为|為|是|每|代表|等于|折合){_FILL}[0-9]")
+_NUMBER_COUNTED = re.compile(rf"(?:以|按|(?<![费使应作借调启日零动引信专适占挪备通利采])用|依|照|为|為|是|每|代表|等于|折合)"
+                             rf"{_FILL}[0-9]")
 # After a colon or equals sign a number is counted only when what precedes it
 # names a measure (金额=10000, 倍率:100); a key and its value (ref=1234) are not.
 _KEYED_NUMBER = re.compile(rf"[:=]{_FILL}[0-9]")
@@ -535,7 +536,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                     continue
                 amounts = unit_suspicion.row_amounts(rows[pos - 1], mappings[region])
                 if scope not in {"另表", "本文件"} and all(
-                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) for text in (value, *texts)):
+                        unit_suspicion.wa(text) or unit_suspicion.wb(text, amounts) or unit_suspicion.wc(text)
+                        for text in (value, *texts)):
                     continue
             claim = claim or ("", "", "")
             if claim[0] in {"本行", "本笔"}:

@@ -74,7 +74,7 @@ _T2_WORD = re.compile(r"(?<![a-z0-9])(?:[0-9]+k|k|m|mm|mn|mio|mil|bn|bil|w|thou|
 # inside a run of letters and digits (AB12X34CD, 2x3) it is part of a code.
 _T3 = re.compile(r"[×*÷/^]\s*[0-9]|[0-9]\s*[×*÷/^]|(?<![a-z0-9])x\s*[0-9]|[0-9]\s+x\s+[0-9]|[0-9]\s*x(?![a-z0-9])|"
                  r"[0-9]\s*[%‰‱]|(?<![a-z0-9])[0-9]+(?:\.[0-9]+)?e[0-9]+(?![a-z0-9])|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
-                 r"[百千万]分之|倍|减半|折半|对半|翻番|乘|(?<!扣)除(?!外|另有|非)|缩小|放大|扩大|小数点|移位|"
+                 r"[百千万]分之|倍|减半|折半|对半|翻番|乘|(?<![去扣剔删排免解清])除(?!外|另有|非|了|去)|缩小|放大|扩大|小数点|移位|"
                  r"(?<![a-z])(?:half|double|twice|times|per)(?![a-z])|multipl|divid")
 # T4: a currency other than the default. 人民币 counts only where something is counted in it.
 _DEFAULT = re.compile(r"人民币|(?<![a-z])(?:rmb|cny)(?![a-z])")
@@ -85,7 +85,12 @@ _T4 = re.compile(rf"{_CURRENCY_NAMES}|折算币|本位币|原币|外币|本币|�
 _M = re.compile(r"金额|数额|发生额|余额|款额|数字|数值|数目|原值|原始|表列|导出|流水|"
                 r"(?<![a-z])(?:amount|balance|figure|value|number|sum|shown|original)")
 _S_EXTRA = re.compile(r"整份|本账单|本对账单|本流水|本明细|每|各|(?<![a-z])(?:all|each|every|entire)(?![a-z])")
-_V = re.compile(rf"{_VERBS}|单位|口径|以|按|用|依|照|(?<![a-z])(?:in|stated|expressed|denominated|presented|reported)"
+# 用 assigns only as a connective: never in 费用, 使用, 用途, 用于, 信用 and the like;
+# 采用 only with 计 or 列示 after it.
+_YONG = r"(?<![费使应作借调启日零动引信专适占挪备通利采])用(?!途|于)|采用(?=.{0,6}(?:计|列示))"
+# 计 of 共计, 合计, 总计, 累计, 小计, 计息, 计费 and the like counts nothing.
+_V_VERBS = _VERBS.replace("计|", r"(?<![共合总累小统會会设])计(?!息|费|提|收|划|算机)|", 1)
+_V = re.compile(rf"{_V_VERBS}|单位|口径|以|按|{_YONG}|依|照|(?<![a-z])(?:in|stated|expressed|denominated|presented|reported)"
                 rf"(?![a-z])|[:=(（]\s*(?=[0-9{_NUMERALS}十百千万亿分角厘])|[为是](?=[0-9{_NUMERALS}十百千万亿分角厘])")
 # Rule 4: an amount word, an assigning structure and an object not of the closed narrative words.
 # 为 in 为主, 为准, 为限, 为宜, 为止, 为由, 为例 assigns nothing (以账户余额为主).
@@ -188,10 +193,20 @@ def classes(text):
     return found
 
 
+# An address or code of hex digits, colons and dots (IPv4, IPv6, MAC, UUID) states nothing.
+_ADDRESS = re.compile(r"[0-9a-f:.\-\s]+")
+
+
+def address(text):
+    spaced, compact = normalize(text)
+    return bool(compact and _ADDRESS.fullmatch(spaced) and re.search(r"[0-9a-f]+[:.\-][0-9a-f]+", compact)
+                and not re.fullmatch(r"[+-]?[0-9][0-9,]*(?:\.[0-9]+)?", compact))
+
+
 @lru_cache(maxsize=65536)
 def suspect(text):
     """Whether a cell may state a unit by rules 2 to 4 (rule 1 is the former cue; rule 5 is two cells)."""
-    if not (isinstance(text, str) and text.strip() and prefilter(text)):
+    if not (isinstance(text, str) and text.strip() and prefilter(text)) or address(text):
         return False
     # 单位：元, 金额单位（人民币元）: the base unit changes no figure (as the former reading).
     if _units()._BASE_UNIT_CAPTION.fullmatch(normalize(text)[1].rstrip("。.")):
@@ -207,6 +222,8 @@ _RIGHT_START = re.compile(rf"^\s*(?:[(\[（【《]|{_CURRENCY_NAMES}|人民币|r
 
 def adjacent(left, right):
     """Rule 5: two neighbouring cells joined at their boundary (所有交易金额 | （人民币万元））."""
+    if address(left) or address(right):
+        return False
     a, _ = normalize(left)
     b, _ = normalize(right)
     return bool(a and b and _LEFT_END.search(a) and _RIGHT_START.search(b))
@@ -270,3 +287,21 @@ def row_amounts(row, candidates):
                 continue
             found.add(abs(Decimal(amount)))
     return found
+
+
+# WC: a record row's remark whose only scale is a quantity (费用9万, 三千), with no
+# amount word, scope, assigning word, other scale, currency or 单位: nothing it
+# says can make a magnitude statement.
+_COUNTED_QUANTITY = re.compile(r"[0-9零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][0-9.,零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾]*"
+                               r"[十拾百佰千仟万萬亿億]+(?:元|圆|块)?")
+
+
+@lru_cache(maxsize=65536)
+def wc(text):
+    spaced, compact = normalize(text)
+    hit = features(text)
+    if hit["R"] or hit["T"] != {"T1"} or "单位" in compact:
+        return False
+    rest = _COUNTED_QUANTITY.sub(" ", _plain_numbers(spaced))
+    rest = _NON_UNIT.sub(" ", rest)
+    return not (_T1.search(rest) or re.search(f"[{_NUMERALS}]", rest) or _T4.search(_DEFAULT.sub(" ", rest)))

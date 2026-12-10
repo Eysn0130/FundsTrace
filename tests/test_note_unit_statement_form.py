@@ -71,14 +71,14 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_a_remark_mentioning_an_amount_keeps_the_region(profile):
-    """Rather held than read at a wrong magnitude (external review of c00dfb3): a remark with a unit,
-    scale or numeral is never released, even one only mentioning an amount."""
+def test_a_remark_only_mentioning_a_quantity_is_released_by_wc(profile):
+    """WC (real-case review of e80ad80): the only scale is a quantity (2万元, 5千元) and nothing names an
+    amount, a scope or an assignment, so no magnitude can be stated; the former reading held the region."""
     for note in ("本行ATM存款2万元", "本行代发工资3笔共计5千元"):
         raw = csv_bytes(records(["", note, "", ""]))
         amounts, held = read(raw, profile)
-        assert (amounts, held) == read(raw, profile, reading=False)
-        assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}, (note, held)
+        assert read(raw, profile, reading=False)[0] == []
+        assert amounts == AMOUNTS, (note, held)
 
 
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
@@ -473,7 +473,7 @@ ASTRA_CASES = [
     ("ordinary_control", "账户余额足以支付本期费用", "备注", "1"),
 ]
 # Scenarios the review expects booked: the only ones a narrow release or a verified scale may book.
-ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"],
+ASTRA_BOOKED = {"ordinary_hold": ["2.00", "3.00"], "ordinary_control": ["2.00", "3.00"], "ordinary": ["2.00", "3.00"],
                 "bound": ["20000.00", "30000.00"], "row_only": ["20000.00", "3.00"],
                 "scope_control": ["1200.00", "3.00"]}
 

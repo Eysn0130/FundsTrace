@@ -260,7 +260,9 @@ RELEASED = ["以账户余额为主", "备注：以账户余额为主核对", "re
             "可用余额以银行系统记录为准", "可追溯计量的业务", "本行人民币活期转账", "活期计息入账",
             "2026-07-01 10:00:00到账", "订单号:20261210123",
             # Real-case review of dceeabe: 为主 assigns nothing; an x inside a code is no multiplier.
-            "余额以实际为准", "订单号AB12X34CD", "流水号12E34AB"]
+            "余额以实际为准", "订单号AB12X34CD", "流水号12E34AB",
+            # Real-case review of e80ad80: 除 in 去除, 分 in 部分 and 分公司, 用 in 费用 and 信用; a bare quantity (WC).
+            "去除暂估部分", "辽宁分公司", "费用9万", "费用9万盛港", "使用信用卡支付"]
 
 
 @pytest.mark.parametrize("place", ["note", "summary", "extra"])
@@ -359,3 +361,20 @@ def test_a_fixed_phrase_with_wei_assigns_nothing(text):
 def test_an_over_long_number_is_not_comparable():
     from app import unit_suspicion
     assert not unit_suspicion.wb("本笔手续费" + "1" * 35 + "元", {Decimal(5)})
+
+
+@pytest.mark.parametrize("text", ["金额9万", "单位万", "以万计", "按9万元", "9万=1"])
+def test_a_quantity_beside_an_amount_or_assigning_word_keeps_the_region(text):
+    check(text, "1", "held", "note")
+
+
+def test_address_columns_state_nothing():
+    """Unmapped IP and MAC address columns hold hex digits, colons and dots: values, not statements."""
+    header = [*HEADER, "IP地址", "MAC地址", "IPv6地址"]
+    rows = [header] + [[f"2026-07-0{i + 1} 10:00:00", "SYN-A", "合成甲", "SYN-B", "合成乙", "出", str(i + 2), "CNY",
+                        "", "", "", ip, mac, v6] for i, (ip, mac, v6) in enumerate([
+                            ("192.168.1.10", "00:1A:2B:3C:4D:5E", "fe80::1ff:fe23:4567:890a"),
+                            ("10.0.0.2", "00-1A-2B-3C-4D-5F", "2001:db8::8a2e:370:7334")])]
+    stream = io.StringIO(newline="")
+    csv.writer(stream, lineterminator="\n").writerows(rows)
+    assert booked(stream.getvalue().encode(), ".csv") == {"2026-07-01": Decimal(2), "2026-07-02": Decimal(3)}
