@@ -18,7 +18,7 @@ import socket
 import struct
 import subprocess
 import sys
-from threading import Lock, Timer
+from threading import Event, Lock, Thread, Timer
 from time import monotonic, sleep
 from types import MappingProxyType, SimpleNamespace
 
@@ -70,6 +70,14 @@ class Unavailable(ProviderError):
             raise ValueError("Unregistered model runtime reason")
         super().__init__(reason)
         self.reason = reason
+
+
+class FrontBusy(Exception):
+    """The background review needs Qwen now; the foreground may retry shortly."""
+
+
+class FrontLoading(Exception):
+    """Qwen is still loading for the foreground; the load continues."""
 
 
 class _StartFailed(Exception):
@@ -375,6 +383,12 @@ class ModelRuntime:
         self._closed = False
         self._failed_starts = 0
         self.last_start_failure = None
+        # The foreground agent shares the background's Qwen process. The background has priority:
+        # while a lease needs Qwen the foreground is refused, and its requests in flight are cut.
+        self._front_active = 0
+        self._front_loading = None
+        self._background_qwen = False
+        self._front_yield = []
         exclude = exclude_from_error_reporting or _exclude_from_error_reporting
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
@@ -452,6 +466,8 @@ class ModelRuntime:
             token = object()
             self._lease = token
             try:
+                if RECHECK in roles:
+                    self._claim_qwen()
                 for role in roles:
                     self._ensure(role)
                 endpoints = _Endpoints(self, token)
@@ -461,16 +477,38 @@ class ModelRuntime:
             finally:
                 self._lease = None
                 with self._state:
-                    if not self._closed:
-                        self._idle = Timer(IDLE_SECONDS, self._unload_idle)
-                        self._idle.daemon = True
-                        self._idle.start()
+                    self._background_qwen = False
+                    self._arm_idle()
         finally:
             self._lease_lock.release()
+
+    def _arm_idle(self):
+        # Under self._state. Foreground use counts as use: the idle clock restarts after it too.
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+        if not self._closed:
+            self._idle = Timer(IDLE_SECONDS, self._unload_idle)
+            self._idle.daemon = True
+            self._idle.start()
+
+    def _claim_qwen(self):
+        with self._state:
+            if self._background_qwen:
+                return
+            self._background_qwen = True
+            cut = list(self._front_yield)
+        for callback in cut:
+            try:
+                callback()
+            except Exception:
+                pass
 
     def _endpoint(self, role, lease, deadline):
         if lease is not self._lease:
             raise ProviderError("model lease ended")
+        if role == RECHECK:
+            self._claim_qwen()
         return ("127.0.0.1", self._ensure(role, deadline))
 
     def _ensure(self, role, deadline=None):
@@ -571,10 +609,70 @@ class ModelRuntime:
         if not self._lease_lock.acquire(blocking=False):
             return
         try:
+            with self._state:
+                if self._front_active or self._front_loading is not None:
+                    return
             for role in ROLES:
                 self._stop(role)
         finally:
             self._lease_lock.release()
+
+    # -- the foreground agent's channel (app.services.agent_model)
+
+    def front_reason(self):
+        """Why the foreground agent cannot use Qwen, or None. Never starts a process."""
+        return self._reason()
+
+    def on_front_yield(self, callback):
+        """`callback()` runs (on the background's thread) when a lease takes Qwen: it cuts the foreground's requests."""
+        with self._state:
+            self._front_yield.append(callback)
+
+    @contextmanager
+    def front(self, wait):
+        """Qwen's loopback port for one foreground request. Loads Qwen if needed and waits up to `wait`
+        seconds; a slower load continues in the background (FrontLoading). Refused while a lease needs
+        Qwen (FrontBusy). The request counts as use for the idle unload."""
+        if reason := self._reason():
+            raise Unavailable(reason)
+        with self._state:
+            if self._background_qwen:
+                raise FrontBusy()
+            process = self._processes.get(RECHECK)
+            ready = process is not None and process.alive() and process.build is not None
+            loading = self._front_loading
+            if not ready and loading is None:
+                loading = self._front_loading = Event()
+                Thread(target=self._front_load, args=(loading,), daemon=True, name="agent-model-load").start()
+            self._front_active += 1
+        try:
+            if not ready and not loading.wait(wait):
+                raise FrontLoading()
+            with self._state:
+                if self._background_qwen:
+                    raise FrontBusy()
+                process = self._processes.get(RECHECK)
+                port = process.port if process is not None and process.alive() and process.build else None
+            if port is None:
+                if reason := self._reason():
+                    raise Unavailable(reason)
+                raise FrontLoading()
+            yield port
+        finally:
+            with self._state:
+                self._front_active -= 1
+                if self._lease is None:
+                    self._arm_idle()
+
+    def _front_load(self, done):
+        try:
+            self._ensure(RECHECK)
+        except Exception:
+            pass
+        finally:
+            with self._state:
+                self._front_loading = None
+            done.set()
 
     def close(self):
         """End every model process now; later leases are refused. Safe from any thread."""

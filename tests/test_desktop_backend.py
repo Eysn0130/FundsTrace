@@ -162,6 +162,10 @@ def test_desktop_front_door_rejects_missing_duplicate_cross_origin_and_wrong_hos
         assert_owned_desktop_csp(response)
         assert client.get("/__desktop/health", headers=HEADER).json() == {
             "protocol": 1, "service": "FundsTrace", "ready": True}
+        # The panel's default model is Main's alone: same front door, and without models it says why.
+        assert client.get("/__desktop/agent-model", headers={}).status_code == 403
+        assert client.get("/__desktop/agent-model", headers=HEADER).json() == {
+            "available": False, "reason": "runtime_absent"}
 
 
 @pytest.mark.parametrize("path", ["/", "/workspace/?embedded=1&surface=cases&case_id=2", "/analysis?embedded=1&case_id=2"])

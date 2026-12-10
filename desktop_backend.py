@@ -173,6 +173,10 @@ class DesktopBoundary:
             return await reply(403, {"error": "desktop_session_required"})
         if scope["path"] == "/__desktop/health" and scope["method"] == "GET":
             return await reply(200, {"protocol": PROTOCOL, "service": "FundsTrace", "ready": True})
+        if scope["path"] == "/__desktop/agent-model" and scope["method"] == "GET":
+            # The panel's default model for Main only: the key never reaches a renderer or a log.
+            from app.services import agent_model
+            return await reply(200, agent_model.describe(self.application))
         from app.services import book_scope
         books = book_scope.active
         if books and not books.permits_http(scope):
@@ -330,6 +334,8 @@ def main():
             server.run(sockets=[listener])
         finally:
             if runtime is not None:
+                from app.services import agent_model
+                agent_model.close(app)
                 runtime.close()
             with db._lock:
                 if db._con is not None:

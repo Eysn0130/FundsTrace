@@ -29,6 +29,8 @@ def main():
     ready_at = time.monotonic() + mode.get("load_seconds", 0)
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *_args):
             pass
 
@@ -60,6 +62,30 @@ def main():
                                  "probabilities": {code: 0.5 for code in question["criteria"]}}
                            for key, question in body["questions"].items()}
                 return self.reply(200, {"answers": answers, "usage": {"input_tokens": 9, "output_tokens": 0}})
+            if self.path == "/v1/chat/completions":
+                # The headers the forwarder passed on, for the agent channel's tests.
+                (HERE / f"chat-{os.getpid()}.json").write_text(json.dumps(
+                    {"headers": {k.lower(): v for k, v in self.headers.items()}, "body": body}))
+                if not body.get("stream"):
+                    return self.reply(200, {"object": "chat.completion", "model": alias, "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": "合成回答"}, "finish_reason": "stop"}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    for index in range(mode.get("stream_chunks", 3)):
+                        event = json.dumps({"choices": [{"index": 0, "delta": {"content": f"片{index}"}}]})
+                        data = f"data: {event}\n\n".encode()
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                        self.wfile.flush()
+                        time.sleep(mode.get("chunk_seconds", 0))
+                    done = b"data: [DONE]\n\n"
+                    self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(done), done))
+                except OSError:
+                    # The client went away: stop generating, as llama-server does.
+                    (HERE / f"cut-{os.getpid()}.json").write_text("{}")
+                return
             self.reply(404, {})
 
     class Server(ThreadingHTTPServer):
