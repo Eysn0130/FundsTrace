@@ -75,11 +75,17 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   async function outputsRoute(req,res,view,target) {
     const host = view.binding?.host;
     if (!host?.work) { res.writeHead(410).end(); return; }
+    // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
+    const caseRelative = id => !path.isAbsolute(id) ? id : id.startsWith(host.work + path.sep) ? id.slice(host.work.length + 1) : '';
     const url = new URL(target,'http://local'), action = url.pathname.slice((prefix+'outputs/').length);
     const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
     if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
     // A shown board checks for changes made elsewhere (by the Agent, another window) while it has none of its own.
-    if (action === 'read' && req.method === 'GET') { json(200,await readCanvas(host.work,url.searchParams.get('id') ?? '').catch(() => null)); return; }
+    if (action === 'read' && req.method === 'GET') {
+      const latest = await readCanvas(host.work,caseRelative(url.searchParams.get('id') ?? '')).catch(() => null);
+      // Unchanged since the hash the board already holds: the hash alone, not the whole text again.
+      json(200,latest && latest.hash === url.searchParams.get('known') ? {hash:latest.hash} : latest); return;
+    }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
     if (req.method === 'POST' && ['rename','trash','reveal','open','save','create'].includes(action)) {
       // A board can be large; every other action is a few names.
@@ -89,7 +95,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       for await (const chunk of req) { size += chunk.length; if (size > limit) { res.writeHead(413).end(); return; } chunks.push(chunk); }
       let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
       // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
-      if (typeof input?.id === 'string' && path.isAbsolute(input.id)) input.id = input.id.startsWith(host.work + path.sep) ? input.id.slice(host.work.length + 1) : '';
+      if (typeof input?.id === 'string') input.id = caseRelative(input.id);
       if (action === 'save') { json(200,await saveCanvas(host.work,input.id,input.text,input.base).catch(() => ({saved:false}))); return; }
       if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }
       if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }

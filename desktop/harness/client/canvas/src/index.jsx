@@ -126,7 +126,9 @@ function Board({initial, resourceAddress, host}) {
     const text = pending.current;
     if (text === null || saving.current) return;
     pending.current = null; saving.current = true;
-    const result = path ? await host.save(path, text, base.current) : {saved: false};
+    // Never a blind write: without the file's hash as base, read it first; unreadable means not saved.
+    if (path && base.current === null) base.current = (await host.read(path))?.hash ?? null;
+    const result = path && base.current !== null ? await host.save(path, text, base.current) : {saved: false};
     saving.current = false;
     if (result.saved) { base.current = result.hash; if (pending.current === null) setState('已保存'); else flush(); return; }
     if (result.conflict) {
@@ -160,7 +162,7 @@ function Board({initial, resourceAddress, host}) {
   // Closing the tab or switching files right after a change still saves it.
   useEffect(() => () => {
     clearTimeout(timer.current);
-    if (pending.current !== null && path) host.save(path, pending.current, base.current, {keepalive: true});
+    if (pending.current !== null && path && base.current !== null) host.save(path, pending.current, base.current, {keepalive: true});
   }, [path]);
 
   // The file as it is now: its hash is the base for saves; while nothing is waiting, changes made elsewhere show.
@@ -170,8 +172,8 @@ function Board({initial, resourceAddress, host}) {
     const check = async () => {
       if (stopped || saving.current || pending.current !== null) return;
       if (base.current !== null && (document.hidden || !board.current?.offsetParent)) return;
-      const latest = await host.read(path);
-      if (stopped || !latest || saving.current || pending.current !== null) return;
+      const latest = await host.read(path, base.current);
+      if (stopped || !latest || typeof latest.text !== 'string' || saving.current || pending.current !== null) return;
       if (base.current === null) { base.current = latest.hash; if (latest.text.trim() && latest.text !== initial.text) adopt(latest); }
       else if (latest.hash !== base.current) adopt(latest);
     };
@@ -316,10 +318,11 @@ export function apply(ctx) {
       const result = response?.ok ? await response.json().catch(() => null) : null;
       return result && typeof result === 'object' ? result : {saved: false};
     },
-    async read(id) {
-      const response = await fetch('/__agent/outputs/read?id=' + encodeURIComponent(id), {cache: 'no-store'}).catch(() => null);
+    // With `known`, an unchanged file answers with its hash only (no text).
+    async read(id, known = null) {
+      const response = await fetch('/__agent/outputs/read?id=' + encodeURIComponent(id) + (known ? '&known=' + known : ''), {cache: 'no-store'}).catch(() => null);
       const result = response?.ok ? await response.json().catch(() => null) : null;
-      return typeof result?.text === 'string' && typeof result.hash === 'string' ? result : null;
+      return typeof result?.hash === 'string' ? result : null;
     },
     openFile(file) {
       const session = sessionOf(lastAddress);

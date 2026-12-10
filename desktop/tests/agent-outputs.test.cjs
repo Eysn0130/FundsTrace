@@ -93,10 +93,11 @@ test('白板: a new board is an empty JSON Canvas file; saves replace it whole a
   assert.equal(fs.readFileSync(path.join(work, '白板.canvas'), 'utf8'), agent);
   // Large boards with multi-byte text keep every character.
   const big = JSON.stringify({ nodes: Array.from({ length: 4000 }, (_, i) => ({ id: 'n' + i, type: 'text', x: i, y: 0, width: 200, height: 60, text: '合成流水说明第' + i + '条' })), edges: [] });
-  assert.equal((await saveCanvas(work, '白板.canvas', big)).saved, true);
+  assert.deepEqual(await saveCanvas(work, '白板.canvas', big), { saved: false, conflict: true }, 'no base, no write');
+  assert.equal((await saveCanvas(work, '白板.canvas', big, (await readCanvas(work, '白板.canvas')).hash)).saved, true);
   assert.equal((await readCanvas(work, '白板.canvas')).text, big);
   for (const [id, text] of [['白板.canvas', 'not json'], ['白板.canvas', '[]'], ['notes.md', board], ['missing.canvas', board], ['../x.canvas', board]]) {
-    assert.equal((await saveCanvas(work, id, text)).saved, false, id + ' ' + text.slice(0, 10));
+    assert.equal((await saveCanvas(work, id, text, (await readCanvas(work, '白板.canvas')).hash)).saved, false, id + ' ' + text.slice(0, 10));
   }
   assert.equal(await readCanvas(work, '../x.canvas'), null);
   assert.equal(await readCanvas(work, 'notes.md'), null);

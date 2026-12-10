@@ -116,8 +116,8 @@ async function writeWhole(file, text) {
 /** Save a board the user edited: an existing .canvas file in the case folder, with JSON Canvas content. */
 const digest = text => createHash('sha256').update(text).digest('hex');
 /**
- * Replace a board whole. With `base` (the hash of the text the board last read or wrote), a file changed elsewhere
- * since is left alone and reported as a conflict, so the Agent's or another window's change is never overwritten.
+ * Replace a board whole. `base` is the hash of the text the board last read or wrote: a file changed elsewhere since
+ * (or a save without a base) is left alone and reported as a conflict, so no change made elsewhere is overwritten.
  */
 export async function saveCanvas(work, id, text, base) {
   if (!canvasName(id) || typeof text !== 'string' || Buffer.byteLength(text) > CANVAS_LIMIT) return {saved: false};
@@ -126,7 +126,8 @@ export async function saveCanvas(work, id, text, base) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return {saved: false};
   const file = await resolveOutput(work, id);
   if (!file) return {saved: false};
-  if (typeof base === 'string' && digest(await readFile(file)) !== base) return {saved: false, conflict: true};
+  // A base is required: a write that has not read the file first could overwrite a change it never saw.
+  if (typeof base !== 'string' || digest(await readFile(file)) !== base) return {saved: false, conflict: true};
   await writeWhole(file, text);
   return {saved: true, hash: digest(Buffer.from(text))};
 }
