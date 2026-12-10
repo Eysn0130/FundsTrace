@@ -64,7 +64,7 @@ test('unpacks once to the versioned folder with progress, then only checks', { s
   assert.equal(runtimeDir, path.join(f.root, `h-${ID}`));
   assert.equal(fs.readFileSync(path.join(f.root, `h-${ID}.ok`), 'utf8'), ID);
   assert.ok(first.states.some(s => s.state === 'preparing' && s.done > 0 && s.done <= s.total));
-  assert.deepEqual(first.unpack.state(), { state: 'ready', done: f.receipt.entries, total: f.receipt.entries });
+  assert.deepEqual(first.unpack.state().harness, { state: 'ready', done: f.receipt.entries, total: f.receipt.entries });
   for (const s of first.states) assert.deepEqual(Object.keys(s).sort(), ['done', 'state', 'total']);
 
   let unpacked = false, verified = 0;
@@ -94,7 +94,7 @@ test('two failures end in a stated reason, without paths, and nothing half done 
   const { unpack } = service(f, { verify: () => { calls++; return Promise.reject(Object.assign(Error('x'), { code: 'verify_failed' })); } });
   await assert.rejects(unpack.ready(), { code: 'verify_failed' });
   assert.equal(calls, 2);
-  assert.deepEqual(unpack.state(), { state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
+  assert.deepEqual(unpack.state().harness, { state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
   assert.equal(fs.existsSync(path.join(f.root, `h-${ID}`)), false);
   assert.equal(fs.existsSync(path.join(f.root, `h-${ID}.ok`)), false);
 
@@ -140,4 +140,13 @@ test('a root too long for MAX_PATH falls back to its short form, then states pat
   const long = runtimeUnpack({ resourcesPath: f2.resources, root: path.join(f2.base, 'x'.repeat(40), 'r'), tar: TAR, verify: checked,
     freeBytes: async () => 1e12, shorten: async () => short });
   assert.equal((await long.ready()).runtimeDir, path.join(short, `h-${ID}`));
+});
+
+test('the tree goes to LocalAppData\\FundsTrace\\r, and a package without archives uses the tree it carries', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-unpack-fallback-'));
+  const unpack = runtimeUnpack({ resourcesPath: base, localAppData: path.join(base, 'Local') });
+  assert.deepEqual(await unpack.ready('harness'), { runtimeDir: path.join(base, 'harness-runtime') });
+  assert.equal(unpack.state().harness.state, 'ready');
+  assert.equal(fs.existsSync(path.join(base, 'Local')), false, 'nothing is created when nothing is unpacked');
+  fs.rmSync(base, { recursive: true, force: true });
 });

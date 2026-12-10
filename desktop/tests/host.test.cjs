@@ -284,7 +284,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -310,7 +310,7 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   const adapter = builder.extraResources[3].filter;
   for (const kept of ['workbench/**', 'policy/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
   for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
-  // The stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; another platform's pack is refused (receipts are per target).
+  // Other platforms: the stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; Windows ships it as an archive (runtime-unpack.cjs). Another platform's pack is refused (receipts are per target).
   await assert.rejects(builder.afterPack({ electronPlatformName: process.platform === 'win32' ? 'darwin' : 'win32', appOutDir: '/nonexistent',
     packager: { getResourcesDir: dir => path.join(dir, 'resources') } }), /its own platform/);
   // Missing native backend must fail rather than create an Electron-only package.

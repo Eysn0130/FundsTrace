@@ -49,9 +49,10 @@ function shortPath(folder) {
     (error, stdout) => resolve(!error && stdout.trim() ? stdout.trim() : folder)));
 }
 
-async function verifyInWorker(dir) {
+// The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
+async function verifyInWorker(dir, resourcesPath) {
   const { Worker } = require('node:worker_threads');
-  const verifier = path.join(__dirname, 'harness', 'runtime', 'verify.cjs');
+  const verifier = path.join(resourcesPath, 'harness-adapter', 'runtime', 'verify.cjs');
   await new Promise((resolve, reject) => {
     const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: 'full' })
       .then(() => process.exit(0), () => process.exit(1))`, { eval: true });
@@ -60,8 +61,10 @@ async function verifyInWorker(dir) {
   });
 }
 
+// Main (desktop/main.cjs harnessRuntime) passes the Local AppData folder; the tree goes beside the models
+// (LocalAppData\FundsTrace\models), in LocalAppData\FundsTrace\r, which the uninstaller removes.
 function runtimeUnpack({
-  resourcesPath, root, notify = () => {},
+  resourcesPath, localAppData, root = path.join(localAppData, 'FundsTrace', 'r'), notify = () => {},
   tar = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'),
   verify = verifyInWorker, shorten = shortPath, freeBytes = async dir => {
     const stat = await fsp.statfs(dir);
@@ -122,6 +125,8 @@ function runtimeUnpack({
   }
 
   async function prepare() {
+    // Packages for other platforms carry the tree itself (electron-builder.cjs): nothing to unpack.
+    if (!fs.existsSync(path.join(resourcesPath, 'runtime-archives.json'))) return { runtimeDir: path.join(resourcesPath, 'harness-runtime') };
     const receipt = readReceipt(resourcesPath);
     const archive = path.join(resourcesPath, receipt.archive);
     const name = `h-${receipt.id}`;
@@ -138,7 +143,7 @@ function runtimeUnpack({
       try {
         if (fs.existsSync(marker) && fs.existsSync(dir)) {
           set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
-          await verify(dir);
+          await verify(dir, resourcesPath);
           return { runtimeDir: dir };
         }
         await fsp.rm(marker, REMOVE);
@@ -147,7 +152,7 @@ function runtimeUnpack({
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);
-        await verify(dir);
+        await verify(dir, resourcesPath);
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
         return { runtimeDir: dir };
@@ -175,7 +180,7 @@ function runtimeUnpack({
   return {
     start,
     ready: () => start(),
-    state: () => state,
+    state: () => ({ harness: state }),
     // Clear old versions' folders even when the panel is off and nothing is unpacked this run.
     clean: () => {
       try { return clean(root, `h-${readReceipt(resourcesPath).id}`); } catch { return Promise.resolve(); }

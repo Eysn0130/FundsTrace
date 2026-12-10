@@ -57,7 +57,7 @@ try {
     Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
     # The background review reads only its subset of the same stage, with its profile and support files, and runs
     # the same Node under a file name of its own (excluded from Windows Error Reporting). electron-builder's
-    # afterPack copies this tree beside harness-runtime.
+    # It ships as an archive (below).
     $ReviewRoot = Join-Path $ProjectRoot "build/desktop/review-runtime"
     if (Test-Path -LiteralPath $ReviewRoot) { Remove-Item -LiteralPath $ReviewRoot -Recurse -Force }
     New-Item -ItemType Directory -Path $ReviewRoot | Out-Null
@@ -65,6 +65,12 @@ try {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/profile") -Destination (Join-Path $ReviewRoot "profile") -Recurse
     foreach ($Support in @("relay.mjs", "realpath.mjs")) { Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/$Support") -Destination $ReviewRoot }
     Copy-Item -LiteralPath (Join-Path $HarnessRoot "node/bin/node.exe") -Destination (Join-Path $ReviewRoot "fundstrace-review-node.exe")
+    # Both trees ship as archives (NSIS writes ~42k files in about 4 minutes; the app unpacks an archive in under
+    # one): the Agent panel's in Main (desktop/runtime-unpack.cjs), the review's in the backend. Packed here with
+    # their receipt and unpacked once with the system tar.exe the app uses, compared file by file with the trees.
+    $ArchiveRoot = Join-Path $ProjectRoot "build/desktop/runtime-archives"
+    if (Test-Path -LiteralPath $ArchiveRoot) { Remove-Item -LiteralPath $ArchiveRoot -Recurse -Force }
+    Invoke-Checked { & $PythonExe scripts/runtime_archive.py $ArchiveRoot --harness (Join-Path $HarnessRoot "stage") --review $ReviewRoot --target win32-x64 --tar (Join-Path $env:SystemRoot "System32/tar.exe") }
     # The local review models' llama.cpp server: the pinned upstream files (desktop/llama-runtime.json) and the
     # Visual C++ runtime they import, app-local beside them. electron-builder packs build/desktop/llama; afterPack and
     # the installed-app check verify it against the pin and build/desktop/llama-receipt.json.

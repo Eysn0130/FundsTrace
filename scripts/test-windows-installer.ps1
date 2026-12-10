@@ -334,7 +334,8 @@ function Remove-ReviewTraces([string]$Sid) {
 }
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
-        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt')) {
+        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt',
+        'resources/harness-runtime.tar', 'resources/review-runtime.tar', 'resources/runtime-archives.json')) {
         if ((Get-Sha256 (Join-Path $InstallRoot $Relative)) -cne (Get-Sha256 (Join-Path $CandidateRoot $Relative))) {
             throw 'Installed candidate content differs from win-unpacked.'
         }
@@ -1010,6 +1011,29 @@ public static class FundsTraceUpdateWindowState {
     }
     $Report.checks.installedApplicationStartupClose = 'passed'
 
+    # The Agent panel's Harness ships as an archive: the first start unpacks it in the background to
+    # %LOCALAPPDATA%\FundsTrace\r\h-<id> and marks it h-<id>.ok after a full check (desktop/runtime-unpack.cjs).
+    $Stage = 'harnessRuntimeUnpacked'
+    $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
+    if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
+    $UnpackRoot = Join-Path $env:LOCALAPPDATA 'FundsTrace/r'
+    $UnpackMarker = Join-Path $UnpackRoot "h-$($Archives.harness.id).ok"
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) {
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+        try {
+            while (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -and $Watch.Elapsed.TotalSeconds -lt 600 -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
+            Write-Host ("Harness first-start unpack: {0:N1} s" -f $Watch.Elapsed.TotalSeconds)
+            if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
+        } finally {
+            $Deadline = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }
+            if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after unpacking.' }
+        }
+    }
+    $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
+    $Report.checks.harnessRuntimeUnpacked = 'passed'
+
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
     $AppScreenshotPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app.png'
@@ -1074,6 +1098,10 @@ public static class FundsTraceUpdateWindowState {
     if ((Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue).$LlamaServerName -ne 1) {
         throw 'The installed backend did not prepare its local model runtime.'
     }
+    # Later starts check the unpacked tree and keep it: no second unpack.
+    $Stage = 'harnessRuntimeKept'
+    if ((Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
+    $Report.checks.harnessRuntimeKept = 'passed'
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
     $Traces = Test-ReviewTraces $ReviewSid
@@ -1081,6 +1109,7 @@ public static class FundsTraceUpdateWindowState {
     Invoke-Uninstall
     # Every file goes, including the Harness runtime's paths beyond MAX_PATH.
     if (Test-Path -LiteralPath (Join-Path $InstallRoot 'resources')) { throw 'Uninstall left installed resources behind.' }
+    if (Test-Path -LiteralPath $UnpackRoot) { throw 'Uninstall left the unpacked runtime trees.' }
     if ($null -ne (Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue)) {
         throw 'Uninstall left the model server''s error-reporting exclusion.'
     }
