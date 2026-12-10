@@ -4855,11 +4855,13 @@ def _ranked_identity(row, candidates, issues, trace):
                 picked, value = tier[0]
                 if any(not _same_identity(value, text) for _item, text in tier[1:]):
                     issues.append("conflicting_field")
-                if rank == 2 and not any(item.get("identity_rank", 1) == 1 for item, _text_value in read) and any(
+                if rank == 2 and not any(item.get("identity_rank", 1) == 1 and text and not _marks_only(item, row)
+                                         for item, text in read) and any(
                         item.get("identity_rank", 1) == 3 and text and not _marks_only(item, row)
                         and not _same_identity(value, text) for item, text in read):
-                    # Without a first tier a query value and a bare one that
-                    # differ hold the row; neither is taken (review of cb9d1dea).
+                    # With no first-tier value on the row, a query value and a
+                    # bare one that differ hold it; neither is taken (reviews of
+                    # cb9d1dea and f7ced2cd).
                     issues.append("conflicting_field")
                 break
         for item, text in read:

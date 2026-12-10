@@ -695,3 +695,15 @@ def test_a_query_and_a_bare_account_that_differ_without_a_first_tier_hold_the_ro
             ["2024-01-06 09:00:00", "SYN-BANK", "SYN-BANK", "SYN-PEER-2", "付", "2.00", "CNY"]]
     summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
     assert summary["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
+
+
+def test_a_blank_first_tier_lets_differing_query_and_bare_accounts_hold_the_row(client, make_case):
+    head = ["交易时间", "本方账号", "账号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-05 09:00:00", "", "SYN-WALLET", "SYN-BANK", "SYN-PEER-1", "收", "10.00", "CNY"],
+            ["2024-01-06 09:00:00", "SYN-OWN", "SYN-WALLET", "SYN-BANK", "SYN-PEER-2", "付", "2.00", "CNY"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("SYN-OWN", "SYN-PEER-2", "2.00")]
+
