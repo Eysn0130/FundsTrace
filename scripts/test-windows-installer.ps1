@@ -885,6 +885,27 @@ public static class FundsTraceUpdateWindowState {
 
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
+    # TEMPORARY DIAGNOSTIC: what the old uninstaller's process gate sees, then the old uninstaller's exit code
+    # exactly as electron-builder runs it (names and codes only).
+    $Under = @(Get-CimInstance Win32_Process | Where-Object {
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallRoot + '\', [StringComparison]::OrdinalIgnoreCase)) -or
+        (-not $_.ExecutablePath -and $_.Name -in @('FundsTrace.exe', 'funds-trace-backend.exe')) } |
+        ForEach-Object { "{0}#{1}<{2} path={3}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, [bool]$_.ExecutablePath })
+    [Console]::Error.WriteLine("DIAG under-install processes: [" + ($Under -join ' ') + "]")
+    $GateEnv = @{ FUNDS_TRACE_INSTALLER_APP_ROOT = $InstallRoot; FUNDS_TRACE_INSTALLER_SELF_PID = "$PID" }
+    $Gate = [Diagnostics.ProcessStartInfo]::new("$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe")
+    foreach ($A in @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $ProjectRoot 'desktop/installer-processes.ps1'))) { $Gate.ArgumentList.Add($A) }
+    foreach ($K in $GateEnv.Keys) { $Gate.Environment[$K] = $GateEnv[$K] }
+    $Gate.UseShellExecute = $false; $Gate.RedirectStandardOutput = $true
+    $GateProcess = [Diagnostics.Process]::Start($Gate); $GateText = $GateProcess.StandardOutput.ReadToEnd(); $GateProcess.WaitForExit()
+    [Console]::Error.WriteLine("DIAG gate exit $($GateProcess.ExitCode): $($GateText.Trim())")
+    $OldCopy = Join-Path $TemporaryRoot 'old-uninstaller.exe'
+    Copy-Item -LiteralPath (Join-Path $InstallRoot 'Uninstall FundsTrace.exe') -Destination $OldCopy
+    $Old = Start-Process -FilePath $OldCopy -ArgumentList "/S /KEEP_APP_DATA /currentuser --updated _?=$InstallRoot" -PassThru
+    if (-not $Old.WaitForExit(120000)) { [Console]::Error.WriteLine('DIAG old uninstaller still running after 120 s') }
+    else { [Console]::Error.WriteLine("DIAG old uninstaller exit $($Old.ExitCode)") }
+    $Count = @([IO.Directory]::EnumerateFiles($InstallRoot, '*', 'AllDirectories')).Count
+    [Console]::Error.WriteLine("DIAG files after old uninstaller: $Count")
     Invoke-Nsis 'reinstall' $InstallerPath '/S'
     Assert-Installed $CurrentVersion
     Assert-Sentinel
