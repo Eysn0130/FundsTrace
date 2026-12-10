@@ -169,6 +169,8 @@ def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):
 
 def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(lab):
     runtime = lab.runtime()
+    # The pinned release is a fact before any model has started.
+    assert runtime.facts()["build"] == mr.BUILD and runtime.facts()["server_build"] == {}
     assert runtime.status() == {"state": "ready", "reason": None,
                                 "review": {"state": "unavailable", "reason": "review_isolation_unavailable"}}
     assert lab.started() == []  # status never starts a process
@@ -380,6 +382,7 @@ def test_stub_runtime_serves_loopback_stubs(lab):
             assert provider.business_decision("d3-nano", _view())["choice"] == "A"
             with pytest.raises(ProviderError):
                 provider.review_counterparty("合成复审", (), None, lambda: None, None)
+        assert stub.facts()["build"] == mr.BUILD
         stub.close()
         with pytest.raises(mr.Unavailable):
             with stub.lease():

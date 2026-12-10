@@ -394,12 +394,13 @@ class ModelRuntime:
         return _status(reason, None if reason else self._host.available())
 
     def facts(self):
-        """Read-only facts for the review receipt."""
+        """Read-only facts for the review receipt. `build` is the pinned release
+        whether or not a model has started, so a new release invalidates old receipts."""
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
         return {"parameters_sha256": _PARAMETERS_SHA256, "threads": self._threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
-                "server_build": builds, "backend": "cpu", "device": "cpu"}
+                "build": BUILD, "server_build": builds, "backend": "cpu", "device": "cpu"}
 
     # -- leases
 
@@ -615,7 +616,7 @@ class StubRuntime:
             yield _provider(dict(self._endpoints), self._host)
 
     def facts(self):
-        return {"parameters_sha256": _PARAMETERS_SHA256, "backend": "stub"}
+        return {"parameters_sha256": _PARAMETERS_SHA256, "build": BUILD, "backend": "stub"}
 
     def close(self):
         self._closed = True
