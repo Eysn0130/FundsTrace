@@ -104,3 +104,4 @@ def outcomes(case_id, domain):
 def delete_case(con, case_id):
     """Inside the case deletion transaction."""
     con.execute("delete from model_attempts where case_id=?", [int(case_id)])
+    con.execute("delete from import_column_decisions where case_id=?", [int(case_id)])

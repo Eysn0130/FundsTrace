@@ -382,10 +382,10 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 53
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 55
     assert {"v1_same_side_decision", "v1_same_side_group_pairs"} <= {operation["operationId"] for operation in operations}
     # The background 2+1 decision status of a case.
-    assert "v1_decision_status" in {operation["operationId"] for operation in operations}
+    assert {"v1_decision_status", "v1_column_use_decisions", "v1_ask_column_use"} <= {operation["operationId"] for operation in operations}
     # Four operations were added to the 44 of the previous contract, then the
     # same-pair decision (ticket P0-2) and its group's candidate pairs.
     assert {"v1_opening_name_response", "v1_read_recorded_clock", "v1_reported_residence",

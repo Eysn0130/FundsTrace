@@ -61,6 +61,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 `GET /api/v1/cases/{case_id}/decisions/status`（`DecisionStatus`，`Cache-Control: no-store`）供界面在 2+1 后台判定进行时轮询：`analysis_revision` 变化即按原路径重载；`models.state` 为 `ready`／`unavailable`，`reason` 为 `runtime_absent`（源码运行、无运行时）、`models_missing`、`insufficient_memory`、`runtime_failed`；`busy` 与 `pending`（`domain` 为 `import`／`pair`／`trace`，`position` 是域内原位代号，只含序号、代码与摘要，不含账号或任何原值）列出排队与在办的项。队列是运行态，重启即空，不进案件包；每项的终态记在 `model_attempts`（只存代码、布尔、计数与摘要，同一绑定只问一次）。案件不存在时 404 `case_not_found`。
 
+导入预览就绪后（成品路径：有模型运行时、未手动改映射），后台对规则未定的列用途向两首各问一次“哪一原列是某字段”：每个流水表区（有规则认定的交易时间与金额列、单层表头）按原件读表头与其后前三个非空数据行的原值，方向只在该表区有缺方向或方向无效的行时问，本方账号与户名只在有缺本方身份的行时问，对方账号与户名在没有规则列覆盖时问；只有一个候选的规则列算已定，并列候选不算。两首一致且过门槛的答复暂存为“列用途决定”v0，绑定预览修订，`proof.kind` 为 `none`、`admission` 为 `confirm_required`，不改映射、不计办结，待导入写回入口做整列证明。`GET /api/v1/cases/{case_id}/imports/{import_id}/column-decisions?revision=`（`ColumnUseDecisions`，`no-store`）列出当前预览修订已暂存的决定，只含代码、位置、计数与摘要（表头以 `heading_sha256` 表示），预览已更新、已提交或已过期时 409 `ready_evidence_stale`。`POST` 同路径（`ColumnUseAskRequest`：`revision`、`member_path`、`header_row`、`field`）由原映射格触发，排到队首重问（失败过的也重问，已有终态的不重问，返回 `queued`）；无运行时 404 `model_runtime_absent`，该格当前无可问项 404 `column_question_unavailable`。暂存决定存于 `import_column_decisions`，不进案件包，删案时一并删除。
+
 ## 错误与生成
 
 JSON 错误统一为 `{"error":{"code":"...","message":"..."}}`。400 表示文件或请求不能处理，403 未激活，404 案件／会话／来源不存在或不属于当前范围，405 方法不支持，409 状态冲突（案件重名、原文件缺失／变化、已开始会话重新预览等），422 参数或映射无效，500 内部失败。界面可显示 `message` 并根据 `code` 决定恢复动作。响应和任务轮询不返回服务器路径、异常原文或 traceback。应用组装时同时挂载 `router` 并调用 `install_error_handlers(app)`，覆盖 v1 路由级 404／405；旧路径沿用兼容异常格式。
