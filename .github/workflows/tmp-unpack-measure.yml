@@ -1,0 +1,48 @@
+name: TEMP measure Harness unpack
+on:
+  push:
+    branches: [claude/tmp-unpack-measure]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Stage, archive and time unpacking
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "Defender realtime: $((Get-MpPreference).DisableRealtimeMonitoring -eq $false)"
+          $H = Join-Path $env:RUNNER_TEMP 'h'; New-Item -ItemType Directory $H | Out-Null
+          $Zip = Join-Path $H 'node.zip'
+          Invoke-WebRequest -Uri 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip' -OutFile $Zip -UseBasicParsing
+          Expand-Archive -LiteralPath $Zip -DestinationPath $H
+          $Node = Join-Path $H 'node-v24.22.3-win-x64/node.exe'
+          $w = [Diagnostics.Stopwatch]::StartNew()
+          $Stage = (& python desktop/harness/runtime/stage.py --node $Node --target win32-x64 | Select-Object -Last 1).Trim()
+          "stage.py: $([int]$w.Elapsed.TotalSeconds) s"
+          $Files = @([IO.Directory]::EnumerateFiles($Stage, '*', 'AllDirectories')).Count
+          "files: $Files"
+          $Tar = Join-Path $H 'stage.tar'
+          $w.Restart(); & "$env:WINDIR\System32\tar.exe" -cf $Tar -C $Stage .; "tar create: $([int]$w.Elapsed.TotalSeconds) s, bytes $((Get-Item $Tar).Length)"
+          foreach ($i in 1..2) {
+            $Out = Join-Path $env:LOCALAPPDATA "Programs\unpack-$i"; New-Item -ItemType Directory $Out | Out-Null
+            $w.Restart(); & "$env:WINDIR\System32\tar.exe" -xf $Tar -C $Out; if ($LASTEXITCODE) { throw 'tar' }
+            "tar extract #$i to LocalAppData\Programs: $([int]$w.Elapsed.TotalSeconds) s"
+          }
+          $w.Restart(); Copy-Item -LiteralPath $Stage -Destination (Join-Path $env:LOCALAPPDATA 'Programs\copy-1') -Recurse
+          "Copy-Item 42k files: $([int]$w.Elapsed.TotalSeconds) s"
+          $w.Restart(); Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\unpack-1') -Recurse -Force
+          "remove 42k files: $([int]$w.Elapsed.TotalSeconds) s"
+          $w.Restart()
+          $m = Get-Content -Raw (Join-Path $Stage 'manifest.json') | ConvertFrom-Json
+          $sha = [Security.Cryptography.SHA256]::Create(); $n = 0
+          foreach ($p in $m.files.PSObject.Properties) { $null = $sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path (Join-Path $env:LOCALAPPDATA 'Programs\unpack-2') $p.Name))); $n++ }
+          "hash $n manifest files: $([int]$w.Elapsed.TotalSeconds) s"
