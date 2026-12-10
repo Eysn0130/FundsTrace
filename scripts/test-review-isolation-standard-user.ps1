@@ -35,7 +35,7 @@ try {
     $Credential = [Management.Automation.PSCredential]::new(($env:COMPUTERNAME + '\' + $AccountName), $Password)
     # The user reads the staged installation and Node, and writes the report.
     [void](New-Item -ItemType Directory -Path $Shared)
-    Copy-Item -LiteralPath $Node -Destination (Join-Path $Shared 'node.exe')
+    Copy-Item -LiteralPath $Node -Destination (Join-Path $Shared 'fundstrace-review-node.exe')
     foreach ($Path in @($Installation, $Shared, $ReportDirectory)) {
         $Rights = if ($Path -eq $ReportDirectory) { 'Modify' } else { 'ReadAndExecute' }
         $Acl = Get-Acl -LiteralPath $Path
@@ -61,11 +61,11 @@ $Facts = [ordered]@{ administrator = $Principal.IsInRole([Security.Principal.Win
     profile = $env:LOCALAPPDATA; unicodeProfile = $env:LOCALAPPDATA -match '[^\x00-\x7F]' }
 $Root = Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace 复审\resources'
 [void](New-Item -ItemType Directory -Path $Root -Force)
-Copy-Item -LiteralPath (Join-Path __SHARED__ 'node.exe') -Destination (Join-Path $Root 'node.exe')
+Copy-Item -LiteralPath (Join-Path __SHARED__ 'fundstrace-review-node.exe') -Destination (Join-Path $Root 'fundstrace-review-node.exe')
 & __PYTHON__ -m app.services.official_review_runtime __INSTALLATION__ (Join-Path $Root 'review-runtime') win32-x64
 $Facts.staged = $LASTEXITCODE -eq 0
 $env:FUNDS_TRACE_REVIEW_FILES = Join-Path $Root 'review-runtime'
-$env:FUNDS_TRACE_REVIEW_NODE = Join-Path $Root 'node.exe'
+$env:FUNDS_TRACE_REVIEW_NODE = Join-Path $Root 'fundstrace-review-node.exe'
 $Temp = Join-Path $env:LOCALAPPDATA 'Temp\review-tests'
 & __PYTHON__ -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider --basetemp $Temp -rA *> (Join-Path $Report 'pytest.txt')
 $Facts.pytest = $LASTEXITCODE

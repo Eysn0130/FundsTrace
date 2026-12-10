@@ -88,11 +88,14 @@ jobs:
           Invoke-WebRequest -Uri "https://nodejs.org/dist/$version/$archive" -OutFile $file
           if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $reviewed.'win32-x64'.archiveSha256) { throw 'Unexpected Node archive' }
           Expand-Archive -LiteralPath $file -DestinationPath (Join-Path $env:RUNNER_TEMP 'node')
-          $node = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'node') -Recurse -Filter node.exe | Select-Object -First 1).FullName
+          $official = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'node') -Recurse -Filter node.exe | Select-Object -First 1).FullName
+          # The review runs Node under its own file name (crash-report exclusion concerns that name only).
+          $node = Join-Path (Split-Path -Parent $official) 'fundstrace-review-node.exe'
+          Copy-Item -LiteralPath $official -Destination $node
           "FUNDS_TRACE_REVIEW_NODE=$node" >> $env:GITHUB_ENV
       - name: Stage the reviewed Harness installation and its review subset
         run: |
-          $stage = python desktop/harness/runtime/stage.py --node $env:FUNDS_TRACE_REVIEW_NODE --target win32-x64
+          $stage = python desktop/harness/runtime/stage.py --node $official --target win32-x64
           if ($LASTEXITCODE -ne 0) { throw 'Harness staging failed' }
           # A path with a space and Chinese characters, as under a user's profile.
           $subset = Join-Path $env:RUNNER_TEMP 'FundsTrace 复审 runtime'

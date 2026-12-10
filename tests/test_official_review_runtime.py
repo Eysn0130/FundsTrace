@@ -218,8 +218,11 @@ def _composition(subset, tmp_path):
             shutil.copyfile(PROFILE.parent / name, support / name)
         start = [NODE, *host._NODE_FLAGS, (support / "realpath.mjs").as_uri()]
         with _closed_gate() as port:
+            readable = [str(Path(subset).absolute()), str(Path(NODE).absolute())]
+            container = isolation.Container()
+            container.prepare(readable, NODE)
             try:
-                done = isolation.Container().run(
+                done = container.run(
                     relay=[*start, str(support / "relay.mjs")], harness=[*start, *arguments], payload=b"",
                     folder=str(tmp_path), readable=[str(Path(subset).absolute()), str(Path(NODE).absolute())],
                     extra={**env, "HOME": str(tmp_path)}, gate_port=port, deadline=time.monotonic() + 60)
@@ -486,3 +489,21 @@ def test_runtime_factory_finds_the_profile_beside_the_review_subset(tmp_path):
 
     assert review_host._profile == tmp_path / "review-runtime" / "profile"
     assert review_host.available() == host.UNAVAILABLE
+
+
+@windows
+def test_crash_reports_of_the_review_node_are_excluded_for_this_user(subset):
+    import winreg
+
+    review_host = host.create_review_host({"runtime": str(subset), "node": NODE})
+    review_host._profile = PROFILE
+    assert review_host.available() is None
+    assert Path(NODE).name.lower() == isolation.NODE_NAME
+    key = r"Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as excluded:
+        value, _kind = winreg.QueryValueEx(excluded, isolation.NODE_NAME)
+    assert value == 1
+
+
+def test_crash_report_exclusion_concerns_only_the_dedicated_name():
+    assert isolation.exclude_from_crash_reports(r"C:\any\node.exe") is False

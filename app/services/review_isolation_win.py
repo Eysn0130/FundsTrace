@@ -803,6 +803,25 @@ class Result:
     facts: dict
 
 
+# The review's Node runs under this file name, so that the crash-report exclusion
+# below concerns it alone and not every node.exe of the user.
+NODE_NAME = "fundstrace-review-node.exe"
+
+
+def exclude_from_crash_reports(executable):
+    """Keep Windows Error Reporting from collecting or sending a crash of the review's Node.
+
+    Per user, without administrator rights. Only the dedicated file name is
+    excluded; any other name is left alone and reported as not excluded.
+    """
+    if os.path.basename(executable).lower() != NODE_NAME:
+        return False
+    wer = ctypes.WinDLL("wer", use_last_error=True)
+    add = wer.WerAddExcludedApplication
+    add.restype, add.argtypes = ctypes.c_int32, (LPCWSTR, BOOL)
+    return add(NODE_NAME, 0) == 0
+
+
 class Container:
     """One review inside the container. `cancel` may come from any thread."""
 
@@ -811,6 +830,26 @@ class Container:
         self._guard = threading.Lock()
         self._running = None
         self._cancelled = False
+        self._prepared = None
+
+    def prepare(self, readable, node):
+        """Once per installation and run of the application: check the review files and grant access.
+
+        This lies outside every review's time. A start after an update replaces the
+        files and prepares again, so the access entries are added where they were lost.
+        """
+        sid, expected = container_sid(self.name)
+        facts = {"container_sid": expected}
+        try:
+            facts["links"] = sum(links_in(path) for path in readable if os.path.isdir(path))
+            if facts["links"]:
+                raise Unavailable("links_in_review_files", facts)
+            facts["granted"] = sum(grant(path, sid) for path in readable)
+            facts["crash_reports_excluded"] = exclude_from_crash_reports(node)
+        except OSError:
+            raise Unavailable("container_access", facts) from None
+        self._prepared = (tuple(readable), facts)
+        return facts
 
     def cancel(self):
         with self._guard:
@@ -828,7 +867,7 @@ class Container:
         `FUNDS_TRACE_REVIEW_GATE` is set here to the relay's port inside the container.
         Any failure before the Harness ends raises `Unavailable` with its reason and the facts found so far.
         """
-        facts = {"isolation": "windows-appcontainer", "links": 0, "granted": 0}
+        facts = {"isolation": "windows-appcontainer"}
         try:
             return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
         except Unavailable as stopped:
@@ -848,13 +887,10 @@ class Container:
         w = _api()
         started = time.monotonic()
         sid, expected = container_sid(self.name)
-        facts["container_sid"] = expected
+        if self._prepared is None or self._prepared[0] != tuple(readable):
+            raise Unavailable("container_not_prepared")
+        facts.update(self._prepared[1])
         try:
-            facts["links"] = sum(links_in(path) for path in readable if os.path.isdir(path))
-            if facts["links"]:
-                raise Unavailable("links_in_review_files")
-            for path in readable:
-                facts["granted"] += grant(path, sid)
             grant(folder, sid, write=True)
         except OSError:
             raise Unavailable("container_access") from None
