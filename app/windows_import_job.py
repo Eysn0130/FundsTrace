@@ -17,6 +17,7 @@ _EXTENDED_LIMIT_INFORMATION = 9
 _RESUME_FAILED = 0xFFFFFFFF
 _TERMINATED_EXIT_CODE = 1
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_ACCESS_DENIED = 5
 _ERROR_INVALID_PARAMETER = 87
 _ERROR_MORE_DATA = 234
 _STOP_SECONDS = 2.0
@@ -121,8 +122,8 @@ def _track_members(job, members):
         try:
             handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         except OSError as error:
-            if error.winerror == _ERROR_INVALID_PARAMETER:
-                continue  # Already gone.
+            if error.winerror in (_ERROR_INVALID_PARAMETER, _ERROR_ACCESS_DENIED):
+                continue  # Gone, or cannot be confirmed as a member.
             raise
         member = wintypes.BOOL()
         try:
@@ -172,7 +173,10 @@ class _ImportJob:
                 # Job accounting can drop a process before Windows closes its
                 # handles and signals it, so a zero count alone does not mean
                 # the tree has released its files. Wait on each member too.
-                _track_members(job, members)
+                try:
+                    _track_members(job, members)
+                except Exception:
+                    pass  # Never let listing block termination; it is retried below.
                 _check(_kernel.TerminateJobObject(job, _TERMINATED_EXIT_CODE))
                 while True:
                     _track_members(job, members)
@@ -183,8 +187,8 @@ class _ImportJob:
                         raise subprocess.TimeoutExpired(self._command, timeout)
                     time.sleep(min(0.01, remaining))
                 for handle in members.values():
-                    remaining = max(0, deadline - time.monotonic())
-                    if _winapi.WaitForSingleObject(handle, math.ceil(remaining * 1000)) != _winapi.WAIT_OBJECT_0:
+                    milliseconds = min(_winapi.INFINITE - 1, math.ceil(max(0, deadline - time.monotonic()) * 1000))
+                    if _winapi.WaitForSingleObject(handle, milliseconds) != _winapi.WAIT_OBJECT_0:
                         raise subprocess.TimeoutExpired(self._command, timeout)
             self.wait(max(0, deadline - time.monotonic()))
         finally:
