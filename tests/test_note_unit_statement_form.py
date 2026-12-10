@@ -77,6 +77,12 @@ def test_row_naming_remarks_with_a_quantity_never_withhold_the_region(profile):
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
 
 
+@pytest.mark.parametrize("note", ["余额以2万元为限", "手续费按2元收取", "本笔金额为5万元", "2026-07-01 10:00:00到账，余额以实际为准"])
+def test_a_remark_counting_a_quantity_without_an_amount_subject_keeps_every_row(note):
+    amounts, held = read(csv_bytes(records(["", note, "", ""])))
+    assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
+
+
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("note", ["此笔按万元列示", "这笔余额以万元为准"])
 def test_a_remark_naming_only_its_record_withholds_only_its_row(note, profile):
@@ -107,6 +113,10 @@ DECLARATIONS = [
     "金额按照万元计", "金额按照万元列示", "金额依万元列示", "金额照万元计", "金额按10000元计", "金额以10000元计",
     "金额单位见下：万元", "数额以萬計", "金额以分币计", "金额统一折万元后按此列示", "自本笔起金额按万元计",
     "此笔及之后金额以万元计", "本笔开始按分计", "本行按万元计，后续同", "单位换算：1万元=10000元",
+    # Review of c2a9d4b: a quantity right after 以/按 with an amount subject is the counting unit;
+    # a scope word or a ratio never releases.
+    "金额按10000元", "金额以1万元", "金额以一万元", "金额以人民币2万元", "本表金额均按1000元", "金额以1万元为一档",
+    "数额按2万元一个数", "金额已按1:10000缩小",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]

@@ -73,7 +73,7 @@ _QUANTITY = re.compile(
 # 小计 counts; 扣除 and 折扣 convert nothing.
 _ASSIGNING = re.compile(
     r"(?<![共合总累小])计|計|列示|表示|记载|填列|为单位|单位|單位|折(?!扣)|换算|換算|"
-    r"乘|(?<!扣)除(?!外)|×|\*|倍|面额|计量|计价|"
+    r"乘|(?<!扣)除(?!外)|×|\*|倍|面额|计量|计价|缩小|放大|扩大|比例|(?<![0-9:])1\s*:\s*[0-9]+(?![0-9]*:)|"
     r"(?<![a-z])(?:cents?|units?|scaled?|denominat[a-z]*)(?![a-z])|(?<![a-z])in\s*(?:thousands?|millions?)(?![a-z])")
 # Words that reach beyond one record: a cell with any of them governs its region.
 _REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同|起|开始|之后|以后|后续|及|同")
@@ -88,10 +88,23 @@ def _plain(text):
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().casefold()
 
 
+_AMOUNT_SUBJECT = re.compile(r"金额|数额|发生额")
+_ASSIGNED_QUANTITY = re.compile(r"(?:以|按)\s?$")
+
+
+def _counted(value):
+    """The cell without the quantities it mentions. With an amount subject, a
+    quantity right after 以 or 按 is what the amounts are counted in (金额以1万元,
+    金额按10000元): it stays, and its unit word with it."""
+    keep = bool(_AMOUNT_SUBJECT.search(value))
+    return _QUANTITY.sub(lambda m: m.group() if keep and _ASSIGNED_QUANTITY.search(value[:m.start()]) else " ", value)
+
+
 def record_scope(text):
     """How far a cue in a valid record row reaches (R1): "none", "row" or "region"."""
     value = _plain(text)
-    if not _ASSIGNING.search(value) and not _UNIT_WORD.search(_QUANTITY.sub(" ", value)):
+    if (not _ASSIGNING.search(value) and not _REGION_WORDS.search(value)
+            and not _UNIT_WORD.search(_counted(value))):
         return "none"
     if _OWN_RECORD.search(value) and not _REGION_WORDS.search(value) and "单位" not in value:
         return "row"
