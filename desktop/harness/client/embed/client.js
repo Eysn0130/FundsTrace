@@ -37,6 +37,9 @@ window.__ModuleLoader__.load({
             if (svg) {
               svg.style.color = getComputedStyle(svg).color;
               for (const node of svg.querySelectorAll('[fill^="var("]')) node.setAttribute('fill', getComputedStyle(node).fill);
+              // The type mark (W, X, P...) takes its colour from a token on its group: resolve it too, or outside this
+              // frame the mark falls back to the icon colour and disappears into it.
+              for (const node of svg.querySelectorAll('[color^="var("]')) node.setAttribute('color', getComputedStyle(node).color);
               svg.removeAttribute('class');
             }
             glyphs.set(kind, box.innerHTML); root.unmount(); box.remove();
@@ -669,21 +672,6 @@ function composerSkin(ctx) {
 // Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
 // percentage while the file uploads, the remove button once it is ready, thumbnails for images.
 // Upstream still stages, uploads, retries and removes; only its cards are drawn this way.
-const TILE_KINDS = {
-  spreadsheet: ['#328af0', 'xls xlsx xlsm xlsb ods csv tsv numbers'],
-  presentation: ['#9975ee', 'ppt pptx pptm pps ppsx odp key'],
-  code: ['#00aa9e', 'ts tsx js jsx mjs cjs json jsonl py rs go java kt swift cs c cpp h hpp rb php sh sql html htm css scss vue svelte xml yml yaml toml'],
-  video: ['#747ff0', 'mp4 m4v mov webm mkv avi wmv mpeg mpg 3gp'],
-};
-const TILE_PAGE = '<path fill="C" d="M4 2h10l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path fill="#fff" opacity=".43" d="M14 2v4a2 2 0 0 0 2 2h4z"/>';
-const TILE_MARKS = {
-  document: '<path d="M14.5 12v4.5a3 3 0 0 1-6 0v-5a1.7 1.7 0 0 1 3.4 0v5a.5.5 0 0 1-1 0v-4" fill="none" stroke="white" stroke-width="1.35" stroke-linecap="round"/>',
-  spreadsheet: '<g fill="none" stroke="white" stroke-width="1.45"><rect x="7.2" y="10.5" width="9.6" height="7.5" rx="1.2"/><path d="M7.4 13.4h9.2m-6.2-2.7v7.2"/></g>',
-  presentation: '<g stroke="white" fill="none" stroke-width="1.45" stroke-linecap="round"><rect x="7" y="11" width="10" height="6.4" rx="1.3"/><path d="M9 11l1-2h4l1 2"/></g>',
-  code: '<path d="m12 9 4.6 2.6v5L12 19l-4.6-2.4v-5zM7.5 11.6l4.5 2.5 4.5-2.5M12 14v5" stroke="white" fill="none" stroke-width="1.4" stroke-linejoin="round"/>',
-  video: '<path d="M9.5 10v7l6-3.5z" fill="white" stroke="white" stroke-width="1.4" stroke-linejoin="round"/>',
-};
-const tileGlyph = (kind, color) => 'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' + TILE_PAGE.replace('C', color) + TILE_MARKS[kind] + '</svg>') + '")';
 function attachmentTiles() {
   const A = 'html[data-ft-embed=""] [data-composer-card] [data-slot="conversation.input.attachments"]';
   const card = `${A} [class*="_card"]`, image = `${A} [class*="_imageItem"]`;
@@ -696,10 +684,11 @@ function attachmentTiles() {
     `${A} [role=group][class*="_rail"]{gap:8px!important;flex-wrap:wrap!important;overflow:visible!important}`,
     `${A} [class*="_arrow"]{display:none!important}`,
     `${A} [class*="_item"]{height:56px!important}`,
-    `${card}{--ft-tile-color:#989ca4;--ft-tile-glyph:${tileGlyph('document', '#989ca4')};position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
+    `${card}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
       + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
-    `${card} [class*="_icon"]{width:24px!important;height:24px!important;background:var(--ft-tile-glyph) center/24px 24px no-repeat}`,
-    `${card} [class*="_icon"] > *{display:none!important}`,
+    // Upstream's own file-type glyph (FileTypeIcon), only sized to the tile.
+    `${card} [class*="_icon"]{width:24px!important;height:24px!important}`,
+    `${card} [class*="_icon"] > svg{width:24px!important;height:24px!important}`,
     `${card} :is([class*="_body"],[class*="_retry"]){display:block!important;padding:0!important;min-width:0}`,
     // The name sits on the tile's bottom padding like the design (upstream's body keeps a taller line box).
     `${card} [class*="_body"]{display:block!important;flex:none!important;height:12px!important;min-height:0!important;line-height:12px!important;padding:0!important;margin:0!important;gap:0!important}`,
@@ -735,9 +724,6 @@ function attachmentTiles() {
     '@media (prefers-reduced-motion:reduce){html[data-ft-embed=""] [data-slot="conversation.input.attachments"] [class*="_card"]{animation:none!important;--ft-tile:99}}',
     `@media (forced-colors:active){${card}{border:1px solid CanvasText!important}}`,
   ];
-  for (const [kind, [color, extensions]] of Object.entries(TILE_KINDS)) {
-    rules.push(extensions.split(' ').map(ext => `${card}[title$=".${ext}" i]`).join(',') + `{--ft-tile-color:${color};--ft-tile-glyph:${tileGlyph(kind, color)}}`);
-  }
   return rules;
 }
 // When upstream reports how much of a file has gone up, the ring and percentage show that share.
