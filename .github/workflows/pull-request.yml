@@ -3,6 +3,8 @@ name: Pull request checks
 on:
   pull_request:
     branches: [main, codex/decision-evidence-integration-20261121]
+    # labeled: adding full-ci reruns with the full Python regressions.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -19,6 +21,7 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       react: ${{ steps.plan.outputs.react }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      full: ${{ steps.plan.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -39,11 +42,13 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA"
+          # Integration trains (train/...) and PRs labelled full-ci run every Python shard.
+          FULL: ${{ startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA" --full "$FULL"
 
   python:
     needs: plan
-    if: needs.plan.outputs.python == 'true'
+    if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
