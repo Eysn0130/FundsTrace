@@ -3,10 +3,10 @@
 html[data-theme=light]{color-scheme:light;--startup-bg:#f7f6f2;--startup-text:#1c1b18;--startup-secondary:#4e4b44;--startup-muted:#6e6b62}
 *{box-sizing:border-box}
 html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;-webkit-font-smoothing:antialiased}
-.startup-surface{--backdrop-opacity:1;--exit-opacity:1;--brand-scale:1;--content-opacity:1;--content-scale:1;--progress:0;--label-opacity:1;--veil-mask:none;position:absolute;inset:0;overflow:hidden;opacity:var(--exit-opacity);isolation:isolate}
+.startup-surface{--backdrop-opacity:1;--exit-opacity:1;--brand-scale:1;--brand-lift:0px;--content-opacity:1;--content-scale:1;--progress:0;--label-opacity:1;--veil-mask:none;position:absolute;inset:0;overflow:hidden;opacity:var(--exit-opacity);isolation:isolate}
 .startup-backdrop{position:absolute;inset:0;pointer-events:none;background:var(--startup-bg);opacity:var(--backdrop-opacity);-webkit-mask-image:var(--veil-mask);mask-image:var(--veil-mask)}
 .startup-optical{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
-.startup-brand{position:absolute;left:50%;top:50%;width:380px;display:flex;flex-direction:column;align-items:center;opacity:var(--content-opacity);transform:translate(-50%,-50%) scale(calc(var(--brand-scale) * var(--content-scale)));transform-origin:center;pointer-events:none;user-select:none;will-change:transform,opacity}
+.startup-brand{position:absolute;left:50%;top:50%;width:380px;display:flex;flex-direction:column;align-items:center;opacity:var(--content-opacity);transform:translate(-50%,calc(-66px - var(--brand-lift))) scale(calc(var(--brand-scale) * var(--content-scale)));transform-origin:50% 66px;pointer-events:none;user-select:none;will-change:transform,opacity}
 .startup-mark{position:relative;width:132px;height:132px;flex:0 0 auto;isolation:isolate}
 .startup-icon{position:absolute;inset:0;display:block;width:100%;height:100%;user-select:none}
 .startup-original-light{position:absolute;inset:0;mask:url(../assets/icon.png) center/contain no-repeat;-webkit-mask:url(../assets/icon.png) center/contain no-repeat;overflow:hidden;opacity:.55;mix-blend-mode:soft-light;pointer-events:none}

@@ -56,7 +56,7 @@ def calculate(case_id, request, *, trial_originals=False):
             opening[item.account] = principal_ledger.units(conditions["opening_balance"])
         else:
             reasons.append("opening_balance_unknown")
-    output = {"policy": "source-evidence-multiledger-v3", "condition_basis": "source_evidence",
+    output = {"policy": "source-evidence-multiledger-v4", "condition_basis": "source_evidence",
             "currency": request.currency, "targets": [], "accounts": assessments,
             "model_scope": {"kind": "recorded_book_network", "boundary": "first_exit",
                 "capacity": "nonnegative_book_balance", "real_world_attribution": "unknown",

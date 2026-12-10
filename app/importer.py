@@ -795,15 +795,22 @@ def _ledger_key(books, r, default_currency=""):
 # builds and are never committed.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
-                   # v2 (F69) adds the reversal marks; v1 sources keep their record.
-                   "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2"}),
-                   # long_number_reading.POLICY (F12).
-                   "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
-                   # The ordinary profile a table was decoded under before it was
-                   # selected into a family that keeps its own reading (F74).
-                   "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
-                                                "funds-trace-table-v110", "funds-trace-table-v148",
-                                                "funds-trace-table-v158", "funds-trace-table-v159"})}
+                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
+                    # balance chain; earlier sources keep their record.
+                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
+                                              "amount-sign-reading-v3"}),
+                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
+                    "balance_reading": frozenset({"balance-reading-v1"}),
+                    # How a registered description's “余额” sentence was read
+                    # (services.trial_trace_decision.MEANING_EXTRACTOR).
+                    "balance_meaning": frozenset({"balance-meaning-v3"}),
+                    # long_number_reading.POLICY (F12).
+                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                    # The ordinary profile a table was decoded under before it was
+                    # selected into a family that keeps its own reading (F74).
+                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
+                                                 "funds-trace-table-v110", "funds-trace-table-v148",
+                                                 "funds-trace-table-v158", "funds-trace-table-v159"})}
 
 
 def valid_readings(readings):

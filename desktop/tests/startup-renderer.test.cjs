@@ -12,7 +12,7 @@ function canvasMock() {
   let draws = 0;
   const gradient = () => ({ addColorStop() {} });
   const ctx = {
-    setTransform() {}, clearRect() {}, save() {}, restore() {},
+    setTransform() {}, translate() {}, scale() {}, clearRect() {}, save() {}, restore() {},
     beginPath() {}, moveTo() {}, lineTo() {}, bezierCurveTo() {}, quadraticCurveTo() {},
     arc() {}, closePath() {},
     stroke() { draws++; }, fill() { draws++; }, fillRect() { draws++; },
@@ -108,7 +108,7 @@ test('waiting holds a pure opaque curtain and moves only with the real startup s
   const view = renderer();
   assert.equal(view.value('backdrop-opacity'), 1);
   assert.equal(view.raw('veil-mask'), 'none');
-  assert.equal(view.value('brand-scale'), 1);
+  assert.equal(view.value('brand-scale'), 1.12, 'the brand is drawn 12% larger when there is room');
   assert.equal(view.label.textContent, '正在启动');
   assert.equal(view.optical.width, 1200, 'the soft light field keeps a 1x buffer');
   assert.equal(view.optical.height, 800);
@@ -233,13 +233,16 @@ test('viewport changes only rescale the fixed brand and canvas buffers without r
   const contentOpacity = view.value('content-opacity');
   view.writes.length = 0;
   view.resize(400, 300);
-  assert.equal(view.value('brand-scale'), Number(((300 - 48) / 351).toFixed(5)));
+  const shortScale = (300 - 48) / 351;
+  assert.equal(view.value('brand-scale'), Number(shortScale.toFixed(5)), 'the whole group fits a short window');
+  assert.equal(view.value('brand-lift'), Number((150 + 285 * shortScale - 276).toFixed(5)), 'the group rises only as far as the bottom margin needs');
   assert.equal(view.value('content-opacity'), contentOpacity);
-  assert.deepEqual(view.writes, ['--brand-scale']);
+  assert.deepEqual(view.writes, ['--brand-scale', '--brand-lift']);
   assert.equal(view.optical.width, 400);
   assert.equal(view.optical.height, 300);
   view.resize(1200, 800);
-  assert.equal(view.value('brand-scale'), 1);
+  assert.equal(view.value('brand-scale'), 1.12, 'the brand is drawn 12% larger when there is room');
+  assert.equal(view.value('brand-lift'), 0, 'with room the Logo centre sits at the window centre');
   assert.equal(view.value('content-opacity'), contentOpacity);
   view.frame(5150);
   assert.equal(view.completed, 1, 'resize never restarts the ready clock');

@@ -29,7 +29,8 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    allows to pair (v8): a contradicting pair never takes a record that another
    pair needs. Among maximum matchings, pairs naming one number come first,
    then the nearest clocks, then pairs that do not cross either ledger's own
-   posting order (a declared 记账顺序号, else balances that chain). Physical
+   posting order (a declared 记账顺序号, else the order the balance chain
+   proves (v18), else balances that chain). Physical
    row order and record IDs never choose. Where this evidence still leaves a
    choice between records that differ (their clocks, posting places, or
    numbers of a shape both sides write), the rule folds none of them: they
@@ -61,7 +62,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v17"
+POLICY = "ledger-mirror-pairs-v18"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
