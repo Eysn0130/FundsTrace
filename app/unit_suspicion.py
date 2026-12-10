@@ -251,6 +251,16 @@ def unknown_object(text):
                for m in _ASSIGNED.finditer(_plain_numbers(spaced)))
 
 
+# 每 and 各 reach a table's structure only before a structure or measure noun (每格, 各栏, 每笔);
+# 每个站, 每人, 每月 count something else.
+_STRUCTURE_NOUNS = r"格|栏|行|列|项|单位|表列|个数|笔|份|张"
+
+
+def _structural_scope(plain):
+    rest = re.sub(rf"(?:每|各)(?!{_STRUCTURE_NOUNS})", " ", plain)
+    return bool(_units()._REGION_WORDS.search(rest) or _S_EXTRA.search(rest))
+
+
 _UNIT_QUANTITY = re.compile(r"[0-9](?:[0-9,.]*)\s*(?:元|圆|块)")
 _EQUATION = re.compile(r"[0-9][0-9,.]*\s*(?:[十百千万亿]?(?:元|圆|块))?\s*=\s*[0-9]")
 # 币种：… labels are the currency reading's; only a functional currency is assigned here.
@@ -282,7 +292,7 @@ def classes(text, record=False):
     # A quantity with a unit beside an amount or scope word (每栏100元, 表列1=100元), an equation of
     # quantities (本笔5元=5000), an English scale beside a currency (Thousands of RMB), and on a line
     # with no transaction a currency assigned (本位币为美元, 记账本位币：美元).
-    if ({"M", "S"} & hit["R"] and _UNIT_QUANTITY.search(plain) or _EQUATION.search(plain)
+    if (_UNIT_QUANTITY.search(plain) and ("M" in hit["R"] or _structural_scope(plain)) or _EQUATION.search(plain)
             or "T2" in hit["T"] and _CURRENCY_ANY.search(plain)
             or not record and _CURRENCY_ASSIGNED.search(plain)):
         found.append("T+R")

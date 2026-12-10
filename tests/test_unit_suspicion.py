@@ -531,3 +531,17 @@ def test_code_strings_do_not_block_a_narrative(text, place):
 def test_code_stripping_keeps_scale_statements(text):
     from app import unit_suspicion
     assert not unit_suspicion.wa(text)
+
+
+# Real-case review of f40aac2: 每 and 各 reach the table only before a structure or measure noun.
+@pytest.mark.parametrize("text,first", [("每栏100元", "100"), ("每格1万元", "10000"), ("各格1万元", "10000"),
+                                        ("每行代表1万元", "10000"), ("每笔100元", "100")])
+def test_each_cell_or_column_with_a_quantity_keeps_the_region(text, first):
+    for place in RECORD:
+        check(text, "1", "held", place, first_amount=first)
+
+
+@pytest.mark.parametrize("place", RECORD)
+@pytest.mark.parametrize("text", ["每个站点服务费300元", "每人补贴500元", "每月租金2000元", "各个网点手续费5元"])
+def test_each_person_month_or_site_with_a_quantity_is_no_statement(text, place):
+    check(text, "1", "raw", place)
