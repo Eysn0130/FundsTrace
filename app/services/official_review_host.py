@@ -14,7 +14,7 @@ from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
 
-from . import official_review_runtime as runtime, official_review_wire as wire
+from . import official_review_runtime as runtime, official_review_wire as wire, review_isolation_win as isolation
 from .desktop_model_trial import ProviderError
 
 
@@ -143,6 +143,12 @@ class LocalOfficialReviewHost:
 
 UNAVAILABLE = "review_isolation_unavailable"
 _SECONDS = 90
+# The Windows container stays switched off until its zero-egress evidence has been
+# taken as a standard user and reviewed. One commit of its own turns it on.
+WINDOWS_REVIEW = False
+# Inside the Windows container: the module loaders keep paths as given, and the
+# support module answers the realpath calls the container token is refused.
+_NODE_FLAGS = ("--preserve-symlinks", "--preserve-symlinks-main", "--import")
 
 
 class ReviewEnded(ProviderError):
@@ -173,12 +179,13 @@ class ReviewHost:
         self._running = None
         self._cancelled = False
         self._cli = None
+        self._container = isolation.Container() if sys.platform == "win32" else None
         # What isolated the latest finished run. The gate copies it into that review's receipt.
         self.facts = None
 
     def _verified(self):
         """The entry point. The files are checked once for this host; the profile before every review."""
-        if self._cancelled or sys.platform != "darwin":
+        if self._cancelled or not (sys.platform == "darwin" or sys.platform == "win32" and WINDOWS_REVIEW):
             raise ReviewEnded(UNAVAILABLE)
         try:
             if self._cli is None:
@@ -203,6 +210,8 @@ class ReviewHost:
             self._cancelled = True
             if self._running is not None:
                 _end(self._running)
+        if self._container is not None:
+            self._container.cancel()
 
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
@@ -224,6 +233,11 @@ class ReviewHost:
             for name, digest in runtime.PROFILE_FILES.items():
                 shutil.copyfile(self._profile / name, profile / name)
                 Artifact(profile / name, digest).verify()
+            if self._container is not None:
+                result = self._contained(workspace, cli, payload, gate_port, client_key, seconds, before_request)
+                if inspect_session is not None:
+                    inspect_session(workspace, result)
+                return result
             sandbox = workspace / "review.sb"
             sandbox.write_text(_SANDBOX)
             command = [
@@ -265,14 +279,79 @@ class ReviewHost:
             except OSError:
                 raise ProviderError("official review runtime unavailable") from None
             result = subprocess.CompletedProcess(command, process.returncode, output, errors)
-            self.facts = {"isolation": "macos-sandbox", "profile": runtime.PROFILE, "harness": runtime.VERSION}
+            self.facts = result.facts = {"isolation": "macos-sandbox", "profile": runtime.PROFILE,
+                                         "harness": runtime.VERSION}
             if inspect_session is not None:
                 inspect_session(workspace, result)
             return result
 
 
+    def _contained(self, workspace, cli, payload, gate_port, client_key, seconds, before_request):
+        """The same review inside the Windows container. The support files run from the review's own folder."""
+        support = workspace / "support"
+        support.mkdir()
+        for name, digest in runtime.SUPPORT_FILES.items():
+            shutil.copyfile(self._profile.parent / name, support / name)
+            Artifact(support / name, digest).verify()
+        for name in ("empty", "roaming", "local"):
+            (workspace / name).mkdir(exist_ok=True)
+        node = str(self._node.absolute())
+        start = [node, *_NODE_FLAGS, (support / "realpath.mjs").as_uri()]
+        extra = {
+            "HOME": str(workspace / "empty"), "APPDATA": str(workspace / "roaming"),
+            "LOCALAPPDATA": str(workspace / "local"), "DSH_HOME": str(workspace / "home"),
+            "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_KEY": client_key,
+            "FUNDS_TRACE_REVIEW_MS": str(max(1, int(seconds * 1000))),
+        }
+        if before_request is not None:
+            before_request()
+        with self._guard:
+            if self._cancelled:
+                raise ReviewEnded(UNAVAILABLE)
+            if self._running is not None:
+                raise ProviderError("official review host is busy")
+            self.facts = None
+            self._running = self._container
+        try:
+            done = self._container.run(
+                relay=[*start, str(support / "relay.mjs")],
+                harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
+                folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
+                gate_port=gate_port, deadline=monotonic() + seconds)
+        except isolation.Unavailable as stopped:
+            # The receipt of a review that never ran is not written; the facts say why, without paths or values.
+            self.facts = {**stopped.facts, "stopped": stopped.reason}
+            raise ReviewEnded("review_interrupted" if stopped.reason in ("cancelled", "deadline")
+                              else UNAVAILABLE) from None
+        finally:
+            with self._guard:
+                self._running = None
+        facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
+        if done.returncode is None or self._cancelled:
+            self.facts = facts
+            raise ReviewEnded("review_interrupted")
+        result = subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
+        self.facts = result.facts = facts
+        return result
+
+
 def _end(process):
+    if isinstance(process, isolation.Container):
+        # The container's Job is ended by its own cancel.
+        return
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def create_review_host(review):
+    """The product's review host for the runtime the desktop host hands over.
+
+    `review["runtime"]` is the review subset of the shipped Harness and
+    `review["node"]` its Node. The profile and the two support files sit beside
+    the subset folder, in `profile/` and the folder itself, as they do in this
+    repository's `desktop/review-runtime`.
+    """
+    files = Path(review["runtime"])
+    return ReviewHost(files, review["node"], files.parent / "profile")
