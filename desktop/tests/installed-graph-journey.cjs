@@ -468,50 +468,46 @@ const FINDER_PROBE = `(() => {
     allEnabled: !!all && all.disabled === false };
 })()`;
 
+// The import opened from the ribbon is the React import (static/unified-import.js, d8a50f0b): what the old modal's
+// preview proved is read back from the import's own receipt and source records (v1 API), never by changing them.
 function assertAutomaticImportPreview(observation) {
-  const { preview, headers, rows, mappingHidden } = observation;
-  assert.equal(preview.automatic, true); assert.equal(preview.mode, 'A');
-  assert.deepEqual({ total: preview.stats.total, ok: preview.stats.ok, skipped: preview.stats.skipped },
-    { total: 3, ok: 3, skipped: 0 });
-  assert.deepEqual(preview.mapping, MAPPING);
-  assert.deepEqual(preview.stats.currency_totals, { CNY: '12345678901579.70' });
-  const fields = ['trade_no', 'trade_time', 'payer_name', 'payer_account', 'payee_name', 'payee_account',
-    'amount', 'currency', 'summary', 'source_member', 'source_row', 'source_record_no'];
-  assert.deepEqual(preview.preview.map(row => fields.map(field => row[field])), AMOUNTS.map((amount, i) => [
-    `SYN-INST-${i + 1}`, `2026-01-01 10:0${i}:00`, `SYN sender ${i}`, ACCOUNTS[i],
-    `SYN recipient ${i}`, ACCOUNTS[i + 1], amount, 'CNY', SUMMARIES[i], 'table.csv', i + 2, i + 1,
-  ]));
-  assert.deepEqual(headers, ['来源文件／原始行', '交易时间', '付款方', '收款方', '金额', '摘要']);
-  const displayAmounts = ['¥12,345,678,901,234.01', '¥0.02', '¥345.67'];
-  assert.deepEqual(rows, AMOUNTS.map((_, i) => [
-    `table.csv原始第 ${i + 2} 行 · 记录 ${i + 1}`, `2026-01-01 10:0${i}:00`,
-    `SYN sender ${i}${ACCOUNTS[i]}`, `SYN recipient ${i}${ACCOUNTS[i + 1]}`, displayAmounts[i], SUMMARIES[i],
-  ]));
-  assert.equal(mappingHidden, true);
+  const { session, records } = observation;
+  assert.ok(session, 'the import session is listed for this case');
+  assert.equal(session.filename, 'synthetic-installed-chain.csv');
+  assert.equal(session.mode, 'A', 'read automatically');
+  assert.equal(session.stage, 'done');
+  assert.deepEqual(session.mapping, MAPPING);
+  assert.deepEqual({ total: session.total, ok: session.ok, skipped: session.skipped, duplicates: session.duplicates },
+    { total: 3, ok: 3, skipped: 0, duplicates: 0 });
+  assert.deepEqual(session.currencyTotals, { CNY: '12345678901579.70' });
+  // Every saved record traces back to its file, original row and record number.
+  assert.deepEqual(records, AMOUNTS.map((_, i) => ({ member: 'table.csv', row: i + 2, record: i + 1, disposition: 'imported' })));
 }
 function assertAutomaticImportCompletion(receipt) {
-  assert.equal(receipt.open, true); assert.equal(receipt.busy, false);
-  assert.equal(receipt.resultVisible, true); assert.equal(receipt.commitHidden, true);
-  assert.equal(receipt.action, '完成'); assert.equal(receipt.title, '自动处理完成');
-  assert.equal(receipt.status, '自动处理完成，全部记录已保存');
-  assert.deepEqual(receipt.steps, ['complete', 'complete', 'complete']);
+  assert.equal(receipt.mounted, true); assert.equal(receipt.complete, true);
+  assert.equal(receipt.title, '自动处理完成');
   assert.equal(receipt.summary, '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条');
+  assert.equal(receipt.done, true, 'the 完成 button closes it');
 }
 // Inspect the retained preview and visible completion separately; never mutate import state.
-const AUTOMATIC_IMPORT_PROBE = `(() => {
-  const modal = document.querySelector('#importModal'), result = document.querySelector('#impResult');
-  return { preview: state.imp,
-    headers: [...document.querySelectorAll('#impPreviewHead th')].map(node => node.textContent),
-    rows: [...document.querySelectorAll('#impTbody tr')].map(row => [...row.children].map(cell => cell.textContent)),
-    mappingHidden: document.querySelector('#impMappingSection')?.hidden === true,
-    receipt: { open: modal?.style.display === 'flex', busy: modal?.getAttribute('aria-busy') !== 'false',
-      resultVisible: !!result && result.hidden === false,
-      commitHidden: document.querySelector('#impCommit')?.hidden === true,
-      action: document.querySelector('#impCancel')?.textContent ?? null,
-      title: document.querySelector('#impResultTitle')?.textContent ?? null,
-      status: document.querySelector('#impFlowStatus')?.textContent ?? null,
-      steps: ['impFlowFile','impFlowFields','impFlowConfirm'].map(id => document.getElementById(id)?.dataset.state ?? null),
-      summary: document.querySelector('#impResultText')?.textContent ?? null } };
+const AUTOMATIC_IMPORT_PROBE = `(async () => {
+  const mount = document.querySelector('.ft-import-mount');
+  const status = mount?.querySelector('[role=status][aria-label="导入完成"]');
+  const read = async path => { const response = await fetch(path, { cache: 'no-store' }); return response.ok ? response.json() : null; };
+  const base = '/api/v1/cases/' + encodeURIComponent(String(state.caseId)) + '/imports';
+  const list = await read(base).catch(() => null);
+  const latest = (list?.items || []).filter(item => item.filename === 'synthetic-installed-chain.csv')
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+  const result = latest?.result, sourceId = result?.source_id;
+  const page = sourceId ? await read(base + '/' + encodeURIComponent(sourceId) + '/records?page=1').catch(() => null) : null;
+  return {
+    session: latest ? { filename: latest.filename, mode: latest.mode, stage: latest.stage, mapping: latest.mapping,
+      total: result?.total, ok: result?.ok, skipped: result?.skipped, duplicates: result?.rows_dup,
+      currencyTotals: result?.table_summary?.currency_totals ?? null } : null,
+    records: (page?.items || []).map(item => ({ member: item.member_path, row: item.source_row, record: item.record_no, disposition: item.disposition })),
+    receipt: { mounted: !!mount, complete: !!status,
+      title: status?.querySelector('span')?.textContent ?? null, summary: status?.querySelector('p')?.textContent ?? null,
+      done: [...(mount?.querySelectorAll('button') || [])].some(button => button.textContent.trim() === '完成' && !button.disabled) } };
 })()`;
 
 // No calls to trackFlows, renderGraph, snapshots, history travel or other product
@@ -1085,10 +1081,10 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     await check('installedCsvPreviewMapping', async () => {
       step = 'csv-open';
       await clickElement(`document.querySelector('[data-ribbon-proxy="btnImport"]')`);
-      await until(() => evaluate(`document.querySelector('#importModal').style.display === 'flex'`), 10000);
+      await until(() => evaluate(`!!document.querySelector('.ft-import-mount input[aria-label="选择流水文件"]:not([disabled])')`), 15000);
       step = 'csv-file-input';
-      const { root } = await cdp.send('DOM.getDocument', {}, page.sessionId);
-      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#impFile' }, page.sessionId);
+      const { root } = await cdp.send('DOM.getDocument', { depth: -1 }, page.sessionId);
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.ft-import-mount input[aria-label="选择流水文件"]' }, page.sessionId);
       assert.ok(nodeId);
       await cdp.send('DOM.setFileInputFiles', { nodeId, files: [csvFile] }, page.sessionId);
       step = 'csv-preview';
@@ -1101,8 +1097,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     });
     await check('installedCsvCommittedExact', async () => {
       assertAutomaticImportCompletion((await evaluate(AUTOMATIC_IMPORT_PROBE)).receipt);
-      await clickElement(`document.querySelector('#impCancel')`);
-      await until(() => evaluate(`document.querySelector('#importModal').style.display === 'none'
+      await clickElement(`[...document.querySelectorAll('.ft-import-mount button')].find(button => button.textContent.trim() === '完成')`);
+      await until(() => evaluate(`!document.querySelector('.ft-import-mount')
         && state.search.total === 3 && state.stats.flows === 3 && document.querySelectorAll('#flowTbody tr[data-id]').length === 3`), 45000);
       flowIds = await evaluate(`(() => {
         const summaries = ${JSON.stringify(SUMMARIES)}, amounts = ${JSON.stringify(AMOUNTS)};

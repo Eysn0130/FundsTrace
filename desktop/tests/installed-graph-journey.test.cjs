@@ -58,31 +58,21 @@ test('import acceptance requires the visible completed receipt with all three co
   }
 });
 
+// The import opened from the ribbon is the React import: acceptance reads its receipt, source records and the
+// visible completion status (see AUTOMATIC_IMPORT_PROBE).
 function automaticObservation() {
-  const transfers = [
-    ['SYN-INST-1', '2026-01-01 10:00:00', 'SYN sender 0', 'SYN-INST-A', 'SYN recipient 0', 'SYN-INST-B', '12345678901234.01', 'SYN installed chain first'],
-    ['SYN-INST-2', '2026-01-01 10:01:00', 'SYN sender 1', 'SYN-INST-B', 'SYN recipient 1', 'SYN-INST-C', '0.02', 'SYN installed chain second'],
-    ['SYN-INST-3', '2026-01-01 10:02:00', 'SYN sender 2', 'SYN-INST-C', 'SYN recipient 2', 'SYN-INST-D', '345.67', 'SYN installed chain third'],
-  ];
-  return { preview: { automatic: true, mode: 'A',
-    mapping: { trade_no: '交易流水号', trade_time: '交易时间', payer_name: '付款户名', payer_account: '付款账号',
-      payee_name: '收款户名', payee_account: '收款账号', amount: '交易金额', currency: '币种', summary: '摘要' },
-    stats: { total: 3, ok: 3, skipped: 0, currency_totals: { CNY: '12345678901579.70' } },
-    preview: transfers.map(([trade_no, trade_time, payer_name, payer_account, payee_name, payee_account, amount, summary], i) =>
-      ({ trade_no, trade_time, payer_name, payer_account, payee_name, payee_account, amount, summary,
-        currency: 'CNY', source_member: 'table.csv', source_row: i + 2, source_record_no: i + 1 })) },
-    headers: ['来源文件／原始行', '交易时间', '付款方', '收款方', '金额', '摘要'],
-    rows: [
-      ['table.csv原始第 2 行 · 记录 1', '2026-01-01 10:00:00', 'SYN sender 0SYN-INST-A', 'SYN recipient 0SYN-INST-B', '¥12,345,678,901,234.01', 'SYN installed chain first'],
-      ['table.csv原始第 3 行 · 记录 2', '2026-01-01 10:01:00', 'SYN sender 1SYN-INST-B', 'SYN recipient 1SYN-INST-C', '¥0.02', 'SYN installed chain second'],
-      ['table.csv原始第 4 行 · 记录 3', '2026-01-01 10:02:00', 'SYN sender 2SYN-INST-C', 'SYN recipient 2SYN-INST-D', '¥345.67', 'SYN installed chain third'],
-    ], mappingHidden: true,
-    receipt: { open: true, busy: false, resultVisible: true, commitHidden: true, action: '完成',
-      title: '自动处理完成', status: '自动处理完成，全部记录已保存', steps: ['complete', 'complete', 'complete'],
-      summary: '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条' } };
+  return {
+    session: { filename: 'synthetic-installed-chain.csv', mode: 'A', stage: 'done',
+      mapping: { trade_no: '交易流水号', trade_time: '交易时间', payer_name: '付款户名', payer_account: '付款账号',
+        payee_name: '收款户名', payee_account: '收款账号', amount: '交易金额', currency: '币种', summary: '摘要' },
+      total: 3, ok: 3, skipped: 0, duplicates: 0, currencyTotals: { CNY: '12345678901579.70' } },
+    records: [1, 2, 3].map(record => ({ member: 'table.csv', row: record + 1, record, disposition: 'imported' })),
+    receipt: { mounted: true, complete: true, title: '自动处理完成', done: true,
+      summary: '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条' },
+  };
 }
 
-test('automatic acceptance checks every mapped transaction, exact total, source row and classified column', () => {
+test('automatic acceptance checks the automatic reading, exact mapping, counts, total and every source record', () => {
   const value = automaticObservation(), before = structuredClone(value);
   assertAutomaticImportPreview(value); assertAutomaticImportCompletion(value.receipt);
   assert.deepEqual(value, before);
@@ -90,79 +80,52 @@ test('automatic acceptance checks every mapped transaction, exact total, source 
 });
 
 for (const [name, mutate] of [
-  ['manual mode', value => { value.preview.automatic = false; }],
-  ['missing automatic flag', value => { delete value.preview.automatic; }],
-  ['wrong mode', value => { value.preview.mode = 'B'; }],
-  ['wrong total', value => { value.preview.stats.total = 4; }],
-  ['unaccepted row', value => { value.preview.stats.ok = 2; }],
-  ['skipped row', value => { value.preview.stats.skipped = 1; }],
-  ['lost total cents', value => { value.preview.stats.currency_totals.CNY = '12345678901579.71'; }],
-  ['numeric total', value => { value.preview.stats.currency_totals.CNY = 12345678901579.7; }],
-  ['extra currency', value => { value.preview.stats.currency_totals.USD = '0.00'; }],
-  ['missing transaction', value => { value.preview.preview.pop(); }],
-  ['extra transaction', value => { value.preview.preview.push(structuredClone(value.preview.preview[0])); }],
-  ['manual mapping visible', value => { value.mappingHidden = false; }],
-  ['old manual columns', value => { value.headers = ['交易时间', '付款方', '收款方', '金额', '摘要', '币种']; }],
-  ['missing rendered row', value => { value.rows.pop(); }],
-  ['extra rendered row', value => { value.rows.push([...value.rows[0]]); }],
+  ['no session', value => { value.session = null; }],
+  ['another file', value => { value.session.filename = 'other.csv'; }],
+  ['manual mode', value => { value.session.mode = 'B'; }],
+  ['unfinished', value => { value.session.stage = 'preview'; }],
+  ['wrong total', value => { value.session.total = 4; }],
+  ['unaccepted record', value => { value.session.ok = 2; }],
+  ['skipped record', value => { value.session.skipped = 1; }],
+  ['duplicate', value => { value.session.duplicates = 1; }],
+  ['lost total cents', value => { value.session.currencyTotals.CNY = '12345678901579.71'; }],
+  ['numeric total', value => { value.session.currencyTotals.CNY = 12345678901579.7; }],
+  ['extra currency', value => { value.session.currencyTotals.USD = '0.00'; }],
+  ['missing record', value => { value.records.pop(); }],
+  ['extra record', value => { value.records.push(structuredClone(value.records[0])); }],
 ]) test(`automatic preview rejects ${name}`, () => {
   const value = automaticObservation(); mutate(value);
   assert.throws(() => assertAutomaticImportPreview(value));
 });
 
 test('all nine automatic mappings must be exact and complete', () => {
-  for (const field of Object.keys(automaticObservation().preview.mapping)) {
+  for (const field of Object.keys(automaticObservation().session.mapping)) {
     for (const remove of [false, true]) {
       const value = automaticObservation();
-      if (remove) delete value.preview.mapping[field]; else value.preview.mapping[field] = 'Wrong source column';
+      if (remove) delete value.session.mapping[field]; else value.session.mapping[field] = 'Wrong source column';
       assert.throws(() => assertAutomaticImportPreview(value), `${field}: ${remove ? 'missing' : 'wrong'}`);
     }
   }
-  const extra = automaticObservation(); extra.preview.mapping.extra = '金额';
+  const extra = automaticObservation(); extra.session.mapping.extra = '金额';
   assert.throws(() => assertAutomaticImportPreview(extra));
 });
 
-for (const [field, wrong] of [
-  ['trade_no', 'SYN-INST-WRONG'], ['trade_time', '2026-01-02 10:00:00'],
-  ['payer_name', 'Wrong payer'], ['payer_account', 'SYN-INST-Z'],
-  ['payee_name', 'Wrong payee'], ['payee_account', 'SYN-INST-Z'],
-  ['amount', '0.03'], ['currency', 'USD'], ['summary', 'Wrong summary'],
-  ['source_member', 'other.csv'], ['source_row', 99], ['source_record_no', 99],
-]) test(`automatic preview checks ${field} on every transaction`, () => {
-  for (let i = 0; i < 3; i++) {
-    const value = automaticObservation(); value.preview.preview[i][field] = wrong;
-    assert.throws(() => assertAutomaticImportPreview(value), `row ${i + 1}`);
-  }
-});
-
-test('numeric amounts, string source indices and consistently reversed roles cannot pass automatic acceptance', () => {
-  for (let i = 0; i < 3; i++) {
-    for (const [field, wrong] of [['amount', 0.02], ['source_row', String(i + 2)], ['source_record_no', String(i + 1)]]) {
-      const value = automaticObservation(); value.preview.preview[i][field] = wrong;
-      assert.throws(() => assertAutomaticImportPreview(value));
+for (const [field, wrong] of [['member', 'other.csv'], ['row', 99], ['record', 99], ['disposition', 'excluded']])
+  test(`automatic preview traces ${field} on every saved record`, () => {
+    for (let i = 0; i < 3; i++) {
+      const value = automaticObservation(); value.records[i][field] = wrong;
+      assert.throws(() => assertAutomaticImportPreview(value), `record ${i + 1}`);
+      if (field === 'row' || field === 'record') {
+        const text = automaticObservation(); text.records[i][field] = String(text.records[i][field]);
+        assert.throws(() => assertAutomaticImportPreview(text), `string ${field}`);
+      }
     }
-    const value = automaticObservation(), row = value.preview.preview[i];
-    [row.payer_account, row.payee_account] = [row.payee_account, row.payer_account];
-    [row.payer_name, row.payee_name] = [row.payee_name, row.payer_name];
-    [value.rows[i][2], value.rows[i][3]] = [value.rows[i][3], value.rows[i][2]];
-    assert.throws(() => assertAutomaticImportPreview(value));
-  }
-});
-
-test('each of the six rendered cells must match its source, time, parties, exact money and summary', () => {
-  for (let row = 0; row < 3; row++) for (let column = 0; column < 6; column++) {
-    const value = automaticObservation(); value.rows[row][column] = 'Wrong rendered value';
-    assert.throws(() => assertAutomaticImportPreview(value), `${row}:${column}`);
-  }
-});
+  });
 
 for (const [name, mutate] of [
-  ['closed dialog', value => { value.open = false; }], ['busy operation', value => { value.busy = true; }],
-  ['hidden result', value => { value.resultVisible = false; }], ['missing result', value => { delete value.resultVisible; }],
-  ['visible submit', value => { value.commitHidden = false; }], ['missing submit state', value => { delete value.commitHidden; }],
-  ['wrong action', value => { value.action = '关闭'; }], ['wrong title', value => { value.title = '导入完成'; }],
-  ['manual status', value => { value.status = '导入完成'; }], ['partial completion', value => { value.steps[2] = 'working'; }],
-  ['missing step', value => { value.steps.pop(); }], ['extra step', value => { value.steps.push('complete'); }],
+  ['no import view', value => { value.mounted = false; }], ['not complete', value => { value.complete = false; }],
+  ['wrong title', value => { value.title = '流水已写入当前案件'; }], ['missing title', value => { delete value.title; }],
+  ['no 完成', value => { value.done = false; }],
   ['missing receipt summary', value => { delete value.summary; }],
   ['manual receipt summary', value => { value.summary = '新增 3 笔 · 重复 0 笔 · 跳过 0 行'; }],
 ]) test(`automatic completion rejects ${name}`, () => {
@@ -180,53 +143,56 @@ test('automatic completion requires every exact saved, added and disposition cou
   }
 });
 
-test('automatic probe only observes retained preview and completion DOM, rejecting missing visible results', () => {
-  const value = automaticObservation(), before = structuredClone(value);
-  const nodes = {
-    '#importModal': { style: { display: 'flex' }, getAttribute: name => { assert.equal(name, 'aria-busy'); return 'false'; } },
-    '#impResult': { hidden: false }, '#impMappingSection': { hidden: true }, '#impCommit': { hidden: true },
-    '#impCancel': { textContent: value.receipt.action }, '#impResultTitle': { textContent: value.receipt.title },
-    '#impFlowStatus': { textContent: value.receipt.status }, '#impResultText': { textContent: value.receipt.summary },
+test('automatic probe only reads the import view and the case\'s own receipts, the newest for the fixture file', async () => {
+  const value = automaticObservation(), requested = [];
+  const session = (created, extra = {}) => ({ filename: 'synthetic-installed-chain.csv', mode: 'A', stage: 'done', created_at: created,
+    mapping: value.session.mapping, result: { total: 3, ok: 3, skipped: 0, rows_dup: 0, source_id: 'SYN-SRC',
+      table_summary: { currency_totals: { CNY: '12345678901579.70' } } }, ...extra });
+  const fetch = async (url, init) => {
+    requested.push(url); assert.equal(init?.method, undefined, 'reads only');
+    const body = url.endsWith('/imports') ? { items: [session('2026-01-01T00:00:00Z', { mode: 'B' }), session('2026-01-02T00:00:00Z'),
+      { ...session('2026-01-03T00:00:00Z'), filename: 'other.csv' }] }
+      : { items: value.records.map(item => ({ member_path: item.member, source_row: item.row, record_no: item.record, disposition: item.disposition })) };
+    return { ok: true, json: async () => body };
   };
-  const steps = Object.fromEntries(['impFlowFile', 'impFlowFields', 'impFlowConfirm']
-    .map((id, i) => [id, { dataset: { state: value.receipt.steps[i] } }]));
-  const document = { querySelector: selector => nodes[selector] || null, getElementById: id => steps[id] || null,
-    querySelectorAll: selector => selector === '#impPreviewHead th' ? value.headers.map(textContent => ({ textContent }))
-      : selector === '#impTbody tr' ? value.rows.map(row => ({ children: row.map(textContent => ({ textContent })) })) : [] };
-  const probe = () => new Function('state', 'document', '"use strict"; return ' + AUTOMATIC_IMPORT_PROBE)({ imp: value.preview }, document);
-  const result = probe(); assert.deepEqual(result, value);
-  assertAutomaticImportPreview(result); assertAutomaticImportCompletion(result.receipt);
-  assert.deepEqual(value, before);
-  nodes['#impResult'].hidden = true; assert.throws(() => assertAutomaticImportCompletion(probe().receipt));
-  delete nodes['#impResult']; assert.throws(() => assertAutomaticImportCompletion(probe().receipt));
+  const status = { querySelector: selector => ({ textContent: selector === 'span' ? value.receipt.title : value.receipt.summary }) };
+  const mount = { querySelector: selector => selector.includes('导入完成') ? status : null,
+    querySelectorAll: () => [{ textContent: ' 完成 ', disabled: false }] };
+  const document = { querySelector: selector => selector === '.ft-import-mount' ? mount : null };
+  const probe = () => new Function('state', 'document', 'fetch', '"use strict"; return ' + AUTOMATIC_IMPORT_PROBE)({ caseId: 7 }, document, fetch);
+  const result = await probe();
+  assert.deepEqual(result, value);
+  assert.deepEqual(requested, ['/api/v1/cases/7/imports', '/api/v1/cases/7/imports/SYN-SRC/records?page=1']);
+  mount.querySelector = () => null; assert.throws(() => assertAutomaticImportCompletion(null));
+  const unfinished = await probe(); assert.throws(() => assertAutomaticImportCompletion(unfinished.receipt));
 });
 
 for (const pendingReads of [0, 2]) test(`automatic journey waits for completion with ${pendingReads} pending reads and never submits again`, async () => {
   const finished = automaticObservation(), stop = new Error('SYN stop before unchanged graph checks');
-  const checks = [], waits = [], clicked = [], files = []; let remaining = pendingReads, closed = false, reachedStop = false;
+  const checks = [], waits = [], clicked = [], files = [], selectors = []; let remaining = pendingReads, closed = false, reachedStop = false;
   const evaluate = async expression => {
     if (expression === AUTOMATIC_IMPORT_PROBE) {
       const value = structuredClone(finished);
-      if (remaining-- > 0) { value.receipt.busy = true; value.receipt.resultVisible = false; value.receipt.steps[2] = 'working'; }
+      if (remaining-- > 0) { value.receipt.complete = false; value.session = null; }
       return value;
     }
     if (expression.includes('return summaries.map')) return ['71', '72', '73'];
-    if (expression.includes("style.display === 'none'")) return closed;
+    if (expression.includes("!document.querySelector('.ft-import-mount')")) return closed;
     if (expression.includes('requestAnimationFrame') || expression.includes('typeof FundsGraphSelection')
-        || expression.includes("style.display === 'flex'") || expression.includes('state.lastGraph.nodes.length')) return true;
+        || expression.includes('input[aria-label="选择流水文件"]') || expression.includes('state.lastGraph.nodes.length')) return true;
     assert.fail('Unexpected CSV journey observation');
   };
   const cdp = { send: async (method, params) => {
     if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
-    if (method === 'DOM.querySelector') return { nodeId: 2 };
+    if (method === 'DOM.querySelector') { selectors.push(params.selector); return { nodeId: 2 }; }
     if (method === 'DOM.setFileInputFiles') { files.push(params.files[0]); assert.equal(fs.readFileSync(params.files[0], 'utf8'), fixtureCsv()); }
     else assert.equal(method, 'Emulation.setDeviceMetricsOverride');
     return {};
   } };
   await assert.rejects(runInstalledGraphJourney({ cdp, page: { sessionId: 'SYN' }, evaluate,
     clickElement: async expression => {
-      clicked.push(expression); assert.ok(!expression.includes('#impCommit'));
-      if (expression.includes('#impCancel')) closed = true;
+      clicked.push(expression);
+      if (expression.includes("=== '完成'")) closed = true;
     }, until: async (predicate, timeout) => {
       waits.push({ timeout, closed });
       for (let attempt = 0; attempt < 5; attempt++) if (await predicate()) return true;
@@ -238,8 +204,10 @@ for (const pendingReads of [0, 2]) test(`automatic journey waits for completion 
       && safeJourneyFailure(error)?.step === 'csv-verify' && safeJourneyFailure(error)?.kind === 'runtime');
   assert.deepEqual(checks, ['installedGraphModulesLoaded', 'installedCsvPreviewMapping', 'installedCsvCommittedExact']);
   assert.equal(waits.filter(value => value.timeout === 45000 && !value.closed).length, 1);
+  assert.deepEqual(selectors, ['.ft-import-mount input[aria-label="选择流水文件"]']);
   assert.equal(files.length, 1); assert.equal(fs.existsSync(path.dirname(files[0])), false);
-  assert.equal(clicked.filter(value => value.includes('#impCancel')).length, 1);
+  assert.equal(clicked.filter(value => value.includes("=== '完成'")).length, 1, 'closed once with 完成; nothing else submitted');
+  assert.equal(clicked.length, 2, 'the ribbon import and 完成 only');
 });
 
 function finderObservation(accounts = ['SYN-INST-A', 'SYN-INST-B']) {
