@@ -15,10 +15,14 @@ export function apply(ctx) {
   });
   ctx.appReady.onReady(() => setImmediate(async () => {
     try {
-      const readback = await readHarnessPolicy(ctx, {syntheticModel:process.env.FT_HARNESS_TEST_MODEL, localModel:process.env.FT_HARNESS_LOCAL_MODEL});
+      const readback = await readHarnessPolicy(ctx, {syntheticModel:process.env.FT_HARNESS_TEST_MODEL, localModel:process.env.FT_HARNESS_LOCAL_MODEL, permission:process.env.FT_HARNESS_PERMISSION || undefined});
       await ctx.workspaceController.create({path:process.cwd()});
       process.send?.({type:'fundstrace-policy-ready',readback});
-    } catch { process.exit(1); }
+    } catch (error) {
+      // Main logs why the Host was refused (no data, only the check that failed).
+      process.send?.({type:'fundstrace-policy-failed',message:String(error?.message || error).slice(0, 300)}, () => process.exit(1));
+      setTimeout(() => process.exit(1), 500);
+    }
   }));
   if (process.connected) process.once('disconnect', () => process.exit(0));
 }

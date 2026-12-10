@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = '5480de66c2bdefee4ca610131e0fe775e92a8c933e27ecaa9563e4e75453f29a';
+const policyFingerprint = '59ff02e8e610282dc1725dcf1e17bede8c39d67019cafe5b2702a535cd7c89d5';
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 // Creation mode (preset-cordis, plugin authoring and tool composition) is not offered; it is disabled below.
@@ -34,6 +34,7 @@ const disabledRows = [
   'preset-cordis', 'ui-settings-subagent'
 ];
 const enabledRows = ['ui-sidebar-browser'];
+const AUTO_REVIEW = "- insert:\n    - id: auto-review\n      name: '@deepseek-ai/dsh-experimental-auto-review'\n";
 const restrictedPresetRows = new Set([
   'tool-bash', 'tool-pwsh', 'persistent-shell', 'pty', 'terminal-bash', 'persistent-bash', 'terminal-pwsh',
   'persistent-pwsh', 'tool-plugin-manager', 'tool-plugin-market', 'tool-cordis', 'tool-web', 'tool-schedule', 'tool-document'
@@ -83,7 +84,9 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
   patches.push({id:subagent.id, name:subagent.name, config:{enabled:false, allowedModels:[]}});
   const runtime = byId.get('web-runtime');
   patches.push({id:runtime.id, name:runtime.name, config:{...runtime.config, openBrowser:false, printUrl:false}});
-  return stringifyEntryYaml(patches);
+  // Upstream's optional 自动审查 preset, switched on with its own bundle patch (unchanged): the permission menu's fourth
+  // entry, as in upstream's desktop app with the bundle enabled. It reviews with the conversation's own model.
+  return stringifyEntryYaml(patches).trimEnd() + '\n' + AUTO_REVIEW;
 }
 
 /**

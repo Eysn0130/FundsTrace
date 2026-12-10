@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, realpath, rm, stat} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,9 @@ import {verifyHarnessFlow} from './flow.mjs';
 
 const desktop = fileURLToPath(new URL('../../',import.meta.url));
 const gateDir = await mkdtemp(path.join(tmpdir(),'fundstrace-flow-'));
-const env = {...process.env, FT_HARNESS_TEST_GATE:gateDir};
+// 完全权限 (the default) reaches files outside the case folder; a FundsTrace-protected place stays refused.
+const outsideDir = await mkdtemp(path.join(tmpdir(),'fundstrace-outside-')), guardedDir = await mkdtemp(path.join(tmpdir(),'fundstrace-guarded-'));
+const env = {...process.env, FT_HARNESS_TEST_GATE:gateDir, FT_AGENT_PROTECTED_PATHS:guardedDir};
 delete env.ELECTRON_RUN_AS_NODE;
 let app;
 async function until(read,description) {
@@ -37,6 +39,27 @@ try {
   }
   const first=await open();
   const proof=await verifyHarnessFlow(first,gateDir);
+  const transcriptText=()=>first.locator('[data-conversation-region="chat"]').first().innerText();
+  async function askWrite(target){
+    const composer=first.locator('[data-conversation-variant=main] [data-composer-input]').first();
+    await composer.click(); await composer.pressSequentially('FT-WRITE '+target,{delay:5}); await composer.press('Enter');
+    return until(async()=>{const text=await transcriptText();const at=text.lastIndexOf('FT-WRITE '+target);const after=at<0?'':text.slice(at);
+      return /write-ok/.test(after)?'ok':/write-denied/.test(after)?'denied':null;},'No answer to the write check');
+  }
+  const outsideFile=path.join(await realpath(outsideDir),'agent-note.md'), guardedFile=path.join(await realpath(guardedDir),'planted.md');
+  assert.equal(await askWrite(outsideFile),'ok','完全权限 did not write outside the case folder');
+  assert.equal((await readFile(outsideFile,'utf8')).trim(),'synthetic file-access check');
+  assert.equal(await askWrite(guardedFile),'denied','a protected place was writable');
+  assert.equal(await stat(guardedFile).then(()=>true,()=>false),false);
+  // 案件内修改 in the same conversation: upstream itself keeps writes inside the case folder.
+  const composerNow=first.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  await composerNow.click(); await composerNow.pressSequentially('/permission workspace-write',{delay:5}); await composerNow.press('Enter');
+  await delay(1500);
+  const narrowFile=path.join(await realpath(outsideDir),'narrow.md');
+  // Upstream asks before writing outside (an escalation the user may approve); unanswered, nothing is written.
+  const narrowAnswer=await askWrite(narrowFile).catch(()=>'awaiting approval');
+  assert.notEqual(narrowAnswer,'ok','案件内修改 wrote outside the case folder without approval');
+  assert.equal(await stat(narrowFile).then(()=>true,()=>false),false);
   const oldPath=new URL(first.url()).pathname;
   // A captured path alone is not sufficient admission even while active.
   assert.equal((await fetch(first.url())).status,403);
@@ -76,8 +99,9 @@ try {
   await until(async()=>await fontPx()==='17px','The conversation did not take the font size');
   await setFont(Number.parseInt(fontBefore,10)||14);
   await until(async()=>await fontPx()===fontBefore,'The conversation did not follow the font size back');
-  console.log(JSON.stringify({fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+  console.log(JSON.stringify({fullAccessWritesOutside:true,protectedRefused:true,caseOnlyOutsideNotWritten:true,fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
 } finally {
   await app?.close();
   await rm(gateDir,{recursive:true,force:true});
+  await rm(outsideDir,{recursive:true,force:true}); await rm(guardedDir,{recursive:true,force:true});
 }

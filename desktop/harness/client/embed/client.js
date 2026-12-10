@@ -88,7 +88,7 @@ window.__ModuleLoader__.load({
         ].join('\n');
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
-        ctx.locale.setLocale('zh');
+        fundstraceLocale(ctx);
         if (!previewing) composerSkin(ctx);
 
         const listeners = new Set();
@@ -536,6 +536,19 @@ window.__ModuleLoader__.load({
 });
 // Ported from the paired-preview settings surface: the parent page draws the
 // FundsTrace-style overview; DSH owns plugin cards, task data, editors and RPC.
+// Chinese with FundsTrace's own wording on top: upstream's 工作区 is one case here (工作区内修改 → 案件内修改). A language
+// that falls back key by key to upstream's zh, so every other text stays upstream's.
+const FT_LOCALE = 'zh-ftrace';
+const FT_WORDS = {'permission': {'preset.workspaceWrite': '案件内修改'}, 'permission.access': {'preset.workspaceWrite': '案件内修改'}};
+function fundstraceLocale(ctx) {
+  try {
+    if (!ctx.locale.getSnapshot().locales?.some?.(l => l.id === FT_LOCALE)) {
+      ctx.locale.addLanguage({id: FT_LOCALE, label: '中文', fallback: 'zh'});
+      for (const [ns, dict] of Object.entries(FT_WORDS)) { try { ctx.locale.register(ns, FT_LOCALE, dict); } catch { /* Registered by another frame. */ } }
+    }
+    ctx.locale.setLocale(FT_LOCALE);
+  } catch { ctx.locale.setLocale('zh'); }
+}
 // Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.
 const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
@@ -821,7 +834,7 @@ function mountManagement(ctx, mode) {
   let parentHere = false;
   try { parentHere = window.parent !== window && window.parent.location.origin === parentOrigin; } catch { parentHere = false; }
   if (!parentHere) return;
-  ctx.locale.setLocale('zh');
+  fundstraceLocale(ctx);
   const tell = type => window.parent.postMessage({type: 'fundstrace-settings:' + type}, parentOrigin);
   const send = (type, payload = {}) => window.parent.postMessage({type: 'fundstrace-schedule:' + type, ...payload}, parentOrigin);
   function theme(event) {

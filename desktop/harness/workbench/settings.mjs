@@ -7,22 +7,32 @@ import path from 'node:path';
 import {startHarnessSettings} from '../settings-service.mjs';
 import {checkedUserSettings} from '../policy/policy.mjs';
 
-// A new settings profile starts with FundsTrace's defaults written into its user layer (still editable there):
-// the code work view is off. A marker beside the profile (outside the sandbox's writable folders) records it once.
+// FundsTrace's defaults, each written once into the settings profile's user layer (still editable there); a marker
+// beside the profile (outside the sandbox's writable folders) records each one.
+// v1: the code work view is off. v2: new conversations start with 完全权限, as upstream's menu offers it.
+const SEEDS = [
+  {marker: 'fundstrace-defaults-v1', id: 'developerTools', value: false},
+  {marker: 'fundstrace-defaults-v2', id: 'permission', value: 'danger-full-access', confirmed: true},
+];
 export async function seedDefaults(home, service) {
-  const marker = path.join(home, 'fundstrace-defaults-v1');
-  let handle;
-  try { handle = await open(marker, 'wx', 0o600); } catch (error) { if (error?.code === 'EEXIST') return false; throw error; }
-  try {
-    const view = await service.read();
-    const field = view?.fields?.developerTools;
-    if (field && field.value !== false) await service.change({type: 'set', id: 'developerTools', value: false, revision: field.revision});
-  } catch (error) {
-    await handle.close(); handle = null;
-    await unlink(marker).catch(() => {});
-    throw error;
-  } finally { await handle?.close(); }
-  return true;
+  let seeded = false;
+  for (const seed of SEEDS) {
+    const marker = path.join(home, seed.marker);
+    let handle;
+    try { handle = await open(marker, 'wx', 0o600); } catch (error) { if (error?.code === 'EEXIST') continue; throw error; }
+    try {
+      const view = await service.read();
+      const field = view?.fields?.[seed.id];
+      if (field && field.value !== seed.value) await service.change({type: 'set', id: seed.id, value: seed.value, revision: field.revision,
+        ...(seed.confirmed ? {confirmed: true} : {})});
+      seeded = true;
+    } catch (error) {
+      await handle.close(); handle = null;
+      await unlink(marker).catch(() => {});
+      throw error;
+    } finally { await handle?.close(); }
+  }
+  return seeded;
 }
 
 // Settings page fields carried into case Hosts, by Harness row and key (the interface language stays Chinese in
@@ -40,9 +50,7 @@ export function caseSettingsFrom(view) {
     const value = view?.fields?.[field]?.value;
     // Empty font families mean "system default": leave the row's own default in place.
     if (value === undefined || value === '') continue;
-    // Full access is not applied to case conversations until the maintainer decides whether to keep it: the row is
-    // still pinned, at working-folder access.
-    (out[row] ||= {})[key] = field === 'permission' && value === 'danger-full-access' ? 'workspace-write' : value;
+    (out[row] ||= {})[key] = value;
   }
   return out;
 }
@@ -56,11 +64,10 @@ export async function readSnapshot(file) {
     const parsed = JSON.parse(await readFile(file, 'utf8'));
     if (parsed?.version !== 1) return null;
     const settings = checkedUserSettings(parsed.settings);
-    // Only carried rows and keys, and never full access (see caseSettingsFrom).
+    // Only carried rows and keys.
     for (const [row, values] of Object.entries(settings)) for (const key of Object.keys(values)) {
       if (!Object.values(CARRIED).some(([r, k]) => r === row && k === key)) return null;
     }
-    if (settings.permission?.defaultPreset === 'danger-full-access') return null;
     return settings;
   } catch { return null; }
 }

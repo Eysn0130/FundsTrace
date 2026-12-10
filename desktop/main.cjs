@@ -421,8 +421,9 @@ else {
       // maximize() also shows a hidden window; wait for both local surfaces first.
       if (savedWindow?.maximized) primary.maximize();
       primary.show();
+      let backendDataDir;
       preparation = (async () => {
-        const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
+        const dataDir = backendDataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
@@ -444,6 +445,10 @@ else {
         const settingsFor = async () => workbenchSettingsService?.caseSettings();
         const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
           userSettings:settingsFor, settingsRoot:path.join(app.getPath('userData'), 'agent-workbench-settings'),
+          // Out of the Agent's reach whatever its permission: FundsTrace's data (its database, settings, keys and every
+          // case) and its own code. FT_AGENT_PROTECTED_PATHS adds machine-local places (for example signing material).
+          protect:{denied:[app.getPath('userData'), backendDataDir, ...String(process.env.FT_AGENT_PROTECTED_PATHS || '').split(path.delimiter).filter(p => path.isAbsolute(p))],
+            frozen:[app.getAppPath(), process.resourcesPath, path.join(__dirname, '..')]},
           nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
           localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
           fixture:process.argv.includes('--agent-workbench-acceptance') ? {

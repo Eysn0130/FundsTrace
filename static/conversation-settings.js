@@ -76,7 +76,7 @@
   const labels={
     compact:'精简',standard:'标准',detailed:'详细',verbose:'完整',completion:'回答结束后','next-input':'下次输入时',
     all:'全部回复',final:'最终回复',queue:'排队发送',steer:'插话发送',simple:'简洁',system:'跟随系统',
-    'read-only':'仅可查看','workspace-write':'工作区内修改','danger-full-access':'完全权限',
+    'read-only':'仅可查看','workspace-write':'案件内修改','danger-full-access':'完全权限',auto:'自动审查',
     en:'English',zh:'中文',ja:'日本語',es:'Español',fr:'Français',de:'Deutsch',ru:'Русский',pt:'Português',
   };
   const numericRanges={fontSize:[10,22],codeFontSize:[10,16],terminalFontSize:[10,20]};
@@ -123,7 +123,11 @@
       if(!control.checkValidity() || (control.type==='number' && !Number.isInteger(value))){control.reportValidity();return}
       let confirmed=false;
       if(id==='permission'&&value==='danger-full-access'&&value!==field.value){
-        confirmed=await section.confirm('允许新会话使用完全权限？','新会话将能在工作区之外操作。','使用完全权限');
+        confirmed=await section.confirm('确认启用完全权限？','启用完全权限后，新会话将减少确认步骤，可以直接读写本案文件夹以外的文件。仅建议在你信任后续任务时使用。','启用完全权限');
+        if(!confirmed){control.value=field.value;return}
+      }
+      if(id==='permission'&&value==='auto'&&value!==field.value){
+        confirmed=await section.confirm('启用自动审查？','自动审查不使用沙箱。每次工具调用前，都会由与当前 Agent 相同的模型进行审查；审查拒绝的调用由你批准或拒绝。此功能仍属实验性，可能误放行或误拒绝，并会消耗额外 token。','启用自动审查');
         if(!confirmed){control.value=field.value;return}
       }
       control.disabled=true;

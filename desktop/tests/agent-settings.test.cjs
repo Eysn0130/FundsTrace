@@ -8,21 +8,23 @@ const { pathToFileURL } = require('node:url');
 
 const load = () => import(pathToFileURL(path.join(__dirname, '..', 'harness', 'workbench', 'settings.mjs')).href);
 
-test('a new workbench settings profile turns the code work view off once, and later choices stand', async t => {
+test('a new workbench settings profile gets FundsTrace defaults once (code view off, 完全权限), and later choices stand', async t => {
   const { seedDefaults } = await load();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-settings-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  let value = true;
+  const values = { developerTools: true, permission: 'workspace-write' };
   const changes = [];
   const service = {
-    read: async () => ({ fields: { developerTools: { value, revision: 'r' + changes.length } } }),
-    change: async action => { changes.push(action); value = action.value; },
+    read: async () => ({ fields: { developerTools: { value: values.developerTools, revision: 'r' + changes.length },
+      permission: { value: values.permission, revision: 'r' + changes.length } } }),
+    change: async action => { changes.push(action); values[action.id] = action.value; },
   };
   assert.equal(await seedDefaults(home, service), true);
-  assert.deepEqual(changes, [{ type: 'set', id: 'developerTools', value: false, revision: 'r0' }]);
-  value = true; // the user turns it back on later
+  assert.deepEqual(changes, [{ type: 'set', id: 'developerTools', value: false, revision: 'r0' },
+    { type: 'set', id: 'permission', value: 'danger-full-access', revision: 'r1', confirmed: true }]);
+  values.developerTools = true; values.permission = 'workspace-write'; // the user changes both later
   assert.equal(await seedDefaults(home, service), false);
-  assert.equal(changes.length, 1);
+  assert.equal(changes.length, 2);
 });
 
 test('a failed first seeding is retried on the next start', async t => {
@@ -71,8 +73,10 @@ test('the settings page values map to case Host rows, leaving empty font familie
     permission: { value: 'workspace-write' }, language: { value: 'en' }, defaultPreset: { value: 'standard' }, fontSize: { value: 18 } } }), {
     'ui-chat': { transcriptView: 'verbose' }, 'ui-settings': { enabled: false },
     permission: { defaultPreset: 'workspace-write' }, 'agent-preset-registry': { selectedDefault: 'standard' } });
-  // Full access is not carried to case conversations until the maintainer decides.
-  assert.deepEqual(caseSettingsFrom({ fields: { permission: { value: 'danger-full-access' } } }), { permission: { defaultPreset: 'workspace-write' } });
+  // Every upstream permission is carried as chosen.
+  for (const value of ['read-only', 'workspace-write', 'danger-full-access']) {
+    assert.deepEqual(caseSettingsFrom({ fields: { permission: { value } } }), { permission: { defaultPreset: value } });
+  }
 });
 
 test('user setting rows never overlap rows the offline policy pins', async () => {
@@ -99,7 +103,6 @@ test('case Hosts start from a checked copy of the carried settings; anything els
     JSON.stringify({ version: 1, settings: { 'ui-chat': { transcriptView: 'huge' } } }),
     JSON.stringify({ version: 1, settings: { 'ui-theme': { fontSize: 14 } } }), // runtime-owned, never carried
     JSON.stringify({ version: 1, settings: { 'agent-default-model': { provider: 'elsewhere' } } }),
-    JSON.stringify({ version: 1, settings: { permission: { defaultPreset: 'danger-full-access' } } }),
   ];
   for (const text of bad) { fs.writeFileSync(file, text); assert.equal(await readSnapshot(file), null, text); }
   await assert.rejects(writeSnapshot(file, { 'ui-chat': { transcriptView: 'huge' } }));

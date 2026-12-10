@@ -18,7 +18,7 @@ const fields = {
 const labels = {
   compact:'精简',standard:'标准',detailed:'详细',verbose:'完整',completion:'回答结束后','next-input':'下一条消息时',
   all:'全部回复',final:'仅最终回复',queue:'排队发送',steer:'调整方向',sidebar:'侧边栏','new-tab':'新标签页',
-  'read-only':'只读','workspace-write':'工作区内修改','danger-full-access':'完全权限',
+  'read-only':'仅可查看','workspace-write':'案件内修改','danger-full-access':'完全权限',auto:'自动审查',
 };
 const presetNames = {standard:'标准模式',ptc:'PTC 模式',minimal:'极简模式',cordis:'创造模式'};
 const safeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value) &&
@@ -467,7 +467,7 @@ async function updateField(ctx,rows,presets,localeIds,action) {
   if (typeof value !== typeof field.value) fail();
   if (typeof value === 'number' && (!Number.isInteger(value) || value < field.min || value > field.max)) fail();
   if (typeof value === 'string' && !textValue(value,256)) fail();
-  if (action.id === 'permission' && value === 'danger-full-access' && action.confirmed !== true) fail('DSH_CONFIRMATION_REQUIRED');
+  if (action.id === 'permission' && (value === 'danger-full-access' || value === 'auto') && action.confirmed !== true) fail('DSH_CONFIRMATION_REQUIRED');
   const op = action.id === 'language' && value === '' ? {op:'unset',path:[key]} : {op:'set',path:[key],value};
   await ctx.settings.mutate(ns,[op],row.revision);
   // The upstream preset UI restores Standard when the active built-in coding-only preset becomes hidden.

@@ -27,6 +27,9 @@ try {
   let view = await service.read();
   assert.equal(view.version, '0.2.3-alpha.4');
   assert.equal(view.fields.developerTools.value, false);
+  assert.equal(view.fields.permission.value, 'danger-full-access', 'new conversations start with 完全权限 by default');
+  assert.deepEqual(view.fields.permission.options.map(o => o.label), ['仅可查看', '案件内修改', '完全权限', '自动审查'].filter(l => view.fields.permission.options.some(o => o.label === l)));
+  assert.ok(view.fields.permission.options.some(o => o.value === 'workspace-write' && o.label === '案件内修改'));
   assert.equal(view.fields.sessionLog, undefined, 'session logs are not mounted');
   assert.deepEqual(view.presets.map(preset => preset.id).sort(), ['minimal', 'ptc', 'standard']);
   await service.change({type: 'set', id: 'transcriptView', value: 'compact', revision: view.fields.transcriptView.revision});
@@ -46,10 +49,27 @@ try {
   current = caseSettingsFrom(view);
   service.close(); await host.stop();
 
-  // A case Host starts with exactly these values (any other value or missing one would be refused).
+  // A case Host starts with exactly these values (any other value or missing one would be refused) and reads back the
+  // permission it was given: the default (完全权限), 完全权限 chosen again, and back to 案件内修改.
   const caseHost = await startHost({caseId: '1', caseKey: '1', identity: 'case-1', signal});
   assert.ok(caseHost.port > 0);
+  assert.equal(caseHost.readback.permission, 'read-only');
   await caseHost.stop();
+  const permissions = [];
+  for (const value of ['danger-full-access', 'workspace-write']) {
+    current = {...current, permission: {defaultPreset: value}};
+    const host2 = await startHost({caseId: '1', caseKey: '1', identity: 'case-1', signal});
+    permissions.push(host2.readback.permission);
+    assert.equal(host2.readback.permission, value);
+    for (const id of ['read-only', 'workspace-write', 'danger-full-access']) assert.ok(host2.readback.permissionOptions.includes(id), id);
+    await host2.stop();
+  }
+  // Seeded default carried as is.
+  current = {permission: {defaultPreset: 'danger-full-access'}};
+  const host3 = await startHost({caseId: '2', caseKey: '2', identity: 'case-2', signal});
+  assert.equal(host3.readback.permission, 'danger-full-access');
+  await host3.stop();
+  console.log(JSON.stringify({permissionsReadBack: ['read-only', ...permissions, 'danger-full-access']}));
   console.log('settings regression passed');
 } finally {
   await rm(root, {recursive: true, force: true});

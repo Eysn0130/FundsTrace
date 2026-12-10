@@ -59,6 +59,24 @@ export function apply(ctx) {
         yield* textAnswer('Synthetic session title');
         return;
       }
+      // File-access check: "FT-WRITE <absolute path>" asks upstream's write tool to create that file, then reports.
+      const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
+      const writeAsk = lastUser.findLast(block => block.type === 'text' && /^FT-WRITE \/\S+$/u.test(block.text))?.text;
+      if (writeAsk) {
+        const target = writeAsk.slice('FT-WRITE '.length), writeId = 'write-' + Buffer.from(target).toString('hex').slice(-24);
+        const done = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === writeId);
+        if (done) {
+          const text = done.content.filter(block => block.type === 'text').map(block => block.text).join(' ');
+          yield* textAnswer((done.isError ? 'write-denied ' : 'write-ok ') + text.slice(0, 200));
+          return;
+        }
+        const args = JSON.stringify({file_path: target, content: 'synthetic file-access check\n'});
+        yield {type: 'block-start', index: 0, blockType: 'tool-call'};
+        yield {type: 'tool-call-delta', index: 0, id: writeId, name: 'write', argumentsDelta: args};
+        yield {type: 'block-end', index: 0, block: {type: 'tool-call', id: writeId, name: 'write', arguments: args}};
+        yield {type: 'finish', reason: {kind: 'tool-calls'}};
+        return;
+      }
       assert.ok(input, 'Expected a generated acceptance message');
       const callId = 'todo-' + input;
       const result = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === callId);

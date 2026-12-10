@@ -17,7 +17,7 @@ const blockedTools = new Set([
 ].map(name => '@deepseek-ai/dsh-' + name));
 
 /** Call after appReady, outside plugin activation. Inspects live host state without creating sessions or making requests. */
-export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) {
+export async function readHarnessPolicy(ctx, {syntheticModel, localModel, permission} = {}) {
   const required = name => {
     const value = ctx.get(name);
     assert.ok(value, 'Missing Host service ' + name);
@@ -58,5 +58,14 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
     const models = await llm.listModels(syntheticProvider);
     assert.deepEqual(models.map(row => row.id), [syntheticModel], 'Unexpected synthetic model roster');
   }
-  return {observedServices, webClientModules:graph.length, presetTools, webProviders:web, modelProviders:providers};
+  // The permission new conversations start with is the one Main carried in (upstream's menu, upstream's behaviour).
+  const catalog = await required('permissionPresets').catalog();
+  // Upstream's menu: four presets per conversation (自动审查 included); three of them can be the default.
+  const permissionOptions = (catalog?.options || []).map(option => option.value ?? option.id);
+  const defaultOptions = (catalog?.defaultOptions || []).map(option => option.value ?? option.id);
+  for (const id of ['read-only', 'workspace-write', 'danger-full-access', 'auto']) assert.ok(permissionOptions.includes(id), 'Missing permission option ' + id);
+  for (const id of ['read-only', 'workspace-write', 'danger-full-access']) assert.ok(defaultOptions.includes(id), 'Missing default permission option ' + id);
+  if (permission) assert.equal(catalog.defaultPreset, permission, 'Unexpected default permission');
+  return {observedServices, webClientModules:graph.length, presetTools, webProviders:web, modelProviders:providers,
+    permission:catalog.defaultPreset, permissionOptions};
 }
