@@ -180,18 +180,24 @@ function assertOriginalSnapshot(current, original, allowCoverageAddition = false
 const REREAD_SETTLED = new Set(['none', 'current']), REREAD_ACTIVE = new Set(['pending', 'running']);
 async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } = {}) {
   const deadline = Date.now() + budgetMs;
-  const request = async route => {
+  // A request the budget cuts off (while connecting or reading its body) is this stage's timeout, under its own name.
+  const read = async (route, body) => {
     const remaining = deadline - Date.now(); assert.ok(remaining > 0, 'REREAD_SETTLE_TIMEOUT');
-    return fetch(`${ready.origin}${route}`, { redirect: 'manual', headers: { [HEADER]: ready.token },
-      signal: AbortSignal.timeout(remaining) });
+    try {
+      const answer = await fetch(`${ready.origin}${route}`, { redirect: 'manual', headers: { [HEADER]: ready.token },
+        signal: AbortSignal.timeout(remaining) });
+      return { status: answer.status, value: await body(answer) };
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new assert.AssertionError({ message: 'REREAD_SETTLE_TIMEOUT' });
+      throw error;
+    }
   };
-  for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) await (await request(route)).arrayBuffer();
+  for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) await read(route, answer => answer.arrayBuffer());
   for (const caseId of [stored.original.caseId, stored.isolated.caseId]) {
     while (true) {
-      const answer = await request(`/api/v1/cases/${caseId}/reread`); assert.equal(answer.status, 200);
-      const { state } = await answer.json();
-      if (REREAD_SETTLED.has(state)) break;
-      assert.ok(REREAD_ACTIVE.has(state), 'REREAD_NOT_SETTLED'); assert.ok(Date.now() + pollMs < deadline, 'REREAD_SETTLE_TIMEOUT');
+      const { status, value } = await read(`/api/v1/cases/${caseId}/reread`, answer => answer.json()); assert.equal(status, 200);
+      if (REREAD_SETTLED.has(value.state)) break;
+      assert.ok(REREAD_ACTIVE.has(value.state), 'REREAD_NOT_SETTLED'); assert.ok(Date.now() + pollMs < deadline, 'REREAD_SETTLE_TIMEOUT');
       await delay(pollMs);
     }
   }

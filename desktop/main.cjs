@@ -72,8 +72,9 @@ else {
     event.preventDefault(); if (quitting) return; quitting = true;
     clearInterval(updateTimer);
     void (async () => {
+      // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
+      try { harnessUnpack?.close?.(); } catch (error) { console.error('[agent-workbench] unpack stop failed:', error?.message); }
       try {
-        harnessUnpack?.close?.();
         await preparation?.catch(() => {});
         await agentGateway?.dispose();
         await sourceCopyService?.dispose();
@@ -629,6 +630,8 @@ else {
       }
       function broadcastRuntimeState() {
         clearTimeout(runtimeStateTimer); runtimeStateTimer = null;
+        // Quitting stops an unpack, which then reports a failure: the closing windows do not show it.
+        if (quitting) return;
         const snapshot = runtimeState();
         for (const win of windows) {
           const contents = shells.get(win)?.contents;
