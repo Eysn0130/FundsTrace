@@ -87,7 +87,7 @@ const bots = liveMode ? connectLive(avatar, () => {
   $('#short').textContent=active.short; resize(); syncBeam();
   if(active.harnessId&&!active.composer&&!active.composerAsked){active.composerAsked=true;void loadAccess(active)}
  }
-}, {sessions, createSession, activate: s => activate(s)}) : connectBotSessions(avatar, embedded ? parent.agentPreviewDock.botPort : 0, background => {
+}, {sessions, createSession, activate: s => activate(s), onReady: () => void carryDraft()}) : connectBotSessions(avatar, embedded ? parent.agentPreviewDock.botPort : 0, background => {
  if(background){navigation?.refresh();return}
  if (active) { resize(); syncBeam(); }
 });
@@ -221,6 +221,7 @@ ui.draft.onkeydown=e=>{
    if((e.ctrlKey||e.metaKey)&&active.botRow?.queued?.length)void runControl('steer-queued');
    return;
   }
+  if(ui.send.disabled&&liveMode&&!bots.online(active)&&ui.draft.value.trim()){report(active,WAITING_DRAFT);return}
   if(ui.send.disabled||ui.send.dataset.action==='continue')return;
   const action=ui.send.dataset.action;
   if((action==='queue'||action==='steer')&&(e.ctrlKey||e.metaKey))void submitDraft(action==='queue'?'steer':'queue');
@@ -446,8 +447,19 @@ ui.form.ondragover=e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefau
 ui.form.ondragleave=()=>ui.form.classList.remove('drag');
 ui.form.ondrop=e=>{e.preventDefault();ui.form.classList.remove('drag');attach(e.dataTransfer.files);ui.draft.focus()};
 ui.draft.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();attach(e.clipboardData.files)}};
+// Written while the Agent was still starting: kept, said so, and moved into the conversation's input once it is there.
+const WAITING_DRAFT='Agent 正在启动，就绪后这段话会放进输入框';
+async function carryDraft(){
+ const s=active;if(!s||!liveMode)return;
+ const text=s.draft;if(!text.trim())return;
+ if(!await bots.prefill(s,text).catch(()=>false))return;
+ if(s.draft===text){s.draft='';s.selection=[0,0];if(s===active)ui.draft.value=''}
+ if(s.notice===WAITING_DRAFT)report(s,'');
+ if(s===active){resize();refreshActions()}
+}
 ui.form.onsubmit=e=>{
- e.preventDefault();if(ui.send.disabled)return;
+ e.preventDefault();
+ if(ui.send.disabled){if(liveMode&&!bots.online(active)&&ui.draft.value.trim())report(active,WAITING_DRAFT);return}
  const mode=ui.send.dataset.action;
  if(mode==='stop'||mode==='continue'){void runControl(mode);return}
  void submitDraft(mode);

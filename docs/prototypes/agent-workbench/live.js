@@ -12,7 +12,7 @@ const RUNTIME_REASONS = {
   unpack_failed: '组件解包失败', path_too_long: '用户目录路径过长', harness_start_failed: 'Agent 组件未能启动',
 };
 
-export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate}) {
+export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate, onReady}) {
   const host = document.querySelector('#transcripts');
   const frame = document.createElement('iframe');
   frame.title = '循迹会话 · DeepSeek Harness';
@@ -129,12 +129,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         note.textContent = state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
         if (!note.isConnected) host.append(note);
       });
-      note.remove();
     } catch (error) {
       note.textContent = 'Agent 暂不可用：' + (RUNTIME_REASONS[error?.reason] || '组件未能准备好') + '。重新打开应用会再试一次。';
       if (!note.isConnected) host.append(note);
       throw error;
     }
+    // The tree is ready; the case's Harness still starts (on a first start that can take a minute). Say so until the
+    // conversation answers, and why if it does not.
+    note.textContent = 'Agent 正在启动…';
+    if (!note.isConnected) host.append(note);
+    try {
     const path = await opening;
     frame.src = path;
     await new Promise((resolve, reject) => {
@@ -153,6 +157,13 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     workspaceId = await embed.workspace();
     embed.subscribe(apply);
     dock().appearanceFor?.(embed);
+    } catch (error) {
+      note.textContent = 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。';
+      if (!note.isConnected) host.append(note);
+      throw error;
+    }
+    note.remove();
+    queueMicrotask(() => onReady?.());
     return embed;
   })();
   ready.catch(() => { avatar.state('lost', true); invalidate(); });
@@ -245,6 +256,13 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         if (action === 'stop') session.stopPending = false; else session.submitting = false;
         invalidate();
       }
+    },
+    // Text the panel kept while the conversation was starting goes into this conversation's own input.
+    async prefill(session, text) {
+      await ready;
+      const id = await sessionFor(session);
+      if (session === active) embed.open(id);
+      return embed.prefill(id, text);
     },
     async rename(session, title) {
       await ready;

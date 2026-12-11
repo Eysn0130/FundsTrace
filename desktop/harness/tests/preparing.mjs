@@ -25,6 +25,17 @@ try {
   const choose = value => page.evaluate(v => { const s = document.querySelector('#caseSelect'); s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); }, value);
   await delay(1500); await choose(caseB); await delay(1500); await choose(caseA);
   assert.equal((await page.evaluate(() => window.FundsRuntimeState.get())).state, 'preparing', 'the switches happened while preparing');
+  // Written while preparing: kept and said so, not lost.
+  const DRAFT = '准备期间写下的合成问题';
+  const panel = () => page.frames().find(frame => frame.url().includes('/__agent/ui/index.html') && !frame.isDetached());
+  await panel().locator('#draft').click();
+  await panel().locator('#draft').pressSequentially(DRAFT, {delay: 10});
+  await panel().locator('#draft').press('Enter');
+  await delay(500);
+  const held = await panel().evaluate(() => ({draft: document.querySelector('#draft').value,
+    said: document.querySelector('#commandState:not([hidden]) span')?.textContent || ''}));
+  assert.equal(held.draft, DRAFT, 'the draft is kept while preparing');
+  assert.equal(held.said, 'Agent 正在启动，就绪后这段话会放进输入框', 'and the panel says what happens to it');
   const notes = new Set();
   let live = false;
   for (let i = 0; i < 240 && !live; i++) {
@@ -35,6 +46,7 @@ try {
     await delay(250);
   }
   assert.ok([...notes].some(note => /Agent 组件准备中… \d+%/.test(note)), 'progress was shown: ' + [...notes].join(' | '));
+  assert.ok(notes.has('Agent 正在启动…'), 'between the tree being ready and the conversation answering, it says so: ' + [...notes].join(' | '));
   assert.ok(live, 'the conversation started once ready');
   const shown = await page.evaluate(() => { const f = [...document.querySelectorAll('#agentPreviewDock iframe')].find(x => !x.hidden); return f && {caseId: f.dataset.caseId, live: Boolean(f.contentDocument?.querySelector('iframe.harness-live')?.src)}; });
   assert.deepEqual(shown, {caseId: caseA, live: true}, 'the visible panel is case A with its conversation');
@@ -47,7 +59,17 @@ try {
   const listed = await page.evaluate(async () => (await fetch('/__agent/outputs/list', {cache: 'no-store'})).status);
   assert.equal(listed, 200, 'the window is bound (its case files list)');
   assert.deepEqual(await page.evaluate(() => window.FundsRuntimeState.get()), {state: 'ready', done: 40, total: 40});
-  console.log('first use: progress shown (' + notes.size + ' steps), then the conversation started');
+  // The kept draft is now in the conversation's own input, and the panel's is empty.
+  let carried = '';
+  for (let i = 0; i < 40 && !carried.includes(DRAFT); i++) {
+    const chat = page.frames().find(frame => /\/__agent\/[0-9a-f-]{36}\/$/.test(frame.url()));
+    carried = chat ? await chat.locator('[data-conversation-variant=main] [data-composer-input]').first().innerText().catch(() => '') : '';
+    if (!carried.includes(DRAFT)) await delay(250);
+  }
+  assert.ok(carried.includes(DRAFT), 'the draft moved into the conversation input: ' + carried);
+  assert.equal(await panel().evaluate(() => document.querySelector('#draft').value), '', 'and left the panel input');
+  assert.equal(await panel().evaluate(() => document.querySelector('#commandState')?.hidden), true, 'the note about it is gone');
+  console.log('first use: progress shown (' + notes.size + ' steps), starting said, the draft kept and carried, then the conversation started');
 } finally {
   await app?.close().catch(() => {});
 }
