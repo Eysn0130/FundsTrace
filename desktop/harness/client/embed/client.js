@@ -970,7 +970,7 @@ function plainWording() {
 }
 
 function runningOrb(getActivity) {
-  let mountFn = null, disposed = false;
+  let mountFn = null, disposed = false, loading = false, retryAt = 0, attempts = 0;
   const mounted = new Map();
   const teardownOne = (host, entry) => {
     try { entry.ctrl.destroy(); } catch { /* Already torn down. */ }
@@ -978,8 +978,27 @@ function runningOrb(getActivity) {
     host.removeAttribute('data-ft-orb-active');
     mounted.delete(host);
   };
+  const ensureModule = () => {
+    if (disposed || mountFn || loading || Date.now() < retryAt) return;
+    loading = true;
+    const spec = attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts;
+    attempts++;
+    import(spec).then(mod => {
+      loading = false;
+      if (disposed) return;
+      if (typeof mod?.mountMatrixOrb === 'function') { mountFn = mod.mountMatrixOrb; sync(); }
+      else retryAt = Date.now() + 1500;
+    }, () => {
+      loading = false;
+      retryAt = Date.now() + 1500;
+    });
+  };
   const sync = () => {
-    if (disposed || !mountFn) return;
+    if (disposed) return;
+    if (!mountFn) {
+      if (document.querySelector('[class*="_runningWhaleAnimated"]')) ensureModule();
+      return;
+    }
     const act = getActivity?.() || {state: 'thinking', density: 3};
     for (const [host, entry] of [...mounted]) {
       const stillValid = host.isConnected
@@ -1009,11 +1028,7 @@ function runningOrb(getActivity) {
       }
     }
   };
-  import('/__agent/ui/navigation/matrix-orb.js').then(mod => {
-    if (disposed || typeof mod?.mountMatrixOrb !== 'function') return;
-    mountFn = mod.mountMatrixOrb;
-    sync();
-  }, () => {});
+  ensureModule();
   const watch = new MutationObserver(sync);
   watch.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
   const timer = setInterval(sync, 1000);
