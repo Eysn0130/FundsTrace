@@ -438,10 +438,23 @@ function readWorkspaceGraphDiagnostic(expectedName) {
     historyIdle:status&&typeof status==='object'?!status.busy:null,
   };
 }
+// The empty case's import entry opens the React import (ImportDialog, its entry step): a 选择文件 button driving a real,
+// enabled, uniquely identified file input that accepts at least the formats the workspace promises.
 function readImportEntry() {
-  const label=document.querySelector('dialog[open] label.file-drop'),input=label?.querySelector('input[type="file"]');
-  return {associated:!!input&&!!input.id&&label.htmlFor===input.id&&label.control===input
-    &&document.getElementById(input.id)===input,type:input?.type||null,accept:input?.accept||null,enabled:input?.disabled===false};
+  const dialog=document.querySelector('dialog[open].ft-import-dialog'),input=dialog?.querySelector('input[type="file"][aria-label="选择流水文件"]');
+  const accept=(input?.accept||'').split(',');
+  // The visible 选择文件 drives this very input: its click reaches the input (the picker itself is prevented, so no
+  // system dialog opens and nothing is chosen).
+  let drives=false;
+  const choose=dialog?[...dialog.querySelectorAll('button')].find(button=>button.textContent.trim()==='选择文件'):null;
+  if(input&&choose){
+    const seen=event=>{drives=true;event.preventDefault();};
+    input.addEventListener('click',seen,{capture:true});
+    try{choose.click();}finally{input.removeEventListener('click',seen,{capture:true});}
+  }
+  return {associated:!!input&&!!input.id&&document.getElementById(input.id)===input,drives,type:input?.type||null,
+    formats:['.csv','.tsv','.txt','.xlsx','.xls','.zip','.rar'].every(format=>accept.includes(format)),multiple:input?.multiple===true,
+    enabled:input?.disabled===false};
 }
 function argumentsOf() {
   const input = process.argv.slice(2), startupClose = input.includes('--startup-close'), freshStartup = input.includes('--fresh-startup');
@@ -1144,11 +1157,11 @@ async function restorePresentationPreferences(snapshot) {
   ],{frame:true});
   await check('reactEmptyCaseImportEntry', async () => {
     await clickElement(`document.querySelector('.empty-state .button.primary')`,page,{frame:true});
-    await readyCases(`!!document.querySelector('dialog[open] input[type="file"]')`);
-    assert.equal(await evaluate(visibleControl(`document.querySelector('dialog[open] label.file-drop')`,{frame:true})), true);
+    await readyCases(`!!document.querySelector('dialog[open].ft-import-dialog input[type="file"][aria-label="选择流水文件"]:not([disabled])')`);
+    assert.equal(await evaluate(visibleControl(`[...document.querySelectorAll('dialog[open] button')].find(item => item.textContent.trim() === '选择文件')`,{frame:true})), true);
     assert.deepEqual(await evaluateCases(`(${readImportEntry.toString()})()`),
-      {associated:true,type:'file',accept:'.csv,.tsv,.txt,.xlsx,.xls,.zip,.rar',enabled:true});
-    await clickElement(`[...document.querySelectorAll('dialog[open] button')].find(item => item.textContent.trim() === '取消')`,page,{frame:true});
+      {associated:true,drives:true,type:'file',formats:true,multiple:true,enabled:true});
+    await clickElement(`document.querySelector('dialog[open] button[aria-label="关闭对话框"]')`,page,{frame:true});
     await readyCases(`!document.querySelector('dialog[open]')`);
   });
   await check('workspaceGraphLinkOpened', async () => {
