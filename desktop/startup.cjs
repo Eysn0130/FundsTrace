@@ -34,13 +34,13 @@ const SCALES = Object.freeze({
 const HOST_PHASES = Object.freeze(['defaultDump', 'mergedDump', 'policyCheck', 'hostReady']);
 const SESSION_EVENTS = Object.freeze(['page-loaded', 'session-bound', 'input-ready']);
 const STEPS = Object.freeze(['unpack', 'check', 'settings', 'host', 'session']);
-const LIMITS = Object.freeze({ idle: 120_000, settings: 180_000, host: 180_000, session: 120_000 });
+const LIMITS = Object.freeze({ idle: 120_000, uncounted: 600_000, settings: 180_000, host: 180_000, session: 120_000 });
 
 const clamp = value => Math.max(0, Math.min(1, value));
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
 function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let scale = null, step = 'unpack', fraction = 0, n, reason = null, finished = false, at = 0, timer = null, lastCount = '';
+  let scale = null, step = 'unpack', fraction = 0, n, reason = null, finished = false, at = 0, timer = null, lastCount = '', hostReady = false, dataDone = false;
   let resolveDone;
   const done = new Promise(resolve => { resolveDone = resolve; });
   const hostSeen = new Set(), sessionSeen = new Set();
@@ -83,17 +83,30 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
       const done = count(state.done), total = count(state.total), checked = count(state.checked), checkTotal = count(state.checkTotal);
       if (scale === null && (state.state === 'preparing' || state.state === 'ready')) scale = state.state === 'preparing' && total > 0 && done < total ? 'first' : 'normal';
       // Ready: the tree's part is done; the settings Host (first install) or the case Host comes next, by their events.
-      if (state.state === 'ready') { if (step === 'unpack' || step === 'check') { fraction = 1; n = scale === 'first' ? 99 : undefined; arm('host'); show(); } return; }
+      // Nothing is timed until the Host can start (Main says so): a slow data service is not the Agent's delay.
+      if (state.state === 'ready') { clearTimer(timer); timer = null; if (step === 'unpack' || step === 'check') { fraction = 1; n = scale === 'first' ? 99 : undefined; show(); } return; }
       if (state.state !== 'preparing') return;
       const key = [done, total, checked, checkTotal].join();
-      if (key !== lastCount) { lastCount = key; arm('idle'); }
+      // A full check without counts can take minutes on a slow machine: its own wider limit, the module's own failure first.
+      if (key !== lastCount) { lastCount = key; arm(total > 0 && done >= total && !checkTotal ? 'uncounted' : 'idle'); }
       if (total > 0 && done < total) { if (enter('unpack')) { fraction = done / total; n = Math.min(99, Math.floor(done * 100 / total)); show(); } return; }
-      if (checkTotal > 0 && enter('check')) { fraction = checked / checkTotal; n = Math.min(99, Math.floor(checked * 100 / checkTotal)); show(); }
+      if (scale === 'first' && enter('check')) {
+        if (checkTotal > 0) { fraction = checked / checkTotal; n = Math.min(99, Math.floor(checked * 100 / checkTotal)); } else { fraction = 0; n = undefined; }
+        show();
+      }
     },
     // First install: the settings Host writes the defaults before a case Host can start.
     settings(event) {
       if (event === 'start' && enter('settings')) { arm('settings'); fraction = 0; show(); }
       else if (event === 'ready' && step === 'settings' && !reason) { fraction = 1; show(); }
+    },
+    // Main starts the Hosts (the data service is up): from now the Host's limit runs.
+    hostStarting() { if (!finished && !reason && !hostReady && step !== 'settings') arm('host'); },
+    // The data line is done: the Session can come now, and something must be timed whatever has or has not been heard.
+    dataLineDone() {
+      if (finished || reason) return;
+      dataDone = true;
+      if (hostReady) arm('session'); else if (!timer) arm('host');
     },
     hostPhase(name) {
       const index = HOST_PHASES.indexOf(name === 'compositionReused' ? 'policyCheck' : name);
@@ -101,7 +114,7 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
       if (!hostSeen.size) arm('host');
       hostSeen.add(index);
       fraction = Math.max(fraction, (index + 1) / HOST_PHASES.length);
-      if (name === 'hostReady') { enter('session'); arm('session'); }
+      if (name === 'hostReady') { hostReady = true; enter('session'); if (dataDone) arm('session'); else { clearTimer(timer); timer = null; } }
       show();
     },
     // Each Session event counts once and only forward: a later one implies the earlier ones (a frame load Main may have
@@ -109,7 +122,7 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
     session(name) {
       const index = SESSION_EVENTS.indexOf(name);
       if (index < 0 || index < sessionSeen.size || !enter('session')) return false;
-      if (!sessionSeen.size) arm('session');
+      if (!sessionSeen.size || !timer) arm('session');
       for (let i = 0; i <= index; i++) sessionSeen.add(i);
       fraction = (index + 1) / SESSION_EVENTS.length;
       show();

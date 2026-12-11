@@ -51,8 +51,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // Host exits on its own, every binding on it is dropped and the next open starts a new one.
   const hosts = new Map();
   // A Host started ahead of any window (prewarm): held by one reference until the first open of any case.
-  let warm = null, warming = false, opened = false;
-  function releaseWarm() { const entry = warm; warm = null; if (entry) releaseHost(entry); }
+  let warm = null, warming = false, opened = false, letGo = false;
+  // Once let go (an open took over, Main's deadline, quitting), a Host still being started ahead is let go as it arrives.
+  function releaseWarm() { letGo = true; const entry = warm; warm = null; if (entry) releaseHost(entry); }
   const casePhase = name => { try { onHostPhase?.(name); } catch { /* The startup page only listens. */ } };
   async function caseKeyOf(caseId, signal) {
     if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
@@ -299,7 +300,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // Startup: the case the first window will open, started before it asks (only a case that exists; clean-up as an
     // open does). Nothing binds to it; an open shares it.
     async prewarm(caseId) {
-      if (warm || warming || opened) return false;
+      if (warm || warming || opened || letGo) return false;
       warming = true;
       try {
         const {cases, caseKey}=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
@@ -307,7 +308,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         if (opened) return false;
         const entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId:String(caseId),caseKey,identity:caseKey,signal,onPhase:casePhase}));
         warm = entry;
-        if (opened) releaseWarm();
+        if (opened || letGo) releaseWarm();
         await entry.opening;
         return true;
       } finally { warming = false; }

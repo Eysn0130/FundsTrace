@@ -83,6 +83,7 @@ test('every step has a limit: unchanged counts, a silent Host or Session end the
   host.agent.hostPhase('defaultDump');
   assert.equal(host.live().at(-1).ms, LIMITS.host);
   host.agent.hostPhase('hostReady');
+  host.agent.dataLineDone();
   assert.equal(host.live().at(-1).ms, LIMITS.session);
   host.fire();
   assert.deepEqual(await host.agent.done, { ok: false, reason: 'timeout' });
@@ -97,5 +98,34 @@ test('a later Session event stands for the earlier ones Main may have missed', a
   assert.equal(agent.session('input-ready'), true);
   assert.deepEqual(await agent.done, { ok: true });
   assert.equal(sent.at(-1).at, 0.98);
+});
+
+test('nothing is timed while the Host cannot start yet: a slow data service is not an Agent timeout', async () => {
+  const { agent, live } = tracker();
+  agent.runtime({ state: 'preparing', done: 5, total: 5 });
+  agent.runtime({ state: 'ready', done: 5, total: 5 });
+  assert.equal(live().length, 0, 'ready runtime, data service still starting: no limit runs');
+  agent.hostStarting();
+  assert.equal(live().at(-1).ms, LIMITS.host);
+  agent.hostPhase('hostReady');
+  assert.equal(live().length, 0, 'the Session waits for the workbench: no limit runs');
+  agent.dataLineDone();
+  assert.equal(live().at(-1).ms, LIMITS.session);
+});
+
+test('a full check without counts shows as checking and has its own wider limit', () => {
+  const { agent, sent, live } = tracker();
+  agent.runtime({ state: 'preparing', done: 0, total: 100 });
+  agent.runtime({ state: 'preparing', done: 100, total: 100 });
+  assert.deepEqual(sent.at(-1), { key: 'agent-check', at: 0.75 });
+  assert.equal(live().at(-1).ms, LIMITS.uncounted);
+});
+
+test('a data line done with nothing heard from the Agent still has a limit, so entry always comes', async () => {
+  const { agent, live, fire } = tracker();
+  agent.dataLineDone();
+  assert.equal(live().at(-1).ms, LIMITS.host);
+  fire();
+  assert.deepEqual(await agent.done, { ok: false, reason: 'timeout' });
 });
 

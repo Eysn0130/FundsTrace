@@ -522,10 +522,12 @@ else {
           void (async () => {
             try { await hostsReady; }
             catch { agentStart?.fail(runtimeState().state === 'failed' ? runtimeState().reason : 'harness_start_failed'); return; }
+            agentStart?.hostStarting();
             if (!await settingsService.seeded()) {
               agentStart?.settings('start');
               await settingsService.profile();
               agentStart?.settings('ready');
+              agentStart?.hostStarting();
             }
             const listed = await fetch(backendOrigin + '/api/cases', {headers:{[HEADER]:token}, redirect:'error', signal:AbortSignal.timeout(30000)});
             if (!listed.ok) throw Error('Case unavailable');
@@ -796,6 +798,7 @@ else {
       // or shows why it cannot (two seconds) and enters anyway.
       dataLineDone = true;
       if (agentStart) {
+        agentStart.dataLineDone();
         if (lastAgentView) startup.agent(lastAgentView);
         const result = await agentStart.done;
         if (!result.ok) await new Promise(resolve => setTimeout(resolve, 2000));
