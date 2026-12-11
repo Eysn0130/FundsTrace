@@ -1,4 +1,6 @@
 """The review's stepwise investigation (G1') with a scripted review host and the import evidence tools."""
+import json
+
 import pytest
 
 from app.services.decisions import evidence, evidence_import, evidence_pair, evidence_trace, investigate, registry
@@ -238,3 +240,66 @@ def test_host_tools_report_a_stale_original_by_its_code(tools, monkeypatch):
     with pytest.raises(ReviewToolFailure) as failed:
         as_review_tools(found, schemas, BINDING)[0].run({"column": 5})
     assert failed.value.args == ("stale",)
+
+
+def test_the_program_may_end_the_looks_or_require_another(tools):
+    calls = []
+
+    def enough(name, target, finding):
+        calls.append(name)
+        return name == "compare_columns" or (False if name == "declarations" else None)
+
+    host = Host({"tool": "declarations", "target": {}},
+                {"tool": "compare_columns", "target": {"column": 5, "other": 6}},
+                {"answer": "C5"})
+    done = _run(host, tools, limited(tuple(evidence_import.TOOLS), 4), enough=enough)
+    assert done.answer == "C5" and calls == ["declarations", "compare_columns"]
+    # After declarations the next look could not answer; after compare_columns the answer came at once.
+    assert "anyOf" in host.asked[1][1] and all("answer" not in shape["properties"] for shape in host.asked[1][1]["anyOf"])
+    assert host.asked[2][1]["required"] == ["answer"] and len(done.steps) == 3
+    assert [step.get("enough") for step in done.steps] == [False, True, None]
+
+
+def test_a_host_summary_stays_within_its_size_and_counts_the_places_it_drops(monkeypatch):
+    many = evidence.Finding("长清单", {"rows": 40}, tuple(("成员/很长的中文路径名称示例.xlsx", row, 3) for row in range(40)),
+                            False)
+    tool = evidence.Tool(1500, lambda binding, target: many, "清单", {"type": "object", "additionalProperties": False,
+                                                                     "required": [], "properties": {}})
+    [offered] = as_review_tools({"listing": tool}, {"listing": tool.target_schema}, {})
+    _text, summary = offered.run({})
+    assert len(json.dumps(summary, ensure_ascii=True).encode()) <= investigate.SUMMARY_BYTES
+    assert summary["cited_total"] == 40 and 0 < len(summary["cited"]) < 40
+
+
+
+def test_a_required_look_survives_a_passed_step_and_true_ends_fixed_looks(tools):
+    found, schemas, _reads = tools
+    plan = (Step(("declarations",), True), Step(("compare_columns",), True), Step(("declarations",), True), Step(()))
+    host = Host({"tool": "declarations", "target": {}}, {"answer": "C5"})
+    done = investigate.investigate(host, prompt="原问", options=OPTIONS, tools=found,
+                                   schemas={**schemas, "compare_columns": None}, binding=BINDING, steps=plan,
+                                   enough=lambda *_: False)
+    # Step 2 is passed; step 3 still has to look, so an answer there is refused.
+    assert [step["reply"] for step in done.steps] == ["look", "skipped", "invalid"]
+    host = Host({"tool": "declarations", "target": {}}, {"answer": "C2"})
+    done = _run(host, tools, fixed("declarations", "column_profile", "compare_columns"), enough=lambda *_: True)
+    assert done.answer == "C2" and [step["reply"] for step in done.steps] == ["look", "answer"]
+
+
+def test_looks_that_run_out_still_answer_and_a_short_summary_lists_every_place(tools):
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "C5"})
+    done = _run(host, tools, limited(("column_profile",), 1), enough=lambda *_: False)
+    assert done.answer == "C5" and done.steps[0]["enough"] is False
+    found, schemas, _reads = tools
+    _text, summary = as_review_tools(found, schemas, BINDING)[0].run({"column": 5})
+    assert "cited_total" not in summary and summary["cited"]
+
+
+def test_a_summary_too_large_without_places_fails_the_tool():
+    big = evidence.Finding("x", {f"n{i}": i for i in range(200)}, (), False)
+    tool = evidence.Tool(300, lambda binding, target: big, "大", {"type": "object", "additionalProperties": False,
+                                                                 "required": [], "properties": {}})
+    [offered] = as_review_tools({"big": tool}, {"big": tool.target_schema}, {})
+    with pytest.raises(ReviewToolFailure) as failed:
+        offered.run({})
+    assert failed.value.args == ("summary_too_large",)
