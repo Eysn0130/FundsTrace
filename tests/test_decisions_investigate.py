@@ -303,3 +303,56 @@ def test_a_summary_too_large_without_places_fails_the_tool():
     with pytest.raises(ReviewToolFailure) as failed:
         offered.run({})
     assert failed.value.args == ("summary_too_large",)
+
+
+def test_without_the_programs_word_the_answer_stays_with_a_first_answer_or_abstains(tools):
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "C5"})
+    done = _run(host, tools, limited(("column_profile",), 1), enough=lambda *_: None, narrow=("none", "C2"))
+    assert (done.answer, done.reason) == (None, "investigation_reply_invalid")
+    assert host.asked[0][1]["anyOf"][-1]["properties"]["answer"]["enum"] == ["C2", "none"]
+    assert host.asked[1][1]["properties"]["answer"]["enum"] == ["C2", "none"]
+    assert done.steps[-1]["narrowed"] == ["C2", "none"] and "C5" not in host.asked[1][0].split("作答")[-1]
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "C2"})
+    assert _run(host, tools, limited(("column_profile",), 1), enough=lambda *_: None,
+                narrow=("none", "C2")).answer == "C2"
+
+
+def test_a_true_reading_frees_the_answer_and_narrowing_needs_the_reading(tools):
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "C5"})
+    done = _run(host, tools, limited(("column_profile",), 2), enough=lambda *_: True, narrow=("none", "C2"))
+    assert done.answer == "C5" and "narrowed" not in done.steps[-1]
+    with pytest.raises(ValueError):
+        _run(Host(), tools, fixed("declarations"), narrow=("none",))
+    with pytest.raises(ValueError):
+        _run(Host(), tools, fixed("declarations"), enough=lambda *_: None, narrow=("other",))
+
+
+def test_an_early_answer_is_told_its_narrowed_codes_and_false_then_true_frees_it(tools):
+    host = Host({"answer": "C5"})
+    done = _run(host, tools, limited(("column_profile",), 2), enough=lambda *_: None, narrow=("none", "C2"))
+    asked = host.asked[0][0].split("证据已足够时")[-1]
+    assert "C2" in asked and "none" in asked and "C5" not in asked and "第5列" not in asked
+    assert done.reason == "investigation_reply_invalid" and done.steps[0]["narrowed"] == ["C2", "none"]
+    readings = iter([False, True])
+    host = Host({"tool": "column_profile", "target": {"column": 5}},
+                {"tool": "column_profile", "target": {"column": 6}}, {"answer": "C5"})
+    done = _run(host, tools, limited(("column_profile",), 3), enough=lambda *_: next(readings),
+                narrow=("none", "C2"))
+    # The look after False cannot answer and is not marked narrowed; after True the answer is free.
+    assert "narrowed" not in done.steps[1] and done.answer == "C5"
+
+
+def test_false_to_the_last_look_and_a_passed_step_keep_the_answer_narrowed(tools):
+    found, schemas, _reads = tools
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "C2"})
+    done = _run(host, tools, limited(("column_profile",), 1), enough=lambda *_: False, narrow=("none", "C2"))
+    assert done.answer == "C2" and done.steps[-1]["narrowed"] == ["C2", "none"]
+    plan = (Step(("column_profile",), True), Step(("compare_columns",), True), Step(()))
+    host = Host({"tool": "column_profile", "target": {"column": 5}}, {"answer": "none"})
+    done = investigate.investigate(host, prompt="原问", options=OPTIONS, tools=found,
+                                   schemas={**schemas, "compare_columns": None}, binding=BINDING, steps=plan,
+                                   enough=lambda *_: None, narrow=("none", "C2"))
+    assert [step["reply"] for step in done.steps] == ["look", "skipped", "answer"]
+    assert done.steps[-1]["narrowed"] == ["C2", "none"]
+    with pytest.raises(ValueError):
+        _run(Host(), tools, fixed("declarations"), enough=lambda *_: None, narrow="none")

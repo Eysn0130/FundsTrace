@@ -1,0 +1,49 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const load = () => import(pathToFileURL(path.join(__dirname, '..', 'harness', 'workbench', 'host.mjs')).href);
+const MARK = '"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
+const entry = port => `    - id: fundstrace-local-model\n      config: {"provider":"x","baseURL":"http://127.0.0.1:${port}/v1","apiKeyEnv":"FT_LOCAL_MODEL_KEY"}\n`;
+const patch = port => '- id: policy\n  enabled: false\n- insert:\n' + entry(port);
+
+test('a checked patch is kept with the local model address marked, and filled with the address of the next start', async () => {
+  const { patchTemplate, patchFromTemplate } = await load();
+  const kept = patchTemplate(patch(40123), 'http://127.0.0.1:40123/v1');
+  assert.equal(kept.split(MARK).length - 1, 1);
+  assert.ok(!kept.includes('40123'), 'no port in what is kept');
+  assert.equal(patchFromTemplate(kept, 'http://127.0.0.1:51234/v1'), patch(51234));
+  assert.equal(patchFromTemplate(kept, 'http://127.0.0.1:40123/v1'), patch(40123));
+});
+
+test('without a local model the patch is kept as it is, and never holds the mark', async () => {
+  const { patchTemplate, patchFromTemplate } = await load();
+  const plain = '- id: policy\n  enabled: false\n';
+  assert.equal(patchTemplate(plain, null), plain);
+  assert.equal(patchFromTemplate(plain, null), plain);
+  assert.equal(patchTemplate(plain + MARK, null), null);
+  assert.equal(patchFromTemplate(plain + MARK, null), null, 'a kept form with the mark does not serve a start without the model');
+});
+
+test('the address must appear exactly once to be kept, the mark exactly once to be filled', async () => {
+  const { patchTemplate, patchFromTemplate } = await load();
+  const address = 'http://127.0.0.1:40123/v1';
+  assert.equal(patchTemplate('- id: policy\n', address), null, 'zero times');
+  assert.equal(patchTemplate(patch(40123) + entry(40123), address), null, 'twice');
+  assert.equal(patchTemplate(patch(40123) + MARK, address), null, 'already holding the mark');
+  assert.equal(patchFromTemplate('- id: policy\n', address), null, 'no mark: checked again');
+  const kept = patchTemplate(patch(40123), address);
+  assert.equal(patchFromTemplate(kept + MARK, address), null, 'two marks: checked again');
+});
+
+test('only a loopback model address on a real port is put in or taken out', async () => {
+  const { patchTemplate, patchFromTemplate } = await load();
+  const kept = patchTemplate(patch(40123), 'http://127.0.0.1:40123/v1');
+  for (const bad of ['http://127.0.0.1:0/v1', 'http://localhost:40123/v1', 'https://127.0.0.1:40123/v1', 'http://127.0.0.1:40123/v2',
+    'http://127.0.0.1:40123/v1/', 'http://127.0.0.1/v1', '"x":"y"', '', 7]) {
+    assert.throws(() => patchTemplate(patch(40123), bad), /Invalid local model address/, String(bad));
+    assert.throws(() => patchFromTemplate(kept, bad), /Invalid local model address/, String(bad));
+  }
+});

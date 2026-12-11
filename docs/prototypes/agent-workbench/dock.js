@@ -24,6 +24,22 @@
       api.get().then(look, () => { if (!settled) { settled = true; stop(); resolve(); } });
     });
   }
+  // A tree in use can still fail its background full check (runtime-unpack.cjs, a later start): the open
+  // conversation keeps working, new opens are refused, and the next start unpacks it afresh. Said once, in the app's
+  // own notice; nothing else changes on screen.
+  if (live && window.FundsRuntimeState?.subscribe) {
+    let wasReady = false, told = false;
+    window.FundsRuntimeState.subscribe(state => {
+      if (state?.state === 'ready') wasReady = true;
+      else if (state?.state === 'failed' && wasReady && !told) {
+        told = true;
+        window.FundsFeedback?.notify({scope: caseContext(), severity: 'warning', title: 'Agent 组件校验未通过',
+          detail: '当前对话可继续使用；重新打开应用会自动修复。', dedupeKey: 'agent-runtime-recheck'});
+      }
+    });
+    // Main sends only changes: a window that opens (or reloads) after the tree became ready learns it here.
+    window.FundsRuntimeState.get().then(state => { if (state?.state === 'ready') wasReady = true; }, () => {});
+  }
   function harnessFor(caseId) {
     // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
     // all if another case has been claimed meanwhile.
