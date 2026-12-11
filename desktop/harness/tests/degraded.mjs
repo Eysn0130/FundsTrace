@@ -36,6 +36,15 @@ try {
     await delay(250);
   }
   assert.match(note, /Agent 暂不可用：Agent 组件未能启动/, 'the panel says why');
+  // Text written now is kept, and the panel does not promise to put it anywhere.
+  const panel = page.frames().find(frame => frame.url().includes('/__agent/ui/index.html'));
+  await panel.locator('#draft').click();
+  await panel.locator('#draft').pressSequentially('不可用时写下的合成文字', {delay: 10});
+  await panel.locator('#draft').press('Enter');
+  await delay(300);
+  assert.deepEqual(await panel.evaluate(() => ({draft: document.querySelector('#draft').value,
+    said: document.querySelector('#commandState:not([hidden]) span')?.textContent || ''})),
+  {draft: '不可用时写下的合成文字', said: 'Agent 暂不可用，这段话已保留'}, 'kept, and said so');
   const pid = app.process().pid;
   const children = execFileSync('ps', ['-axo', 'ppid=,command='], {encoding: 'utf8'}).split('\n').filter(line => line.trim().startsWith(pid + ' ') && /dsh\/lib\/bin\.js/.test(line));
   assert.deepEqual(children, [], 'no Harness process runs');

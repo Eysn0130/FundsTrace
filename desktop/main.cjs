@@ -466,7 +466,9 @@ else {
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
           runtimes.start?.('harness');
-          const hostsReady = runtimes.ready('harness').then(({runtimeDir}) => prepareHosts({runtimeDir,
+          // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
+          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
+            verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             nodePath:paths.executable, temporaryRoot,
             // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
