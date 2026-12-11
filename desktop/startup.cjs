@@ -15,6 +15,112 @@ const startupUrl = pathToFileURL(startupFile).href;
 const assetUrls = new Set(['startup/index.html', 'startup/style.css', 'startup/renderer.js', 'assets/icon.png']
   .map(name => pathToFileURL(path.join(__dirname, name)).href));
 
+// The Agent's part of the startup page: the real step it is in and how far, from events Main sees itself (the
+// runtime's unpack and check counts, Host phases, the conversation page loading) or the first window reports once
+// each (its Session bound, the conversation's own input showing). The bar's position comes from the scale fixed
+// when the runtime first reports (the first start after an install or upgrade unpacks and checks the tree; a normal
+// start does not); nothing here moves with time. Every step has a limit, so the startup page always reaches an end.
+const AGENT_KEYS = Object.freeze(['agent-unpack', 'agent-check', 'agent-settings', 'agent-host', 'agent-session', 'agent-failed']);
+// Reason codes the startup page can name (no paths, no messages).
+const AGENT_REASONS = Object.freeze(['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed',
+  'session_failed', 'timeout']);
+// Where each step sits on the bar. A normal start has the data line up to 0.85; the first start gives the Agent most
+// of the bar, so minutes of unpacking keep moving.
+const SCALES = Object.freeze({
+  normal: Object.freeze({ unpack: [0.85, 0.85], check: [0.85, 0.85], settings: [0.85, 0.87], host: [0.87, 0.93], session: [0.93, 0.98] }),
+  first: Object.freeze({ unpack: [0.30, 0.75], check: [0.75, 0.88], settings: [0.88, 0.90], host: [0.90, 0.96], session: [0.96, 0.99] }),
+});
+// The real events of a step, in order (host.mjs phase marks; a reused composition check skips the three CLI ones).
+const HOST_PHASES = Object.freeze(['defaultDump', 'mergedDump', 'policyCheck', 'hostReady']);
+const SESSION_EVENTS = Object.freeze(['page-loaded', 'session-bound', 'input-ready']);
+const STEPS = Object.freeze(['unpack', 'check', 'settings', 'host', 'session']);
+const LIMITS = Object.freeze({ idle: 120_000, settings: 180_000, host: 180_000, session: 120_000 });
+
+const clamp = value => Math.max(0, Math.min(1, value));
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  let scale = null, step = 'unpack', fraction = 0, n, reason = null, finished = false, at = 0, timer = null, lastCount = '';
+  let resolveDone;
+  const done = new Promise(resolve => { resolveDone = resolve; });
+  const hostSeen = new Set(), sessionSeen = new Set();
+  function view() {
+    if (reason) return { key: 'agent-failed', at, reason };
+    const [from, to] = SCALES[scale || 'normal'][step];
+    at = Math.max(at, from + (to - from) * clamp(fraction));
+    return { key: 'agent-' + step, at, ...(n === undefined ? {} : { n }) };
+  }
+  const show = () => send?.(view(), scale);
+  // A step without a real event within its limit ends the Agent's part as a timeout.
+  function arm(name) {
+    clearTimer(timer);
+    timer = setTimer(() => fail('timeout'), LIMITS[name]);
+    timer?.unref?.();
+  }
+  function end(value) {
+    if (finished) return;
+    finished = true; clearTimer(timer);
+    resolveDone(value);
+  }
+  function enter(next) {
+    if (finished || reason || STEPS.indexOf(next) < STEPS.indexOf(step)) return false;
+    if (next !== step) { step = next; fraction = 0; n = undefined; }
+    return true;
+  }
+  function fail(code) {
+    if (finished || reason) return;
+    reason = AGENT_REASONS.includes(code) ? code : 'harness_start_failed';
+    show(); end({ ok: false, reason });
+  }
+  return {
+    done,
+    get scale() { return scale; },
+    // The runtime's own state (runtime-unpack.cjs via Main's runtimeState): unpacking counts done/total, the full check
+    // after a fresh unpack counts checked/checkTotal, ready hands over to the Host.
+    runtime(state) {
+      if (finished || reason || !state || typeof state.state !== 'string') return;
+      if (state.state === 'failed') { fail(state.reason); return; }
+      const done = count(state.done), total = count(state.total), checked = count(state.checked), checkTotal = count(state.checkTotal);
+      if (scale === null && (state.state === 'preparing' || state.state === 'ready')) scale = state.state === 'preparing' && total > 0 && done < total ? 'first' : 'normal';
+      // Ready: the tree's part is done; the settings Host (first install) or the case Host comes next, by their events.
+      if (state.state === 'ready') { if (step === 'unpack' || step === 'check') { fraction = 1; n = scale === 'first' ? 99 : undefined; arm('host'); show(); } return; }
+      if (state.state !== 'preparing') return;
+      const key = [done, total, checked, checkTotal].join();
+      if (key !== lastCount) { lastCount = key; arm('idle'); }
+      if (total > 0 && done < total) { if (enter('unpack')) { fraction = done / total; n = Math.min(99, Math.floor(done * 100 / total)); show(); } return; }
+      if (checkTotal > 0 && enter('check')) { fraction = checked / checkTotal; n = Math.min(99, Math.floor(checked * 100 / checkTotal)); show(); }
+    },
+    // First install: the settings Host writes the defaults before a case Host can start.
+    settings(event) {
+      if (event === 'start' && enter('settings')) { arm('settings'); fraction = 0; show(); }
+      else if (event === 'ready' && step === 'settings' && !reason) { fraction = 1; show(); }
+    },
+    hostPhase(name) {
+      const index = HOST_PHASES.indexOf(name === 'compositionReused' ? 'policyCheck' : name);
+      if (index < 0 || !enter('host')) return;
+      if (!hostSeen.size) arm('host');
+      hostSeen.add(index);
+      fraction = Math.max(fraction, (index + 1) / HOST_PHASES.length);
+      if (name === 'hostReady') { enter('session'); arm('session'); }
+      show();
+    },
+    // Each Session event counts once and only forward: a later one implies the earlier ones (a frame load Main may have
+    // missed), an earlier or repeated one changes nothing.
+    session(name) {
+      const index = SESSION_EVENTS.indexOf(name);
+      if (index < 0 || index < sessionSeen.size || !enter('session')) return false;
+      if (!sessionSeen.size) arm('session');
+      for (let i = 0; i <= index; i++) sessionSeen.add(i);
+      fraction = (index + 1) / SESSION_EVENTS.length;
+      show();
+      if (name === 'input-ready') end({ ok: true });
+      return true;
+    },
+    fail,
+    dispose() { clearTimer(timer); finished = true; },
+  };
+}
+
 // A separate local-only renderer never receives the backend origin, token or case data.
 function createStartup(win, { onFailure, contentInset = 0, focusContents = win.webContents, appearance: initialAppearance = appearance.DEFAULT }, { WebContentsView, session, ipcMain, setTimer = setTimeout, clearTimer = clearTimeout } = require('electron')) {
   let snapshot = appearance.resolveAppearance(initialAppearance);
@@ -68,6 +174,7 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     ipcMain.removeListener(CHANNEL, onComplete);
     contents.removeListener('did-finish-load', sendAppearance);
     contents.removeListener('did-finish-load', sendStage);
+    contents.removeListener('did-finish-load', sendAgent);
     win.removeListener('resize', fit);
     win.removeListener('closed', onClosed);
     contentView.removeListener('bounds-changed', fit);
@@ -97,7 +204,30 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     if (stageIndex >= 0 && !disposed && !finishing && !contents.isDestroyed() && contents.getURL() === startupUrl) contents.send(CHANNEL, STAGES[stageIndex]);
   };
   contents.on('did-finish-load', sendStage);
+  // The Agent's part (agentStartup above): the scale of a first start, and its current real step and position.
+  let scaleName = null, agentView = null;
+  const sendAgent = () => {
+    if (disposed || finishing || contents.isDestroyed() || contents.getURL() !== startupUrl) return;
+    if (scaleName) contents.send(CHANNEL, { scale: scaleName });
+    if (agentView) contents.send(CHANNEL, { agent: agentView });
+  };
+  contents.on('did-finish-load', sendAgent);
   return { loaded, finished, dispose,
+    // A first start (the runtime unpacks and checks its tree) gives the Agent most of the bar.
+    scale(name) {
+      if (disposed || finishing || scaleName || name !== 'first') return false;
+      scaleName = name; sendAgent(); return true;
+    },
+    // Only known steps and reasons, a position between 0 and 1 that never goes back, a whole percentage.
+    agent(view) {
+      if (disposed || finishing || !view || !AGENT_KEYS.includes(view.key) || typeof view.at !== 'number' || !(view.at >= 0 && view.at <= 1)
+          || (agentView && view.at < agentView.at)) return false;
+      if (view.n !== undefined && !(Number.isInteger(view.n) && view.n >= 0 && view.n <= 99)) return false;
+      if ((view.key === 'agent-failed') !== AGENT_REASONS.includes(view.reason)) return false;
+      agentView = Object.freeze({ key: view.key, at: view.at, ...(view.n === undefined ? {} : { n: view.n }),
+        ...(view.key === 'agent-failed' ? { reason: view.reason } : {}) });
+      sendAgent(); return true;
+    },
     // Stages only move forward; a repeated or earlier stage is ignored.
     stage(name) {
       const index = STAGES.indexOf(name);
@@ -150,4 +280,5 @@ function waitForWorkbench(win, origin, { ipcMain, contents = win.webContents, se
   } };
 }
 
-module.exports = { STAGES, createStartup, waitForWorkbench, CHANNEL, WORKBENCH_CHANNEL };
+module.exports = { STAGES, createStartup, waitForWorkbench, CHANNEL, WORKBENCH_CHANNEL,
+  AGENT_KEYS, AGENT_REASONS, SCALES, HOST_PHASES, SESSION_EVENTS, LIMITS, agentStartup };
