@@ -481,6 +481,27 @@ CRASH = ("const v8 = require('node:v8'); v8.setFlagsFromString('--allow-natives-
          " new Function('%SystemBreak()')();")
 
 
+def _dump_folders():
+    """Where WER's LocalDumps writes: the configured DumpFolder values, or its default."""
+    import winreg
+    folders = {Path(os.environ["LOCALAPPDATA"]) / "CrashDumps"}
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps") as key:
+                index = 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, index)
+                    except OSError:
+                        break
+                    if name == "DumpFolder":
+                        folders.add(Path(os.path.expandvars(str(value))))
+                    index += 1
+        except OSError:
+            pass
+    return sorted(folders)
+
+
 def wer_reports():
     found = {}
     roots = [Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "WER",
@@ -493,7 +514,34 @@ def wer_reports():
                     found[f"{'user' if index == 0 else 'machine'}/{part}/{entry.name}"] = 1
             except OSError:
                 pass
+    # LocalDumps writes full dumps by image name: a dump holds review material as surely as a report.
+    for folder in _dump_folders():
+        try:
+            for entry in folder.iterdir():
+                found[f"dumps/{entry.name}"] = 1
+        except OSError:
+            pass
     return found
+
+
+def wer_policy():
+    """WER switches that decide whether any report or dump is made at all."""
+    import winreg
+    values = {}
+    for label, hive, path in (("machine", winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting"),
+                              ("machine_policy", winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting"),
+                              ("user", winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting"),
+                              ("user_policy", winreg.HKEY_CURRENT_USER, r"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting")):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                for name in ("Disabled", "DontShowUI", "LoggingDisabled", "DontSendAdditionalData"):
+                    try:
+                        values[f"{label}.{name}"] = winreg.QueryValueEx(key, name)[0]
+                    except OSError:
+                        pass
+        except OSError:
+            values[label] = "absent"
+    return values
 
 
 def application_events(since):
@@ -521,6 +569,8 @@ def phase_crash(s):
             report["local_dumps_key"] = True
     except OSError:
         report["local_dumps_key"] = False
+    report["dump_folders"] = [str(folder) for folder in _dump_folders()]
+    report["wer_policy"] = wer_policy()
 
     def wait_new(before, seconds=40):
         deadline = time.monotonic() + seconds
@@ -554,6 +604,7 @@ def phase_crash(s):
     report["control"] = {"exit_hex": hex(done.returncode & 0xFFFFFFFF), "new_reports": wait_new(before),
                          "events": application_events(since)}
     inside_named = [name for name in report["inside"]["new_reports"] if "fundstrace" in name.lower()]
+    # Paths of dump folders are this PC's; the verdict keeps names only.
     report["verdict"] = {
         "control_reported": bool(report["control"]["new_reports"] or report["control"]["events"]),
         "dedicated_reported": bool(inside_named or any("fundstrace" in row for row in report["inside"]["events"])),
