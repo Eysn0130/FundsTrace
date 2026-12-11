@@ -2278,13 +2278,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         # or one of this upload, and two members of one upload alike: the
         # later row stays pending (F74).
         ordered = sorted(present, key=lambda entry: (member_order.get(entry[1], 0), entry[2]))
-        for place, (item, member, number, _original) in enumerate(ordered):
+        # Every scan below of the earlier rows reads only other members' rows,
+        # and its answer does not depend on order: kept by member, one
+        # member's rows never scan one another (a single table is linear).
+        earlier = defaultdict(list)
+        for item, member, number, _original in ordered:
+            foreign = [entry for path, entries in earlier.items() if path != member for entry in entries]
+            earlier[member].append((item, member, number, _original))
             mine = (member, number) in joined_here
             if any(((entry[3], entry[5]) in joined_old.get(entry[2], ()) or mine)
                    and _text_only_difference(item, entry[1]) for entry in history.get(key, ())) or any(
                     peer_member != member and (mine or (peer_member, peer_number) in joined_here)
                     and _text_only_difference(item, peer)
-                    for peer, peer_member, peer_number, _ in ordered[:place]):
+                    for peer, peer_member, peer_number, _ in foreign):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
                 continue
@@ -2303,10 +2309,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             same_row = (any(importer._row_key(entry[1], default_currency="CNY") == own_facts
                             for entry in history.get(key, ()))
                         or any(peer_member != member and importer._row_key(peer, default_currency="CNY") == own_facts
-                               for peer, peer_member, _, _ in ordered[:place]))
+                               for peer, peer_member, _, _ in foreign))
             if stated and not same_row and (
                     any(peer_member != member and stated_trade_no(peer) == stated
-                        and _text_only_difference(item, peer) for peer, peer_member, _, _ in ordered[:place])
+                        and _text_only_difference(item, peer) for peer, peer_member, _, _ in foreign)
                     or any(stated_trade_no(entry[1]) == stated and _text_only_difference(item, entry[1])
                            for entry in history.get(key, ()))):
                 held.add(item["_source_row"])
@@ -2411,12 +2417,34 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 signatures[number] = (importer._posting_key(row), row.get("self_account") or "", row.get("self_name") or "")
             return signatures[number]
 
+        # The rows of this group by their facts, in their order (``present``
+        # indices), and the rows whose original is unreadable in an archive
+        # or read in alternate columns: only these can meet a row of other
+        # facts below, so a row is compared with its fact class and these,
+        # never with every row of its key (same pair, time and amount).
+        alike_rows, loud_rows = defaultdict(list), []
+        for index, (row_here, _, _, original_here) in enumerate(present):
+            alike_rows[facts(row_here)].append(index)
+            if _alternate(original_here, None) or archived and original_here is None:
+                loud_rows.append(index)
+
         def twins(row, path):
             number = row["_source_row"]
             if number not in twin_rows:
-                twin_rows[number] = {n for other_row, other_path, n, _ in present
-                                     if other_path == path and facts(other_row) == facts(row)}
+                twin_rows[number] = {present[index][2] for index in alike_rows[facts(row)]
+                                     if present[index][1] == path}
             return twin_rows[number]
+
+        def peers_of(item, original):
+            """The rows a row may meet in the loop below, in their order.
+
+            A peer of other facts gets no relation; unless sources compare
+            their originals, the loop then leaves it at once when neither row
+            is unreadable in an archive or read in alternate columns.
+            """
+            if compare_originals or _alternate(original, None) or archived and original is None:
+                return present
+            return [present[index] for index in sorted({*alike_rows[facts(item)], *loud_rows})]
 
         located = {item["_source_row"]: (item, member, original) for item, member, _, original in present}
 
@@ -2768,7 +2796,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             scope = item.get("_occurrence_scope")
             verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
-            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else present:
+            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
                 unreadable_member = archived and (original is None or other is None)
                 # Fact-equal rows of one standalone table: the cells no field
                 # reads say whether they are one posting or two (ruling D3).

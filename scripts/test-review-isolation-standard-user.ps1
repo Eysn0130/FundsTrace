@@ -67,7 +67,7 @@ $Facts.staged = $LASTEXITCODE -eq 0
 $env:FUNDS_TRACE_REVIEW_FILES = Join-Path $Root 'review-runtime'
 $env:FUNDS_TRACE_REVIEW_NODE = Join-Path $Root 'fundstrace-review-node.exe'
 $Temp = Join-Path $env:LOCALAPPDATA 'Temp\review-tests'
-& __PYTHON__ -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider --basetemp $Temp -rA *> (Join-Path $Report 'pytest.txt')
+& __PYTHON__ -m pytest tests/test_official_review_runtime.py tests/test_official_review_archive.py -q -p no:cacheprovider --basetemp $Temp -rA *> (Join-Path $Report 'pytest.txt')
 $Facts.pytest = $LASTEXITCODE
 $Facts | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Report 'standard-user.json') -Encoding utf8
 exit $Facts.pytest

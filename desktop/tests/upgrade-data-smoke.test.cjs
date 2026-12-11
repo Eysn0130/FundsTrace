@@ -158,6 +158,47 @@ for (const [name, change] of [
   assert.deepEqual(old, oldBefore); assert.deepEqual(current, currentBefore);
 });
 
+function rereadSnapshot() {
+  // The same two rows after an upgrade re-read (P5): new flow and batch ids, tracking and canvas edges remapped.
+  const rows = [
+    { id: '11', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1', currency: 'CNY', payer_account: 'SYN-UP-A',
+      payee_account: 'SYN-UP-B', amount: '9999999999999999.99', balance: '-0.01' },
+    { id: '12', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-2', currency: 'CNY', payer_account: 'SYN-UP-B',
+      payee_account: 'SYN-UP-C', amount: '0.01', balance: null }];
+  const value = { caseId: '2', rows, stats: { case_id: '2', flows: 2, batches: 1, import_coverage: emptyCoverage() },
+    canvases: [{ id: '7', name: 'SYN saved canvas', snapshot: canvasSnapshot(rows), trackedIds: ['11', '12'] }],
+    defaultTrackedIds: ['11'], mains: [], identities: [] };
+  const reread = structuredClone(value), renumber = { 11: '21', 12: '22' };
+  for (const row of reread.rows) { row.id = renumber[row.id]; row.batch_id = '5'; }
+  reread.defaultTrackedIds = ['21']; reread.canvases[0].trackedIds = ['22', '21'];
+  for (const edge of reread.canvases[0].snapshot.edges) edge.data.ids = edge.data.ids.map(id => renumber[id]);
+  return { value, reread };
+}
+
+test('a re-read revision with new flow and batch numbers keeps every compared fact', () => {
+  const { value, reread } = rereadSnapshot(), before = structuredClone(reread);
+  assertOriginalSnapshot(reread, value);
+  assertOriginalSnapshot(reread, value, true);
+  assert.deepEqual(reread, before);
+});
+
+for (const [name, change] of [
+  ['tracking moved to another row', value => { value.defaultTrackedIds = ['22']; }],
+  ['canvas tracking lost', value => { value.canvases[0].trackedIds = ['21']; }],
+  ['canvas edge moved to another row', value => { value.canvases[0].snapshot.edges[0].data.ids = ['22']; }],
+  ['tracking names no row', value => { value.defaultTrackedIds = ['99']; }],
+  ['batch split', value => { value.rows[1].batch_id = '6'; }],
+  ['batch lost', value => { value.rows[1].batch_id = null; }],
+  ['row moved case', value => { value.rows[1].case_id = '9'; }],
+  ['amount', value => { value.rows[1].amount = '0.02'; }],
+  ['row lost', value => { value.rows.pop(); }],
+  ['repeated transaction number', value => { value.rows[1].trade_no = 'SYN-UP-1'; }],
+  ['canvas geometry', value => { value.canvases[0].snapshot.nodes[0].x += 1; }],
+]) test(`a re-read revision does not hide ${name}`, () => {
+  const { value, reread } = rereadSnapshot(); change(reread);
+  assert.throws(() => assertOriginalSnapshot(reread, value, true));
+});
+
 test('existing coverage cannot be deleted, replaced or normalized by the upgrade comparison', () => {
   const current = upgradedSnapshot();
   for (const change of [value => { delete value.stats.import_coverage; },
@@ -180,4 +221,46 @@ test('coverage compatibility is opt-in only at the three upgraded verification c
   assert.doesNotMatch(seed, /verifyOriginal\(ready, stored, dataDir, true\)/);
   assert.equal((verify.match(/verifyOriginal\(ready, stored, dataDir, true\)/g) || []).length, 3);
   assert.doesNotMatch(verify, /verifyOriginal\(ready, stored, dataDir\)/);
+});
+
+// A loopback stand-in for the backend: answers the first-screen routes and a scripted re-read state per case.
+async function rereadServer(states) {
+  const http = require('node:http');
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    seen.push(`${request.headers[require('../host-policy.cjs').HEADER.toLowerCase()] || ''} ${request.url}`);
+    const match = request.url.match(/^\/api\/v1\/cases\/(\d+)\/reread$/);
+    if (!match) { response.end('ok'); return; }
+    const queue = states[match[1]], state = queue.length > 1 ? queue.shift() : queue[0];
+    response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ state }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { ready: { origin: `http://127.0.0.1:${server.address().port}`, token: 'synthetic' }, seen,
+    close: () => new Promise(resolve => server.close(resolve)) };
+}
+const STORED = { original: { caseId: '3' }, isolated: { caseId: '4' } };
+
+test('re-read settling answers the first screen, then waits until both prior cases settle', async () => {
+  const { settledRereads } = require('./upgrade-data-smoke.cjs');
+  const server = await rereadServer({ 3: ['pending', 'running', 'current'], 4: ['none'] });
+  try {
+    await settledRereads(server.ready, STORED, { budgetMs: 5000, pollMs: 5 });
+    assert.ok(server.seen.every(line => line.startsWith('synthetic ')));
+    const routes = server.seen.map(line => line.split(' ')[1]);
+    assert.deepEqual(routes.slice(0, 3), ['/', '/api/cases', '/api/stats?case_id=3']);
+    assert.deepEqual(routes.slice(3), ['/api/v1/cases/3/reread', '/api/v1/cases/3/reread', '/api/v1/cases/3/reread',
+      '/api/v1/cases/4/reread']);
+  } finally { await server.close(); }
+});
+
+for (const [name, states, message] of [
+  ['a re-read that needs review', { 3: ['running', 'review'], 4: ['none'] }, 'REREAD_NOT_SETTLED'],
+  ['a failed re-read', { 3: ['current'], 4: ['failed'] }, 'REREAD_NOT_SETTLED'],
+  ['a re-read that never settles', { 3: ['running'], 4: ['none'] }, 'REREAD_SETTLE_TIMEOUT'],
+]) test(`re-read settling rejects ${name}`, async () => {
+  const { settledRereads } = require('./upgrade-data-smoke.cjs');
+  const server = await rereadServer(states);
+  try {
+    await assert.rejects(settledRereads(server.ready, STORED, { budgetMs: 300, pollMs: 5 }), { message });
+  } finally { await server.close(); }
 });

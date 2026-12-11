@@ -517,3 +517,16 @@ def test_container_refuses_to_run_before_it_was_prepared(tmp_path):
                                   readable=[str(tmp_path)], extra={"FUNDS_TRACE_REVIEW_KEY": "k"}, gate_port=1,
                                   deadline=time.monotonic() + 5)
     assert stopped.value.reason == "container_not_prepared"
+
+
+def test_packaging_names_match_the_isolation_module():
+    """The installer and Main name the container and the review Node; they must be the module's names."""
+    installer = (ROOT / "desktop/installer.nsh").read_text()
+    assert f'DeleteAppContainerProfile(w "{isolation.CONTAINER}")' in installer
+    assert f'WerRemoveExcludedApplication(w "{isolation.NODE_NAME}", i 0)' in installer
+    policy = (ROOT / "desktop/host-policy.cjs").read_text(encoding="utf-8")
+    assert f"const REVIEW_NODE = '{isolation.NODE_NAME}';" in policy
+    assert "const REVIEW_ARCHIVE = 'review-runtime.tar';" in policy
+    build = (ROOT / "scripts/build-windows.ps1").read_text()
+    assert isolation.NODE_NAME in build and "official_review_runtime" in build
+    assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")

@@ -321,12 +321,12 @@ async function run(options) {
       assert.deepEqual(literalFacts(item.value.tables.flows), literalFacts(expectedFacts(expectedRaw, label.startsWith('chain'))));
       assert.deepEqual(item.value.rawAmountTotals, rawTotals);
       const expectedEffective = label === 'chain' ? CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0]))
-        : label === 'chain-conflict' ? CHAIN.filter(row => row[0] !== 'SYN-XP') : expectedRaw;
+        : label === 'chain-conflict' ? CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0])) : expectedRaw;
       const listedRows = (await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items;
       const effectiveRows = listedRows.filter(row => !row.source_ledger);
       assert.deepEqual(effectiveFacts(effectiveRows), literalFacts(expectedFacts(expectedEffective, label.startsWith('chain'))));
       // Source-only observations remain visible without contributing to the funds total.
-      if (label.startsWith('chain')) assert.equal(listedRows.length, 11);
+      if (label.startsWith('chain')) assert.equal(listedRows.length, 8);
       const exactStats = await json(ready, `/api/v1/cases/${cid}/stats`);
       assert.equal(exactStats.flows, expectedEffective.length); assert.equal(exactStats.accounts, label === 'suffixless' ? 2 : 3);
       const snapshot = { package: canonicalPackage(item.value), provenance: await provenance(ready, cid, item.value),
@@ -375,24 +375,22 @@ async function run(options) {
       const zip = await upload(ready, cid, `${prefix}.zip`, 'nested.zip'); assert.equal(zip.view.table_summary.cancelled, 6);
       const zipJournalBefore = await json(ready, `/api/v1/cases/${cid}/sources/${zip.view.import_id}/report`);
       if (conflict) await complete(ready, cid, view);
-      const expected = { unresolved_records: conflict ? 7 : 0, cancelled_records: conflict ? 2 : 6,
-        excluded_flows: conflict ? 1 : 6, financial_interpretation_complete: !conflict };
-      const state = await stats(ready, cid, conflict ? 4 : 2, [{ currency: 'CNY', amount: conflict ? '33.00' : '3.00' }], expected); assert.equal(state.accounts, 3);
+      const expected = { unresolved_records: conflict ? 5 : 0, cancelled_records: conflict ? 2 : 6,
+        excluded_flows: 3, financial_interpretation_complete: !conflict };
+      const state = await stats(ready, cid, 2, [{ currency: 'CNY', amount: '3.00' }], expected); assert.equal(state.accounts, 3);
       const ordinary = await json(ready, `/api/v1/cases/${cid}/sources/${view.import_id}/report`);
       const zipJournal = await json(ready, `/api/v1/cases/${cid}/sources/${zip.view.import_id}/report`); assert.deepEqual(zipJournal, zipJournalBefore);
-      assert.deepEqual(journalCounts(ordinary), conflict ? { 'unresolved/conflicting_field': 1, 'unresolved/negative_amount': 3, 'duplicate/transaction_valid': 4 }
-        : { 'imported/transaction_valid': 5, 'unresolved/negative_amount': 3 });
+      assert.deepEqual(journalCounts(ordinary), conflict ? { 'unresolved/conflicting_field': 1, 'non_transaction/reversal_pair': 6, 'duplicate/transaction_valid': 1 }
+        : { 'imported/transaction_valid': 2, 'non_transaction/reversal_pair': 6 });
       assert.deepEqual(journalCounts(zipJournal), conflict ? { 'imported/transaction_valid': 2, 'cancelled/matched_cancellation': 6 }
         : { 'duplicate/transaction_valid': 2, 'cancelled/matched_cancellation': 6 });
-      assertMoney((await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items.filter(row => !row.source_ledger), CHAIN.filter(row => conflict ? row[0] !== 'SYN-XP' : ['SYN-W', 'SYN-XW'].includes(row[0])));
+      assertMoney((await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items.filter(row => !row.source_ledger), CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0])));
       const negative = [
         ['SYN-P', '2026-01-01T10:02:00', 'SYN-A', 'SYN-OTHER', '-10.00', '100.00', 'CNY', 'SYN-A'],
         ['SYN-Q', '2026-01-01T10:04:00', 'SYN-A', 'SYN-OTHER', '-20.00', '100.00', 'CNY', 'SYN-A'],
         ['SYN-XP', '2026-01-01T11:02:00', 'SYN-X', 'SYN-OTHER', '-7.00', '200.00', 'CNY', 'SYN-X'],
       ];
-      const pairedPositive = conflict ? [] : [CHAIN[1], CHAIN[2], CHAIN[4]];
-      const rawPackage = await save(cid, prefix, [...CHAIN, ...negative, ...negative, ...pairedPositive],
-        [{ currency: 'CNY', amount: conflict ? '-34.00' : '3.00' }]);
+      const rawPackage = await save(cid, prefix, [...CHAIN, ...negative], [{ currency: 'CNY', amount: '3.00' }]);
       for (const source of rawPackage.tables.import_sources) {
         const input = source.filename === 'ordinary.csv' ? `${prefix}.csv` : `${prefix}.zip`;
         assert.equal(source.sha256, digest(inputs.get(input))); assert.equal(source.size_bytes, inputs.get(input).length);
@@ -427,7 +425,7 @@ async function run(options) {
       const afterStats = await json(restored.ready, `/api/v1/cases/${cid}/stats`);
       assert.deepEqual(statFacts(afterStats), item.snapshot.stats);
       assert.deepEqual(effectiveFacts((await json(restored.ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items), item.snapshot.effective);
-      if (item.label === 'chain-conflict') assert.equal(afterStats.import_coverage.unresolved_records, 7);
+      if (item.label === 'chain-conflict') assert.equal(afterStats.import_coverage.unresolved_records, 5);
       summaries.push({ label: item.label, rawFlows: item.value.rawFlows, rawAmountTotals: item.value.rawAmountTotals,
         effectiveFlows: afterStats.flows, effectiveAmountTotals: afterStats.amount_totals, coverage: afterStats.import_coverage,
         restoredFactsAndSources: true, reimportAddsZero: replay.length > 0, replayCount: replay.length });

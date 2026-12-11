@@ -34,11 +34,14 @@ $UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\b56dd6f8-a8
 $SentinelContent = "FundsTrace synthetic installer lifecycle v1`n"
 $Stage = 'inputPaths'
 $script:NativeStep = $null
+# Strict mode: the failure report reads this even when no native program has run yet.
+$script:NativeDiagnostic = $null
 $Report = [ordered]@{
     schemaVersion = 1; status = 'running'; priorVersion = $null; currentVersion = $null; failedCheck = $null
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -58,6 +61,7 @@ $Report = [ordered]@{
         installedApplicationStartupClose = 'not-run'
         installedGraphJourney = 'not-run'
         installedImportRecovery = 'not-run'
+        reviewTracesKeptOnUpdate = 'not-run'; reviewTracesRemoved = 'not-run'
         uninstallRegistrationRemoved = 'not-run'; installedExecutableRemoved = 'not-run'
         syntheticDataRetained = 'not-run'; presentationPreferencesRetained = 'not-run'; cleanup = 'not-run'
     }
@@ -110,6 +114,7 @@ $MayHaveInstalled = $false
 $ReportReady = $false
 $Failed = $false
 $TemporaryRoot = $null
+$ReviewSid = $null
 $InstallRoot = $null
 $UserRoot = $null
 $script:TimedOutProcesses = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
@@ -274,6 +279,8 @@ function Invoke-Native {
                 # Child output is untrusted: retain only fixed icon schema fields,
                 # never raw stdout/stderr, exception messages or filesystem paths.
                 $script:NativeDiagnostic = Get-SafeIconFailure $Text
+            } elseif ($ErrorText -cmatch '\ARetention check failed at ([a-z-]{1,40})\.\r?\n\z') {
+                $script:NativeDiagnostic = "retention:$($Matches[1])"
             } elseif ($ErrorText -cmatch '\AUpgrade data smoke failed at ([A-Za-z]{1,80}) line ([0-9]{1,5})\.\r?\n\z') {
                 $script:NativeDiagnostic = "upgrade-data:$($Matches[1]):$($Matches[2])"
             }
@@ -307,9 +314,33 @@ function Assert-Sentinel {
         throw 'Synthetic data sentinel changed.'
     }
 }
+# The background review's per-user traces: its AppContainer profile and its Node's exclusion from
+# Windows Error Reporting. The application prepares them on first use; here they are made directly.
+$ReviewContainerMappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+$ReviewCrashExclusions = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
+function New-ReviewTraces {
+    $Code = 'import sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
+        'sid = w.container_sid()[1]; assert w.exclude_from_crash_reports(w.NODE_NAME); print(sid)'
+    $Sid = (Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60).Trim()
+    if ($Sid -notmatch '\AS-1-15-2(-\d+){7}\z') { throw 'The review container could not be created for the uninstall check.' }
+    return $Sid
+}
+function Test-ReviewTraces([string]$Sid) {
+    $Excluded = $null -ne (Get-ItemProperty -LiteralPath $ReviewCrashExclusions -Name 'fundstrace-review-node.exe' -ErrorAction SilentlyContinue)
+    return [ordered]@{ container = (Test-Path -LiteralPath (Join-Path $ReviewContainerMappings $Sid)); crashExclusion = $Excluded }
+}
+function Remove-ReviewTraces([string]$Sid) {
+    # Only after the uninstaller failed to: the test's own traces must not outlive it.
+    $Code = 'import ctypes, sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
+        'w.delete_container(); ctypes.WinDLL("wer").WerRemoveExcludedApplication(w.NODE_NAME, 0)'
+    [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60)
+    $Traces = Test-ReviewTraces $Sid
+    if ($Traces.container -or $Traces.crashExclusion) { throw 'The review traces of this test remain.' }
+}
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
-        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt')) {
+        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt',
+        'resources/harness-runtime.tar', 'resources/review-runtime.tar', 'resources/runtime-archives.json')) {
         if ((Get-Sha256 (Join-Path $InstallRoot $Relative)) -cne (Get-Sha256 (Join-Path $CandidateRoot $Relative))) {
             throw 'Installed candidate content differs from win-unpacked.'
         }
@@ -864,8 +895,8 @@ public static class FundsTraceUpdateWindowState {
     $Stage = $(if ($FreshInstallOnly) { 'currentSeededCaseData' } else { 'upgradedExistingCaseData' })
     $UpgradedData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
-    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
-    foreach ($Name in @('upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
+    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
+    foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($UpgradedData.$Name -isnot [bool] -or -not $UpgradedData.$Name) { throw 'Existing data did not survive upgrade or package migration.' }
     }
@@ -902,6 +933,10 @@ public static class FundsTraceUpdateWindowState {
     Assert-InstalledResources
     Assert-Sentinel
 
+    $Stage = 'reviewTracesMade'
+    $ReviewSid = New-ReviewTraces
+    $Traces = Test-ReviewTraces $ReviewSid
+    if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'The review traces were not made.' }
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
     # Started from inside the installation, as the in-app update starts it (it inherits the app's working directory).
@@ -909,6 +944,11 @@ public static class FundsTraceUpdateWindowState {
     Assert-Installed $CurrentVersion
     Assert-Sentinel
     $Report.checks.sameVersionReinstalled = 'passed'
+    $Stage = 'reviewTracesKeptOnUpdate'
+    # Replacing an installation runs the old uninstaller with --updated: the traces stay.
+    $Traces = Test-ReviewTraces $ReviewSid
+    if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'Replacing the installation removed the review traces.' }
+    $Report.checks.reviewTracesKeptOnUpdate = 'passed'
     $Stage = 'reinstalledResourceIntegrity'
     Assert-InstalledResources
     $Report.checks.reinstalledResourceIntegrity = 'passed'
@@ -921,8 +961,8 @@ public static class FundsTraceUpdateWindowState {
     $Stage = 'reinstalledExistingCaseData'
     $ReinstalledData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
-    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
-    foreach ($Name in @('upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
+    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
+    foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($ReinstalledData.$Name -isnot [bool] -or -not $ReinstalledData.$Name) { throw 'Same-version reinstall did not retain compatible case data.' }
     }
@@ -976,6 +1016,43 @@ public static class FundsTraceUpdateWindowState {
     }
     $Report.checks.installedApplicationStartupClose = 'passed'
 
+    # The Agent panel's Harness ships as an archive: the first start unpacks it in the background to
+    # %LOCALAPPDATA%\FundsTrace\r\h-<id> and marks it h-<id>.ok after a full check (desktop/runtime-unpack.cjs).
+    # --agent turns the panel on while it is off by default (main.cjs AGENT_PANEL_DEFAULT).
+    $Stage = 'harnessRuntimeUnpacked'
+    $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
+    if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
+    $UnpackRoot = Join-Path $env:LOCALAPPDATA 'FundsTrace\r'
+    $UnpackMarker = Join-Path $UnpackRoot "h-$($Archives.harness.id).ok"
+    # A reused machine may hold a tree from an earlier run: start from none, so the first start really unpacks.
+    if (Test-Path -LiteralPath $UnpackRoot) {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "\\?\$UnpackRoot"
+        if (Test-Path -LiteralPath $UnpackRoot) { throw 'An earlier unpacked runtime could not be removed.' }
+    }
+    function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds) {
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+        try {
+            while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
+            Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
+            if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
+        } finally {
+            $Deadline = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }
+            if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
+        }
+    }
+    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
+    $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
+    $Report.checks.harnessRuntimeUnpacked = 'passed'
+    # A later start only checks the tree (a fresh unpack would delete the marker first and write it again).
+    $Stage = 'harnessRuntimeKept'
+    Start-AgentApp 'Harness later start (check only, fixed wait)' { $false } 45
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
+        (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
+    $Report.checks.harnessRuntimeKept = 'passed'
+
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
     $AppScreenshotPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app.png'
@@ -1028,7 +1105,7 @@ public static class FundsTraceUpdateWindowState {
         }
         $AfterUpdate = (Invoke-Native -FileName $NodeExe -Arguments @(
             $UpgradeHelper,$InstallRoot,'--mode','verify','--fixture',$UpgradeFixture
-        ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
+        ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
         foreach ($Property in $AfterUpdate.PSObject.Properties) { if ($Property.Value -isnot [bool] -or -not $Property.Value) { throw 'Native update changed existing synthetic case data.' } }
         $Report.inAppUpdateDataChecks = $AfterUpdate
         $Report.checks.installedInAppUpdate = 'passed'
@@ -1042,21 +1119,33 @@ public static class FundsTraceUpdateWindowState {
     }
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
+    $Traces = Test-ReviewTraces $ReviewSid
+    if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'The review traces were gone before the uninstall.' }
     Invoke-Uninstall
     # Every file goes, including the Harness runtime's paths beyond MAX_PATH.
     if (Test-Path -LiteralPath (Join-Path $InstallRoot 'resources')) { throw 'Uninstall left installed resources behind.' }
+    if (Test-Path -LiteralPath $UnpackRoot) { throw 'Uninstall left the unpacked runtime trees.' }
     if ($null -ne (Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue)) {
         throw 'Uninstall left the model server''s error-reporting exclusion.'
     }
     $MayHaveInstalled = $false
     $Report.checks.uninstallRegistrationRemoved = 'passed'
     $Report.checks.installedExecutableRemoved = 'passed'
+    $Stage = 'reviewTracesRemoved'
+    $Traces = Test-ReviewTraces $ReviewSid
+    if ($Traces.container -or $Traces.crashExclusion) { throw 'Uninstall left the review container or its crash-report exclusion.' }
+    $Report.checks.reviewTracesRemoved = 'passed'
     $Stage = 'syntheticDataRetained'
     Assert-Sentinel
     $Stage = 'presentationPreferencesRetained'
     if ((Get-Sha256 $PreferenceFile) -cne $UninstallPreferencesSha256) { throw 'Uninstall changed retained presentation preferences.' }
     $Report.checks.presentationPreferencesRetained = 'passed'
     $Stage = 'syntheticDataRetained'
+    # The data is the user's and must survive the uninstall, but the installed app ran in between: after an upgrade
+    # it re-reads retained originals as a new revision (P5, app/services/upgrade_reread.py), which gives the same rows
+    # new flow ids and remaps tracking and canvas edges to them. So the facts, batches, tracking, canvases, main
+    # accounts, identities and originals are compared through each row's transaction number, not raw ids. A failure
+    # prints only a fixed check label (no data or paths).
     $VerifyCode = @'
 import os
 import hashlib
@@ -1064,48 +1153,86 @@ import json
 import re
 import sys
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 import duckdb
-source = Path(os.environ["FUND_DATA_DIR"])
-fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert not (source / "license.dat").exists()
-connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
+
+def check(label, condition):
+    if not condition:
+        sys.stderr.write(f"Retention check failed at {label}.\n")
+        sys.exit(1)
+
+def verify():
+    source = Path(os.environ["FUND_DATA_DIR"])
+    fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    check("no-license", not (source / "license.dat").exists())
+    connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
+    try:
+        names = {row[0] for row in connection.execute("select name from cases").fetchall()}
+        check("cases", {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names)
+        fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
+                  "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
+                  "channel", "self_account", "self_name")
+        facts = [key for key in fields if key not in ("id", "batch_id")]
+        def wire(value, key):
+            if key in ("id", "case_id", "batch_id"):
+                return None if value is None else str(value)
+            if key in ("amount", "balance"):
+                return None if value is None else format(value, ".2f")
+            if key == "trade_time":
+                return value.isoformat(sep=" ") if isinstance(value, datetime) else value
+            return value or ""
+        def normalized(snapshot, trade_by_id):
+            value = json.loads(json.dumps(snapshot))
+            for edge in value.get("edges", []) if isinstance(value, dict) else []:
+                data = edge.get("data") if isinstance(edge, dict) else None
+                if isinstance(data, dict) and isinstance(data.get("ids"), list):
+                    check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
+                    data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
+            return value
+        for previous in (fixture["original"], fixture["isolated"]):
+            cid = int(previous["caseId"])
+            rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
+                "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
+            before = {row["trade_no"]: row for row in previous["rows"]}
+            after = {row["trade_no"]: row for row in rows}
+            check("flow-numbers-unique", len(before) == len(previous["rows"]) and len(after) == len(rows))
+            check("flows-retained", sorted(after) == sorted(before))
+            check("flow-facts", all({key: after[trade][key] for key in facts} == {key: before[trade][key] for key in facts} for trade in before))
+            # Same batches: rows that shared one before share one now.
+            batches = {}
+            for trade in before:
+                batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
+            check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
+                  and len({next(iter(found)) for found in batches.values()}) == len(batches))
+            new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
+            trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
+            trade_after = {row["id"]: row["trade_no"] for row in rows}
+            tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
+                "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
+            check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
+            canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
+            check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
+            for row, item in zip(canvases, previous["canvases"]):
+                check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
+                check("canvas-tracking", tracked(row[0]) == sorted(new_id[flow] for flow in item["trackedIds"]))
+            mains = connection.execute("select account,name,source from main_accounts where case_id=? order by marked_at,account", [cid]).fetchall()
+            check("main-accounts", [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"])
+            identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
+            check("identities", [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"])
+        for entry in fixture["sources"]:
+            check("original-path", re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"]) is not None)
+            original = source / entry["relative"]
+            check("original-kept", original.exists() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
+            check("original-bytes", hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"])
+    finally:
+        connection.close()
+
 try:
-    names = {row[0] for row in connection.execute("select name from cases").fetchall()}
-    assert {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names
-    fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
-              "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
-              "channel", "self_account", "self_name")
-    def wire(value, key):
-        if key in ("id", "case_id", "batch_id"):
-            return None if value is None else str(value)
-        if key in ("amount", "balance"):
-            return None if value is None else format(value, ".2f")
-        if key == "trade_time":
-            return value.isoformat(sep=" ") if isinstance(value, datetime) else value
-        return value or ""
-    for previous in (fixture["original"], fixture["isolated"]):
-        cid = int(previous["caseId"])
-        rows = connection.execute("select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()
-        assert [{key: wire(value, key) for key, value in zip(fields, row)} for row in rows] == previous["rows"]
-        tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
-        assert tracked(0) == previous["defaultTrackedIds"]
-        canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
-        assert [{"id": str(row[0]), "name": row[1], "snapshot": json.loads(row[2]), "trackedIds": tracked(row[0])}
-                for row in canvases] == previous["canvases"]
-        mains = connection.execute("select account,name,source from main_accounts where case_id=? order by marked_at,account", [cid]).fetchall()
-        assert [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"]
-        identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
-        assert [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"]
-    for entry in fixture["sources"]:
-        assert re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"])
-        original = source / entry["relative"]
-        assert not original.is_symlink() and original.resolve().is_relative_to(source.resolve())
-        assert hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"]
-finally:
-    connection.close()
+    verify()
+except Exception:
+    # An unexpected shape (a missing key, an unreadable database) still names a fixed label, never the exception.
+    sys.stderr.write("Retention check failed at unexpected-error.\n")
+    sys.exit(1)
 '@
     [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $VerifyCode, (Join-Path $UpgradeFixture 'snapshot.json')) -Environment $PythonEnvironment -TimeoutSeconds 60)
     $Report.checks.syntheticDataRetained = 'passed'
@@ -1114,9 +1241,42 @@ finally:
     $Failed = $true
     $Report.failedCheck = $Stage
     $Report.failureType = $_.Exception.GetType().FullName
-    $Report.failureId = $(if ($_.FullyQualifiedErrorId -cmatch '^[A-Za-z0-9_.,:+-]{1,120}$') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
+    $Report.failureId = $(if ($_.FullyQualifiedErrorId -cmatch '\A[A-Za-z0-9_.,:+-]{1,120}\z') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
     $Report.failedNativeStep = $script:NativeStep
     $Report.nativeDiagnostic = $script:NativeDiagnostic
+    # The installed-app helper names its own failed check and failure kind in its report; carry those fixed enums
+    # (never messages or paths) so the log says which check failed instead of only UNCLASSIFIED.
+    if ($Stage -ceq 'installedApplicationStarted' -and $AppReportPath -and (Test-Path -LiteralPath $AppReportPath)) {
+        # Strict mode: a property the helper did not write is read as absent, never as an error.
+        $HelperField = {
+            param($Object, [string[]]$Path)
+            $Value = $Object
+            foreach ($Name in $Path) {
+                if ($null -eq $Value) { return $null }
+                $Property = $Value.PSObject.Properties[$Name]
+                if ($null -eq $Property) { return $null }
+                $Value = $Property.Value
+            }
+            if ($null -eq $Value) { return $null }
+            return [string]$Value
+        }
+        try {
+            $Helper = Get-Content -LiteralPath $AppReportPath -Raw | ConvertFrom-Json
+            $Value = & $HelperField $Helper @('failedCheck')
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
+            $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
+            $Value = & $HelperField $Helper @('failure', 'kind')
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
+        } catch {
+            if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
+        }
+    }
+    # Every step's own failure says what went wrong: the script's fixed messages pass; anything that could carry a
+    # path, data or a system message (a separator, colon or other character outside this set) is left out. Fixed
+    # identifiers such as INSTALL_VERSION_MISMATCH pass too.
+    $FailureMessage = [string]$_.Exception.Message
+    if ($FailureMessage -cmatch '\A[A-Za-z0-9 _.,''()+-]{1,160}\z') { $Report.failureReason = $FailureMessage }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
         if ($NativeException -is [System.ComponentModel.Win32Exception]) {
@@ -1132,6 +1292,12 @@ finally:
         if ($MayHaveInstalled -and $null -ne $InstallRoot) {
             if (Test-Path -LiteralPath (Join-Path $InstallRoot 'Uninstall FundsTrace.exe') -PathType Leaf) { Invoke-Uninstall }
             elseif (-not (Test-Removed)) { throw 'Partial installation needs normal cleanup.' }
+        }
+        if ($null -ne $ReviewSid) {
+            $Traces = Test-ReviewTraces $ReviewSid
+            # A run that failed before its own uninstall step still shows what the cleanup uninstall left.
+            $Report.reviewTracesAfterCleanup = $Traces
+            if ($Traces.container -or $Traces.crashExclusion) { Remove-ReviewTraces $ReviewSid }
         }
         foreach ($Process in $script:TimedOutProcesses) {
             if (-not $Process.HasExited) { throw 'Owned timed-out process is still running.' }
@@ -1155,7 +1321,8 @@ finally:
     }
 }
 if ($Failed) {
-    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck), native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
+    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)" } else { '' }
+    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck): $($Report.failureReason)$(if ($Report.nativeDiagnostic) { " [$($Report.nativeDiagnostic)]" })$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
     exit 1
 }
 if ($PreflightOnly) { Write-Host 'Native installer preflight passed; no installation was attempted.' }

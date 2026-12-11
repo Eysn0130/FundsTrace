@@ -1,0 +1,808 @@
+"""Read-only evidence on one table region for the review's import steps (2+1, column use).
+
+The review model proposes; these tools only count. Each answers in one short
+Chinese sentence with a few numbers, within its limit (and marked when cut),
+and cites the original cells it counted from by member path, physical row and
+column. The same region and target give the same bytes every time.
+
+The text goes to the local review model only (it reads original values, by
+the maintainer's decision); `numbers` and `cited` carry no cell content and
+are what receipts keep.
+
+The tools read a `Region`: the heading row, the region's ledger rows (the rows
+the import rules read as records, not blank, repeated-heading, summary or
+preamble rows) as original cell texts by column, the rows outside the table
+where a statement declares the holder, account or currency, and the balance
+steps the shared balance chain proves for each ledger row. Values are shown
+whole, with their spaces and leading zeros (JSON quoted); a value longer than
+`_VALUE_CHARS` is shown by its start and its length.
+
+A region is one heading row's table: a statement printed page by page is
+several regions, and a count here covers one page.
+"""
+from collections import Counter, OrderedDict
+import csv
+from datetime import datetime
+import json
+import re
+import threading
+from xml.etree.ElementTree import ParseError
+from typing import Mapping, NamedTuple
+import unicodedata
+import zipfile
+import zlib
+
+from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
+    table_tiered_headers
+from .evidence import Finding, Tool, Unavailable, render
+
+
+VERSION = "evidence-import-v2"
+SHORT = 300
+# A list longer than this is reported by its count past the first items.
+MAX_ITEMS = 12
+# Original cells read for one region (rows above it included); past this the
+# region is refused rather than held in memory beside the models. It bounds the
+# cells only: the import plan the rules parse for the preview is held while
+# the region is read, as it is for the preview itself.
+MAX_CELLS = 3_000_000
+_TOP_VALUES = 5
+_VALUE_CHARS = 32
+_HEADING_CHARS = 20
+_STATED_CHARS = 40
+_DIGITS = re.compile(r"[0-9]+")
+# 标签：, starting a cell or after a blank or a separating mark, the label holding a
+# letter (not a clock like 10:00); a value runs to the next such label.
+_SEPARATORS = "，,；;、。（(｜|）)"
+_LABEL = re.compile(rf"(?:^|(?<=[\s{_SEPARATORS}]))([^\s:：{_SEPARATORS}]{{1,20}})\s*[:：]")
+_LETTER = re.compile(r"[^\W\d_]")
+_DECLARED = ("户名", "姓名", "名称", "账号", "帐号", "卡号", "账户", "帐户", "币种", "币别", "货币")
+# Heading rows are neither ledger rows nor statements.
+_HEADING_ROWS = frozenset({"repeated_header", table_tiered_headers.PARENT_REASON, structure.UPPER_HEADER_REASON})
+# Record reasons of rows that are not ledger rows: they stay outside the table.
+# A row held as a possible total (TOTAL_PENDING_REASON) may be a transaction and stays a ledger row.
+_NOT_LEDGER = frozenset({"blank_record", "repeated_header", "preamble", "auxiliary_table", "feedback_only",
+                         table_tiered_headers.PARENT_REASON, structure.UPPER_HEADER_REASON,
+                         structure.ROW_GROUP_REASON, structure.SUMMARY_ROW_REASON, structure.FOOTER_REASON,
+                         structure.TOTAL_REASON})
+# The rows the rules' balance chain reads (table_import._chain_amounts); other
+# rows are skipped, not breaks.
+_CHAIN_DISPOSITIONS = frozenset({"accepted", "unresolved", "non_monetary"})
+# A row the rules read as a transaction but whose time they could not read
+# may be a statement head (户名：..) misread as a row; it does not end a page.
+_TIME_FAILED = frozenset({"invalid_time", "missing_time"})
+_SIGNED = re.compile(r"^[+\-]|[+\-]$|\.")
+# Where a statement stands: just above this region, after the table, or at the head of the sheet.
+NEAR, FOOTER, SHEET_HEAD, WITHIN = 0, 1, 2, 3
+_PLACE_MARK = {FOOTER: "（表后）", SHEET_HEAD: "（表首）", WITHIN: "（表内）"}
+_STEP = {1: "up", -1: "down", 0: "flat"}
+# A row whose chain step runs against the direction the rules read as written
+# (or that the rules record as a chain breakpoint, D4 step 6) is not proven.
+CONFLICT = "conflict"
+_STEPS = ("up", "down", "flat", CONFLICT, None)
+_SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", CONFLICT: "反", None: "未证"}
+
+
+class Region(NamedTuple):
+    """One table region of one original, column by column.
+
+    `headings` maps a physical column (from 1) to its heading text. `rows` are
+    the physical numbers of the region's ledger rows in order; `cells` maps a
+    column to its texts on those rows (None where the row has no cell);
+    `numeric` counts the cells stored as numbers per column (a workbook number
+    is shown in its stored decimal form). `outside` holds `(row, {column:
+    text}, place)`: the rows just above this region (NEAR), its non-ledger rows
+    between ledger rows (WITHIN) and after them (FOOTER) and, for a later page,
+    the sheet's head (SHEET_HEAD); a pair without its place is NEAR. `decided` maps a column to the field the rules gave it in this
+    region. `steps` maps a ledger row to the movement the balance chain proves
+    for it ("up", "down", "flat"), or is None with `chain` naming why the
+    balance cannot be read as a chain; `segments` counts the closed segments;
+    `timed` counts the proven rows of segments ordered by two or more times of day;
+    `doubted` the steps left unproven because their segment, not ordered by the clock, meets
+    a settled direction the other way (see `settle`).
+    """
+    member_path: str
+    header_row: int
+    headings: Mapping[int, str]
+    rows: tuple
+    cells: Mapping[int, tuple]
+    outside: tuple = ()
+    decided: Mapping[int, str] = {}
+    numeric: Mapping[int, int] = {}
+    steps: Mapping[int, str] | None = None
+    chain: str | None = "no_balance_column"
+    segments: int = 0
+    timed: int = 0
+    doubted: int = 0
+
+
+def region(member_path, header_row, headings, rows, **parts):
+    """A Region from rows `(row, {column: text})`; every column of the heading row or any row gets a cell tuple."""
+    columns = sorted({*headings, *(column for _row, cells in rows for column in cells)})
+    return Region(member_path, header_row, {column: headings.get(column) or "" for column in columns},
+                  tuple(row for row, _cells in rows),
+                  {column: tuple(cells.get(column) for _row, cells in rows) for column in columns}, **parts)
+
+
+def _blank(text):
+    return text is None or not str(text).strip()
+
+
+def _key(text):
+    """The comparison form: an account spelling's letters and digits (account_keys, F15), else the
+    width-folded text without blanks. A signed or decimal value, wrapped or not, is never an account spelling."""
+    text = str(text)
+    unwrapped = account_keys._unwrapped(text).strip()
+    key = None if _SIGNED.search(unwrapped) else account_keys.spelling_key(text)
+    return ("account", key) if key else ("text", re.sub(r"\s+", "", unwrapped))
+
+
+def _same(left, right):
+    """Whether two written values are one value: same key, and an account spelling split at the
+    same places or not split at all on one side (account_keys)."""
+    key = _key(left)
+    if key != _key(right):
+        return False
+    if key[0] == "text":
+        return True
+    places, other = account_keys._splits(left), account_keys._splits(right)
+    return places == other or not places or not other
+
+
+def _show(text):
+    text = str(text)
+    if len(text) <= _VALUE_CHARS:
+        return json.dumps(text, ensure_ascii=False)
+    return json.dumps(text[:_VALUE_CHARS], ensure_ascii=False) + f"…共{len(text)}字"
+
+
+def _name(region, column):
+    heading = re.sub(r"\s+", " ", str(region.headings.get(column) or "")).strip()
+    if len(heading) > _HEADING_CHARS:
+        heading = heading[:_HEADING_CHARS] + "…"
+    return f"列{column}「{heading}」"
+
+
+def _column(region, column):
+    if type(column) is not int or column not in region.headings:
+        columns = sorted(region.headings)
+        listed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
+        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{listed}。")
+    return column
+
+
+def _luhn(digits):
+    total = 0
+    for index, digit in enumerate(reversed(digits)):
+        value = int(digit) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def _fit(head, parts, tail, limit):
+    """`head`, then as many of `parts` as fit within `limit`, then `tail(dropped)`.
+
+    At most MAX_ITEMS parts are tried; parts are dropped whole from the end
+    before the text itself is cut. Returns (text, cut, parts shown).
+    """
+    shown = min(len(parts), MAX_ITEMS)
+    while True:
+        dropped = len(parts) - shown
+        text = head + "".join(parts[:shown]) + tail(dropped)
+        if len(text) <= limit or shown == 0:
+            cut_text, cut = render(text, limit)
+            return cut_text, cut or dropped > 0, shown
+        shown -= 1
+
+
+def column_profile(region, column):
+    """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits."""
+    column = _column(region, column)
+    seen, first, lengths = Counter(), {}, Counter()
+    written = digit_only = card_like = card_valid = 0
+    for row, text in zip(region.rows, region.cells[column]):
+        if _blank(text):
+            continue
+        written += 1
+        seen[text] += 1
+        first.setdefault(text, row)
+        bare = unicodedata.normalize("NFKC", text).strip()
+        if _DIGITS.fullmatch(bare):
+            digit_only += 1
+            lengths[len(bare)] += 1
+            if 15 <= len(bare) <= 19:
+                card_like += 1
+                card_valid += _luhn(bare)
+    total, numeric = len(region.rows), region.numeric.get(column, 0)
+    top = sorted(seen, key=lambda value: (-seen[value], first[value]))[:_TOP_VALUES]
+    common = sorted(lengths, key=lambda length: (-lengths[length], length))[:3]
+    other = digit_only - sum(lengths[length] for length in common)
+    spread = "、".join(f"{length}位{lengths[length]}" for length in common) + (f"、其它{other}" if other else "")
+    head = (f"{_name(region, column)}共{total}行：非空{written}"
+            + (f"（数值格{numeric}）" if numeric else "") + f"，纯数字{digit_only}"
+            + (f"（{spread}）" if digit_only else "") + f"，不同值{len(seen)}"
+            + (f"，15至19位校验位合格{card_valid}/{card_like}" if card_like else ""))
+    parts = [("；高频值 " if index == 0 else "、") + f"{_show(value)}×{seen[value]}" for index, value in enumerate(top)]
+    text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个高频值未列）" if dropped else ""),
+                            SHORT)
+    numbers = {"rows": total, "nonempty": written, "numeric_cells": numeric, "digits_only": digit_only,
+               "distinct": len(seen), "card_length": card_like, "card_check_ok": card_valid,
+               "top_counts": ",".join(str(seen[value]) for value in top[:shown])}
+    numbers.update({f"length_{length}": lengths[length] for length in common})
+    cited = ((region.member_path, region.header_row, column),) + tuple(
+        (region.member_path, first[value], column) for value in top[:shown])
+    return Finding(text, numbers, cited, cut)
+
+
+def compare_columns(region, left, right):
+    """Row by row, how two columns of the region agree."""
+    left, right = _column(region, left), _column(region, right)
+    if left == right:
+        raise ArgumentError("column 与 other 须是两个不同的列号。")
+    same = loose = differ = only_left = only_right = empty = 0
+    first_differ = None
+    for row, a, b in zip(region.rows, region.cells[left], region.cells[right]):
+        if _blank(a) and _blank(b):
+            empty += 1
+        elif _blank(b):
+            only_left += 1
+        elif _blank(a):
+            only_right += 1
+        elif _same(str(a), str(b)):
+            same += 1
+            loose += a.strip() != b.strip()
+        else:
+            differ += 1
+            first_differ = row if first_differ is None else first_differ
+    text = (f"{_name(region, left)}对{_name(region, right)}共{len(region.rows)}行：相同{same}"
+            + (f"（其中仅写法不同{loose}，如空格、全半角、分隔符）" if loose else "")
+            + f"，不同{differ}，仅列{left}有值{only_left}，仅列{right}有值{only_right}，都空{empty}"
+            + (f"；首个不同在第{first_differ}行" if first_differ is not None else "") + "。")
+    text, cut = render(text, SHORT)
+    cited = ((region.member_path, region.header_row, left), (region.member_path, region.header_row, right))
+    if first_differ is not None:
+        cited += ((region.member_path, first_differ, left), (region.member_path, first_differ, right))
+    numbers = {"rows": len(region.rows), "same_rows": same, "format_only_rows": loose, "differ_rows": differ,
+               "only_left_rows": only_left, "only_right_rows": only_right, "empty_rows": empty,
+               **({"first_differ_row": first_differ} if first_differ is not None else {})}
+    return Finding(text, numbers, cited, cut)
+
+
+_OPEN, _CLOSE = "（(", "）)"
+
+
+def _trim(text):
+    """A statement value without the separators after it; a bracket at its end goes only when unpaired."""
+    text = text.strip()
+    while text:
+        last = text[-1]
+        if last in _CLOSE and _opened(text[:-1]):
+            break
+        if last not in _SEPARATORS and not last.isspace():
+            break
+        text = text[:-1].rstrip()
+    return text
+
+
+def _opened(text):
+    """Whether a bracket opened in `text` is still open at its end."""
+    depth = 0
+    for mark in text:
+        if mark in _OPEN:
+            depth += 1
+        elif mark in _CLOSE and depth:
+            depth -= 1
+    return depth > 0
+
+
+def _taken(value):
+    """A following cell's text as a value, or None when it is no value of its own (a label, a statement, bare marks)."""
+    value = _trim(value)
+    if (not value or value in _DECLARED or value[-1] in ":："
+            or any(_LETTER.search(label[1]) for label in _LABEL.finditer(value))):
+        return None
+    return value
+
+
+def _statements(region):
+    """Each statement written outside the table: (place, row, label cell, value cell or None, label, value, shown).
+
+    A cell may hold several 标签：值; a value runs to the next label or the
+    cell's end. A label with no value in its cell (标签：), or a cell that is
+    exactly a declaration word (户名, 账号 ...), takes the next written cell of
+    its row as its value, shown as the two cells.
+    """
+    found = []
+    for row, cells, *place in sorted(region.outside, key=lambda item: item[0]):
+        place = place[0] if place else NEAR
+        columns = sorted(column for column in cells if not _blank(cells[column]))
+        for index, column in enumerate(columns):
+            text = str(cells[column]).strip()
+            labels = [match for match in _LABEL.finditer(text) if _LETTER.search(match[1])]
+            following = columns[index + 1] if index + 1 < len(columns) else None
+            if not labels and text in _DECLARED and following is not None:
+                value = _taken(str(cells[following]))
+                if value is None:
+                    continue
+                found.append((place, row, column, following, text, value, f"「{text}」「{value}」"))
+                continue
+            for number, match in enumerate(labels):
+                end = labels[number + 1].start() if number + 1 < len(labels) else len(text)
+                raw = text[match.end():end].strip()
+                value = _trim(raw)
+                if value:
+                    found.append((place, row, column, None, match[1], value,
+                                  f"「{_trim(text[match.start():end])}」"))
+                elif not raw and following is not None and number + 1 == len(labels):
+                    value = _taken(str(cells[following]))
+                    if value is None:
+                        continue
+                    found.append((place, row, column, following, match[1], value, f"「{match[0]}」「{value}」"))
+    return found
+
+
+def declarations(region):
+    """What the rows outside the table declare, and every column that repeats each declared value row by row."""
+    found = _statements(region)
+    # Holder, account and currency first; then by place: just above the
+    # table, after it, the sheet's head, inside it; each in sheet order.
+    found.sort(key=lambda item: (not any(word in item[4] for word in _DECLARED), item[0], item[1], item[2]))
+    numbers = {"declared": len(found), "rows": len(region.rows)}
+    if not found:
+        return Finding("表外没有读出户名、账号、币种等声明。", numbers, (), False)
+    wanted = {}
+    for index, item in enumerate(found):
+        wanted.setdefault(_key(item[5]), []).append(index)
+    equal = [Counter() for _ in found]
+    for column, texts in region.cells.items():
+        for text, count in Counter(text for text in texts if not _blank(text)).items():
+            for index in wanted.get(_key(text), ()):
+                if _same(found[index][5], text):
+                    equal[index][column] += count
+    parts, cited = [], []
+    for index, (place, row, label_cell, value_cell, _label, _value, shown) in enumerate(found):
+        columns = sorted(equal[index], key=lambda column: (-equal[index][column], column))
+        listed = "、".join(f"列{column}相等{equal[index][column]}/{len(region.rows)}" for column in columns[:3])
+        if len(columns) > 3:
+            listed += f"，另{len(columns) - 3}列也有相等"
+        if len(shown) > _STATED_CHARS:
+            shown = shown[:_STATED_CHARS] + f"…共{len(shown)}字"
+        parts.append(f"{'；' if index else ''}第{row}行{_PLACE_MARK.get(place, '')}{shown}"
+                     f"（{listed or '无列相等'}）")
+        cited.append(((region.member_path, row, label_cell),)
+                     + (((region.member_path, row, value_cell),) if value_cell is not None else ()))
+    text, cut, shown_items = _fit(f"表外声明{len(found)}条：", parts,
+                                  lambda dropped: "。" + (f"（另{dropped}条未列）" if dropped else ""), SHORT)
+    for index in range(shown_items):
+        numbers[f"item{index + 1}_equal"] = ",".join(f"{column}:{equal[index][column]}"
+                                                     for column in sorted(equal[index]))
+    return Finding(text, numbers, tuple(cell for cells in cited[:shown_items] for cell in cells), cut)
+
+
+# The columns the chain reads: amounts, balance, own account and currency.
+_CHAIN_FIELDS = frozenset({"amount", "income_amt", "expense_amt", "balance", "self_account", "self_card", "currency"})
+_CHAIN_NOTES = {"no_balance_column": "本表区没有规则认定的余额列",
+                "no_own_account": "规则读不出各行的本方账号，余额链无法分账户",
+                "balance_not_post_book": "余额列不是交易后余额（如可用余额），不入余额链",
+                "several_balance_columns": "本表区有多个余额列"}
+
+
+def direction_balance(region, column):
+    """For each value of a candidate direction column, how many rows the balance chain proves up, down or flat.
+
+    The steps are the shared balance chain's (balance_chain.analyse over each
+    own-account and currency stream, every row offered both ways), so a ledger
+    in mixed order, a break or a clock running backwards leaves rows unproven.
+    A step against a direction the rules read as written is counted apart
+    ("反"), never as proven, and so are the other steps of a date-ordered
+    segment it falls in. Known edge (D4): on a ledger with dates only, a
+    day's rows may close either way and the chain takes the balance as the
+    one after each row, as the rules do; the text then says 未按时刻定序 (or
+    how many proven rows are not ordered by the clock), and a caller adopting
+    a direction must check `numbers["timed"]` against `numbers["proven"]`.
+    """
+    column = _column(region, column)
+    if region.steps is None:
+        note = _CHAIN_NOTES.get(region.chain, "余额不能按余额链读")
+        return Finding(f"{note}，无法按余额计数。", {"rows": len(region.rows), "proven": 0, "chain": region.chain},
+                       ((region.member_path, region.header_row, column),), False)
+    table, first = {}, {}
+    for row, text in zip(region.rows, region.cells[column]):
+        value = "" if _blank(text) else text.strip()
+        table.setdefault(value, Counter())[region.steps.get(row)] += 1
+        first.setdefault(value, row)
+    values = sorted(table, key=lambda value: (-sum(table[value].values()), first[value]))
+    proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
+    against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
+    head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
+            + ("" if proven == region.timed else "，未按时刻定序" if not region.timed
+               else f"，其中{proven - region.timed}行未按时刻定序")
+            + (f"；另{against}行余额与规则已定方向相反或为余额断点，不计" if against else "")
+            + (f"；另{region.doubted}行与之同段、未按时刻定序，不计" if region.doubted else "") + "）：")
+    parts = [f"{'；' if index else ''}{'空' if value == '' else _show(value)} "
+             + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in _STEPS
+                        if step != CONFLICT or table[value][step])
+             for index, value in enumerate(values)]
+    text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个取值未列）" if dropped else ""), SHORT)
+    numbers = {"rows": len(region.rows), "proven": proven, "conflict": against, "segments": region.segments,
+               "timed": region.timed, "doubted": region.doubted,
+               "values": len(values)}
+    for index, value in enumerate(values[:shown], 1):
+        numbers.update({f"value{index}_{step or 'unproven'}": table[value][step] for step in _STEPS})
+    rest = values[shown:]
+    numbers.update({f"rest_{step or 'unproven'}": sum(table[value][step] for value in rest) for step in _STEPS})
+    basis = sorted(other for other, field in region.decided.items() if field in _CHAIN_FIELDS and other != column)
+    cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
+        (region.member_path, first[value], column) for value in values[:shown])
+    return Finding(text, numbers, cited, cut)
+
+
+def chain_steps(entries):
+    """({row: "up" | "down" | "flat"}, closed segments) the balance chain proves; pure.
+
+    `entries` are `(row, stream key, balance_chain.Entry)` of one member in
+    physical order, each row offered both ways (`(+a, -a)`); a None key breaks
+    every stream there.
+    """
+    steps, joined = _chain(entries)
+    return steps, len(set(joined.values()))
+
+
+def _chain(entries):
+    """The proven steps and, per proven row, its segment (unique across streams)."""
+    steps, joined = {}, {}
+    for number, stream in enumerate(balance_chain.streams(
+            [(key, row, entry) for row, key, entry in entries]).values()):
+        chain = balance_chain.analyse(entry for _row, entry in stream)
+        for (row, _entry), movement, segment in zip(stream, chain.movement, chain.segment):
+            if movement is not None:
+                steps[row] = _STEP[(movement > 0) - (movement < 0)]
+                if segment is not None:
+                    joined[row] = (number, segment)
+    return steps, joined
+
+
+def settle(entries, written, breaks):
+    """(steps, segments, timed, doubted) of a region once the rules' directions are weighed; pure.
+
+    A step against a direction the rules have settled, or on a row they record
+    as a chain breakpoint, is CONFLICT. A segment is ordered by the clock only
+    when its proven rows read at least two distinct times of day; any other
+    segment (dates only, or a single time of day on its proven rows) has taken one
+    reading of its order, and once one of its steps is CONFLICT that reading is
+    doubtful, so none of its steps stands as proven (`doubted` counts them). A
+    clock-ordered segment keeps its other steps: one wrong flag there blames
+    only its own row. `timed` counts the proven rows of clock-ordered segments.
+    """
+    steps, joined = _chain(entries)
+    steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
+             for row, step in steps.items()}
+    clocks = {row: entry.clock[:2] for row, _key, entry in entries if entry.clock is not None and not entry.clock[2]}
+    times = {}
+    for row, step in steps.items():
+        if step != CONFLICT and row in clocks and row in joined:
+            times.setdefault(joined[row], set()).add(clocks[row])
+    ordered = {segment for segment, seen in times.items() if len(seen) >= 2}
+    against = {joined[row] for row, step in steps.items() if step == CONFLICT and row in joined}
+    doubted = [row for row, step in steps.items() if step != CONFLICT and joined.get(row) in against - ordered]
+    for row in doubted:
+        del steps[row]
+    timed = sum(1 for row, step in steps.items() if step != CONFLICT and joined.get(row) in ordered)
+    return steps, len(set(joined.values())), timed, len(doubted)
+
+
+class ArgumentError(ValueError):
+    """A tool call whose target cannot be read; the message says what to send instead, in one line."""
+
+
+_READ_ERRORS = (OSError, ValueError, csv.Error, zipfile.BadZipFile, ParseError, zlib.error)
+_BOUND = ("case_id", "import_id", "preview_revision", "source_sha256", "member_path", "header_row",
+          "region_last_row")
+# One investigation reads one region at a time.
+_CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 1, threading.Lock()
+
+
+def _written(plan, member_path, header_row, last):
+    """{row: "up" | "down"} the rules read as written, and the rows they record as chain breakpoints."""
+    from ... import table_import
+
+    results = {result["_source_row"]: result for result in plan["rows"]}
+    written, breaks = {}, set()
+    for record in plan["records"]:
+        if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
+            continue
+        if table_amount_sign.BREAKPOINT in (record.get("details") or {}):
+            breaks.add(record["source_row"])
+        result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
+        sign = table_import._ledger_sign(result) if result is not None else 0
+        if sign:
+            written[record["source_row"]] = "up" if sign > 0 else "down"
+    return written, breaks
+
+
+def _entries(plan, member_path, header_row, last):
+    """The chain entries of the region's rows as the rules' chain reads them, each offered both ways.
+
+    The rows and streams are the rules' (table_import._chain_amounts): an
+    accepted, unresolved or non-monetary row in its own account and currency
+    stream, a pending row by the facts it shows, a reversal or liability row as
+    a break of its own stream only; other rows are not in the chain.
+    """
+    results = {result["_source_row"]: result for result in plan["rows"]}
+    entries = []
+    for record in plan["records"]:
+        if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
+            continue
+        details = record.get("details") or {}
+        reversal = (balance_chain.reversal_break(details)
+                    or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK)
+        if record["disposition"] not in _CHAIN_DISPOSITIONS and not reversal:
+            continue
+        result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
+        if result is not None and result.get("self_account") and result.get("currency"):
+            amount = abs(result["amount"])
+            stamp = result.get("trade_time_utc") or result["trade_time"]
+            key = (balance_chain.account_key(result["self_account"]), result["currency"])
+            entry = balance_chain.Entry(result.get("balance"), (amount, -amount) if amount else (amount,),
+                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
+        else:
+            key, entry = balance_chain.pending_entry(details.get(balance_chain.PENDING_FIELD), record["disposition"])
+            # The rules only compare a pending row; read as evidence it keeps
+            # its written time, so a balance is never read against the clock,
+            # and a row whose time cannot be read for sure only breaks its stream.
+            clock = _pending_clock(details)
+            entry = (balance_chain.Entry(entry.balance, entry.movements, clock) if clock is not None
+                     else balance_chain.Entry(None, ()))
+        if reversal:
+            entry = balance_chain.Entry(None, ())
+        entries.append((record["source_row"], key, entry))
+    return entries
+
+
+def _pending_clock(details):
+    """The clock of a pending row from its recorded transaction time, or None when it cannot be read for sure.
+
+    One date-time value, or a date-only value beside a clock value, as the
+    rules write them; an explicit offset is read as its UTC instant without
+    zone, as the rules store it. Anything else (a day-first date, a format the
+    column declares) is not guessed: the caller then keeps the row out of any
+    proof, since a balance read against its clock would prove the wrong way.
+    """
+    from ... import table_financial, table_import
+
+    try:
+        evidence = json.loads(details.get("source_time_evidence") or "{}")
+    except ValueError:
+        return None
+    values = [value for value in evidence.get("values") or () if value.get("role") in ("transaction", "unspecified")]
+    if len(values) == 1 and values[0].get("utc"):
+        try:
+            instant = datetime.fromisoformat(values[0]["utc"].replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return balance_chain.clock(instant.replace(tzinfo=None), True)
+    # Only a wall clock the source wrote as such; an unknown or invalid offset is not read as local time.
+    if any(value.get("basis", "source_wall_clock") != "source_wall_clock" for value in values):
+        return None
+    raws = [str(value.get("wall_clock") or "").strip() for value in values]
+    if len(raws) == 1:
+        stamp = table_import._time(raws[0])
+        return balance_chain.clock(stamp) if isinstance(stamp, datetime) else None
+    if len(raws) == 2:
+        for date_text, clock_text in (raws, raws[::-1]):
+            day, moment = table_import._time(date_text), table_financial.clock(clock_text)
+            # As the rules read a date beside a clock: a date only takes the
+            # clock; a date-time stands only where it agrees with the clock.
+            if isinstance(day, datetime) and moment is not None and (
+                    table_import._date_only(date_text) or day.time() == moment):
+                return balance_chain.clock(datetime.combine(day.date(), moment))
+    return None
+
+
+def _load(session, member_path, header_row, last):
+    """Read one region of the session's preview: its plan, original cells and chain."""
+    from ... import import_originals
+    from .. import import_column_values, imports
+
+    request = json.loads(session["request_json"] or "{}")
+    profile = imports._table_profile(session)
+    parsed = import_column_values._plan(session, request, profile)
+    try:
+        plan = parsed[0].attrs.get("table_plan")
+        if plan is None:
+            raise Unavailable("region_not_in_preview")
+        document = next((item for item in plan["documents"] if item["member_path"] == member_path
+                         and header_row in (item.get("header_rows") or ())), None)
+        member = next((item for item in plan["members"] if item["member_path"] == member_path), None)
+        if document is None or member is None:
+            raise Unavailable("region_not_in_preview")
+        if last != min((row - 1 for row in document["header_rows"] if row > header_row),
+                       default=document["source_rows"]):
+            raise Unavailable("stale")
+        if member["encoding"] not in {"xlsx", "xls", *import_originals.CSV_ENCODINGS}:
+            raise Unavailable("source_unreadable")
+        decided = {}
+        for proof in plan.get("mapping_evidence", ()):
+            if proof.get("member_path") == member_path and proof.get("header_row") == header_row:
+                decided.setdefault(int(proof["column_index"]), proof["field"])
+        ledger = {record["source_row"] for record in plan["records"]
+                  if record["member_path"] == member_path and header_row < record["source_row"] <= last
+                  and record.get("reason_code") not in _NOT_LEDGER}
+        headings_read = {record["source_row"] for record in plan["records"]
+                         if record["member_path"] == member_path and record.get("reason_code") in _HEADING_ROWS}
+        # Just above this region: from after the previous page's last row read
+        # as a transaction with its time (or its heading row), whatever the
+        # rules made of the rows between; the sheet's head stands apart for a
+        # later page.
+        first_heading = min(document["header_rows"])
+        earlier = [row for row in document["header_rows"] if row < header_row]
+        counted = [record["source_row"] for record in plan["records"]
+                   if record["member_path"] == member_path and earlier and max(earlier) < record["source_row"] < header_row
+                   and (record["disposition"] == "accepted" or record["disposition"] in _CHAIN_DISPOSITIONS
+                        and record.get("reason_code") not in _TIME_FAILED)]
+        near = 1 if not earlier else max(counted, default=max(earlier)) + 1
+        spans = [(near, header_row - 1, NEAR), (header_row, last, FOOTER)]
+        if earlier:
+            spans.insert(0, (1, first_heading - 1, SHEET_HEAD))
+        read, place, numeric, cells_read = {}, {}, Counter(), 0
+        with imports._source(session, snapshot=True) as source:
+            for first, end, where in spans:
+                if first > end:
+                    continue
+                for row, cells in import_originals.iter_region_rows(source, session["suffix"], member, document,
+                                                                    profile, first, end):
+                    cells_read += len(cells)
+                    if cells_read > MAX_CELLS:
+                        raise Unavailable("outside_limits")
+                    read[row] = {column: None if text is None else str(text) for column, (_kind, text) in cells.items()}
+                    place[row] = where
+                    if row in ledger:
+                        numeric.update(column for column, (kind, _text) in cells.items() if kind == "number")
+        headings = read.pop(header_row, {})
+        balances = [column for column, field in decided.items() if field == "balance"]
+        chain = (None if len(balances) == 1 and balance_chain.eligible_heading(headings.get(balances[0]) or "")
+                 else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
+                 else "balance_not_post_book")
+        steps, segments, timed, doubted = None, 0, 0, 0
+        if chain is None:
+            entries = _entries(plan, member_path, header_row, last)
+            if any(key is not None for _row, key, _entry in entries):
+                steps, segments, timed, doubted = settle(entries, *_written(plan, member_path, header_row, last))
+            else:
+                chain = "no_own_account"
+    finally:
+        imports._close_staging(parsed)
+    rows = [(row, read.get(row, {})) for row in sorted(ledger)]
+    # A non-ledger row inside the table is no footer; only one after its last ledger row is.
+    end = max(ledger, default=header_row)
+    outside = tuple((row, cells, WITHIN if place[row] == FOOTER and row < end else place[row])
+                    for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
+    return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
+                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed=timed,
+                  doubted=doubted)
+
+
+def _read(binding):
+    """The region a binding names, read whole from the retained original of the bound preview.
+
+    The preview revision is checked before and after the read and on every
+    cached answer; the source digest and the region's last row must match.
+    Unavailable when the preview moved on, the region is not the preview's or
+    the original cannot be read back as registered.
+    """
+    from ... import import_originals
+    from ..cases import ServiceError
+    from .. import import_ready_evidence, imports
+
+    if not isinstance(binding, Mapping) or not set(_BOUND) <= binding.keys() or not all(
+            type(binding[name]) is (int if name in ("case_id", "header_row", "region_last_row") else str)
+            for name in _BOUND):
+        raise ValueError("an import evidence binding names case, import, preview revision, source and region")
+    key = tuple(binding[name] for name in _BOUND)
+    case_id, import_id, revision, digest, member_path, header_row, last = key
+
+    def current():
+        try:
+            session = imports._session(case_id, import_id)
+            import_ready_evidence.require_revision(session, revision)
+        except ServiceError:
+            raise Unavailable("stale") from None
+        if session["sha256"] != digest:
+            raise Unavailable("stale")
+        return session
+
+    session = current()
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+    if cached is None:
+        try:
+            cached = _load(session, member_path, header_row, last)
+        except Unavailable:
+            raise
+        except (*_READ_ERRORS, ServiceError):
+            raise Unavailable("source_unreadable") from None
+        current()
+        with _CACHE_LOCK:
+            _CACHE[key] = cached
+            while len(_CACHE) > _CACHE_SIZE:
+                _CACHE.popitem(last=False)
+    return cached
+
+
+# Each tool's target, in the fewest plain keys: what the review steps send and
+# what the MCP tool takes. A binding may name the question's candidate columns
+# ("columns"); a target is closed to them.
+_TARGETS = {
+    "column_profile": ("column",),
+    "compare_columns": ("column", "other"),
+    "declarations": (),
+    "direction_balance": ("column",),
+}
+DESCRIPTIONS = {
+    "column_profile": "看一列的整列情况：非空数、纯数字数、位数分布、不同值个数、最常见的值、卡号校验位合格数。",
+    "compare_columns": "逐行对照两列：相同、只是写法不同、不同、只有一边有值的行数，以及第一处不同的行号。",
+    "declarations": "看表头上方和表尾写的“户名：…”“账号：…”“币种：…”等声明，以及哪些列逐行等于声明的值。",
+    "direction_balance": "看一列的每个取值下，余额链证明余额是增、是减还是不变各几行。",
+}
+
+
+def schema(name, columns):
+    """The tool's input JSON schema with each column key closed to the candidate `columns`, or None when unusable."""
+    columns = sorted(set(columns))
+    keys = _TARGETS[name]
+    if len(columns) < len(keys):
+        return None
+    return {"type": "object", "properties": {key: {"type": "integer", "enum": columns} for key in keys},
+            "required": list(keys), "additionalProperties": False}
+
+
+def check(name, target, columns):
+    """The target as the tool takes it, or ArgumentError naming the fix in one line."""
+    if name not in _TARGETS:
+        raise ArgumentError(f"没有工具 {name}；可用：{'、'.join(_TARGETS)}。")
+    keys, columns = _TARGETS[name], sorted(set(columns))
+    if len(columns) < len(keys):
+        raise ArgumentError(f"本题可查的列不足{len(keys)}列，不能用 {name}。")
+    allowed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
+    example = json.dumps(dict(zip(keys, columns)))
+    if not isinstance(target, Mapping) or set(target) != set(keys):
+        wanted = "不带参数，传 {}" if not keys else f"参数只要 {'、'.join(keys)}，例：{example}"
+        raise ArgumentError(f"{name} {wanted}。")
+    taken = {}
+    for key in keys:
+        value = target[key]
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,6}", value.strip()):
+            value = int(value.strip())
+        if type(value) is not int or value not in columns:
+            raise ArgumentError(f"{key} 须是本题可查的列号之一：{allowed}。例：{example}")
+        taken[key] = value
+    if len(keys) == 2 and taken[keys[0]] == taken[keys[1]]:
+        raise ArgumentError(f"column 与 other 须是两个不同的列号，可选：{allowed}。")
+    return taken
+
+
+def _run(name):
+    def run(binding, target):
+        candidates = binding.get("columns") if isinstance(binding, Mapping) else None
+        if candidates is not None:
+            target = check(name, target, candidates)
+        bound = _read(binding)
+        target = check(name, target, bound.headings)
+        if name == "column_profile":
+            return column_profile(bound, target["column"])
+        if name == "compare_columns":
+            return compare_columns(bound, target["column"], target["other"])
+        if name == "declarations":
+            return declarations(bound)
+        return direction_balance(bound, target["column"])
+    return run
+
+
+def _target_schema(name):
+    """The target's JSON schema before a question's candidates are known; `schema` closes the columns per question."""
+    keys = _TARGETS[name]
+    return {"type": "object", "properties": {key: {"type": "integer", "minimum": 1} for key in keys},
+            "required": list(keys), "additionalProperties": False}
+
+
+TOOLS = {name: Tool(SHORT, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
