@@ -135,7 +135,7 @@ window.__ModuleLoader__.load({
           void import('/__agent/ui/annotation-draft.js').then(({installAnnotations}) => {
             if (disposed) return;
             annotations = installAnnotations(ctx, () => window.parent.FundsLiveAnnotationsChanged?.(window),
-              id => window.parent.FundsLocateAnnotation?.(window,id));
+              id => window.parent.FundsLocateAnnotation?.(window,id), require('react'));
             annotations.select(current, binding(current));
           }).catch(() => { /* Other composer actions remain available. */ });
         }
@@ -635,9 +635,9 @@ window.__ModuleLoader__.load({
                 const value = window.parent.getComputedStyle(probe).color;
                 if (value) tokens[token] = {light: value, dark: value};
               }
-              for (const name of ['state-success-surface', 'state-danger-surface']) {
+              for (const name of ['state-success-surface', 'state-danger-surface','action-on','action-fill','shadow-color']) {
                 probe.style.color = 'var(--' + name + ')';
-                document.documentElement.style.setProperty('--ft-' + name.slice(6), window.parent.getComputedStyle(probe).color);
+                document.documentElement.style.setProperty('--ft-' + name.replace(/^state-/,''), window.parent.getComputedStyle(probe).color);
               }
               probe.remove();
               restoreTheme(); restoreTheme = ctx.theme.overrideTokens('fundstrace-preview', tokens);

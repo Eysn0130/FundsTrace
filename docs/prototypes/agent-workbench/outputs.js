@@ -628,10 +628,34 @@
   // conversation must both still match when the user accepts a selection.
   const annotationPages = new WeakMap();
   let pendingLocate = null;
+  function workspaceFile(path) {
+    if (!path) return null;
+    const exact = fileById(path);
+    if (exact) return exact;
+    const normalized = path.replaceAll('\\','/');
+    if (!/^(?:\/|[A-Z]:\/)/i.test(normalized)) return null;
+    const matches = files.filter(file => normalized.endsWith('/workspace/'+file.id));
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function missingSource() {
+    window.FundsFeedback?.notify?.({scope:caseContext(), title:'原位置已变化，请重新选择。草稿中保留了原摘录。', severity:'info'});
+  }
   function locateAnnotation(context,item) {
-    const annotationPage = annotationPages.get(frame);
+    pendingLocate = null;
+    const source = item.source.kind === 'web' ? toolsFrame : caseFrame;
+    const annotationPage = annotationPages.get(source);
+    // A retained browser tab belongs to the tools host. Reuse its actual
+    // document; the display URL intentionally omits its query and fragment.
+    if (source === toolsFrame && annotationPage?.kind === item.source.kind && annotationPage.resource === item.source.resource
+        && (nav.page !== 'outputs' || frame !== source)) {
+      finishOpening();
+      view = {tab:'browser', from:'canvas'};
+      presentFrame(source);
+      enter();
+      updateAnnotations();
+    }
     if (nav.page === 'outputs' && annotationPage && !frame.hidden &&
-        item.source.kind === annotationPage.kind && item.source.resource === annotationPage.resource) {
+        frame === source && item.source.kind === annotationPage.kind && item.source.resource === annotationPage.resource) {
       frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',context,id:item.id},location.origin);
       return true;
     }
@@ -639,10 +663,10 @@
       const match = /^dsh-resource:\/\/file\/session\/(session-[\da-f-]+)\/(.+)$/i.exec(item.source.resource);
       let path;
       try { if (match) path = decodeURIComponent(match[2]); } catch { /* Invalid stored address. */ }
-      const matches = path ? files.filter(f => path === f.id || path.endsWith('/'+f.id)) : [];
-      if (matches.length === 1 && sessions.some(s => s.id === match[1])) {
+      const file = workspaceFile(path);
+      if (file && sessions.some(s => s.id === match[1])) {
         pendingLocate = {context,id:item.id,resource:item.source.resource};
-        view = {id:matches[0].id,from:'canvas',mode:'content',sessionId:match[1]};
+        view = {id:file.id,from:'canvas',mode:'content',sessionId:match[1]};
         enter(); load({address:item.source.resource,sessionId:match[1],back:'返回画布'});
         return true;
       }
@@ -692,6 +716,11 @@
       return;
     }
     if (nav.page !== 'outputs' || event.source !== frame.contentWindow) return;
+    if (data?.type === 'fundstrace-preview:annotation-missed') {
+      const target = dock().annotationTarget();
+      if (target && target.context === data.context && target.draft.items().some(item => item.id === data.id)) missingSource();
+      return;
+    }
     const annotationPage = annotationPages.get(frame);
     if (data?.type === 'fundstrace-preview:annotate' || data?.type === 'fundstrace-preview:annotation-focus') {
       const target = dock().annotationTarget();
@@ -703,7 +732,8 @@
           data.source?.kind === annotationPage.kind && data.source.resource === annotationPage.resource &&
           ['comment','quote'].includes(data.action)) {
         const shown = dock().annotationTarget(true);
-        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'comment' && !data.comment);
+        const image = frame === caseFrame && data.source.kind === 'file' ? data.image : null;
+        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'comment' && !data.comment,image);
       } else if (data.type === 'fundstrace-preview:annotation-focus' &&
           target.draft.items().some(item => item.id === data.id && item.source.resource === annotationPage.resource && item.source.kind === annotationPage.kind)) {
         const shown = dock().annotationTarget(true);
@@ -763,6 +793,8 @@
     finishOpening();
     generation++; caseId = next; files = []; loaded = false; sessions = [];
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
+    pendingLocate = null;
+    annotationPages.delete(caseFrame);
     caseFrame.removeAttribute('src');
     // 浏览器 and 终端 are not the case's: they stay open; anything of the old case closes.
     if (!TOOL_TABS.has(view?.tab)) {
@@ -827,7 +859,7 @@
     } else {
       const m = /^dsh-resource:\/\/file\/session\/[^/]+\/(.+)$/.exec(address);
       const path = m ? m[1].split('/').map(decodeURIComponent).join('/') : '';
-      id = files.find(f => path === f.id || path.endsWith('/' + f.id))?.id || null;
+      id = workspaceFile(path)?.id || null;
       if (!id && path) id = path.split('/').pop();
     }
     if (!id) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未找到这个文件', severity: 'warning'}); return; }

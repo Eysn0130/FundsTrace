@@ -54,7 +54,7 @@ function textAnchor(body, selection) {
   const start = relativePath(body, range.startContainer), end = relativePath(body, range.endContainer);
   if (!start || !end) return null;
   const element = range.startContainer.parentElement;
-  const loc = {type:'text',start,end,from:range.startOffset,to:range.endOffset,signature:textSignature(range.toString())};
+  const loc = {type:'text',page:element.closest('[data-pdf-page]')?.dataset.pdfPage,start,end,from:range.startOffset,to:range.endOffset,signature:textSignature(range.toString())};
   return {loc, excerpt, location:locationOf(element), rect:range.getBoundingClientRect()};
 }
 function selectedSheet(body) {
@@ -87,6 +87,8 @@ function sheetAnchor(body, target) {
 function regionAnchor(body, area, x1, y1, x2, y2) {
   const box = rectOf(area), path = relativePath(body, area);
   if (!path || !box?.width || !box.height) return null;
+  const port=rectOf(area.closest('[data-document-zoom-scrollport]') || body);
+  x2=Math.max(port.left, Math.min(x2,port.right)); y2=Math.max(port.top,Math.min(y2,port.bottom));
   const ratio = n => Math.max(0, Math.min(1, n));
   const a = ratio((Math.min(x1,x2)-box.x)/box.width), b = ratio((Math.min(y1,y2)-box.y)/box.height);
   const c = ratio((Math.max(x1,x2)-box.x)/box.width), d = ratio((Math.max(y1,y2)-box.y)/box.height);
@@ -94,8 +96,27 @@ function regionAnchor(body, area, x1, y1, x2, y2) {
   const selectedPart = body.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() || '';
   const page = locationOf(area) || selectedPart;
   const location = (page ? page + ' · ' : '') + '区域 ' + [a,b,c,d].map(n => Math.round(n*100)+'%').join('，');
-  return {loc:{type:'region',path,a,b,c,d,selectedPart}, location,excerpt:location,
+  return {loc:{type:'region',path,a,b,c,d,selectedPart,page:area.closest('[data-pdf-page]')?.dataset.pdfPage}, location,excerpt:location,
     rect:new DOMRect(box.x+a*box.width,box.y+b*box.height,(c-a)*box.width,(d-b)*box.height)};
+}
+// Only crop pixels of the selected image or the already rendered PDF page.
+// Neither the surrounding document nor the application window is captured.
+async function cropRegion(body, loc) {
+  const area=nodeAt(body,loc.path), rect=rectFor(body,loc);
+  const image=area?.matches?.('[data-image-preview] img') ? area : area?.querySelector('canvas');
+  const port=rectOf(area?.closest?.('[data-document-zoom-scrollport]'));
+  if (!rect || !image || !port || !visible(image) || rect.left<port.left-0.1 || rect.top<port.top-0.1 ||
+      rect.right>port.right+0.1 || rect.bottom>port.bottom+0.1) return null;
+  const bounds=rectOf(image), sx=(image.naturalWidth || image.width)/bounds.width, sy=(image.naturalHeight || image.height)/bounds.height;
+  const x=Math.ceil((rect.left-bounds.left)*sx), y=Math.ceil((rect.top-bounds.top)*sy);
+  const w=Math.floor((rect.right-bounds.left)*sx)-x, h=Math.floor((rect.bottom-bounds.top)*sy)-y;
+  if (w<1 || h<1 || x<0 || y<0 || x+w>(image.naturalWidth || image.width) || y+h>(image.naturalHeight || image.height)) return null;
+  const canvas=document.createElement('canvas'), scale=Math.min(1,1280/Math.max(w,h));
+  canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+  canvas.getContext('2d').drawImage(image,x,y,w,h,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  if (!blob || !blob.size || blob.size>4*1024*1024) return null;
+  return {type:'image/png',bytes:new Uint8Array(await blob.arrayBuffer())};
 }
 function rectFor(body, loc) {
   if (loc.type === 'text') {
@@ -104,7 +125,8 @@ function rectFor(body, loc) {
     const range = new Range();
     try { range.setStart(start,loc.from); range.setEnd(end,loc.to); } catch { return null; }
     // A changed or reloaded document must still contain the quoted characters.
-    return textSignature(range.toString()) === loc.signature ? range.getBoundingClientRect() : null;
+    if (textSignature(range.toString())!==loc.signature) return null;
+    return [...range.getClientRects()].findLast(r=>r.width && r.height) || null;
   }
   if (loc.type === 'sheet') {
     const cell = selectedSheet(body);
@@ -137,19 +159,24 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const layer = el('div','ft-ref-layer'), menu = el('div','ft-ref-menu'), box = el('div','ft-ref-box');
   const tip = el('div','ft-ref-tip'), markers = el('div','ft-ref-markers'), shield = el('div','ft-ref-picker');
   const stylesheet = el('link',''); stylesheet.rel='stylesheet'; stylesheet.href='/__agent/ui/preview-annotations.css'; document.head.append(stylesheet);
-  layer.append(box,shield,markers,menu,tip); document.body.append(layer);
+  const card=el('div','ft-ref-inspector');
+  const tag=el('span',''), size=el('span',''), color=el('span',''), font=el('span','');
+  card.append(tag,size,el('span','','颜色'),color,el('span','','字体'),font);
+  card.hidden=true;
+  layer.append(box,shield,markers,menu,tip,card); document.body.append(layer);
   tip.setAttribute('role','tooltip'); tip.id='ft-preview-reference-description';
   tip.hidden = shield.hidden = box.hidden = menu.hidden = true;
   const quote = el('button','','引用到对话'), comment = el('button','','写注释');
   quote.type=comment.type='button'; menu.append(quote,comment);
-  // Both built-in spreadsheet slots supply the very bytes they render. A
+  menu.setAttribute('role','group');menu.setAttribute('aria-label','选区操作');
+  // Built-in binary previews supply the very bytes they render. A
   // higher-priority entry delegates to that same registered component, with
   // its locale and limits, retaining the bytes only for its mounted occurrence.
-  const sheetBytes=new WeakMap(), sheetVersions=new WeakMap(), slotDisposers=[];
+  const previewBytes=new WeakMap(), previewVersions=new WeakMap(), slotDisposers=[];
   function version(bytes) {
-    let known=sheetVersions.get(bytes);
+    let known=previewVersions.get(bytes);
     if (!known) {
-      known={value:null};sheetVersions.set(bytes,known);
+      known={value:null};previewVersions.set(bytes,known);
       known.ready=crypto.subtle.digest('SHA-256',bytes).then(hash => {
         known.value=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
         redraw();return known.value;
@@ -158,16 +185,22 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     return known;
   }
   const viewer='@deepseek-ai/dsh-client-ui-sidebar-documentpreview/';
-  for (const [seat,key] of [['sidebar.right.tab.document',viewer+'excel'],['sidebar.right.tab.document.office.spreadsheet',viewer+'office']]) {
+  for (const [seat,key,locale] of [
+    ['sidebar.right.tab.document',viewer+'excel','sidebarExcel'],
+    ['sidebar.right.tab.document.office.spreadsheet',viewer+'office','sidebarExcel'],
+    ['sidebar.right.tab.document',viewer+'pdf','sidebarPdf'],
+    ['sidebar.right.tab.document.office.pdf',viewer+'office','sidebarPdf'],
+    ['sidebar.right.tab.document',viewer+'image','sidebarImage'],
+  ]) {
     let dispose;
     const install=() => {
-      const upstream=ctx.slots.entries(seat).find(item => item.options.key===key && item.locale==='sidebarExcel');
+      const upstream=ctx.slots.entries(seat).find(item => item.options.key===key && item.locale===locale);
       if (!upstream || dispose) return;
-      const Body=props=>createElement('div',{style:{display:'contents'},'data-ft-sheet-body':'',ref:node=>{
-        if (node && props.content.kind==='bytes') sheetBytes.set(node,props.content.data);
+      const Body=props=>createElement('div',{style:{display:'contents'},'data-ft-byte-body':'',ref:node=>{
+        if (node && props.content.kind==='bytes') previewBytes.set(node,props.content.data);
       }},createElement(upstream.component,props));
       dispose=()=>{};
-      dispose=ctx.slots.register({name:seat,key,priority:-1,locale:upstream.locale,inject:upstream.inject},Body);
+      dispose=ctx.slots.register({name:seat,key,priority:-1,locale:upstream.locale,store:upstream.store,inject:upstream.inject},Body);
     };
     const stop=ctx.slots.subscribe(seat, install); install();
     slotDisposers.push(()=>{stop();dispose?.();});
@@ -213,15 +246,22 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   slotDisposers.push(()=>{stopWatchingNative();stopNative?.();});
   const controls = new Map(), buttons = new Map();
   const webInfo = new WeakMap();
+  const bytesOf=root=>previewBytes.get(root.querySelector('[data-ft-byte-body]'));
+  let tipOwner=null;
+  function dismissTip() {
+    tipOwner?.removeAttribute('aria-describedby');
+    tipOwner=null; tip.hidden=true;
+  }
   let active = null, context = '', items = [], pending = null, picking = null, drag = null;
   let renderFrame = 0, sweepFrame = 0, hoverToken = 0, webUpdate = 0, selectionContext = '', held = null;
   function hideMenu() { pending=null; menu.hidden=true; }
   function stopPicker() {
     if (picking) controls.get(picking.root)?.setAttribute('aria-pressed','false');
-    picking=null; drag=null; delete box.dataset.label; hoverToken++; box.hidden=true; shield.hidden=true;
+    picking=null; drag=null; hoverToken++; lastPoint=null; card.hidden=true; box.hidden=true; shield.hidden=true;
+    markers.inert=false;
   }
   function resetMarks() {
-    webUpdate++; buttons.clear(); markers.replaceChildren(); items=[]; tip.hidden=true;
+    webUpdate++; buttons.clear(); markers.replaceChildren(); items=[]; dismissTip();
   }
   function activate(root, source) {
     if (!source || (active?.root === root && active.source.resource === source.resource)) return;
@@ -244,23 +284,34 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   function cover(node, rect) {
     align(node,rect.x,rect.y); node.style.width=Math.max(0,rect.width)+'px'; node.style.height=Math.max(0,rect.height)+'px'; node.hidden=false;
   }
+  function beside(node, rect, edge='center', gap=7) {
+    const w=node.offsetWidth,h=node.offsetHeight;
+    const x=edge==='left' ? rect.left : rect.left+(rect.width-w)/2;
+    const above=rect.top-h-gap;
+    const minY=node===card ? rectOf(active.root).top+5 : 5;
+    const y=above>=minY || rect.bottom+gap+h>innerHeight-5 ? Math.max(minY,above) : rect.bottom+gap;
+    align(node,Math.max(6,Math.min(innerWidth-w-6,x)),Math.max(5,Math.min(innerHeight-h-5,y)));
+  }
   function showMenu(capture, at, token) {
     if (!shown() || !token || token !== context || !capture) return;
-    if (capture.tooLarge) {
-      hideMenu();tip.textContent='选区内容过长，请缩小选区后引用（最多 4000 字）。';tip.hidden=false;
-      align(tip,Math.max(4,Math.min(innerWidth-tip.offsetWidth-4,at.x)),Math.max(4,Math.min(innerHeight-tip.offsetHeight-4,at.y+9)));
+    dismissTip();
+    const rect=capture.rect && capture.rect.height<innerHeight-80 && capture.rect.width<innerWidth
+      ? capture.rect : new DOMRect(at.x,at.y,0,0);
+    if (capture.tooLarge || capture.clipped) {
+      hideMenu();tip.textContent=capture.clipped ? '文字未完整显示，请选取较小的元素。' : '选区内容过长，请缩小选区后引用（最多 4000 字）。';tip.hidden=false;
+      beside(tip,rect);
       return;
     }
-    pending={source:{...active.source,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root};
+    pending={source:{...active.source,title:capture.title || active.source.title,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root,bytes:bytesOf(active.root),selection:capture.loc.type==='text'};
     menu.hidden = false;
-    align(menu,Math.max(4,Math.min(innerWidth-menu.offsetWidth-4,at.x)),Math.max(4,Math.min(innerHeight-menu.offsetHeight-4,at.y+9)));
+    beside(menu,rect,'center',6);
   }
   for (const [button, action] of [[quote,'quote'],[comment,'comment']]) {
     button.addEventListener('pointerdown', event => event.preventDefault(), {signal});
     button.addEventListener('click', async event => {
       if (!event.isTrusted || !pending || !shown() || pending.root !== active.root || pending.context !== context) return;
       const selected=pending, source={...pending.source};
-      const loc=JSON.parse(source.locator), bytes=sheetBytes.get(active.root.querySelector('[data-ft-sheet-body]'));
+      const loc=JSON.parse(source.locator), bytes=selected.bytes;
       const singleCell=/^[A-Z]+[1-9][0-9]*$/.test(loc.address);
       const unavailable=() => {
         if (pending!==selected || context!==selected.context) return;
@@ -292,45 +343,71 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         } catch { unavailable();return; }
         finally {menu.inert=false;}
       }
-      if (loc.type==='sheet' && bytes) {
+      let image;
+      if (bytes && loc.type==='region') {
+        try { image=await cropRegion(selected.root.querySelector(BODY),loc); } catch { /* unreadable surface */ }
+        if (!image) source.excerpt='仅引用位置 · '+source.excerpt;
+      }
+      if (bytes) {
         loc.version=await version(bytes).ready;
         source.locator=JSON.stringify(loc);
       }
       if (pending!==selected || context!==selected.context || !shown() || active.root!==selected.root ||
-          (active.root.matches(FILE) && active.root.dataset.textpreviewUrl!==source.resource)) return;
-      send('annotate',{source,action,context}); hideMenu();
+          bytes!==bytesOf(active.root) || (active.root.matches(FILE) && active.root.dataset.textpreviewUrl!==source.resource)) return;
+      send('annotate',{source,action,context,...(image && {image})}); hideMenu();
+      if (selected.selection) window.getSelection()?.removeAllRanges();
     },{signal});
   }
-  function describe(button, item) {
-    tip.textContent=item.comment || item.source.excerpt || item.source.location;
+  function describe(button) {
+    if (!shown() || button.hidden || picking || pending) return;
+    dismissTip();tipOwner=button;
+    const item=button.ftItem;
+    if (item) tip.textContent=item.comment || item.source.excerpt || item.source.location;
+    else tip.replaceChildren('指向网页元素以提问或请求修改',el('kbd','',/Mac/.test(navigator.platform)?'⇧⌘.':'Ctrl Shift .'));
     if (!tip.textContent) return;
-    tip.hidden=false;
-    const b=rectOf(button);
-    align(tip,Math.max(4,Math.min(innerWidth-tip.offsetWidth-4,b.x)), Math.max(4,Math.min(innerHeight-tip.offsetHeight-4,b.bottom+4)));
+    tip.hidden=false; beside(tip,rectOf(button),'center',item ? 10 : 5);
     button.setAttribute('aria-describedby',tip.id);
   }
-  function place(item, rect, boundary) {
+  function explain(button) {
+    button.addEventListener('pointerenter',()=>describe(button),{signal});
+    button.addEventListener('focus',()=>describe(button),{signal});
+    const hide=()=>{if (tipOwner===button) dismissTip();};
+    button.addEventListener('pointerleave',hide,{signal});button.addEventListener('blur',hide,{signal});
+  }
+  function place(item, rect, boundary, occupied) {
     let button=buttons.get(item.id);
-    // Clip the pin to the same scrollport as its source, including split panes.
     if (!rect || !boundary || rect.right <= boundary.left || rect.left >= boundary.right ||
         rect.bottom <= boundary.top || rect.top >= boundary.bottom || !shown()) {
-      if (button) button.hidden=true;
+      if (button) { button.hidden=true; if (tipOwner===button) dismissTip(); }
       return;
     }
     if (!button) {
       button=el('button','ft-ref-pin'); button.type='button'; buttons.set(item.id,button); markers.append(button);
-      button.addEventListener('pointerenter',() => describe(button,button.ftItem),{signal});
-      button.addEventListener('focus',() => describe(button,button.ftItem),{signal});
-      const hide = () => {tip.hidden=true;button.removeAttribute('aria-describedby');};
-      button.addEventListener('pointerleave',hide,{signal}); button.addEventListener('blur',hide,{signal});
+      explain(button);
       button.addEventListener('click',event => {
         if (event.isTrusted && shown() && items.includes(button.ftItem)) send('annotation-focus',{id:button.ftItem.id,context});
       },{signal});
     }
-    button.ftItem=item; button.hidden=false; button.textContent=String(item.number);
+    button.ftItem=item; button.hidden=false;
+    if (button.textContent!==String(item.number)) button.textContent=String(item.number);
     button.setAttribute('aria-label','引用 '+item.number);
-    if (!tip.hidden && (button.matches(':hover') || document.activeElement===button)) describe(button,item);
-    align(button,Math.max(boundary.left, Math.min(boundary.right-20,rect.right-8)),Math.max(boundary.top, Math.min(boundary.bottom-20,rect.top-8)));
+    const w=button.offsetWidth,h=button.offsetHeight;
+    const x0=Math.max(boundary.left,Math.min(boundary.right-w,rect.right-1));
+    const y0=Math.max(boundary.top,Math.min(boundary.bottom-h,rect.top-h-1));
+    // Search nearby slots in draft order. Even identical anchors must have
+    // distinct hit areas, including when the cluster is against a corner.
+    for (let radius=0;radius<=occupied.length+1;radius++) {
+      for (let dy=-radius;dy<=radius;dy++) for (let dx=-radius;dx<=radius;dx++) {
+        if (Math.max(Math.abs(dx),Math.abs(dy))!==radius) continue;
+        const x=x0+dx*(w+3),y=y0+dy*(h+3);
+        if (x<boundary.left || x+w>boundary.right || y<boundary.top || y+h>boundary.bottom ||
+            occupied.some(b=>x<b.right+1 && x+w>b.left-1 && y<b.bottom+1 && y+h>b.top-1)) continue;
+        occupied.push(new DOMRect(x,y,w,h));align(button,x,y);
+        if (tipOwner===button) describe(button);
+        return;
+      }
+    }
+    button.hidden=true;
   }
   function draw() {
     renderFrame=0;
@@ -338,49 +415,56 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     markers.hidden=false;
     if (picking) cover(shield,rectOf(picking.surface));
     if (!active.root.matches(FILE)) { refreshWebMarks(); return; }
-    const body=active.root.querySelector(BODY);
+    const body=active.root.querySelector(BODY), occupied=[];
     for (const item of items) {
       let rect=null;
       try {
-        const loc=JSON.parse(item.source.locator), bytes=sheetBytes.get(body?.querySelector('[data-ft-sheet-body]'));
-        if (body && (loc.type!=='sheet' || (bytes && version(bytes).value===loc.version)))
+        const loc=JSON.parse(item.source.locator), bytes=bytesOf(active.root);
+        if (body && (!loc.version || (bytes && version(bytes).value===loc.version)))
           rect=rectFor(body,loc);
       } catch { /* stale locator */ }
-      place(item,rect,rectOf(body));
+      place(item,rect,rectOf(body?.querySelector('[data-document-zoom-scrollport]') || body),occupied);
     }
   }
   const redraw=() => { if (!renderFrame) renderFrame=requestAnimationFrame(draw); };
   function inspect(frame, mode, coords) {
     if (!visible(frame) || !visible(window.frameElement)) return null;
-    return window.parent.FundsAgentWorkbench?.inspectBrowserPoint({name:frame.dataset.ftPickId,mode,...coords});
+    const {x,y,path,documentKey,fingerprint,textNodes,u,v}=coords;
+    return window.parent.FundsAgentWorkbench?.inspectBrowserPoint({name:frame.dataset.ftPickId,mode,x,y,path,documentKey,fingerprint,textNodes,u,v});
   }
   async function refreshWebMarks() {
-    const generation=++webUpdate, frame=active.root;
-    if (!items.length || !visible(frame)) return;
-    const base=rectOf(frame);
-    await Promise.all(items.map(async item => {
-      let rect=null;
+    const generation=++webUpdate, frame=active.root, rows=items;
+    if (!rows.length || !visible(frame)) return;
+    const base=rectOf(frame),occupied=[];
+    const rects=await Promise.all(rows.map(async item => {
       try {
-        const loc=JSON.parse(item.source.locator), result=await inspect(frame,'locate',{path:loc.path,documentKey:loc.documentKey,fingerprint:loc.fingerprint});
+        const loc=JSON.parse(item.source.locator), result=await inspect(frame,'locate',loc);
         if (result?.box) {
-          const [x,y,w,h]=result.box; rect=new DOMRect(base.x+x,base.y+y,w,h);
+          const [x,y,w,h]=result.box;
+          if (Number.isFinite(loc.u) && Number.isFinite(loc.v))
+            return new DOMRect(base.x+x+w*loc.u,base.y+y+h*loc.v,1,1);
+          return new DOMRect(base.x+x,base.y+y,w,h);
         }
       } catch { /* page navigated */ }
-      if (generation===webUpdate) place(item,rect,base);
+      return null;
     }));
+    if (generation===webUpdate && rows===items) rows.forEach((item,i)=>place(item,rects[i],base,occupied));
   }
-  function attach(root,button,surface) {
-    controls.set(root,button); button.type='button'; button.classList.add('ft-ref-tool');
+  function togglePicker(root) {
+    dismissTip(); hideMenu();
+    if (picking?.root===root) { stopPicker(); return; }
+    start(root);
+    if (!context || !shown() || root!==active.root) return;
+    stopPicker(); picking={root,surface:root,context}; controls.get(root).setAttribute('aria-pressed','true');
+    markers.inert=true;
+    cover(shield,rectOf(root)); shield.focus({preventScroll:true});
+  }
+  function attach(root,button) {
+    controls.set(root,button);button.type='button';button.classList.add('ft-ref-tool');
     button.setAttribute('aria-pressed','false');
-    button.addEventListener('click', event => {
-      if (!event.isTrusted) return;
-      if (picking?.root===root) { stopPicker(); return; }
-      start(root); hideMenu();
-      const target=surface();
-      if (!target || !context || !shown()) return;
-      stopPicker(); picking={root,surface:target,context}; button.setAttribute('aria-pressed','true');
-      cover(shield,rectOf(target)); shield.focus({preventScroll:true});
-    },{signal});
+    button.setAttribute('aria-keyshortcuts',/Mac/.test(navigator.platform)?'Meta+Shift+.':'Control+Shift+.');
+    explain(button);
+    button.addEventListener('click',event=>{if (event.isTrusted) togglePicker(root);},{signal});
   }
   function sweep() {
     sweepFrame=0;
@@ -394,15 +478,15 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       const toolbar=root.closest('[data-sidebar-right-tab]')?.querySelector('form');
       if (!toolbar || !window.parent.FundsAgentWorkbench?.inspectBrowserPoint) continue;
       root.dataset.ftPickId='ft-pick-'+crypto.randomUUID();
-      const button=el('button',''); button.setAttribute('aria-label','选取元素'); button.title='选取网页元素';
+      const button=el('button',''); button.setAttribute('aria-label','选取元素');
       const ns='http://www.w3.org/2000/svg', icon=document.createElementNS(ns,'svg');
       icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
       const outline=document.createElementNS(ns,'rect');outline.setAttribute('x','3');outline.setAttribute('y','3');
-      outline.setAttribute('width','16');outline.setAttribute('height','16');outline.setAttribute('rx','2');
+      outline.setAttribute('width','16');outline.setAttribute('height','16');outline.setAttribute('rx','4');
       outline.setAttribute('stroke-dasharray','3 2');
       const pointer=document.createElementNS(ns,'path');pointer.setAttribute('d','M11 10.5 20.8 15l-4.3 1.1-2.2 4.2z');
       pointer.setAttribute('fill','currentColor');icon.append(outline,pointer);button.append(icon);
-      attach(root,button,() => root);
+      attach(root,button);
       const address=toolbar.querySelector('input')?.parentElement;
       toolbar.insertBefore(button,address?.parentElement===toolbar ? address : null);
       root.addEventListener('load',() => {
@@ -422,7 +506,8 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const watch=new MutationObserver(records => {
     if (records.some(r => !layer.contains(r.target))) scheduleSweep();
   });
-  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-textpreview-url','data-textpreview-state','aria-selected']});
+  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-textpreview-url','data-textpreview-state','aria-selected','data-document-zoom-mode']});
+  watch.observe(window.frameElement,{attributes:true,attributeFilter:['hidden']});
   function atPoint(root,x,y) {
     return [...root.querySelectorAll(AREA)].find(target => {
       const r=rectOf(target);return visible(target) && x>=r.left && x<r.right && y>=r.top && y<r.bottom;
@@ -436,15 +521,25 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     drag={x:event.clientX,y:event.clientY,area:atPoint(picking.root,event.clientX,event.clientY)};
   },{signal});
   let moving=false, lastPoint=null;
+  shield.addEventListener('pointercancel',stopPicker,{signal});
+  shield.addEventListener('pointerleave',()=>{
+    if (picking?.root.matches(BROWSER)) {lastPoint=null; hoverToken++; card.hidden=true; box.hidden=true;}
+  },{signal});
   async function hover() {
     if (moving || !picking?.root.matches(BROWSER) || !lastPoint) return;
     const selected=picking, token=hoverToken, coords=lastPoint; moving=true;lastPoint=null;
     try {
       const result=await inspect(selected.root,'hover',coords);
       if (token===hoverToken && picking===selected) {
-        if (result?.box) {const b=rectOf(selected.root),[x,y,w,h]=result.box;
-          box.dataset.label=result.tag+' · '+Math.round(w)+' × '+Math.round(h);cover(box,new DOMRect(b.x+x,b.y+y,w,h));}
-        else box.hidden=true;
+        if (!result?.box) {box.hidden=card.hidden=true;return;}
+        const b=rectOf(selected.root),[x,y,w,h]=result.box;
+        const rect=new DOMRect(b.x+Math.max(0,x),b.y+Math.max(0,y),
+          Math.min(b.width,x+w)-Math.max(0,x),Math.min(b.height,y+h)-Math.max(0,y));
+        cover(box,rect);
+        const rgb=/^rgb\((\d+), (\d+), (\d+)\)$/.exec(result.color);
+        color.textContent=rgb ? '#'+rgb.slice(1).map(n=>Number(n).toString(16).padStart(2,'0')).join('').toUpperCase() : result.color;
+        tag.textContent=result.tag;size.textContent=Math.round(w)+' × '+Math.round(h);font.textContent=result.font;
+        card.hidden=false;beside(card,rect,'left',8);
       }
     } finally { moving=false; if (lastPoint) requestAnimationFrame(hover); }
   }
@@ -462,8 +557,11 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (selected.root.matches(BROWSER)) {
       const result=await inspect(selected.root,'pick',point(event,selected.root));
       if (!result || selected!==picking || selected.context!==context || !shown()) return;
-      if (result.tooLarge) {stopPicker();showMenu({tooLarge:true},at,context);return;}
-      const loc={type:'web',path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint}, capture={loc,excerpt:result.excerpt || '<'+result.tag+'>',location:'<'+result.tag+'>'};
+      if (result.tooLarge || result.clipped) {stopPicker();showMenu(result,at,context);return;}
+      const [x,y,w,h]=result.box, p=point(event,selected.root);
+      const loc={type:'web',path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint,
+        textNodes:result.textNodes,u:(p.x-x)/w,v:(p.y-y)/h};
+      const capture={loc,title:result.title,excerpt:result.excerpt || '<'+result.tag+'>',location:'<'+result.tag+'>'};
       if (active.source.resource!==result.resource) {
         webInfo.set(selected.root,{resource:result.resource}); activate(selected.root,{kind:'web',resource:result.resource,title:new URL(result.resource).hostname});
         // A redirect creates a different source. Wait for its current draft binding.
@@ -476,13 +574,15 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   },{signal});
   document.addEventListener('pointerdown',event => {
     if (!event.isTrusted || layer.contains(event.target) || event.target.closest('.ft-ref-tool')) return;
-    hideMenu(); tip.hidden=true;
+    hideMenu(); dismissTip(); stopPicker();
     const root=event.target.closest(FILE);
     if (root) start(root);
     selectionContext=context;
     const body=event.target.closest(BODY);
     if (!body || !root || !context || event.button!==0) return;
     const area=atPoint(root,event.clientX,event.clientY);
+    // The viewer reserves a normal drag for panning an enlarged image.
+    if (area?.matches('img[data-pan="available"]') && !event.altKey) return;
     // PDF text keeps its native selection. Drag on a page's empty area or an
     // image to frame it; Alt-drag also frames a region over text/native Office.
     if (area && (event.altKey || area.matches('img') || (area.closest('[data-pdf-page]') && !event.target.closest('[data-pdf-text] span')))) {
@@ -517,45 +617,103 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   document.addEventListener('keyup',event => {
     if (event.isTrusted && event.key==='Shift') { selectionContext=context;readFileSelection(event); }
   },{signal});
+  function shortcut(event) {
+    if (event.isTrusted && !event.isComposing && event.code==='Period' && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey &&
+        shown() && active.root.matches(BROWSER) && controls.has(active.root)) {
+      event.preventDefault(); event.stopImmediatePropagation(); if (!event.repeat) togglePicker(active.root);
+    }
+  }
+  window.parent.addEventListener('keydown',shortcut,{capture:true,signal});
+  window.addEventListener('fundstrace:picker-shortcut', () => {
+    const root = document.activeElement;
+    if (visible(root) && controls.has(root) && root.matches(BROWSER)) togglePicker(root);
+  },{signal});
   document.addEventListener('keydown',event => {
+    shortcut(event);
     if (event.key==='Escape' && (picking || pending || !tip.hidden)) {
-      event.preventDefault();event.stopImmediatePropagation();tip.hidden=true;stopPicker();hideMenu();
+      event.preventDefault();event.stopImmediatePropagation();dismissTip();stopPicker();hideMenu();window.getSelection()?.removeAllRanges();
     }
   },{capture:true,signal});
-  document.addEventListener('scroll',() => {hideMenu();tip.hidden=true;redraw();},{signal,capture:true,passive:true});
-  window.addEventListener('resize',redraw,{signal});
+  document.addEventListener('selectionchange',()=>{
+    if (pending?.selection && !menu.contains(document.activeElement)) {
+      const body=active?.root.querySelector(BODY),selection=body && textAnchor(body,window.getSelection());
+      if (JSON.stringify(selection?.loc)!==pending.source.locator) hideMenu();
+    }
+  },{signal});
+  document.addEventListener('scroll',() => {hideMenu();dismissTip();redraw();},{signal,capture:true,passive:true});
+  window.addEventListener('resize',()=>{hideMenu();dismissTip();redraw();},{signal});
+  const zoomWatch=new MutationObserver(records=>{
+    if (records.some(record=>record.target.matches('[data-document-zoom-frame]'))) redraw();
+  });
+  zoomWatch.observe(document.body,{subtree:true,attributes:true,attributeFilter:['style']});
+  let revealNumber=0;
   async function reveal(id, token) {
     const item=items.find(row=>row.id===id);
     if (!item || !shown() || context!==token) return;
-    const loc=JSON.parse(item.source.locator), root=active.root;
-    if (root.matches(BROWSER)) {
-      await inspect(root,'reveal',{path:loc.path,documentKey:loc.documentKey,fingerprint:loc.fingerprint});
-      await refreshWebMarks();
-    } else {
-      const body=root.querySelector(BODY);
-      if (!body) return;
-      if (loc.type==='sheet') {
-        const cell=selectedSheet(body), bytes=sheetBytes.get(body.querySelector('[data-ft-sheet-body]'));
-        if (!cell || cell.sheet!==loc.sheet || !bytes || await version(bytes).ready!==loc.version) return;
-        const area=cell.grid.querySelector('.fortune-cell-area');
-        const x=cell.grid.querySelector('.luckysheet-scrollbar-x'),y=cell.grid.querySelector('.luckysheet-scrollbar-y');
-        x?.scrollTo({left:Math.max(0,loc.x-area.clientWidth/2)});y?.scrollTo({top:Math.max(0,loc.y-area.clientHeight/2)});
+    const root=active.root, number=++revealNumber;
+    const current=()=>!signal.aborted && number===revealNumber && shown() && context===token &&
+      active.root===root && items.some(row=>row.id===id && row.source.locator===item.source.locator);
+    const painted=()=>new Promise(done=>requestAnimationFrame(done));
+    let found=false;
+    try {
+      const loc=JSON.parse(item.source.locator);
+      stopPicker();hideMenu();dismissTip();
+      if (root.matches(BROWSER)) {
+        if (!await inspect(root,'reveal',loc) || !current()) return;
+        await painted();
+        if (!current()) return;
+        await refreshWebMarks();
       } else {
-        const anchor=loc.type==='text' ? nodeAt(body,loc.start)?.parentElement : nodeAt(body,loc.path);
-        if (!anchor || !rectFor(body,loc)) return;
-        anchor.scrollIntoView({block:'center',inline:'nearest'});
-        const r=rectFor(body,loc);
-        for (let parent=anchor.parentElement;parent && body.contains(parent);parent=parent.parentElement) {
-          if (parent.scrollHeight>parent.clientHeight+2 && /auto|scroll/.test(getComputedStyle(parent).overflowY)) {
-            const b=rectOf(parent);parent.scrollBy(0,r.top-b.top-b.height/2);break;
+        const body=root.querySelector(BODY);
+        if (!body) return;
+        const bytes=bytesOf(root);
+        if (loc.version && (!bytes || await version(bytes).ready!==loc.version || !current() || bytes!==bytesOf(root))) return;
+        if (loc.type==='sheet') {
+          const grid=body.querySelector('[data-excel-preview]');
+          if (selectedSheet(body)?.sheet!==loc.sheet) {
+            const tab=[...grid.querySelectorAll('.luckysheet-sheets-item .luckysheet-sheets-item-name')]
+              .find(n=>visible(n) && n.textContent.trim()===loc.sheet);
+            if (!tab) return;
+            tab.click();await painted();
+          }
+          if (!current() || bytes!==bytesOf(root) || selectedSheet(body)?.sheet!==loc.sheet) return;
+          const area=grid.querySelector('.fortune-cell-area');
+          grid.querySelector('.luckysheet-scrollbar-x')?.scrollTo({left:Math.max(0,loc.x-area.clientWidth/2)});
+          grid.querySelector('.luckysheet-scrollbar-y')?.scrollTo({top:Math.max(0,loc.y-area.clientHeight/2)});
+        } else {
+          // A reopened PDF mounts placeholders before it paints pages near the viewport.
+          if (loc.page && /^\d+$/.test(loc.page)) {
+            const page=body.querySelector('[data-pdf-page="'+loc.page+'"]');
+            if (!page) return;
+            page.scrollIntoView({block:'center',inline:'nearest'});
+            const deadline=performance.now()+3500;
+            while (current() && performance.now()<deadline && !visible(page.querySelector('[data-document-zoom-surface]'))) await painted();
+          }
+          if (!current() || bytes!==bytesOf(root)) return;
+          const anchor=loc.type==='text' ? nodeAt(body,loc.end)?.parentElement : nodeAt(body,loc.path);
+          if (!anchor || !rectFor(body,loc)) return;
+          anchor.scrollIntoView({block:'center',inline:'nearest'});
+          const r=rectFor(body,loc);
+          for (let parent=anchor.parentElement;parent && body.contains(parent);parent=parent.parentElement) {
+            const style=getComputedStyle(parent),b=rectOf(parent);
+            const dx=parent.scrollWidth>parent.clientWidth && /auto|scroll/.test(style.overflowX) ? r.right-b.left-b.width/2 : 0;
+            const dy=parent.scrollHeight>parent.clientHeight && /auto|scroll/.test(style.overflowY) ? r.top-b.top-b.height/2 : 0;
+            if (dx || dy) {parent.scrollBy(dx,dy);break;}
           }
         }
+        await painted(); if (!current()) return;
+        draw();
       }
-      await new Promise(done=>requestAnimationFrame(done));draw();
+      if (!current()) return;
+      const pin=buttons.get(id);
+      if (visible(pin)) {pin.focus({preventScroll:true});describe(pin);found=true;}
+    } catch { /* Document changed or the locator is stale. */ }
+    finally {
+      if (current()) {
+        if (!found && buttons.has(id)) buttons.get(id).hidden=true;
+        send(found ? 'annotation-revealed' : 'annotation-missed',{id,context});
+      }
     }
-    if (!shown() || context!==token || active.root!==root) return;
-    const pin=buttons.get(id);
-    if (visible(pin)) {pin.focus({preventScroll:true});send('annotation-revealed',{id,context});}
   }
   window.addEventListener('message', event => {
     if (event.data==='ft-reference-geometry' && active?.root.matches(BROWSER) && event.source===active.root.contentWindow && items.length) {
@@ -569,14 +727,14 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (next!==context) {hideMenu();stopPicker();resetMarks();}
     context=typeof next==='string'?next:'';
     items=context && Array.isArray(rows) ? rows.filter(row => row?.source?.resource===resource && row.source.kind===kind) : [];
-    for (const [id,button] of buttons) if (!items.some(row=>row.id===id)) {button.remove();buttons.delete(id);}
+    for (const [id,button] of buttons) if (!items.some(row=>row.id===id)) {if (tipOwner===button) dismissTip();button.remove();buttons.delete(id);}
     if (held?.root===active.root && held.context===context) showMenu(held.capture,held.at,context);
     held=null;redraw();
   },{signal});
   sweep();
   return () => {
     for (const dispose of slotDisposers) dispose();
-    life.abort();watch.disconnect();cancelAnimationFrame(sweepFrame);cancelAnimationFrame(renderFrame);
+    life.abort();watch.disconnect();zoomWatch.disconnect();cancelAnimationFrame(sweepFrame);cancelAnimationFrame(renderFrame);
     for (const button of controls.values()) button.remove();
     layer.remove(); stylesheet.remove();
   };

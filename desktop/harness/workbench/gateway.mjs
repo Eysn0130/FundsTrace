@@ -250,6 +250,12 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   origin='http://127.0.0.1:'+server.address().port;
   return {
     origin,
+    focusedBrowserHost(contents) {
+      const tools = owners.get(contents.id)?.tools;
+      const browser = contents.focusedFrame;
+      if (!tools?.host || tools.retired || !browser?.parent || browser.parent.parent !== contents.mainFrame) return null;
+      return browser.parent.url.startsWith(origin + tools.path + '#ft-preview=') ? browser.parent : null;
+    },
     browserPoint(contents, request) {
       const tools = owners.get(contents.id)?.tools;
       const active = () => tools?.host && owners.get(contents.id)?.tools === tools && !tools.retired;

@@ -84,6 +84,18 @@ def test_delimited_quoted_multiline_and_selection_limits():
         quote_cells(bomb.getvalue(), 'xlsx', '显示', 'A1')
 
 
+@pytest.mark.parametrize('kind,separator', [('csv', ','), ('tsv', '\t')])
+def test_grid_quotes_require_consistent_record_endings(kind, separator):
+    # The preview uses a single record delimiter. A universal-newline parser
+    # would read 乙 on line three where the visible preview shows 丙.
+    grid = '编号,金额\r\n甲,100\n乙,200\r\n丙,300'.replace(',', separator)
+    with pytest.raises(DisplayUnavailable):
+        quote_cells(grid.encode(), kind, kind.upper(), 'A3:B3')
+    for ending in ('\r', '\n', '\r\n'):
+        sample = ending.join(['名称,内容', '甲,"首\n行"', '乙,00042']).replace(',', separator)
+        assert quote_cells(sample.encode(), kind, kind.upper(), 'A3:B3') == 'A3 = 乙\nB3 = 00042'
+
+
 def test_desktop_parser_rejects_direct_browser_and_unauthenticated_inputs():
     token = 'e'*64
     private = {'X-FundsTrace-Desktop': token, 'X-FT-Sheet-Parser': '1'}

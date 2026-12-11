@@ -11,7 +11,7 @@ test('a model citation contains only the selected material, location and user co
   const text = modelText(ref);
   assert.ok(text.includes('https://example.test/a'));
   assert.ok(text.includes('段落 2'));
-  assert.ok(text.includes(JSON.stringify(source.excerpt)));
+  assert.ok(text.includes('\n> 原文\n> 用户注释：这是原文的一行'));
   assert.ok(text.includes('\n用户注释：核对这句话'));
   assert.doesNotMatch(text,/private|local-only/);
   assert.throws(()=>modelText('{"items":[]}'));

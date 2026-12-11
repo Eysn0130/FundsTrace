@@ -28,6 +28,7 @@ dest = Path(sys.argv[1])
 book = openpyxl.Workbook()
 sheet = book.active
 sheet.title = '甲组'
+book.create_sheet('乙组').append(['另一张表','不要引用'])
 for row in [['编号','值'],['0012','0.3330'],['0013',123]]: sheet.append(row)
 for col,(v,fmt) in enumerate([(0.375,'0.0%'), (42,'000000'), (987654,'"仅显示标签"'), (45292,'yyyy-mm-dd')],1):
     cell = sheet.cell(4,col,v)
@@ -107,12 +108,25 @@ for (const [index,expected] of ['37.5%','000042','仅显示标签','2024-01-01']
  const shown=await excel.locator('#sr-selection').textContent();
  assert.ok(shown.includes(expected),'visible selected cell '+index+' = '+shown);
 }
+await excel.locator('.luckysheet-sheets-item-name').filter({hasText:'乙组'}).click();
+await excel.locator('.luckysheet-sheets-item-active').filter({hasText:'乙组'}).waitFor();
+await chat.getByText('6 条注释',{exact:true}).hover();
+await detail.locator('article').last().getByRole('button',{name:'定位'}).click();
+await excel.locator('.luckysheet-sheets-item-active').filter({hasText:'甲组'}).waitFor();
+await frame.locator('.ft-ref-pin[aria-label="引用 6"]:focus').waitFor();
 frame=await open('pages.pdf');const pdf=frame.locator('[data-pdf-page] [data-document-zoom-surface]').first();await pdf.waitFor();
 assert.equal(await frame.getByRole('button',{name:'框选区域'}).count(),0);
 await delay(450);
 const p=await pdf.boundingBox();
 await page.mouse.move(p.x+100,p.y+220);await page.mouse.down();await page.mouse.move(p.x+210,p.y+255,{steps:6});await page.mouse.up();
-await frame.getByRole('button',{name:'写注释'}).click({timeout:7000});await note('查看这个区域');
+await frame.getByRole('button',{name:'写注释'}).click({timeout:7000});
+const selectedImage = detail.getByRole('img',{name:'选区预览'});
+await selectedImage.waitFor({timeout:6000});
+assert.ok(await selectedImage.evaluate(async img=>{await img.decode();return img.naturalWidth > 0 && img.naturalHeight > 0;}));
+await detail.getByRole('button',{name:'附上选区图'}).click();
+await detail.getByRole('button',{name:'移除选区图'}).click({timeout:6000});
+await detail.getByRole('button',{name:'附上选区图'}).click();
+await note('查看这个区域');
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1)?.source.resource.endsWith('pages.pdf'));
 const region=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);
 assert.match(region.location,/第 1 页/);assert.equal(JSON.parse(region.locator).type,'region');
@@ -125,6 +139,6 @@ await frame.getByRole('button',{name:'引用到对话'}).click();
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1)?.source.excerpt.startsWith('Synthetic file text'));
 const composer=chat.locator('[data-conversation-variant=main] [data-composer-input]').first();
 await composer.click();await composer.press('End');await composer.pressSequentially('FT-FILE-ANNOTATION');await composer.press('Enter');
-await chat.getByText('文件选区送达 1111111',{exact:true}).waitFor({timeout:30000});
+await chat.getByText('文件选区送达 11111111',{exact:true}).waitFor({timeout:30000});
 console.log('Markdown, CSV selection, Excel row/column and displayed formats, and PDF region reached the model through the native composer.');
 }finally {await app?.close();await rm(tmp,{recursive:true,force:true});}

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 // A fixed, read-only hit test in the external document. No IPC, app objects, or
 // host callbacks enter the page. Its answer is untrusted display data.
-function hitTest(mode, x, y, path, appOrigin) {
+function hitTest(mode, x, y, path, appOrigin, textNodes) {
   const url = new URL(location.href);
   if (url.origin===appOrigin || !['http:','https:'].includes(url.protocol) || url.username || url.password) return null;
   let element = document.documentElement;
@@ -14,7 +14,11 @@ function hitTest(mode, x, y, path, appOrigin) {
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
   const result = {page: url.href, box: [rect.x, rect.y, rect.width, rect.height]};
-  if (mode === 'hover') return {...result,tag:element.localName.slice(0,30)};
+  if (mode === 'hover') {
+    const style=getComputedStyle(element);
+    return {...result,tag:element.localName.slice(0,30),color:style.color.slice(0,100),
+      font:(style.fontSize+' '+style.fontFamily).slice(0,160)};
+  }
   // Geometry invalidations carry no page or host data. The preview checks the
   // source window and redraws only pins already belonging to its active draft.
   if (!globalThis.ftReferenceResize) {
@@ -24,8 +28,13 @@ function hitTest(mode, x, y, path, appOrigin) {
     };
     addEventListener('scroll',invalidate,true);addEventListener('resize',invalidate);
     globalThis.ftReferenceResize=new ResizeObserver(invalidate);
+    globalThis.ftReferenceContent=new MutationObserver(invalidate);
   }
   globalThis.ftReferenceResize.observe(element);
+  // Same-size text replacement does not notify ResizeObserver. Limit this
+  // observer to picked elements, and revalidate in the original isolated world.
+  globalThis.ftReferenceContent.observe(element,{subtree:true,childList:true,characterData:true,
+    attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style']});
   const indices = [];
   for (let el = element; el && el !== document.documentElement; el = el.parentElement) {
     indices.unshift(Array.prototype.indexOf.call(el.parentElement.children, el));
@@ -35,23 +44,44 @@ function hitTest(mode, x, y, path, appOrigin) {
   // editable fields nested in a container do not become part of a quotation.
   if (element.querySelector('input,textarea,select,[contenteditable]:not([contenteditable=false])')) return null;
   const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);
-  const displayed=[];
-  let filtered=false;
+  // A clipped container quotes only the visible text nodes. Remember their
+  // ordinals, never the unselected text, so scroll/reveal checks the same subset.
+  const displayed=[], included=[];
+  let filtered=Boolean(textNodes), index=-1, length=0;
+  function clipped(parent, r) {
+    if (mode!=='pick') return false;
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return true;
+    for (let node=parent;node && node!==document.documentElement;node=node.parentElement) {
+      const style=getComputedStyle(node);
+      if (style.overflowX==='visible' && style.overflowY==='visible') continue;
+      const bounds=node.getBoundingClientRect();
+      if ((style.overflowX!=='visible' && (r.left<bounds.left || r.right>bounds.right)) ||
+          (style.overflowY!=='visible' && (r.top<bounds.top || r.bottom>bounds.bottom))) return true;
+    }
+    return false;
+  }
   for (let text=walker.nextNode();text;text=walker.nextNode()) {
     const parent=text.parentElement;
     if (!text.textContent.trim()) continue;
+    index++;
+    if (textNodes && textNodes[included.length]!==index) continue;
     if (!parent?.checkVisibility({opacityProperty:true,visibilityProperty:true}) || parent.closest('[inert],[aria-hidden=true],script,style')) {
       filtered=true; continue;
     }
     const range=new Range();range.selectNodeContents(text);
     const r=range.getBoundingClientRect();
-    if (r.width<1 || r.height<1 || (mode==='pick' && (r.right<0 || r.bottom<0 || r.left>=innerWidth || r.top>=innerHeight))) {filtered=true;continue;}
+    if (r.width<1 || r.height<1 || clipped(parent,r)) {filtered=true;continue;}
+    if ((length+=text.textContent.trim().length)>4000) return {...result,tooLarge:true};
     displayed.push(text.textContent);
+    included.push(index);
   }
+  if (textNodes && included.length!==textNodes.length) return null;
+  if (mode==='pick' && filtered && !included.length) return {...result,clipped:true};
   const excerpt=String((filtered ? displayed.join(' ') : element.innerText) || (element.localName==='img' && element.getAttribute('alt')) || '').trim();
   if (excerpt.length>4000) return {...result,tooLarge:true};
   const tag = element.localName.slice(0, 30);
-  return {...result, resource:url.origin + url.pathname, path: indices, tag, excerpt};
+  const title=mode==='pick' ? document.title.split(/[?#]/,1)[0].trim().slice(0,100) : undefined;
+  return {...result, title, resource:url.origin + url.pathname, path: indices, tag, excerpt, textNodes:filtered ? included : undefined};
 }
 
 // One short-lived debugger connection per owned WebContents. Refuse an
@@ -83,6 +113,9 @@ const validPath = path => Array.isArray(path) && path.length > 0 && path.length 
 export async function inspectBrowserPoint(contents, toolsUrl, request, active) {
   if (!request || !frameName.test(request.name) || !['hover','pick','locate','reveal'].includes(request.mode)) return null;
   const {name, mode, x, y} = request;
+  const textNodes=['locate','reveal'].includes(mode) ? request.textNodes : undefined;
+  if (textNodes!=null && (!Array.isArray(textNodes) || textNodes.length>4000 ||
+      !textNodes.every((n,i) => Number.isSafeInteger(n) && n>=0 && (!i || n>textNodes[i-1])))) return null;
   if (['locate','reveal'].includes(mode) ? !validPath(request.path) :
     ![x,y].every(value => Number.isFinite(value) && value >= 0 && value < 100000)) return null;
   // The trusted app DOM identifies the *visible iframe element*, including when
@@ -113,7 +146,7 @@ export async function inspectBrowserPoint(contents, toolsUrl, request, active) {
       world=await call('Page.createIsolatedWorld',options,session);
     }
     if (!active()) return null;
-    const script='(' + hitTest.toString() + ')(...' + JSON.stringify([mode,x,y,['locate','reveal'].includes(mode)?request.path:null,new URL(toolsUrl).origin]) + ')';
+    const script='(' + hitTest.toString() + ')(...' + JSON.stringify([mode,x,y,['locate','reveal'].includes(mode)?request.path:null,new URL(toolsUrl).origin,textNodes]) + ')';
     const read=await call('Runtime.evaluate',{expression:script,contextId:world.executionContextId,returnByValue:true},session);
     const answer=read.result?.value;
     if (!active() || !answer || !await contents.mainFrame.executeJavaScript('Boolean('+expression+')')) return null;
@@ -123,26 +156,32 @@ export async function inspectBrowserPoint(contents, toolsUrl, request, active) {
     if (now.result?.value!==answer.page || !active()) return null;
     const actual=new URL(answer.page);
     if (actual.origin===new URL(toolsUrl).origin) return null;
-    if (mode==='hover') return {box:answer.box,tag:answer.tag};
+    if (mode==='hover') return {box:answer.box,tag:answer.tag,color:answer.color,font:answer.font};
+    if (answer.clipped) return {clipped:true};
     if (answer.tooLarge) return mode==='pick' ? {tooLarge:true} : null;
     const documentKey=createHash('sha256').update(actual.href).digest('hex');
     if (mode==='locate' || mode==='reveal') {
       const fingerprint=createHash('sha256').update(answer.tag+'\n'+answer.excerpt).digest('hex');
       if (request.documentKey!==documentKey || request.fingerprint!==fingerprint) return null;
       if (mode==='reveal') {
-        const scroll=(path,page) => {
+        const scroll=(path,page,u,v) => {
           if (location.href!==page) return;
           let node=document.documentElement;
           for (const index of path) node=node?.children[index];
-          node?.scrollIntoView({block:'center',inline:'nearest'});
+          node?.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          if (node && Number.isFinite(u) && Number.isFinite(v) && u>=0 && u<=1 && v>=0 && v<=1) {
+            const r=node.getBoundingClientRect(),x=r.x+r.width*u,y=r.y+r.height*v;
+            if (x<0 || x>=innerWidth || y<0 || y>=innerHeight)
+              window.scrollBy({left:x-innerWidth/2,top:y-innerHeight/2,behavior:'instant'});
+          }
         };
-        await call('Runtime.evaluate',{expression:'('+scroll.toString()+')(...'+JSON.stringify([request.path,actual.href])+')',contextId:world.executionContextId},session);
+        await call('Runtime.evaluate',{expression:'('+scroll.toString()+')(...'+JSON.stringify([request.path,actual.href,request.u,request.v])+')',contextId:world.executionContextId},session);
       }
       return {box:answer.box};
     }
     if (!validPath(answer.path) || typeof answer.excerpt!=='string' || answer.excerpt.length>4000) return null;
     const fingerprint=createHash('sha256').update(answer.tag+'\n'+answer.excerpt).digest('hex');
-    return {box:answer.box,resource:actual.origin+actual.pathname,documentKey,fingerprint,path:answer.path,tag:answer.tag,excerpt:answer.excerpt};
+    return {box:answer.box,title:answer.title || actual.hostname,resource:actual.origin+actual.pathname,documentKey,fingerprint,path:answer.path,tag:answer.tag,excerpt:answer.excerpt,textNodes:answer.textNodes};
   } catch { return null; }
   finally {
     if (session) await debug.sendCommand('Target.detachFromTarget',{sessionId:session}).catch(()=>{});

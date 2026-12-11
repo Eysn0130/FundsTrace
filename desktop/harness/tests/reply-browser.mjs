@@ -89,22 +89,42 @@ try {
   const topRow = async () => {
     await page.waitForFunction(() => {
       const toolbar = document.getElementById('editorToolbar'), slot = document.getElementById('appPageHost');
-      return toolbar.dataset.ribbonLayout === 'stacked' && Math.abs(toolbar.getBoundingClientRect().width - slot.clientWidth) < 1;
+      return toolbar.dataset.ribbonLayout === (slot.clientWidth < 560 ? 'stacked' : 'narrow') &&
+        Math.abs(toolbar.getBoundingClientRect().width - slot.clientWidth) < 1 && !document.getElementById('btnCanvasSave').disabled;
     });
-    const rectangles = await page.evaluate(() => {
-      const ids = ['appPageHost', 'ribbonTab-common', 'ribbonTab-view', 'caseSelect', 'canvasSel'];
-      return ids.map(id => document.getElementById(id).getBoundingClientRect().toJSON());
+    const [slot, ...controls] = await page.evaluate(() => {
+      const header = document.querySelector('.ribbon-tabbar');
+      const controls = [...header.querySelectorAll('button, select')];
+      return [document.getElementById('appPageHost'), ...controls].map(node => {
+        const rect = node.getBoundingClientRect().toJSON();
+        if (node.tagName === 'SELECT') {
+          const style = getComputedStyle(node);
+          rect.textSpace = node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          rect.defaultName = 4 * parseFloat(style.fontSize);
+        }
+        return rect;
+      });
     });
-    const [slot, firstTab, lastTab, caseSelect, canvasSelect] = rectangles;
-    for (const select of [caseSelect, canvasSelect]) {
-      assert.ok(Math.abs((select.top + select.height / 2) - (firstTab.top + firstTab.height / 2)) < 2, 'selectors belong in the tabs row');
+    assert.equal(controls.length, 12, 'all four tabs, two selectors and six actions');
+    const center = node => node.top + node.height / 2;
+    const firstTab = controls[0];
+    for (const [i, control] of controls.entries()) {
+      const previous = controls[i - 1];
+      assert.ok(control.width >= 24 && control.height >= 24 && control.left >= slot.left && control.right <= slot.right, 'all actions fit inside the left pane');
+      if (slot.width >= 560) assert.ok(Math.abs(center(control) - center(firstTab)) < 2, 'one row including save, history, view, details and collapse');
+      if (previous && previous.bottom > control.top + 1) assert.ok(previous.right <= control.left, 'adjacent controls must not overlap');
+    }
+    for (const select of controls.slice(4, 6)) {
+      assert.ok(Math.abs(center(select) - center(firstTab)) < 2, 'selectors belong in the tabs row');
+      assert.ok(select.textSpace >= select.defaultName, 'four Chinese characters fit before the dropdown arrow');
       assert.ok(select.width >= 74 && select.right <= slot.right, 'both names and arrows fit inside the left pane ' + JSON.stringify({slot, select}));
     }
-    assert.ok(lastTab.right <= caseSelect.left && caseSelect.right <= canvasSelect.left, 'tabs and selectors must not overlap');
     await page.locator('#ribbonTab-common').press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'caseSelect');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'canvasSel');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'btnCanvasSave');
     return Math.round(slot.width);
   };
   const slotWidths = [await topRow()];

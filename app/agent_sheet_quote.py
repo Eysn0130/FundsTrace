@@ -208,6 +208,24 @@ def _xls_rows(raw, sheet, bounds):
         book.release_resources()
 
 
+def _delimited_cells(text, delimiter, bounds):
+    # Papa Parse chooses one record terminator for the whole preview. Check
+    # record boundaries after CSV unquoting so embedded newlines stay literal.
+    left, top, right, bottom = bounds
+    stream = io.StringIO(text, newline='')
+    ending = None
+    for r, row in enumerate(csv.reader(stream, delimiter=delimiter, strict=True), 1):
+        end = stream.tell()
+        if text[end-1:end] in ('\n', '\r'):
+            separator = '\r\n' if text[end-2:end] == '\r\n' else text[end-1]
+            if ending is not None and ending != separator:
+                raise DisplayUnavailable()
+            ending = separator
+        if top <= r <= bottom:
+            for c, value in enumerate(row[left-1:right], left):
+                yield r, c, value
+
+
 def quote_cells(raw, kind, sheet, address):
     if len(raw) > MAX_BYTES or not sheet or len(sheet) > 128 or kind not in ('xls','xlsx','csv','tsv'):
         raise ValueError('invalid workbook')
@@ -216,11 +234,7 @@ def quote_cells(raw, kind, sheet, address):
         if sheet != kind.upper():
             raise ValueError('invalid sheet')
         encoding = 'utf-16' if raw.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig'
-        reader = csv.reader(io.StringIO(raw.decode(encoding), newline=''), delimiter=',' if kind=='csv' else '\t', strict=True)
-        left, top, right, bottom = bounds
-        from itertools import islice
-        values = ((r,c,v) for r,row in enumerate(islice(reader,top-1,bottom),top)
-                  for c,v in enumerate(row[left-1:right],left))
+        values = _delimited_cells(raw.decode(encoding), ',' if kind == 'csv' else '\t', bounds)
     else:
         values = (_xlsx_rows if kind=='xlsx' else _xls_rows)(raw,sheet,bounds)
     parts, used = [], 0

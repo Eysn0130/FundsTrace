@@ -36,8 +36,12 @@ export function modelText(ref) {
         }
       }
     }
-    const citation = {来源:source.title, 地址:address, 位置:source.location || undefined, 摘录:source.excerpt};
-    return '引用 ' + number + '（所选资料）\n' + JSON.stringify(citation) + (comment ? '\n用户注释：' + comment : '');
+    const summary = [source.title,address,source.location].filter((value,index,all) =>
+      value && value !== source.excerpt && all.indexOf(value) === index);
+    // Line prefixes keep newlines in selected material inside the quotation,
+    // including source text that would otherwise look like a user's comment.
+    const quote = [summary.join(' · '),source.excerpt].join('\n').replace(/\r\n?|\n/g,'\n> ');
+    return '引用 ' + number + '\n> ' + quote + (comment ? '\n\n用户注释：' + comment : '');
   }).join('\n\n') + '\n';
 }
 
@@ -73,14 +77,88 @@ function chipSpan(state, occurrence) {
     {start, end:start + 1, draftRev:state.draftRev};
 }
 
-export function installAnnotations(ctx, changed, locate) {
-  let input, scope, session, unsubscribe, lastRef, editId = null, newCommentId = null, open = false, pinned = false, closeTimer;
-  const pop = document.createElement('section');
-  pop.className = 'ft-annotation-detail'; pop.popover = 'manual';
-  pop.setAttribute('aria-label','来源注释'); pop.setAttribute('role','dialog');
-  const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = '/__agent/ui/annotation-draft.css';
-  document.head.append(css); document.body.append(pop);
+function element(tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '/__agent/ui/navigation/art/icons.svg#i-' + name);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
+}
+
+function action(label, run, glyph) {
+  const button = element('button', glyph ? 'ft-note-icon' : 'ft-note-action');
+  button.type = 'button';
+  if (glyph) {
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.append(icon(glyph));
+  } else button.textContent = label;
+  button.onclick = run;
+  return button;
+}
+
+const MAIN_CHIP = '[data-conversation-variant=main] [data-composer-input] ' + CHIP;
+
+// Keep image bytes outside serialized references. The attachment slot is the
+// normal size, capability, upload and removal boundary for the active session.
+function attachmentRail(ctx, {createElement,useLayoutEffect}) {
+  const name = 'conversation.input.attachments';
+  let current, dispose;
+  function mount() {
+    if (dispose) return;
+    const owner = ctx.slots.entries(name).find(entry => entry.locale === 'conversation');
+    if (!owner) return;
+    function Rail(props) {
+      useLayoutEffect(() => {
+        current = props;
+        return () => { if (current === props) current = null; };
+      },[props]);
+      return createElement(owner.component,props);
+    }
+    dispose = () => {};
+    dispose = ctx.slots.register({name,priority:-1,locale:owner.locale,inject:owner.inject,store:owner.store}, Rail);
+  }
+  const stop = ctx.slots.subscribe(name,mount);
+  mount();
+  return {
+    forSession: id => current?.sessionId === id ? current : null,
+    destroy() { stop(); dispose?.(); },
+  };
+}
+
+export function installAnnotations(ctx, changed, locate, react) {
+  let input, scope, session, unsubscribe, lastRef;
+  let edit = null, pinned = false, closeTimer, pendingFrame;
+  const life = new AbortController();
+  const rail = attachmentRail(ctx,react);
+  const crops = new WeakMap();
+  const thumbnails = new Set();
+  function clearThumbnails() {
+    for (const url of thumbnails) URL.revokeObjectURL(url);
+    thumbnails.clear();
+  }
+  const pop = element('section','ft-annotation-detail');
+  pop.id = 'ft-annotation-detail';
+  pop.popover = 'manual';
+  pop.setAttribute('role','dialog');
+  pop.setAttribute('aria-label','来源注释');
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = '/__agent/ui/annotation-draft.css';
+  document.head.append(css);
+  document.body.append(pop);
+  const isOpen = () => pop.matches(':popover-open');
   const refOf = () => input?.state.getSnapshot().occurrences.find(item => item.source === OWNER)?.ref || null;
+  const chip = () => document.querySelector(MAIN_CHIP);
   function items() {
     const ref = refOf();
     if (!ref) return [];
@@ -88,117 +166,271 @@ export function installAnnotations(ctx, changed, locate) {
     return group.session === session ? group.items : [];
   }
   function hide() {
-    clearTimeout(closeTimer); closeTimer = null; editId = null; newCommentId = null; pinned = false; open = false;
-    if (pop.matches(':popover-open')) pop.hidePopover();
+    clearTimeout(closeTimer);
+    edit = null;
+    pinned = false;
+    if (isOpen()) pop.hidePopover();
+    clearThumbnails();
+    pop.replaceChildren();
+    chip()?.querySelector('[aria-controls]')?.setAttribute('aria-expanded','false');
   }
   function sync() {
     const ref = refOf();
     if (ref === lastRef) return;
     lastRef = ref;
+    const images = crops.get(input);
+    if (images) {
+      const visible = new Set(items().map(item => item.id));
+      for (const [id, crop] of images) {
+        if (visible.has(id)) continue;
+        images.delete(id);
+        if (input.state.getSnapshot().attachmentIds.includes(crop.upload)) {
+          rail.forSession(session)?.onRemoveAttachment(crop.upload);
+        }
+      }
+    }
     if (!ref) hide();
-    else if (open) draw();
+    else if (isOpen()) {
+      if (edit && edit.original !== ref) edit = null;
+      draw();
+    }
+    scheduleLayout();
     changed();
   }
   function select(id, binding) {
     const next = binding && ctx.conversation.input.for(binding.ctx);
     if (session === id && input === next) return;
-    unsubscribe?.(); hide(); session = id; scope = binding?.ctx; input = next; lastRef = undefined;
-    unsubscribe = input?.state.subscribe(sync); sync();
+    unsubscribe?.();
+    hide();
+    session = id;
+    scope = binding?.ctx;
+    input = next;
+    lastRef = undefined;
+    unsubscribe = input?.state.subscribe(sync);
+    sync();
   }
   function commit(next) {
     if (!input?.canInsertReferences() || input.state.getSnapshot().phase !== 'plain' || next.length > 64) return false;
-    const prev = refOf(), ref = JSON.stringify({session,items:next});
-    const label = next.length + ' 条注释';
-    const token = {source:OWNER,ref,label,appearance:'file',clipboardText:'〔'+label+'〕'};
-    if (!prev) return next.length > 0 && input.addReferences([token]);
+    const prev = refOf();
     const state = input.state.getSnapshot();
-    const span = chipSpan(state,state.occurrences.find(item => item.source === OWNER && item.ref === prev));
-    if (!span) return false;
-    return next.length ? input.insertReference(token, span) : scope.bail('slash/input-consume-token', {guard:{kind:'span',span}}) === true;
-  }
-  function button(text, action) {
-    const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = action; return b;
-  }
-  function line(tag, cls, value) {
-    const e = document.createElement(tag); e.className = cls; e.textContent = value; return e;
+    const span = prev && chipSpan(state,state.occurrences.find(item => item.source === OWNER && item.ref === prev));
+    if (prev && !span) return false;
+    if (!next.length) return !!span && scope.bail('slash/input-consume-token', {guard:{kind:'span',span}}) === true;
+    const label = next.length + ' 条注释';
+    const ref = JSON.stringify({session,items:next});
+    const token = {source:OWNER,ref,label,appearance:'file',clipboardText:'〔'+label+'〕'};
+    return prev ? input.insertReference(token, span) : input.addReferences([token]);
   }
   function error() { input?.notify('error','草稿已变化，请重新操作'); }
   function finishEdit(cancel) {
-    const id = editId, field = pop.querySelector('textarea');
-    if (!id || !field) return true;
-    const all = items();
+    if (!edit) return true;
+    const {id, fresh, field, original} = edit;
+    if (original !== refOf()) { error(); return false; }
     const comment = field.value.trim();
-    const next = id === newCommentId && (cancel || !comment) ? all.filter(a => a.id !== id)
-      : all.map(a => a.id === id && !cancel ? {...a,comment} : a);
-    if (!commit(next)) { error(); return false; }
-    editId = newCommentId = null;
-    if (open) draw();
+    const all = items();
+    const remove = fresh && (cancel || !comment);
+    const next = remove ? all.filter(a => a.id !== id) : all.map(a => a.id === id ? {...a,comment} : a);
+    const previous = edit;
+    edit = null;
+    if (!remove && (cancel || all.find(a=>a.id===id)?.comment === comment)) {
+      draw();
+    } else if (!commit(next)) {
+      edit = previous;
+      error();
+      return false;
+    }
+    if (!refOf()) input.focus();
     return true;
   }
-  function draw() {
-    pop.replaceChildren();
-    for (const item of items()) {
-      const row = document.createElement('article'); row.dataset.annotation = item.id;
-      row.append(line('strong','source',item.number + ' · ' + item.source.title));
-      if (item.source.location) row.append(line('small','location',item.source.location));
-      row.append(line('blockquote','excerpt',item.source.excerpt));
-      if (item.id === editId) {
-        const field = document.createElement('textarea'); field.maxLength = 4096;
-        field.setAttribute('aria-label','注释内容'); field.value = item.comment; row.append(field);
-        const save = () => {
-          if (finishEdit(false)) pop.querySelector('[data-annotation="'+item.id+'"] button')?.focus();
-        };
-        row.append(button('保存',save),button('取消',() => finishEdit(true)));
-        field.onkeydown = e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); } };
-      } else {
-        if (item.comment) row.append(line('p','comment',item.comment));
-        row.append(button('定位',() => { if (locate(item.id)) hide(); }),button('编辑注释',() => show(item.id,true)),button('移除',() => {
-          if (!commit(items().filter(a => a.id !== item.id))) error();
-          if (!refOf()) input.focus();
-        }));
+  function removeOne(id) {
+    if (!finishEdit(false)) return;
+    const remaining = items().filter(a => a.id !== id);
+    if (!commit(remaining)) { error(); return; }
+    if (!remaining.length) input.focus();
+  }
+  function renderCrop(item, body) {
+    const crop = crops.get(input)?.get(item.id);
+    if (!crop) return;
+    const url = URL.createObjectURL(crop.file);
+    thumbnails.add(url);
+    const preview = element('img','ft-note-crop');
+    preview.alt = '选区预览';
+    preview.src = url;
+    const group = element('div','ft-note-image');
+    const attached = () => input.state.getSnapshot().attachmentIds.includes(crop.upload);
+    const toggle = action(attached() ? '移除选区图' : '附上选区图', () => {
+      const owner = rail.forSession(session);
+      if (!owner || !input.canInsertReferences()) { error(); return; }
+      if (attached()) owner.onRemoveAttachment(crop.upload);
+      else {
+        const before = input.state.getSnapshot().attachmentIds;
+        owner.onAddFiles([crop.file]);
+        crop.upload = input.state.getSnapshot().attachmentIds.find(id => !before.includes(id));
       }
+      toggle.textContent = attached() ? '移除选区图' : '附上选区图';
+    });
+    group.append(preview,toggle);
+    body.append(group);
+  }
+  function caption(item) {
+    const {source} = item;
+    const info = element('header','ft-note-heading');
+    const title = element('button','ft-note-source', source.title);
+    title.type = 'button';
+    title.setAttribute('aria-label','定位');
+    title.title = '定位到来源 · ' + source.title;
+    title.prepend(icon(source.kind === 'web' ? 'link' : 'read'));
+    title.onclick = () => { if (finishEdit(false) && locate(item.id)) hide(); };
+    info.append(title);
+    if (source.location && !/^<[^>]+>$/.test(source.location) && source.location !== source.excerpt) {
+      const location = element('small','ft-note-location',source.location);
+      location.title = source.location;
+      info.append(location);
+    }
+    if (edit?.id !== item.id) {
+      info.append(action('编辑注释',()=>show(item.id,true),'edit'),action('移除',()=>removeOne(item.id),'trash'));
+    }
+    return info;
+  }
+  function draw() {
+    const rows = items();
+    clearThumbnails();
+    pop.replaceChildren();
+    if (!rows.length) {
+      pop.append(element('p','ft-note-muted','注释来自另一会话，请移除后重新引用。'));
+      return;
+    }
+    for (const item of rows) {
+      const row = element('article','ft-note-row');
+      row.dataset.annotation = item.id;
+      const body = element('div','ft-note-body');
+      const isRegion = item.source.locator.includes('"type":"region"');
+      const label = isRegion ? '所选区域' : '所选文本';
+      body.append(caption(item),element('span','ft-note-muted',label),element('blockquote','ft-note-excerpt',item.source.excerpt));
+      if (isRegion) renderCrop(item,body);
+      if (edit?.id === item.id) {
+        const done = element('div','ft-note-actions');
+        const save = () => {
+          if (finishEdit(false)) pop.querySelector('[data-annotation="'+item.id+'"] .ft-note-source')?.focus();
+        };
+        done.append(action('取消',()=>finishEdit(true)),action('保存',save));
+        edit.field.onkeydown = e => {
+          if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) { e.preventDefault(); save(); }
+        };
+        body.append(edit.field,done);
+      } else if (item.comment) {
+        body.append(element('span','ft-note-muted','用户评论'),element('p','ft-note-comment',item.comment));
+      }
+      row.append(element('span','ft-note-number',item.number),body);
       pop.append(row);
     }
+    scheduleLayout();
   }
   function position() {
-    const chip = document.querySelector('[data-conversation-variant=main] '+CHIP);
-    if (!chip || !open) return;
-    const box = chip.getBoundingClientRect();
-    pop.style.left = Math.max(6, Math.min(innerWidth-pop.offsetWidth-6,box.left))+'px';
-    pop.style.top = Math.max(6,box.top-pop.offsetHeight-6)+'px';
+    if (!isOpen()) return;
+    const target = chip();
+    if (!target) return;
+    const bounds = target.getBoundingClientRect();
+    const scroller = target.closest('[data-input-scroll]')?.getBoundingClientRect();
+    const top = scroller ? Math.max(scroller.top,bounds.top) : bounds.top;
+    pop.style.left = Math.max(8, Math.min(innerWidth-pop.offsetWidth-8,bounds.left))+'px';
+    pop.style.top = Math.max(8, Math.min(innerHeight-pop.offsetHeight-8,top-pop.offsetHeight-6))+'px';
   }
-  function show(id, edit = false, pin = true) {
-    if (editId && editId !== id && !finishEdit(false)) return false;
+  function scheduleLayout() {
+    if (pendingFrame) return;
+    pendingFrame = requestAnimationFrame(() => {
+      pendingFrame = 0;
+      const host = chip();
+      if (!host || !refOf()) return;
+      const trigger = host.querySelector(':scope > span');
+      if (trigger && !trigger.hasAttribute('aria-controls')) {
+        trigger.removeAttribute('title');
+        trigger.tabIndex = 0;
+        trigger.setAttribute('role','button');
+        trigger.setAttribute('aria-controls',pop.id);
+        trigger.setAttribute('aria-expanded',String(isOpen()));
+        trigger.prepend(icon('threads'));
+        const close = action('移除全部注释', () => {
+          if (!commit([])) error();
+          else input.focus();
+        },'close');
+        close.onpointerdown = e => { e.preventDefault(); e.stopPropagation(); };
+        close.addEventListener('click',e => e.stopPropagation());
+        host.querySelector(':scope > button')?.remove();
+        host.append(close);
+      }
+      position();
+    });
+  }
+  function show(id, editing = false, pin = true, fresh = false) {
+    if (edit && !finishEdit(false)) return false;
     if (!refOf()) return false;
-    clearTimeout(closeTimer); closeTimer = null; pinned = pin; editId = edit ? id : null; open = true;
-    draw(); pop.showPopover(); position();
+    clearTimeout(closeTimer);
+    pinned = pin;
+    if (editing) {
+      const target = items().find(row => row.id === id);
+      if (!target) return false;
+      const field = element('textarea','ft-note-input');
+      field.maxLength = 4096;
+      field.setAttribute('aria-label','注释内容');
+      field.placeholder = '写下你的问题或批注…';
+      field.value = target.comment;
+      edit = {field,id,fresh,original:refOf()};
+    }
+    draw();
+    if (!isOpen()) pop.showPopover();
+    chip()?.querySelector('[aria-controls]')?.setAttribute('aria-expanded','true');
+    position();
     const row = id && [...pop.children].find(el => el.dataset.annotation === id);
     if (row) {
       row.setAttribute('aria-current','true');
       row.scrollIntoView({block:'nearest'});
-      if (edit) row.querySelector('textarea')?.focus();
+      edit?.field.focus({preventScroll:true});
     }
     return true;
   }
+  function inside(node) { return node instanceof Element && (pop.contains(node) || node.closest(MAIN_CHIP)); }
   function hover(e) {
-    if (pop.contains(e.target) || e.target.closest?.(CHIP)) {
-      clearTimeout(closeTimer); closeTimer = null;
-      if (!open) show(null,false,false);
-    } else if (open && !pinned && !closeTimer) closeTimer = setTimeout(() => {closeTimer=null; hide();},250);
+    if (!inside(e.target)) return;
+    clearTimeout(closeTimer);
+    if (!isOpen() && !e.target.closest('[aria-label="移除全部注释"]')) show(null,false,false);
+  }
+  function leave(e) {
+    if (!inside(e.target) || inside(e.relatedTarget) || pinned) return;
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => { if (!pinned && !pop.contains(document.activeElement)) hide(); },220);
   }
   function outside(e) {
-    if (!open || pop.contains(e.target) || e.target.closest?.(CHIP)) return;
+    if (!isOpen() || inside(e.target)) return;
     if (finishEdit(false)) hide();
   }
   function key(e) {
-    if (open && e.key === 'Escape') {e.preventDefault();e.stopPropagation();if (finishEdit(true)) hide();input?.focus();}
+    if (e.isComposing) return;
+    if (isOpen() && e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      if (finishEdit(true)) { hide(); input?.focus(); }
+      return;
+    }
+    if (!e.target.closest?.(MAIN_CHIP) || !['Enter',' '].includes(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.target.closest('button')) e.target.closest('button').click();
+    else if (show(null)) pop.querySelector('button')?.focus();
   }
-  function focusChip(e) {
-    if (e.target.closest?.(CHIP)) show(null);
-  }
-  const events = [['pointerover',hover],['pointerdown',outside],['keydown',key],['focusin',focusChip]];
-  for (const [name, handler] of events) document.addEventListener(name,handler,true);
-  window.addEventListener('resize',position);
+  const events = [['pointerover',hover],['pointerout',leave],['pointerdown',outside],
+    ['keydown',key],['focusin',hover],['focusout',leave],['scroll',position]];
+  for (const [name,handler] of events) document.addEventListener(name,handler,{capture:true,signal:life.signal});
+  window.addEventListener('resize',position,{signal:life.signal});
+  // Focus moving into a sibling document does not send pointerdown here.
+  window.addEventListener('blur',() => {
+    if (isOpen() && finishEdit(false)) hide();
+  },{signal:life.signal});
+  const dimensions = new ResizeObserver(position);
+  dimensions.observe(pop);
+  const mounts = new MutationObserver(records => {
+    if (lastRef && records.some(record => [...record.addedNodes].some(n =>
+      n.nodeType === Node.ELEMENT_NODE && (n.matches(CHIP) || n.querySelector(CHIP) || n.parentElement?.matches(CHIP))))) scheduleLayout();
+  });
+  mounts.observe(document.body,{childList:true,subtree:true});
   ctx.inject(['inputTriggers'], scope => scope.effect(() => scope.inputTriggers.registerSource({
     name:OWNER,trigger:'@',showGroupTitle:false,candidates:async()=>[],onPick:()=>undefined,
     codec:{
@@ -212,18 +444,25 @@ export function installAnnotations(ctx, changed, locate) {
   })));
   return {
     select, items, show,
-    add(source,comment,edit) {
-      if (!validSource(source) || !string(comment,4096)) return false;
-      if (!finishEdit(false)) return false;
+    add(source,comment,editing,image) {
+      if (!validSource(source) || !string(comment,4096) || !finishEdit(false)) return false;
       const all = items(), id = crypto.randomUUID(), number = Math.max(0,...all.map(item=>item.number))+1;
       const {kind,resource,title,locator,excerpt,location} = source;
       if (!commit([...all,{id,number,source:{kind,resource,title,locator,excerpt,location},comment}])) return false;
-      if (edit) { newCommentId = id; show(id,true); } else input.focus();
+      if (image?.type === 'image/png' && image.bytes?.byteLength <= 4*1024*1024 && ArrayBuffer.isView(image.bytes)) {
+        const file = new File([image.bytes],'选区-'+number+'.png',{type:'image/png'});
+        if (!crops.has(input)) crops.set(input,new Map());
+        crops.get(input).set(id,{file});
+        show(id,editing,true,editing);
+      } else if (editing) show(id,true,true,true);
+      else input.focus();
       return true;
     },
     destroy() {
-      unsubscribe?.(); hide(); for (const [name, handler] of events) document.removeEventListener(name,handler,true);
-      window.removeEventListener('resize',position); pop.remove(); css.remove();
+      unsubscribe?.(); hide(); life.abort(); dimensions.disconnect(); mounts.disconnect();
+      rail.destroy();
+      cancelAnimationFrame(pendingFrame);
+      pop.remove(); css.remove();
     },
   };
 }

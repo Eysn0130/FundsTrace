@@ -44,11 +44,11 @@ export function apply(ctx) {
 
   class SyntheticModel extends LlmAdapter {
     async listModels() {
-      return [{provider, id: model, name: model}];
+      return [{provider, id: model, name: model, inputModalities:['text','image']}];
     }
 
     async resolveModel() {
-      return {provider, id: model, name: model};
+      return {provider, id: model, name: model, inputModalities:['text','image']};
     }
 
     async *stream(options) {
@@ -72,7 +72,8 @@ export function apply(ctx) {
       }
       if (currentText?.includes('FT-FILE-ANNOTATION')) {
         const fields = ['A distinct synthetic', 'A2 = 成都', '000042', '仅显示标签', '查看这个区域', 'Synthetic file text'];
-        const flags = [...fields.map(field => currentText.includes(field)), !currentText.includes('987654')];
+        const images = marked.content.filter(block => block.type === 'image');
+        const flags = [...fields.map(field => currentText.includes(field)), !currentText.includes('987654'), images.length === 1];
         yield* textAnswer('文件选区送达 ' + flags.map(value => value ? '1' : '0').join(''));
         return;
       }
