@@ -1013,6 +1013,7 @@ public static class FundsTraceUpdateWindowState {
 
     # The Agent panel's Harness ships as an archive: the first start unpacks it in the background to
     # %LOCALAPPDATA%\FundsTrace\r\h-<id> and marks it h-<id>.ok after a full check (desktop/runtime-unpack.cjs).
+    # --agent turns the panel on while it is off by default (main.cjs AGENT_PANEL_DEFAULT).
     $Stage = 'harnessRuntimeUnpacked'
     $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
     if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
@@ -1020,7 +1021,7 @@ public static class FundsTraceUpdateWindowState {
     $UnpackMarker = Join-Path $UnpackRoot "h-$($Archives.harness.id).ok"
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
-        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false })
         try {
             while (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -and $Watch.Elapsed.TotalSeconds -lt 600 -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
             Write-Host ("Harness first-start unpack: {0:N1} s" -f $Watch.Elapsed.TotalSeconds)
