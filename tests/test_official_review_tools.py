@@ -140,6 +140,11 @@ def test_a_call_beyond_the_budget_closes_the_review():
     assert (answer, provider.last_review_stage, ran) == (None, "tool_budget_exceeded", ["G1"])
 
 
+DEEP = [1]
+for _ in range(20):
+    DEEP = [DEEP]
+
+
 class _Failure(Exception):
     def __init__(self, code):
         super().__init__("synthetic detail that must not reach the receipt")
@@ -151,7 +156,7 @@ class _Failure(Exception):
     (_Failure("Not A Code!"), "unclassified"), (("", {}), "result_shape"), (("text", {"raw": "x" * 2000}), "result_shape"),
     (("text", "not a summary"), "result_shape"), (None, "result_shape"), (("text", {}, "more"), "result_shape"),
     (("text", {"n": float("nan")}), "result_shape"), (("text", {1: "integer key"}), "result_shape"),
-    (("\ud800", {}), "result_shape")])
+    (("\ud800", {}), "result_shape"), (("text", {"deep": DEEP}), "result_shape")])
 def test_a_tool_that_fails_or_answers_out_of_shape_fails_the_review(outcome, code):
     def run(arguments):
         if isinstance(outcome, Exception):
@@ -258,7 +263,7 @@ def test_the_real_harness_lists_calls_and_answers_with_a_lent_tool(monkeypatch):
     assert provider.official_review_receipt["tool_calls"][0]["target"] == {"target": "G2"}
 
 
-def test_a_name_of_47_characters_reaches_the_model_whole():
+def test_a_name_of_47_characters_is_accepted():
     wire.check_tools((_tool("a" * 47)[0],))
 
 
@@ -338,3 +343,12 @@ def test_the_real_harness_orders_several_lent_tools_beside_the_pages(monkeypatch
     assert (answer, provider.last_review_stage, ran) == (gate.ANSWER, "terminal_matched", ["S1"])
     assert [item["function"]["name"] for item in seen[0]["tools"]] == [
         "mcp__fundstrace__balance_recount", "mcp__fundstrace__interval_closure", "mcp__fundstrace__read_source_witness"]
+
+
+def test_a_summary_may_use_tuples_and_the_result_a_list_pair():
+    tool, _ = _tool(run=lambda arguments: ["合成结论", {"cited": (("table.csv", 2, 3),), "numbers": (1, 2)}])
+    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
+
+    assert answer == gate.ANSWER
+    assert provider.official_review_receipt["tool_calls"][0]["summary"] == {"cited": [["table.csv", 2, 3]],
+                                                                            "numbers": [1, 2]}

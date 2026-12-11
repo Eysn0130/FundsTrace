@@ -42,6 +42,17 @@ def _digest(value):
 _FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 
 
+def _string_keys(value, depth=0):
+    """Whether every mapping inside `value` has string keys only, within a fixed depth."""
+    if depth > 16:
+        return False
+    if isinstance(value, dict):
+        return all(type(key) is str and _string_keys(item, depth + 1) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_string_keys(item, depth + 1) for item in value)
+    return True
+
+
 class _VersionRejected(ValueError):
     """An MCP request after the handshake that does not name the settled revision."""
 
@@ -345,19 +356,21 @@ class _ReviewExchange:
             self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             self._refuse("tool_failed", "Review tool failed")
         seconds = round(monotonic() - started, 3)
-        if type(outcome) is not tuple or len(outcome) != 2:
+        if type(outcome) not in (tuple, list) or len(outcome) != 2:
             self._run_shape_failure()
         text, summary = outcome
         try:
-            # A plain JSON object of string keys, without NaN or infinities; the receipt keeps this copy.
+            # A JSON object of string keys at every level, without NaN or infinities; tuples read as
+            # lists. The receipt keeps this normalized copy.
+            if type(summary) is not dict or not _string_keys(summary):
+                self._run_shape_failure()
             summary_text = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             kept = json.loads(summary_text)
             data = text.encode() if type(text) is str else None
             summary_text.encode()
-        except (TypeError, ValueError, UnicodeError):
+        except (TypeError, ValueError, UnicodeError, RecursionError):
             self._run_shape_failure()
-        if (type(text) is not str or not text or type(summary) is not dict or kept != summary
-                or len(summary_text.encode()) > 1024):
+        if type(text) is not str or not text or len(summary_text.encode()) > 1024:
             self._run_shape_failure()
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
