@@ -158,6 +158,47 @@ for (const [name, change] of [
   assert.deepEqual(old, oldBefore); assert.deepEqual(current, currentBefore);
 });
 
+function rereadSnapshot() {
+  // The same two rows after an upgrade re-read (P5): new flow and batch ids, tracking and canvas edges remapped.
+  const rows = [
+    { id: '11', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1', currency: 'CNY', payer_account: 'SYN-UP-A',
+      payee_account: 'SYN-UP-B', amount: '9999999999999999.99', balance: '-0.01' },
+    { id: '12', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-2', currency: 'CNY', payer_account: 'SYN-UP-B',
+      payee_account: 'SYN-UP-C', amount: '0.01', balance: null }];
+  const value = { caseId: '2', rows, stats: { case_id: '2', flows: 2, batches: 1, import_coverage: emptyCoverage() },
+    canvases: [{ id: '7', name: 'SYN saved canvas', snapshot: canvasSnapshot(rows), trackedIds: ['11', '12'] }],
+    defaultTrackedIds: ['11'], mains: [], identities: [] };
+  const reread = structuredClone(value), renumber = { 11: '21', 12: '22' };
+  for (const row of reread.rows) { row.id = renumber[row.id]; row.batch_id = '5'; }
+  reread.defaultTrackedIds = ['21']; reread.canvases[0].trackedIds = ['22', '21'];
+  for (const edge of reread.canvases[0].snapshot.edges) edge.data.ids = edge.data.ids.map(id => renumber[id]);
+  return { value, reread };
+}
+
+test('a re-read revision with new flow and batch numbers keeps every compared fact', () => {
+  const { value, reread } = rereadSnapshot(), before = structuredClone(reread);
+  assertOriginalSnapshot(reread, value);
+  assertOriginalSnapshot(reread, value, true);
+  assert.deepEqual(reread, before);
+});
+
+for (const [name, change] of [
+  ['tracking moved to another row', value => { value.defaultTrackedIds = ['22']; }],
+  ['canvas tracking lost', value => { value.canvases[0].trackedIds = ['21']; }],
+  ['canvas edge moved to another row', value => { value.canvases[0].snapshot.edges[0].data.ids = ['22']; }],
+  ['tracking names no row', value => { value.defaultTrackedIds = ['99']; }],
+  ['batch split', value => { value.rows[1].batch_id = '6'; }],
+  ['batch lost', value => { value.rows[1].batch_id = null; }],
+  ['row moved case', value => { value.rows[1].case_id = '9'; }],
+  ['amount', value => { value.rows[1].amount = '0.02'; }],
+  ['row lost', value => { value.rows.pop(); }],
+  ['repeated transaction number', value => { value.rows[1].trade_no = 'SYN-UP-1'; }],
+  ['canvas geometry', value => { value.canvases[0].snapshot.nodes[0].x += 1; }],
+]) test(`a re-read revision does not hide ${name}`, () => {
+  const { value, reread } = rereadSnapshot(); change(reread);
+  assert.throws(() => assertOriginalSnapshot(reread, value, true));
+});
+
 test('existing coverage cannot be deleted, replaced or normalized by the upgrade comparison', () => {
   const current = upgradedSnapshot();
   for (const change of [value => { delete value.stats.import_coverage; },
