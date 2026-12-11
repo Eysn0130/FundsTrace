@@ -396,13 +396,26 @@ def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_off
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    # SYN-B… are not digits, and three written rows cannot tell: the answer is not staged.
-    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_VETO)
+    # Three written rows cannot tell the shape: the answer is not staged.
+    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_UNTOLD)
     assert attempts(case)["direction"] == ("adopted", None)
     assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
     shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
              for item in staged(client, case, view).json()["questions"]}
-    assert shown["counter_account"] == ("undecided", "answer_shape_mismatch", "unfinished")
+    assert shown["counter_account"] == ("undecided", "answer_shape_undecidable", "undecidable")
+
+
+def test_an_account_answer_whose_column_has_another_shape_is_not_offered_and_can_be_improved(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+    rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,SYN-{n}\n" for n in range(1, 9))
+    case = make_case()
+    view = preview(client, case, ("交易时间,交易金额,标记,账号,对方\n" + rows).encode())
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_VETO)
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
+             for item in staged(client, case, view).json()["questions"]}
+    assert shown["counter_account"] == ("undecided", "answer_shape_mismatch", "improvable")
 
 
 def test_an_account_answer_is_judged_on_the_whole_column_and_stays_a_suggestion(client, make_case, models):
@@ -443,8 +456,8 @@ def test_the_whole_column_is_read_back_outside_the_adoption_lock(client, make_ca
     assert depths == [0]
 
 
-@pytest.mark.parametrize("refusal, outcome", [("outside_limits", ("undecided", "answer_shape_mismatch")),
-                                              ("source_unreadable", ("undecided", "answer_shape_mismatch")),
+@pytest.mark.parametrize("refusal, outcome", [("outside_limits", ("undecided", "answer_shape_undecidable")),
+                                              ("source_unreadable", ("undecided", "answer_shape_undecidable")),
                                               ("stale", ("stale", "stale"))])
 def test_a_column_that_cannot_be_read_whole_is_not_offered(client, make_case, models, monkeypatch, refusal, outcome):
     from app.services.decisions import evidence_import

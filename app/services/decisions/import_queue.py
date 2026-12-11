@@ -65,10 +65,14 @@ registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind=
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
 registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
 # An account or name answer whose column does not look like the field is not
-# offered (import_agreement.field_shape): the models answered, wrongly or
-# without enough rows to tell; the cell stays the user's choice.
+# offered (import_agreement.field_shape); the cell stays the user's choice. A
+# heading alias the rules lack usually takes such a column back.
 SHAPE_VETO = "answer_shape_mismatch"
-registry.register_reasons({SHAPE_VETO})
+registry.register_reasons({SHAPE_VETO}, kind="improvable")
+# Fewer than five written rows, or the column could not be read back whole:
+# the shape cannot be told (coordinator, 2026-12-11: two codes, two classes).
+SHAPE_UNTOLD = "answer_shape_undecidable"
+registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
 
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
@@ -345,10 +349,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         column = decision.payload["column"]
         if field in import_agreement.SHAPED:
             # Judged in `answer`; a column it did not judge is not offered.
-            if shapes.get(column) == "stale":
+            shape = shapes.get(column)
+            if shape == "stale":
                 return "stale"
-            if shapes.get(column) != "fits":
+            if shape == "misfits":
                 return SHAPE_VETO
+            if shape != "fits":
+                return SHAPE_UNTOLD
         header = _header_digest(headings)
         # Three votes of three on the first answers' own choice only: a
         # two-of-three review vote never makes a column adopted without the user.
