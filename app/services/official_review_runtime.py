@@ -210,6 +210,59 @@ def stage(installation, output, name):
     return len(files)
 
 
+# The packaged review tree: one tar with `files/` (the subset above, its inventory included),
+# `profile/` and the support files at its root. The backend unpacks it below the user's
+# FundsTrace folder into `v-<archive_id>` and checks it in full before it is used.
+ARCHIVE_FOLDER_PREFIX = "v-"
+MAX_PATH = 259
+
+
+def archive_id(name):
+    """Eight hex digits naming the review tree of this release, derived from the receipts alone.
+
+    Every file of the tree is pinned by them: the subset by the inventory digest, the
+    profile and the support files by their own digests. A new release gives a new folder.
+    """
+    manifest = {"inventory": RECEIPTS[name][0], "packages": sorted((*PACKAGES, *NATIVE_PACKAGES[name])),
+                "profile": PROFILE_FILES, "support": SUPPORT_FILES}
+    return sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
+
+
+def deepest_entry(archive):
+    """The longest member name of the archive, in characters (a separator counts one either way)."""
+    import tarfile
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            return max(len(member.name) for member in tar.getmembers())
+    except (tarfile.TarError, ValueError):
+        # An empty or damaged archive, or none at all.
+        raise ProviderError("official review installation invalid") from None
+
+
+def unpack(archive, folder, cancelled=lambda: False):
+    """Unpack the review archive into the new folder `folder`. Regular files and folders only.
+
+    `folder` may carry the Windows long-path prefix; it is used for these file operations
+    only. Returns False when `cancelled()` turned true between two members.
+    """
+    import tarfile
+    if not hasattr(tarfile, "data_filter"):
+        raise ProviderError("official review installation invalid")
+    os.makedirs(folder)
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            for member in tar:
+                if cancelled():
+                    return False
+                if not (member.isfile() or member.isdir()):
+                    raise ProviderError("official review installation invalid")
+                # The data filter also refuses a member that would land outside the folder.
+                tar.extract(member, folder, filter="data")
+    except tarfile.TarError:
+        raise ProviderError("official review installation invalid") from None
+    return True
+
+
 if __name__ == "__main__":
     installation, output, name = sys.argv[1:]
     print(stage(installation, output, name))
