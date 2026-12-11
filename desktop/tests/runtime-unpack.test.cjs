@@ -86,7 +86,7 @@ test('a damaged tree or a folder without its marker is deleted and unpacked agai
   const dir = (await service(f).unpack.ready()).runtimeDir;
   fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'f3.js'), 'tampered');
   // The quick check passes; the background full check finds the change, drops the marker and reports it.
-  const damaged = service(f);
+  const damaged = service(f, { retryMs: 1 });
   assert.equal((await damaged.unpack.ready()).runtimeDir, dir);
   await damaged.unpack.checked();
   assert.deepEqual(damaged.unpack.state().harness, { state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
@@ -181,10 +181,31 @@ test('the default check runs the shipped verifier (outside app.asar) in a worker
     const f = fixture(t);
     const runtime = path.join(f.resources, 'harness-adapter', 'runtime');
     fs.mkdirSync(runtime, { recursive: true });
+    const log = path.join(f.base, 'modes.log');
     fs.writeFileSync(path.join(runtime, 'verify.cjs'),
-      `exports.verifyStage = async (dir, { mode }) => { if (mode !== 'full' || !${pass}) throw Error('no'); };\n`);
-    const unpack = runtimeUnpack({ resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12 });
-    if (pass) assert.ok((await unpack.ready('harness')).runtimeDir.endsWith(`h-${f.receipt.id}`));
-    else await assert.rejects(unpack.ready('harness'), { code: 'verify_failed' });
+      `exports.verifyStage = async (dir, { mode }) => { require('node:fs').appendFileSync(${JSON.stringify(log)}, mode + '\\n'); if (!${pass}) throw Error('no'); };\n`);
+    const options = { resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12 };
+    const unpack = runtimeUnpack(options);
+    if (!pass) { await assert.rejects(unpack.ready('harness'), { code: 'verify_failed' }); continue; }
+    assert.ok((await unpack.ready('harness')).runtimeDir.endsWith(`h-${f.receipt.id}`));
+    // A later start: the shipped verifier gets 'quick' before use, then 'full' in the background.
+    const later = runtimeUnpack(options);
+    await later.ready('harness');
+    await later.checked();
+    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['full', 'quick', 'full']);
   }
+});
+
+test('a background read that fails once is tried again before the tree is given up', { skip: !TAR }, async t => {
+  const f = fixture(t);
+  await service(f).unpack.ready();
+  let fulls = 0;
+  const flaky = (d, r, mode) => (mode === 'full' && ++fulls === 1
+    ? Promise.reject(Object.assign(Error('busy'), { code: 'verify_failed' })) : checked(d, r, mode));
+  const { unpack } = service(f, { verify: flaky, retryMs: 1 });
+  await unpack.ready();
+  await unpack.checked();
+  assert.equal(fulls, 2);
+  assert.equal(unpack.state().harness.state, 'ready');
+  assert.equal(fs.existsSync(path.join(f.root, `h-${ID}.ok`)), true);
 });

@@ -2,9 +2,13 @@
 
 // The Agent panel's Harness runtime ships as one archive (resources/harness-runtime.tar): NSIS writes its ~42k
 // files far slower than an archive unpacks. Main unpacks it in the background, once per Harness version, to
-// %LOCALAPPDATA%\FundsTrace\r\h-<first 8 hex of the reviewed manifest digest> and checks every file before each use:
-// the folder is the user's to write, so a damaged or partial tree is deleted and unpacked again, never run. The
-// background review's tree is unpacked by the data service itself (app/services), not here.
+// %LOCALAPPDATA%\FundsTrace\r\h-<first 8 hex of the reviewed manifest digest>. Every file is read before the
+// first use; each later start checks the inventory, that exactly its files are there and the CLI and native digests
+// (as the installed tree was checked before archives) and then reads every file again in the background. Like the
+// install folder this one is the user's to write: the checks find damage and missing files, not tampering. A tree
+// failing the first two is deleted and unpacked again before use; one failing the background read may serve until
+// then, is marked for a fresh unpack at the next start and reported now. The background review's tree is unpacked
+// by the data service itself (app/services), not here.
 // State crossing IPC carries only state, counts and a reason code: no path, archive name or exception text.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -51,12 +55,13 @@ function shortPath(folder) {
 }
 
 // The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
-async function verifyInWorker(dir, resourcesPath, mode = 'full') {
+async function verifyInWorker(dir, resourcesPath, mode = 'full', track = () => {}) {
   const { Worker } = require('node:worker_threads');
   const verifier = path.join(resourcesPath, 'harness-adapter', 'runtime', 'verify.cjs');
   await new Promise((resolve, reject) => {
     const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)} })
       .then(() => process.exit(0), () => process.exit(1))`, { eval: true });
+    track(worker);
     worker.once('error', reject);
     worker.once('exit', code => (code === 0 ? resolve() : reject(new UnpackError('verify_failed'))));
   });
@@ -70,10 +75,10 @@ function runtimeUnpack({
   verify = verifyInWorker, shorten = shortPath, freeBytes = async dir => {
     const stat = await fsp.statfs(dir);
     return stat.bavail * stat.bsize;
-  }, quietMs = QUIET_MS, spawn = spawnProcess, platform = process.platform,
+  }, quietMs = QUIET_MS, spawn = spawnProcess, platform = process.platform, retryMs = 5_000,
 }) {
   let state = { state: 'idle', done: 0, total: 0 };
-  let running = null, child = null, input = null, closed = false, recheck = null, background = Promise.resolve();
+  let running = null, child = null, input = null, worker = null, closed = false, recheck = null, background = Promise.resolve();
   const set = next => { state = Object.freeze({ ...next }); notify(state); };
 
   async function clean(base, keep) {
@@ -178,12 +183,16 @@ function runtimeUnpack({
 
   // A difference found in the background: the tree is not used again. Its marker goes, so the next start unpacks
   // it afresh, and the panel shows the reason now.
+  // A read that fails once may be a file held for a moment (an antivirus scan): one more try before deciding.
   async function checkInBackground({ dir, marker }) {
-    try { await verify(dir, resourcesPath, 'full'); } catch {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, retryMs));
       if (closed) return;
-      await fsp.rm(marker, REMOVE).catch(() => {});
-      set({ state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
+      try { return await verify(dir, resourcesPath, 'full', running => { worker = running; }); } catch {}
     }
+    if (closed) return;
+    await fsp.rm(marker, REMOVE).catch(() => {});
+    set({ state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
   }
 
   function start() {
@@ -213,6 +222,7 @@ function runtimeUnpack({
       closed = true;
       try { child?.kill(); } catch {}
       input?.destroy();
+      worker?.terminate().catch(() => {});
     },
   };
 }
