@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -25,35 +25,21 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.11'
-      - name: Fetch the candidate installer
-        uses: actions/download-artifact@v4
-        with:
-          name: fundstrace-windows-x64-candidate-48702290522
-          run-id: 48702290522
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/candidate
-      - name: Build the bundle as it is uploaded to the acceptance PC
+      - name: Build the bundle for the acceptance PC
         run: |
-          $bundle = Join-Path $env:RUNNER_TEMP 'ft-w2-bundle'
+          $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           New-Item -ItemType Directory -Path $bundle | Out-Null
           Invoke-WebRequest -Uri https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg -OutFile (Join-Path $bundle 'python.3.11.9.nupkg')
+          $sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $bundle 'python.3.11.9.nupkg'))))
+          if ($sha512 -ne '41On79FZ75irnOEBGFSjDV13j1nZb8m7EbB87SmQs1XwMEhrBwf3mMc8RCAXOrERh2qW6tWYFxi2BMTN1xxVjQ==') { throw 'nuget package digest' }
           python -m pip download --quiet --platform win_amd64 --python-version 3.11 --implementation cp --abi cp311 --only-binary=:all: --require-hashes -r requirements-dev.lock -d (Join-Path $env:RUNNER_TEMP 'wheels')
           Compress-Archive -Path (Join-Path $env:RUNNER_TEMP 'wheels') -DestinationPath (Join-Path $bundle 'wheels.zip')
           git archive --format=zip -o (Join-Path $bundle 'repo.zip') HEAD app tests contracts resources static desktop scripts desktop_backend.py requirements-dev.lock pyproject.toml
           Compress-Archive -Path w2kit/* -DestinationPath (Join-Path $bundle 'kit.zip')
-          Get-ChildItem -Recurse (Join-Path $env:RUNNER_TEMP 'candidate') | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          $setup = (Get-ChildItem -Recurse (Join-Path $env:RUNNER_TEMP 'candidate') -Filter '*.exe' | Where-Object Name -like 'FundsTrace-*' | Select-Object -First 1).FullName
-          "W2_BUNDLE=$bundle" >> $env:GITHUB_ENV
-          "W2_SETUP=$setup" >> $env:GITHUB_ENV
-      - name: Bootstrap and run the W2 kit
-        shell: powershell
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File w2kit/bootstrap_w2.ps1 -Bundle $env:W2_BUNDLE -Installer $env:W2_SETUP -Work 'C:\ft-w2' -Uninstall
-      - name: Keep the rehearsal evidence
-        if: always()
+          Get-ChildItem $bundle | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+      - name: Keep the bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: w2-rehearsal
-          path: |
-            C:\ft-w2\out
-            C:\ft-w2\bootstrap.transcript.txt
+          name: w2-bundle
+          path: ${{ runner.temp }}/bundle
+          retention-days: 3
