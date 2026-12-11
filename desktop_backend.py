@@ -83,7 +83,8 @@ def _valid_model_runtime(value):
             or set(value["weights"]) != set(_MODEL_ROLES)):
         return False
     review = value.get("review")
-    if review is not None and (type(review) is not dict or set(review) != {"runtime", "node"}
+    # The packaged review: its archive, the folder the backend unpacks it into, and its Node.
+    if review is not None and (type(review) is not dict or set(review) != {"archive", "unpackRoot", "node"}
                                or not all(absolute(path) for path in review.values())):
         return False
     return all(type(weight) is dict and set(weight) == {"path", "bytes", "sha256"} and absolute(weight["path"])
