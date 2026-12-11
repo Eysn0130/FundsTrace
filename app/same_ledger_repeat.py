@@ -60,6 +60,15 @@ REPREVIEW_MESSAGE = ("同账本同刻重复行的读法已更新：同一本方�
 LABEL = "同账本同刻重复行读法"
 # Plan entry: {position of a row left out: [position of the kept row, proof]}.
 PLAN_KEY = "_same_ledger_repeats"
+# Session entry: the ``[left-out position, kept position]`` pairs a preview
+# showed; a confirmation that reads others is refused (``REPREVIEW``).
+SESSION_KEY = "_same_ledger_repeat_rows"
+
+
+def shown(plan):
+    """The ``[left-out position, kept position]`` pairs of a bound plan, as a session records them."""
+    return [[int(pos), int(anchor)] for pos, (anchor, _proof) in sorted(
+        (plan.get(PLAN_KEY) or {}).items(), key=lambda item: int(item[0]))]
 # The record detail of a row left out: its proof, as compact JSON.
 DETAIL_FIELD = "same_ledger_repeat"
 # The most ways of leaving rows out a group is searched for (product of the
@@ -127,7 +136,12 @@ def movement(row):
 
 
 def _connects(exit_, group):
-    """Whether the next time group reads on from ``exit_``: each row the group's closing balance, or each the running one."""
+    """Whether the next time group reads on from ``exit_``: each row the group's closing balance, or each the running one.
+
+    A group whose rows all print one content may also read on as one posting
+    (each row ``exit_`` plus one movement): prints of one posting at
+    consecutive moments each prove their own group.
+    """
     if not group or any(row.balance is None for row in group):
         return False
     movements = {}
@@ -135,6 +149,14 @@ def _connects(exit_, group):
         movements.setdefault(row.posting, row.movement)
     if all(row.balance == exit_ + sum(movements.values()) for row in group):
         return True
+    if len({row.content for row in group}) == 1:
+        # The whole group prints one content (a repeat of its own, proved or
+        # not when its turn comes): read on as one posting, so a repeat at the
+        # next moment does not hide this one; the group's own proof still
+        # decides whether it is one.
+        single = exit_ + group[0].movement
+        if all(row.balance == single for row in group):
+            return True
     running, after = exit_, {}
     for row in group:
         if row.posting not in after:

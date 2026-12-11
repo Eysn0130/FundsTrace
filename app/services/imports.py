@@ -1323,6 +1323,11 @@ def _remember_posting_overlap(request, plan):
     request.pop(HOLD, None)
     if plan and plan.get(HOLD):
         request[HOLD] = plan[HOLD]
+    # The rows the same-ledger repeat reading (I7) wrote as repeats in this
+    # preview: the confirmation must read the same (_refuse_same_ledger_repeats).
+    request.pop(same_ledger_repeat.SESSION_KEY, None)
+    if plan is not None:
+        request[same_ledger_repeat.SESSION_KEY] = same_ledger_repeat.shown(plan)
 
 
 def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
@@ -3124,10 +3129,18 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
     """409 when a ready prepared before the same-ledger repeat reading (I7) now has rows it writes as repeats.
 
     The reading decides while binding, so it is compared there: without it no
-    row is a repeat, so the readings differ exactly when it found one.
+    row is a repeat, so the readings differ exactly when it found one. A ready
+    prepared under it records the repeats its preview showed
+    (``same_ledger_repeat.SESSION_KEY``); a confirmation that now reads other
+    repeats, or none, or some where the preview showed none, is refused the
+    same way (review of 01cc5d6f, M2).
     """
-    if (plan and plan.get(same_ledger_repeat.PLAN_KEY)
-            and _session_reading(request, same_ledger_repeat.RECEIPT_KEY) != same_ledger_repeat.VERSION):
+    if _session_reading(request, same_ledger_repeat.RECEIPT_KEY) != same_ledger_repeat.VERSION:
+        if plan and plan.get(same_ledger_repeat.PLAN_KEY):
+            _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
+        return
+    if (plan is not None and same_ledger_repeat.SESSION_KEY in request
+            and request[same_ledger_repeat.SESSION_KEY] != same_ledger_repeat.shown(plan)):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
@@ -4070,6 +4083,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[POSTING_IDENTITY_KEY] = stored[POSTING_IDENTITY_KEY]
                 if HOLD in stored:
                     request[HOLD] = stored[HOLD]
+                if same_ledger_repeat.SESSION_KEY in stored:
+                    request[same_ledger_repeat.SESSION_KEY] = stored[same_ledger_repeat.SESSION_KEY]
                 if stored_policy is not None:
                     request["reference_policy"] = stored_policy
                     if "reference_policy_basis" in stored:

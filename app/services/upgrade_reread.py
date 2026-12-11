@@ -530,16 +530,46 @@ def _diff():
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
     # Counted flows of equal facts the re-read now writes as one (the same-ledger
     # repeat reading, I7): every original row still names a flow of its facts, so
-    # none is unmatched above, yet the flows its rows used before are fewer
-    # now. Each flow beyond the first is counted as removed, with its amount.
-    merged = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
-                cast(b.amount as decimal(38,2)) amount
+    # none is unmatched above, yet the flows its rows used before may be fewer
+    # now. Rows link a flow before to a flow after of equal facts; over each
+    # connected set of such flows the net decrease (flows before less flows
+    # after, never below 0) is counted as removed, with its amount (review of
+    # 01cc5d6f, M4: rows moving between flows of a set that keeps its count
+    # remove nothing). A pair whose two flows link nowhere else is its own set
+    # of one each and is left out of the query.
+    pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
+                cast(cast(b.amount as decimal(38,2)) as varchar) amount
             from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
               and b.fact_digest is not distinct from a.fact_digest),
-            groups as (select aid, currency, count(distinct bid) - 1 n, any_value(amount) amount
-                       from pairs group by aid, currency having count(distinct bid) > 1)
-        select currency, cast(sum(n) as bigint) n, cast(sum(n * amount) as varchar) total
-        from groups group by currency order by currency""")
+            bd as (select bid from pairs group by bid having count(*) > 1),
+            ad as (select aid from pairs group by aid having count(*) > 1)
+        select * from pairs where bid in (select bid from bd) or aid in (select aid from ad)""")
+    parent = {}
+
+    def find(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for pair in pairs:
+        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
+        if left != right:
+            parent[left] = right
+    components = {}
+    for pair in pairs:
+        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
+                                                                "amount": Decimal(pair["amount"])})
+        entry["b"].add(pair["bid"])
+        entry["a"].add(pair["aid"])
+    totals = {}
+    for entry in components.values():
+        # Equal facts throughout a set: one currency and one amount.
+        if (n := len(entry["b"]) - len(entry["a"])) > 0:
+            found = totals.setdefault(entry["currency"], {"currency": entry["currency"], "n": 0, "total": Decimal("0.00")})
+            found["n"] += n
+            found["total"] += n * entry["amount"]
+    merged = [totals[currency] for currency in sorted(totals)]
     counts["removed"] += sum(row["n"] for row in merged)
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
@@ -560,7 +590,7 @@ def _diff():
         entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
                                                          "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
         entry["removed"] += row["n"]
-        entry["removed_amount"] += Decimal(row["total"])
+        entry["removed_amount"] += row["total"]
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
