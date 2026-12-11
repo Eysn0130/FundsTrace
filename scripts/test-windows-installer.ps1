@@ -41,7 +41,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -1029,26 +1029,67 @@ public static class FundsTraceUpdateWindowState {
         & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "\\?\$UnpackRoot"
         if (Test-Path -LiteralPath $UnpackRoot) { throw 'An earlier unpacked runtime could not be removed.' }
     }
-    function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds) {
+    # Start-up evidence: Main prints '[agent-workbench] <role> Host started {phase timings in ms, sinceLaunch}' when a
+    # Host is ready. Only those fixed lines are kept, and of them only named whole numbers; reading them never fails
+    # a step (a line not seen just leaves the evidence empty).
+    $AgentHostStarts = [Collections.Generic.List[object]]::new()
+    # The pipe is drained to its end whatever a line holds (a full pipe would stall the app): only reading itself
+    # stopping (end of output, a fault) ends it, and a line that does not parse is skipped.
+    function Read-AgentHostStarts($Reader, $State, [string]$Start, $Watch) {
+        while ($null -ne $State.Pending -and $State.Pending.IsCompleted) {
+            if ($State.Pending.IsFaulted -or $State.Pending.IsCanceled) { $State.Pending = $null; return }
+            $Line = $State.Pending.Result
+            if ($null -eq $Line) { $State.Pending = $null; return }
+            try { $State.Pending = $Reader.ReadLineAsync() } catch { $State.Pending = $null }
+            if ($Line -cnotmatch '\A\[agent-workbench\] (case|settings|tools) Host started (\{[^{}]{1,600}\})\r?\z') { continue }
+            $Role = $Matches[1]; $Json = $Matches[2]
+            try {
+                $Timings = [ordered]@{}
+                foreach ($Property in ($Json | ConvertFrom-Json).PSObject.Properties) {
+                    $Value = $Property.Value
+                    if ($Property.Name -cmatch '\A[A-Za-z]{1,40}\z' -and ($Value -is [int] -or $Value -is [long]) -and $Value -ge 0 -and $Value -le 3600000) {
+                        $Timings[$Property.Name] = [long]$Value
+                    }
+                }
+                if ($AgentHostStarts.Count -lt 16) {
+                    $AgentHostStarts.Add([ordered]@{ start = $Start; role = $Role; seenAfterSeconds = [math]::Round($Watch.Elapsed.TotalSeconds, 1); timings = $Timings })
+                }
+            } catch { }
+        }
+    }
+    function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds, [string]$Start) {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
-        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
+        $Output = [pscustomobject]@{ Pending = $App.StandardOutput.ReadLineAsync() }
         try {
-            while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
+            while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) {
+                Start-Sleep -Milliseconds 500
+                Read-AgentHostStarts $App.StandardOutput $Output $Start $Watch
+            }
             Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
             if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
-            while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }
+            while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) {
+                $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500
+                Read-AgentHostStarts $App.StandardOutput $Output $Start $Watch
+            }
+            Read-AgentHostStarts $App.StandardOutput $Output $Start $Watch
+            $Report.agentHostStarts = @($AgentHostStarts)
+            # A runner has no local model: a Host start there reuses its composition check more readily than an installed
+            # app whose model relay is on (its address is kept out of the check, but it is still another entry).
+            $WithModel = @($AgentHostStarts | Where-Object { $_.timings.Contains('localModel') -and $_.timings['localModel'] -eq 1 }).Count
+            $Report.agentHostStartsNote = $(if ($AgentHostStarts.Count -gt 0 -and $WithModel -eq 0) { 'No local model on this machine: these starts are optimistic for an installed app with its model.' } else { $null })
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
         }
     }
-    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600 'first'
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
     $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
     $Report.checks.harnessRuntimeUnpacked = 'passed'
     # A later start only checks the tree (a fresh unpack would delete the marker first and write it again).
     $Stage = 'harnessRuntimeKept'
-    Start-AgentApp 'Harness later start (check only, fixed wait)' { $false } 45
+    Start-AgentApp 'Harness later start (check only, fixed wait)' { $false } 45 'later'
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
         (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
     $Report.checks.harnessRuntimeKept = 'passed'
