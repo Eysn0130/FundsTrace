@@ -1,11 +1,13 @@
 """The review's stepwise investigation (G1') with a scripted review host and the import evidence tools."""
 import pytest
 
-from app.services.decisions import evidence, evidence_import, investigate, registry
+from app.services.decisions import evidence, evidence_import, evidence_pair, evidence_trace, investigate, registry
 from app.services.decisions.investigate import ReviewToolFailure, Step, as_review_tools, fixed, limited
 from app.services.desktop_model_trial import ProviderError
 from app.services.model_runtime import Unavailable
 from test_decisions_evidence_import import _LEDGER
+from test_decisions_evidence_pair import _GROUP
+from test_decisions_evidence_trace import _LEDGER as _TRACE_LEDGER
 
 
 OPTIONS = {"C2": "第2列", "C5": "第5列", "none": "无法判断"}
@@ -129,6 +131,67 @@ def test_a_tool_not_offered_for_the_question_leaves_the_step_to_answer(tools):
                                    schemas={**schemas, "compare_columns": None}, binding=BINDING,
                                    steps=fixed("compare_columns"))
     assert done.answer == "C2" and host.asked[0][1]["required"] == ["answer"]
+    assert done.steps[0] == {"step": 1, "offered": [], "reply": "skipped"}
+
+
+def test_a_fixed_look_not_offered_is_passed_and_the_next_look_still_runs(tools):
+    found, schemas, reads = tools
+    host = Host({"tool": "declarations", "target": {}}, {"answer": "C2"})
+    done = investigate.investigate(host, prompt="原问", options=OPTIONS, tools=found,
+                                   schemas={**schemas, "compare_columns": None}, binding=BINDING,
+                                   steps=fixed("compare_columns", "declarations"))
+    assert [step["reply"] for step in done.steps] == ["skipped", "look", "answer"]
+    assert done.answer == "C2" and len(reads) == 1
+
+
+@pytest.mark.parametrize("reply", [{"answer": ["C5"]}, {"answer": 5}, {"answer": {"x": 1}}])
+def test_an_answer_that_is_no_option_code_is_an_invalid_reply(tools, reply):
+    done = _run(Host(reply), tools, (Step(()),))
+    assert (done.answer, done.reason) == (None, "investigation_reply_invalid")
+
+
+def test_a_target_the_domain_refuses_is_an_invalid_reply(tools):
+    # The schema lets the same column twice through; the tool itself refuses it.
+    done = _run(Host({"tool": "compare_columns", "target": {"column": 5, "other": 5}}), tools,
+                fixed("compare_columns"))
+    assert done.reason == "investigation_reply_invalid" and done.steps[0]["tool_failure"] == "target_invalid"
+
+
+def test_an_over_budget_refusal_of_the_host_counts_as_over_budget(tools):
+    class Over(Host):
+        last_review_stage = "prompt_over_budget"
+    assert _run(Over(ProviderError("over")), tools, fixed("declarations")).reason == "input_over_budget"
+
+
+def test_same_pair_steps_take_record_numbers_and_cite_registered_records(monkeypatch):
+    monkeypatch.setattr(evidence_pair, "_read", lambda binding: _GROUP)
+    schemas = {name: evidence_pair.schema(name, len(_GROUP.records)) for name in evidence_pair.TOOLS}
+    options = {"same": "同一笔", "two": "两笔", "pending": "待核"}
+    host = Host({"tool": "group_list", "target": {}}, {"tool": "compare_numbers", "target": {"record": 1, "other": 2}},
+                {"answer": "same"})
+    done = investigate.investigate(host, prompt="原问", options=options, tools=evidence_pair.TOOLS, schemas=schemas,
+                                   binding={"case_id": 1}, steps=fixed("group_list", "compare_numbers"))
+    assert done.answer == "same" and ("S1", 1) in done.cited and all(len(place) == 2 for place in done.cited)
+    for target in ({"record": 4}, {"record": 1.0}, {"record": "1"}):
+        refused = investigate.investigate(Host({"tool": "same_time", "target": target}), prompt="原问",
+                                          options=options, tools=evidence_pair.TOOLS, schemas=schemas,
+                                          binding={"case_id": 1}, steps=fixed("same_time"))
+        assert refused.reason == "investigation_reply_invalid"
+
+
+def test_trace_steps_take_a_window_by_name(monkeypatch):
+    monkeypatch.setattr(evidence_trace, "_read", lambda binding: _TRACE_LEDGER)
+    schemas = {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}
+    options = {"5": "第5条出账", "pending": "待核"}
+    host = Host({"tool": "window_outflows", "target": {"window": "3days"}}, {"answer": "pending"})
+    done = investigate.investigate(host, prompt="原问", options=options, tools=evidence_trace.TOOLS, schemas=schemas,
+                                   binding={"case_id": 1}, steps=fixed("window_outflows"))
+    assert done.answer == "pending" and done.steps[0]["target"] == {"window": "3days"}
+    assert done.cited and all(place[0] == "S" for place in done.cited)
+    refused = investigate.investigate(Host({"tool": "window_outflows", "target": {"window": "month"}}),
+                                      prompt="原问", options=options, tools=evidence_trace.TOOLS, schemas=schemas,
+                                      binding={"case_id": 1}, steps=fixed("window_outflows"))
+    assert refused.reason == "investigation_reply_invalid"
 
 
 def test_steps_must_end_with_an_answer_and_name_known_tools(tools):
@@ -160,3 +223,18 @@ def test_host_tools_bind_the_question_and_refuse_targets_outside_it(tools):
     assert refused.value.args == ("target_invalid",)
     with pytest.raises(ReviewToolFailure):
         profile.run({"column": 5, "case_id": 2})
+    compare = as_review_tools(found, schemas, BINDING)[1]
+    with pytest.raises(ReviewToolFailure) as refused:
+        compare.run({"column": 5, "other": 5})
+    assert refused.value.args[0] == "target_invalid" and "column" in refused.value.args[1]
+
+
+def test_host_tools_report_a_stale_original_by_its_code(tools, monkeypatch):
+    found, schemas, _reads = tools
+
+    def gone(_binding):
+        raise evidence.Unavailable("stale")
+    monkeypatch.setattr(evidence_import, "_read", gone)
+    with pytest.raises(ReviewToolFailure) as failed:
+        as_review_tools(found, schemas, BINDING)[0].run({"column": 5})
+    assert failed.value.args == ("stale",)

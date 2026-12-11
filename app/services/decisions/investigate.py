@@ -18,6 +18,9 @@ An investigation never adopts anything: its answer is a hint for the user's
 confirmation (prefill, never preselected) and its chain of steps is the
 receipt AGENTS asks for. The chain keeps digests, tool names, targets, counts
 and cited positions, never the material, a finding's text or a model reply.
+An import citation names its member path, which may carry a holder's name:
+the chain lives in memory, and anything written to `model_attempts` or a
+shared log must code or digest it first.
 """
 from collections.abc import Mapping
 from hashlib import sha256
@@ -91,7 +94,7 @@ def _schema(step, schemas, options):
     shapes = [{"type": "object", "additionalProperties": False, "required": ["tool", "target"],
                "properties": {"tool": {"type": "string", "enum": [name]}, "target": schemas[name]}}
               for name in offered]
-    if not step.tools or step.may_answer or not offered:
+    if not step.tools or step.may_answer:
         shapes.append({"type": "object", "additionalProperties": False, "required": ["answer"],
                        "properties": {"answer": {"type": "string", "enum": list(options)}}})
     return (shapes[0] if len(shapes) == 1 else {"anyOf": shapes}), offered
@@ -104,7 +107,8 @@ def _fits(value, schema):
     for key, rule in schema.get("properties", {}).items():
         item = value[key]
         if "enum" in rule:
-            if item not in rule["enum"] or type(item) is bool:
+            kind = {"integer": int, "string": str}.get(rule.get("type"))
+            if kind is None or type(item) is not kind or item not in rule["enum"]:
                 return False
         elif rule.get("type") == "integer":
             if type(item) is not int or item < rule.get("minimum", item):
@@ -116,7 +120,7 @@ def _fits(value, schema):
 
 def _instruction(step, offered, descriptions, options):
     if not offered:
-        return "现在作答：只回答一个选项代号（" + "、".join(options) + "）。"
+        return "现在作答，只回答一个选项代号：\n" + "\n".join(f"{code}：{label}" for code, label in options.items())
     lines = ["这一步" + ("可以查一项证据，或者直接作答：" if step.may_answer else "先查一项证据：")]
     lines += [f"- {name}：{descriptions[name]}" for name in offered]
     lines.append("查证据就给出 tool 和 target；" + ("证据已足够时给出 answer（选项代号）。" if step.may_answer
@@ -142,7 +146,9 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     option codes to labels; `tools` is the domain's `TOOLS`; `schemas` maps a
     tool name to its target schema closed to this question (None: not offered
     here); `binding` is passed to every tool, never chosen by the model.
-    `deadline` is a `time.monotonic()` value; `max_chars` bounds a step's text.
+    `deadline` is a `time.monotonic()` value checked before each step: a call
+    already asked runs to the provider's own time limit. `max_chars` bounds a
+    step's text.
     `errors` are the argument errors a tool raises for a target it refuses
     (by default the evidence modules' own). A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
@@ -161,6 +167,10 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         if deadline is not None and time.monotonic() >= deadline:
             return ended("investigation_timeout")
         schema, offered = _schema(step, schemas, options)
+        if step.tools and not offered:
+            # None of the step's tools applies to this question: the step is passed, the next one runs.
+            receipts.append({"step": number, "offered": [], "reply": "skipped"})
+            continue
         text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, options)])
         receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
                    "prompt_sha256": _digest(text), "prompt_chars": len(text)}
@@ -174,8 +184,11 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             raise
         except ProviderError:
             receipt["reply"] = "unserved"
+            if getattr(provider, "last_review_stage", None) == "prompt_over_budget":
+                return ended("input_over_budget")
             return ended("investigation_unserved")
-        if (type(reply) is dict and set(reply) == {"answer"} and reply["answer"] in options
+        if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
+                and reply["answer"] in options
                 and receipt["may_answer"]):
             receipt["reply"] = "answer"
             receipt["answer"] = reply["answer"]
@@ -216,7 +229,8 @@ class ReviewTool(NamedTuple):
 
 
 class ReviewToolFailure(Exception):
-    """A tool that could not answer; `args[0]` is its code (stale, binding_invalid, target_invalid, ...)."""
+    """A tool that could not answer; `args[0]` is its code (stale, binding_invalid, target_invalid, ...),
+    `args[1]`, for target_invalid from the domain, its one line on what to send."""
 
 
 def as_review_tools(tools, schemas, binding, *, errors=None):
@@ -233,8 +247,9 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
                 finding = tools[name].run(binding, arguments)
             except EvidenceUnavailable as exc:
                 raise ReviewToolFailure(exc.args[0] if exc.args else "unavailable") from None
-            except errors:
-                raise ReviewToolFailure("target_invalid") from None
+            except errors as exc:
+                # The domain's one line on what to send names tools, columns and record numbers only.
+                raise ReviewToolFailure("target_invalid", str(exc)) from None
             places = _cited(finding)
             return finding.text, {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
                                   "numbers": _receipt_numbers(finding.numbers),
