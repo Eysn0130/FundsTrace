@@ -93,6 +93,70 @@ class TransactionRollbackError(RuntimeError):
     """A nested failure prevented the enclosing transaction from committing."""
 
 
+_MEMORY_UNITS = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
+                 'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
+# The engine's default buffer budget as first read in this process (bytes), None until then.
+_engine_memory = None
+# A long write (an upgrade re-read) may use a quarter of physical memory, at
+# most 4 GiB: 16 GB machines get 4 GiB, 8 GB ones 2 GiB, beside the 2+1 model
+# and Python, which live outside DuckDB's budget.
+HEADROOM_SHARE = decimal.Decimal(1) / 4
+HEADROOM_CAP = 4 * 1024**3
+
+
+def memory_bytes(text):
+    """Bytes of a DuckDB memory setting as the engine prints it ("1.0 GiB")."""
+    amount, unit = text.split()
+    return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
+
+
+def headroom_bytes(current):
+    """The buffer budget a long write runs under: never below ``current`` (bytes)."""
+    if not _engine_memory:
+        return current
+    physical = decimal.Decimal(_engine_memory) / decimal.Decimal("0.8")
+    # The engine prints its default truncated ("12.7 GiB" on 16 GiB): the share is
+    # rounded to 256 MiB, so a 16 GB machine gets 4 GiB and an 8 GB one 2 GiB.
+    step = 256 * 1024**2
+    share = int((physical * HEADROOM_SHARE / step).to_integral_value(rounding=decimal.ROUND_HALF_UP)) * step
+    return max(current, min(share, HEADROOM_CAP))
+
+
+@contextmanager
+def memory_headroom():
+    """Raise DuckDB's buffer budget for one long write and put it back afterwards.
+
+    An upgrade re-read keeps a whole case's new and withdrawn rows in one
+    transaction; under the interactive 1 GiB budget its queries run at the
+    limit (review of the RR investigation, 2026-12-11). The budget is global
+    to the instance, so it is set and reset as ``import_transaction`` sets its
+    optimizer policy: under the write lock and read admission, outside any SQL
+    transaction (also after a transaction a query aborted). A failed reset is
+    recorded and never changes the write's outcome.
+    """
+    _require_writable()
+    with _lock:
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("memory headroom is set outside a transaction")
+        c = con()
+        with _read_admission:
+            previous = c.execute("select current_setting('memory_limit')").fetchone()[0]
+            target = headroom_bytes(memory_bytes(previous))
+            raised = target > memory_bytes(previous)
+            if raised:
+                c.execute(f"set memory_limit='{target // 1024**2}MiB'")
+        try:
+            yield target
+        finally:
+            if raised:
+                try:
+                    with _read_admission:
+                        c.execute("set memory_limit=?", [previous])
+                except Exception as error:  # noqa: BLE001 - the write's outcome stands
+                    from . import diagnostics
+                    diagnostics.record("memory_headroom_reset_failed", error=error)
+
+
 @contextmanager
 def import_transaction():
     """Keep import joins in their declared order while new rows lack statistics.
@@ -851,13 +915,17 @@ def con():
                 # preserve lower engine settings instead of raising them.
                 if int(candidate.execute("select current_setting('threads')").fetchone()[0]) > 4:
                     candidate.execute("set threads=4")
-                memory, unit = candidate.execute("select current_setting('memory_limit')").fetchone()[0].split()
-                units = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
-                         'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
+                global _engine_memory
+                engine = memory_bytes(candidate.execute("select current_setting('memory_limit')").fetchone()[0])
+                if _engine_memory is None:
+                    # The engine's own default (80% of physical memory), read
+                    # before this process lowers it: ``memory_headroom`` derives
+                    # the machine's memory from it, with no platform code.
+                    _engine_memory = engine
                 # The engine formats this value by truncating; equality must
                 # also set the cap. Leave room for Python and native vectors,
                 # which are outside DuckDB's buffer-manager budget.
-                if decimal.Decimal(memory) * units[unit] >= 1024**3:
+                if engine >= 1024**3:
                     candidate.execute("set memory_limit='1GiB'")
                 candidate.execute("begin transaction")
                 for stmt in SCHEMA.strip().split(";"):

@@ -49,6 +49,7 @@ candidates) fold like any other: the rule needs no reference proof.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from bisect import bisect_left, bisect_right
 from array import array
 from collections import Counter, defaultdict, deque
@@ -1277,78 +1278,97 @@ def _pending_candidates(case_id, used):
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
     records each opposite record may answer), for one group with no pairing."""
-    rows = db.q_raw(f"""with base as (
-            select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+    # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
+    # narrow projection of effective_flows read once, and only the chosen records' display
+    # columns are read whole (a large case has some thousand candidates among 10^5 flows;
+    # reading every flow whole held about 1 GiB). Both reads see one transaction.
+    reader = getattr(db._read_state, "connection", None)
+    with nullcontext() if reader is not None else db.transaction():
+        chosen = db.q_raw(f"""with ef as materialized (
+                select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
+                    raw_payer_account,raw_payee_account,payer_name,payee_name
+                from effective_flows where case_id=?
+            ), base as materialized (
+                select e.* from ef e
+                where e.amount>0 and e.currency in {_CURRENCIES_SQL}
+                  and coalesce(e.payer_account,'')<>'' and coalesce(e.payee_account,'')<>''
+                  and e.payer_account<>e.payee_account
+                  and e.self_account in (e.payer_account,e.payee_account)
+                  and e.trade_time is not null
+                  -- Two records sharing one scoped reference whose stated facts
+                  -- differ (a second apart, say) are no confirmed event and no
+                  -- rule pair, but the user may still judge them.
+                  and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
+                                  and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+            ), own as (
+                select distinct self_account account from ef where coalesce(self_account,'')<>''
+            ), named as (
+                select distinct self_account account,own_name from ef where coalesce(own_name,'')<>''
+            ), loose as (
+                select b.id,b.self_account=b.payer_account paying,b.payer_account,b.payee_account,b.amount,b.currency,
+                    case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
+                    trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
+                from base b
+            ), digits as (
+                -- A masked or scientific-notation number whose visible digits fit
+                -- an own account links to it by the digits (F15/F12), whatever the name.
+                select l.id,m.account from loose l join base b on b.id=l.id
+                    join account_partial_matches m on m.case_id=? and m.flow_id=l.id
+                        and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+                where m.account in (select account from own) and l.counter not in (select account from own)
+            ), ambiguous as (
+                select id from digits group by id having count(distinct account)>1
+            ), opposite as (
+                select l.id partial_id,o.id from loose l join digits d on d.id=l.id join base o on o.self_account=d.account
+                    and o.amount=l.amount and o.currency=l.currency
+                    and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
+                             else o.payee_account=l.payee_account and o.payer_account=d.account end
+                where l.id in (select id from ambiguous)
+            ), fits as (
+                select l.id,n.account from loose l join named n on n.own_name=l.counter_name
+                union select id,account from digits
+                -- A spelling of the same digits that does not join (split at other
+                -- places, or under another name) may still be the account (F15).
+                union select l.id,m.account from loose l join base b on b.id=l.id
+                    join account_spelling_matches m on m.case_id=?
+                        and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+            ), linked as (
+                select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
+                where l.counter not in (select account from own) and n.account<>l.counter
+                  and l.id not in (select id from ambiguous)
+                  and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
+                      and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
+                               else o.payee_account=l.payee_account and o.payer_account=n.account end)
+                group by l.id,l.paying having count(distinct n.account)=1
+            ), keyed as (
+                select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
+                    case when not k.paying then k.link_account end link_payer,
+                    case when k.paying then k.link_account end link_payee
+                from base b left join linked k on k.id=b.id
+            ), keys as (
+                select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
+                from keyed group by all having count(distinct self_account)>1
+            ) select b.id,b.link_payer,b.link_payee,
+                (select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
+                b.id in (select partial_id from opposite) ambiguous
+            from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
+                and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
+              or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
+            [case_id, case_id, case_id, case_id])
+        found = {row["id"]: row for row in chosen}
+        rows = db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
                 exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                        and m.status='conflict') event_conflict
-            from effective_flows f
-            where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
-              and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-              and f.payer_account<>f.payee_account
-              and f.self_account in (f.payer_account,f.payee_account)
-              and f.trade_time is not null
-              -- Two records sharing one scoped reference whose stated facts
-              -- differ (a second apart, say) are no confirmed event and no
-              -- rule pair, but the user may still judge them.
-              and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
-        ), own as (
-            select distinct self_account account from effective_flows where case_id=? and coalesce(self_account,'')<>''
-        ), named as (
-            select distinct self_account account,trim(self_name) own_name from effective_flows
-            where case_id=? and coalesce(trim(self_name),'')<>''
-        ), loose as (
-            select b.id,b.self_account=b.payer_account paying,b.payer_account,b.payee_account,b.amount,b.currency,
-                case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
-                trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
-            from base b
-        ), digits as (
-            -- A masked or scientific-notation number whose visible digits fit
-            -- an own account links to it by the digits (F15/F12), whatever the name.
-            select l.id,m.account from loose l join base b on b.id=l.id
-                join account_partial_matches m on m.case_id=? and m.flow_id=l.id
-                    and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
-            where m.account in (select account from own) and l.counter not in (select account from own)
-        ), ambiguous as (
-            select id from digits group by id having count(distinct account)>1
-        ), opposite as (
-            select l.id partial_id,o.id from loose l join digits d on d.id=l.id join base o on o.self_account=d.account
-                and o.amount=l.amount and o.currency=l.currency
-                and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
-                         else o.payee_account=l.payee_account and o.payer_account=d.account end
-            where l.id in (select id from ambiguous)
-        ), fits as (
-            select l.id,n.account from loose l join named n on n.own_name=l.counter_name
-            union select id,account from digits
-            -- A spelling of the same digits that does not join (split at other
-            -- places, or under another name) may still be the account (F15).
-            union select l.id,m.account from loose l join base b on b.id=l.id
-                join account_spelling_matches m on m.case_id=?
-                    and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
-        ), linked as (
-            select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
-            where l.counter not in (select account from own) and n.account<>l.counter
-              and l.id not in (select id from ambiguous)
-              and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
-                  and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
-                           else o.payee_account=l.payee_account and o.payer_account=n.account end)
-            group by l.id,l.paying having count(distinct n.account)=1
-        ), keyed as (
-            select b.*,case when not k.paying then k.link_account end link_payer,case when k.paying then k.link_account end link_payee
-            from base b left join linked k on k.id=b.id
-        ), keys as (
-            select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
-            from keyed group by all having count(distinct self_account)>1
-        ) select b.*,(select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
-            b.id in (select partial_id from opposite) ambiguous
-        from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
-            and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
-          or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
-        order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id, case_id])
+            from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+            order by f.trade_time,f.id""", [case_id, sorted(found)]) if found else []
+    for row in rows:
+        more = found[row["id"]]
+        row.update(link_payer=more["link_payer"], link_payee=more["link_payee"],
+                   ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"])
     # Both records of a proven reversal pair are no candidates; any other marked record waits for
     # judgment and never folds by rule (_reversals).
     reversals, paired = _reversals(case_id)
