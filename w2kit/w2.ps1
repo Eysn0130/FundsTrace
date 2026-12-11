@@ -27,9 +27,9 @@ function Get-Parallel([string]$Url, [string]$Target) {
     L "downloaded $(Split-Path -Leaf $Target) bytes=$size"
 }
 
-$BundleUrl = '__BUNDLE_URL__'
-$CandidateUrl = '__CANDIDATE_URL__'
-$CandidateSha = '__CANDIDATE_SHA256__'
+$BundleUrl = 'https://productionresultssa32.blob.core.windows.net/actions-results/8fab4dab-e020-4ef8-ab46-1dec9653355a/workflow-job-run-7fcb5569-1c40-56c8-8921-0c6db1ad74ca/artifacts/cfa98518f3a1bffd6599603c797b5bff555809425e86d760f163c977effdf30e.zip?rscd=attachment%3B+filename%3D%22w2-bundle.zip%22&rsct=application%2Fzip&se=2026-12-11T06%3A44%3A38Z&sig=hNV6HncSBQn2zyMHxarkLwIV472iVZ9fTM%2Fz0J9jBJo%3D&ske=2026-12-11T08%3A33%3A07Z&skoid=ca7593d4-ee42-46cd-af88-8b886a2f84eb&sks=b&skt=2026-12-11T04%3A33%3A07Z&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skv=2025-11-05&sp=r&spr=https&sr=b&st=2026-12-11T06%3A34%3A33Z&sv=2025-11-05'
+$CandidateUrl = 'https://productionresultssa11.blob.core.windows.net/actions-results/c07630e4-d683-4160-b549-4562fb977cc7/workflow-job-run-a2953928-60c8-5777-a0bc-f0d2b2a70b40/artifacts/c8a7389a6a5f977cca9f6acc5e4a1593c93db0fd40b199e86733028af97ca4d0.zip?rscd=attachment%3B+filename%3D%22fundstrace-windows-x64-candidate-48721641107.zip%22&rsct=application%2Fzip&se=2026-12-11T06%3A44%3A41Z&sig=mTw340oRwlU7oLL8bDvexw1OuLwbxre9Ab6v1qkLBKU%3D&ske=2026-12-11T08%3A44%3A03Z&skoid=ca7593d4-ee42-46cd-af88-8b886a2f84eb&sks=b&skt=2026-12-11T04%3A44%3A03Z&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skv=2025-11-05&sp=r&spr=https&sr=b&st=2026-12-11T06%3A34%3A36Z&sv=2025-11-05'
+$CandidateSha = 'DB4BE842D4BED7DA8ACE1ACF5DA71D0BBA08209A7A7370847808CF5398C57078'
 L "user=$env:USERNAME os=$((Get-CimInstance Win32_OperatingSystem).Caption) defender=$((Get-MpComputerStatus).RealTimeProtectionEnabled)"
 if ($Step -in 'all', 'download') {
     Get-Parallel $BundleUrl (Join-Path $Root 'bundle.zip')
