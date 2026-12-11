@@ -88,46 +88,150 @@ window.__ModuleLoader__.load({
           // The upstream sheet paints a light canvas even in its dark theme; in the dark appearance it is dimmed (no white page).
           'html[data-ft-embed=preview][data-ft-dark] [data-excel-preview]{filter:invert(.88) hue-rotate(180deg)}',
           'html[data-ft-embed=preview] [data-rightbar-col] [style*="--dsh-sidebar-right-panel-width"]{--dsh-sidebar-right-panel-width:100%!important;width:100%!important;left:0!important;inset-inline-start:0!important}',
+          'html[data-ft-embed=preview] [data-ft-icon-host] > :not([data-ft-icon]){display:none!important}',
+          'html[data-ft-embed=preview] [data-ft-icon-host] > svg[data-ft-icon]{display:block;flex:none;pointer-events:none}',
         ].join('\n');
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
         fundstraceLocale(ctx);
-        let current = null, watched = null, unwatch = () => {}, queued = false;
-        const catalogs = new Map(), runSince = new Map();
+        let current = null, watched = null, unwatch = () => {}, queued = false, disposed = false;
+        let uiSession = null, syncOrb = () => {};
+        const listeners = new Set(), catalogs = new Map(), runSince = new Map(), eventWatches = new Map(), actKeys = new Map();
         let restoreTokens = () => {};
 
         function binding(id) { return id ? ctx.sessions.binding(id) : undefined; }
+        function hasPendingInteraction(id) {
+          if (uiSession?.pendingInteractions?.getSnapshot?.()?.get?.(id) !== undefined) return true;
+          const b = binding(id);
+          const qSnap = b?.session?.projections?.faceOf?.('userQuestions')?.getSnapshot?.();
+          if (Array.isArray(qSnap?.active) && qSnap.active.length) {
+            const inbox = b?.session?.projections?.faceOf?.('inbox')?.getSnapshot?.();
+            const queuedIds = new Set();
+            for (const msg of [...(inbox?.['next-step'] || []), ...(inbox?.['next-turn'] || [])]) {
+              if (msg?.source?.kind === 'user-question-reply' && typeof msg.source.callId === 'string') queuedIds.add(msg.source.callId);
+            }
+            if (qSnap.active.some(row => !(row.state === 'continued' && queuedIds.has(row.callId)))) return true;
+          }
+          return false;
+        }
         // Derive FundsTrace matrix-orb state (3x3..6x6) from live Harness signals without touching upstream code.
         function activityOf(id, isRunning) {
           if (!isRunning) { runSince.delete(id); return null; }
-          if (!runSince.has(id)) runSince.set(id, Date.now());
-          const elapsed = (Date.now() - runSince.get(id)) / 1000;
-          if (id === current) {
-            const card = document.querySelector('[data-conversation-variant=main] [data-composer-seat] [data-composer-card]');
-            if (card && !card.getClientRects().length) return {state: 'waiting', density: 3};
-          }
+          if (hasPendingInteraction(id)) return {state: 'waiting', density: 3};
           const entries = binding(id)?.session?.eventSource?.getSnapshot?.()?.entries || [];
-          let tools = 0, lastKind = '';
-          for (let i = Math.max(0, entries.length - 24); i < entries.length; i++) {
-            const ev = entries[i]?.type === 'event' ? entries[i].event : entries[i];
-            const type = String(ev?.type || '').toLowerCase();
-            if (!type) continue;
-            if (/tool|search|read|exec|call|command/.test(type)) { tools++; lastKind = 'searching'; }
-            else if (/text|delta|content|output|answer|reply/.test(type) && !/reason|think/.test(type)) lastKind = 'composing';
-            else if (/reason|think|plan|analysis/.test(type)) lastKind = 'thinking';
-            else if (/approval|question|permission|confirm/.test(type)) lastKind = 'waiting';
+          let startIdx = -1, endIdx = -1, turnStartTime = null;
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const entry = entries[i];
+            if (entry?.type !== 'event') continue;
+            const t = entry.event?.type;
+            if (endIdx < 0 && t === 'turn/end') endIdx = i;
+            if (t === 'turn/start') {
+              startIdx = i;
+              if (typeof entry.event?.time === 'number') turnStartTime = entry.event.time;
+              break;
+            }
           }
-          if (lastKind === 'waiting') return {state: 'waiting', density: 3};
-          if (lastKind === 'composing') return {state: 'composing', density: 4};
-          if (elapsed >= 25 || tools >= 6) return {state: 'solving', density: 6};
-          if (elapsed >= 12 || tools >= 3) return {state: 'solving', density: 5};
-          if (lastKind === 'searching') return {state: 'searching', density: 4};
+          const turnKey = startIdx >= 0 ? String(entries[startIdx]?.event?.seq ?? startIdx) : 'none:' + endIdx;
+          const tracked = runSince.get(id);
+          if (!tracked || tracked.key !== turnKey) {
+            runSince.set(id, {key: turnKey, at: turnStartTime || Date.now()});
+          }
+          const elapsed = Math.max(0, (Date.now() - runSince.get(id).at) / 1000);
+          if (endIdx > startIdx) return {state: 'thinking', density: 3};
+
+          const toolCalls = new Set(), inFlight = new Set(), waitingCalls = new Set();
+          let phase = 'thinking';
+          for (let i = Math.max(0, startIdx); i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry?.type !== 'event' && entry?.type !== 'transient') continue;
+            const ev = entry.event;
+            const type = ev?.type;
+            if (!type) continue;
+            if (type === 'turn/start' || type === 'step/start' || type === 'llm/retry') {
+              phase = 'thinking';
+            } else if (type === 'request/context') {
+              // Preparing model request context is not assistant output.
+            } else if (type === 'assistant/live-chunk') {
+              const chunk = ev.data?.chunk;
+              const ct = chunk?.type;
+              if (ct === 'reasoning-delta' || (ct === 'block-start' && chunk.blockType === 'reasoning')) {
+                phase = 'thinking';
+              } else if (ct === 'tool-call-delta' || (ct === 'block-start' && chunk.blockType === 'tool-call')) {
+                const cid = chunk.id != null ? String(chunk.id) : '';
+                if (cid) toolCalls.add(cid);
+                phase = 'searching';
+              } else if (ct === 'text-delta') {
+                if (typeof chunk.text === 'string' && (chunk.text.trim() !== '' || phase === 'composing')) phase = 'composing';
+              } else if (ct === 'block-end') {
+                const bt = chunk.block?.type;
+                if (bt === 'tool-call') phase = 'searching';
+                else if (bt === 'text' && String(chunk.block?.text || '').trim() !== '') phase = 'composing';
+                else if (bt === 'reasoning') phase = 'thinking';
+              }
+            } else if (type === 'tool/call' || type === 'tool/ptc-dispatch-start') {
+              const cid = String(ev.data?.callId ?? ev.data?.subCallId ?? ev.seq ?? toolCalls.size);
+              toolCalls.add(cid);
+              inFlight.add(cid);
+              if (ev.data?.name === 'ask_user_question' || ev.data?.name === 'request_user_input') waitingCalls.add(cid);
+              phase = 'searching';
+            } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+              const cid = String(ev.data?.message?.source?.callId ?? ev.data?.callId ?? ev.data?.subCallId ?? '');
+              if (cid) { inFlight.delete(cid); waitingCalls.delete(cid); }
+              phase = inFlight.size > 0 ? 'searching' : 'thinking';
+            } else if (type === 'assistant/message') {
+              const blocks = Array.isArray(ev.data?.message?.content) ? ev.data.message.content : [];
+              for (const block of blocks) {
+                if (block?.type === 'tool-call' || block?.type === 'tool_use') phase = 'searching';
+                else if (block?.type === 'text' && String(block.text || '').trim() !== '') phase = 'composing';
+                else if (block?.type === 'reasoning' && String(block.text || '').trim() !== '') phase = 'thinking';
+              }
+            } else if (type === 'turn/end') {
+              return null;
+            }
+          }
+          if (waitingCalls.size > 0) return {state: 'waiting', density: 3};
+          if (phase === 'composing') return {state: 'composing', density: 4};
+          if (inFlight.size > 0 || phase === 'searching') {
+            if (toolCalls.size >= 6) return {state: 'solving', density: 6};
+            if (toolCalls.size >= 3) return {state: 'solving', density: 5};
+            return {state: 'searching', density: 4};
+          }
+          if (elapsed >= 25 || toolCalls.size >= 6) return {state: 'solving', density: 6};
+          if (elapsed >= 12 || toolCalls.size >= 3) return {state: 'solving', density: 5};
           return {state: 'thinking', density: 3};
         }
-        if (!previewing) composerSkin(ctx, () => {
+        if (!previewing) syncOrb = composerSkin(ctx, () => {
           const live = binding(current)?.session.getSnapshot();
           return activityOf(current, Boolean(live?.running)) || {state: 'thinking', density: 3};
         });
+        function syncEventWatches() {
+          const list = ctx.sessions.list.getSnapshot();
+          const activeIds = new Set();
+          for (const id of list.ids) if (list.byId[id]?.running) activeIds.add(id);
+          if (current) activeIds.add(current);
+          for (const [id, entry] of [...eventWatches]) {
+            const b = binding(id);
+            if (!activeIds.has(id) || !b || entry.session !== b.session) {
+              entry.stop(); eventWatches.delete(id); actKeys.delete(id);
+            }
+          }
+          for (const id of activeIds) {
+            const b = binding(id);
+            if (!b || eventWatches.has(id)) continue;
+            const session = b.session;
+            const stop = session.eventSource.subscribe(() => {
+              const run = Boolean(session.getSnapshot()?.running ?? ctx.sessions.list.getSnapshot().byId[id]?.running);
+              const act = activityOf(id, run);
+              const key = act ? act.state + ':' + act.density : '';
+              if (actKeys.get(id) !== key) {
+                actKeys.set(id, key);
+                if (id === current) syncOrb();
+                emit();
+              }
+            });
+            eventWatches.set(id, {session, stop});
+          }
+        }
         function snapshot() {
           const list = ctx.sessions.list.getSnapshot();
           const ws = ctx.workspaces.list.getSnapshot();
@@ -151,20 +255,34 @@ window.__ModuleLoader__.load({
           };
         }
         function emit() {
+          if (disposed) return;
           const b = binding(current);
           if (b !== watched) {
             unwatch();
             watched = b;
             unwatch = b ? b.session.subscribe(emit) : () => {};
           }
+          syncEventWatches();
           if (queued) return;
           queued = true;
           queueMicrotask(() => {
             queued = false;
+            if (disposed) return;
+            syncOrb();
             const state = snapshot();
-            for (const listener of listeners) { try { listener(state); } catch { /* One panel cannot stop another. */ } }
+            for (const listener of [...listeners]) {
+              if (!listeners.has(listener)) continue;
+              try { listener(state); } catch { /* One panel cannot stop another. */ }
+            }
           });
         }
+        ctx.inject(['uiSession'], scope => {
+          uiSession = scope.uiSession;
+          scope.effect(() => scope.uiSession.pendingInteractions.subscribe(() => { syncOrb(); emit(); }), 'fundstrace: pending interactions');
+          scope.effect(() => () => { if (uiSession === scope.uiSession) uiSession = null; }, 'fundstrace: uiSession ref');
+          syncOrb();
+          emit();
+        });
         ctx.effect(() => ctx.sessions.list.subscribe(emit), 'fundstrace: session list');
         // Upstream navigation (branching a message, opening a referenced or subagent Session) moves the main view;
         // the panel follows it so its session row, avatar and canvas binding stay with what is shown.
@@ -177,7 +295,16 @@ window.__ModuleLoader__.load({
           ctx.effect(() => () => follow.disconnect(), 'fundstrace: follow navigation');
         }
         ctx.effect(() => ctx.workspaces.list.subscribe(emit), 'fundstrace: workspace list');
-        ctx.effect(() => () => { unwatch(); listeners.clear(); delete window.FundsHarnessEmbed; }, 'fundstrace: bridge');
+        ctx.effect(() => () => {
+          disposed = true;
+          unwatch();
+          for (const entry of eventWatches.values()) entry.stop();
+          eventWatches.clear();
+          actKeys.clear();
+          runSince.clear();
+          listeners.clear();
+          delete window.FundsHarnessEmbed;
+        }, 'fundstrace: bridge');
 
         async function face(id) {
           for (let i = 0; i < 200; i++) {
@@ -328,12 +455,29 @@ window.__ModuleLoader__.load({
             event.preventDefault(); event.stopImmediatePropagation();
             window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
           };
+          const SVG_NS = 'http://www.w3.org/2000/svg';
           const FT_ICONS = '/__agent/ui/navigation/art/icons.svg';
           const swapIcon = (button, iconId, size = '16') => {
-            const glyph = button?.querySelector('svg');
-            if (!glyph) return;
-            if (glyph.getAttribute('data-ft-icon') === iconId) return;
-            glyph.outerHTML = '<svg data-ft-icon="' + iconId + '" aria-hidden="true" width="' + size + '" height="' + size + '"><use href="' + FT_ICONS + '#' + iconId + '"></use></svg>';
+            if (!button) return;
+            let own = button.querySelector(':scope > svg[data-ft-icon]');
+            if (!own) {
+              if (!button.querySelector('svg')) return;
+              own = document.createElementNS(SVG_NS, 'svg');
+              own.setAttribute('aria-hidden', 'true');
+              own.setAttribute('width', size);
+              own.setAttribute('height', size);
+              const use = document.createElementNS(SVG_NS, 'use');
+              own.append(use);
+              button.append(own);
+              button.setAttribute('data-ft-icon-host', '');
+            }
+            if (own.getAttribute('data-ft-icon') === iconId) return;
+            own.setAttribute('data-ft-icon', iconId);
+            own.firstElementChild?.setAttribute('href', FT_ICONS + '#' + iconId);
+          };
+          const clearIcons = () => {
+            for (const el of document.querySelectorAll('svg[data-ft-icon]')) el.remove();
+            for (const host of document.querySelectorAll('[data-ft-icon-host]')) host.removeAttribute('data-ft-icon-host');
           };
           const name = () => {
             const label = backLabel();
@@ -394,7 +538,7 @@ window.__ModuleLoader__.load({
             }
           };
           window.addEventListener('message', closeFile);
-          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
+          ctx.effect(() => () => { naming.disconnect(); clearIcons(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).
@@ -530,7 +674,11 @@ window.__ModuleLoader__.load({
 // Chinese with FundsTrace's own wording on top: upstream's 工作区 is one case here (工作区内修改 → 案件内修改). A language
 // that falls back key by key to upstream's zh, so every other text stays upstream's.
 const FT_LOCALE = 'zh-ftrace';
-const FT_WORDS = {'permission': {'preset.workspaceWrite': '案件内修改'}, 'permission.access': {'preset.workspaceWrite': '案件内修改'}};
+const FT_WORDS = {
+  'permission': {'preset.workspaceWrite': '案件内修改'},
+  'permission.access': {'preset.workspaceWrite': '案件内修改'},
+  'chat': {'chat.deepDiving': '循迹思考中', 'chat.deepDivingFor': '循迹思考中，用时 {duration} ···'},
+};
 function fundstraceLocale(ctx) {
   try {
     if (!ctx.locale.getSnapshot().locales?.some?.(l => l.id === FT_LOCALE)) {
@@ -660,15 +808,16 @@ function composerSkin(ctx, getActivity) {
     // The capsule's corner change is motion only when the person allows it.
     '@media (prefers-reduced-motion:no-preference){html[data-ft-embed=""] [data-composer-card]{transition:border-radius .18s var(--ft-interaction-ease,ease)}}',
     '@media (forced-colors:active){html[data-ft-embed=""] [data-composer-card]{border-color:CanvasText!important}}',
-    // Replace upstream's whale animation slot with FundsTrace's borderless matrix-dot orb without disturbing React children.
-    'html[data-ft-embed=""] [class*="_runningWhaleAnimated"]{background:none!important;display:inline-grid!important;place-items:center;width:20px!important;height:20px!important;vertical-align:middle}',
-    'html[data-ft-embed=""] [class*="_runningWhaleAnimated"] > :not([data-ft-matrix-orb-host]){display:none!important}',
+    // Take over upstream's running icon slot ONLY after FundsTrace's matrix-dot orb mounts cleanly.
+    'html[data-ft-embed=""] [data-ft-orb-active]{width:20px!important;height:20px!important;contain:none!important;overflow:visible!important;display:inline-grid!important;place-items:center!important;vertical-align:middle;background:none!important;-webkit-mask:none!important;mask:none!important}',
+    'html[data-ft-embed=""] [data-ft-orb-active] > :not([data-ft-matrix-orb-host]){display:none!important}',
+    'html[data-ft-embed=""] [data-ft-orb-active] > [data-ft-matrix-orb-host]{display:inline-grid!important;place-items:center!important;width:20px!important;height:20px!important;background:none!important;-webkit-mask:none!important;mask:none!important;overflow:visible!important}',
   ].join('\n');
   document.head.append(style);
   mirrorAppearance();
   const stopTiles = tileProgress();
   const stopWording = plainWording();
-  const stopOrb = runningOrb(getActivity);
+  const orb = runningOrb(getActivity);
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
@@ -717,7 +866,8 @@ function composerSkin(ctx, getActivity) {
   });
   watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { stopTiles(); stopWording(); stopOrb(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { stopTiles(); stopWording(); orb.stop(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  return orb.sync;
 }
 
 // Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
@@ -783,15 +933,24 @@ const WORDING = new Map([
   ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
 ]);
 function plainWording() {
+  const inEditableOrContent = el => Boolean(el && (
+    el.isContentEditable
+    || el.closest?.('[data-composer-input],input,textarea,code,pre,blockquote,[data-chat-flow-kind]')
+  ));
   const rewrite = node => {
+    const parent = node.parentElement;
+    if (!parent) return;
     const raw = node.data;
-    const trimmed = raw.trim();
-    const mapped = WORDING.get(trimmed);
-    if (mapped) { if (node.data !== mapped) node.data = mapped; return; }
-    if (raw.includes('深度求索中')) {
-      const next = raw.replace(/深度求索中/g, '循迹思考中');
-      if (next !== raw) node.data = next;
+    if (parent.closest?.('[data-chat-running]')) {
+      if (raw.includes('深度求索中')) {
+        const next = raw.replace(/深度求索中/g, '循迹思考中');
+        if (next !== raw) node.data = next;
+      }
+      return;
     }
+    if (inEditableOrContent(parent)) return;
+    const mapped = WORDING.get(raw.trim());
+    if (mapped && raw !== mapped) node.data = mapped;
   };
   const swap = root => {
     if (!root) return;
@@ -813,20 +972,40 @@ function plainWording() {
 function runningOrb(getActivity) {
   let mountFn = null, disposed = false;
   const mounted = new Map();
+  const teardownOne = (host, entry) => {
+    try { entry.ctrl.destroy(); } catch { /* Already torn down. */ }
+    entry.slot.remove();
+    host.removeAttribute('data-ft-orb-active');
+    mounted.delete(host);
+  };
   const sync = () => {
     if (disposed || !mountFn) return;
     const act = getActivity?.() || {state: 'thinking', density: 3};
     for (const [host, entry] of [...mounted]) {
-      if (!host.isConnected) { entry.ctrl.destroy(); entry.slot.remove(); mounted.delete(host); }
+      const stillValid = host.isConnected
+        && entry.whale.isConnected
+        && entry.whale.matches('[class*="_runningWhaleAnimated"]')
+        && (host === entry.whale || host.matches('[class*="_runningIcon"]'));
+      if (!stillValid) teardownOne(host, entry);
       else entry.ctrl.set(act);
     }
-    for (const host of document.querySelectorAll('[class*="_runningWhaleAnimated"]')) {
-      if (!mounted.has(host)) {
-        const slot = document.createElement('span');
-        slot.setAttribute('data-ft-matrix-orb-host', '');
-        slot.style.cssText = 'display:inline-grid;place-items:center;width:20px;height:20px';
+    for (const whale of document.querySelectorAll('[class*="_runningWhaleAnimated"]')) {
+      const host = whale.closest('[class*="_runningIcon"]') || whale;
+      if (mounted.has(host)) continue;
+      const slot = document.createElement('span');
+      slot.setAttribute('data-ft-matrix-orb-host', '');
+      slot.style.cssText = 'display:inline-grid;place-items:center;width:20px;height:20px';
+      let ctrl = null;
+      try {
+        ctrl = mountFn(slot, {size: 20, maxDensity: 6, state: act.state, density: act.density, glow: true});
+        if (!slot.querySelector('svg[data-ft-matrix-orb]')) throw Error('matrix orb svg missing');
         host.append(slot);
-        mounted.set(host, {slot, ctrl: mountFn(slot, {size: 20, maxDensity: 6, state: act.state, density: act.density, glow: true})});
+        host.setAttribute('data-ft-orb-active', '');
+        mounted.set(host, {whale, slot, ctrl});
+      } catch {
+        try { ctrl?.destroy?.(); } catch { /* Ignore. */ }
+        slot.remove();
+        host.removeAttribute('data-ft-orb-active');
       }
     }
   };
@@ -836,14 +1015,16 @@ function runningOrb(getActivity) {
     sync();
   }, () => {});
   const watch = new MutationObserver(sync);
-  watch.observe(document.body, {childList: true, subtree: true});
+  watch.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
   const timer = setInterval(sync, 1000);
-  return () => {
-    disposed = true;
-    clearInterval(timer);
-    watch.disconnect();
-    for (const entry of mounted.values()) { entry.ctrl.destroy(); entry.slot.remove(); }
-    mounted.clear();
+  return {
+    sync,
+    stop() {
+      disposed = true;
+      clearInterval(timer);
+      watch.disconnect();
+      for (const [host, entry] of [...mounted]) teardownOne(host, entry);
+    },
   };
 }
 

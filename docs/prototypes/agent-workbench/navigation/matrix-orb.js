@@ -3,6 +3,7 @@
 const NS = 'http://www.w3.org/2000/svg';
 const active = new Set();
 let raf = 0;
+let rafWin = null;
 let lastTs = 0;
 let seq = 0;
 
@@ -47,8 +48,15 @@ function readPalette(doc) {
   };
 }
 
-function renderOne(inst, sec, lerp, reduced) {
-  if (!inst.svg.isConnected) { active.delete(inst); return; }
+function renderOne(inst, sec, lerp, reduced, force = false) {
+  if (inst.destroyed) { active.delete(inst); return; }
+  if (inst.svg.isConnected) {
+    inst.seenConnected = true;
+    inst.detachedTicks = 0;
+  } else if (!force) {
+    if (inst.seenConnected || ++inst.detachedTicks > 10) inst.destroy();
+    return;
+  }
   const {state, density, maxDensity, particles, gBase, gGlow, fid, glow} = inst;
   const targetN = clampDensity(density, maxDensity);
   const perim = PERIMS[targetN];
@@ -126,21 +134,49 @@ function renderOne(inst, sec, lerp, reduced) {
   }
 }
 
+function stopLoopIfIdle() {
+  if (active.size || !raf) return;
+  try { rafWin?.cancelAnimationFrame?.(raf); } catch { /* Frame already unloaded. */ }
+  raf = 0;
+  rafWin = null;
+  lastTs = 0;
+}
+
+function startLoop(win) {
+  if (raf || !active.size || typeof win?.requestAnimationFrame !== 'function') return;
+  lastTs = 0;
+  rafWin = win;
+  raf = win.requestAnimationFrame(step);
+}
+
 function step(ts) {
   raf = 0;
-  if (!active.size) return;
+  const win = rafWin;
+  rafWin = null;
+  if (!active.size) { lastTs = 0; return; }
   const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
   lastTs = ts;
   const lerp = 1 - Math.exp(-dt * 7.5);
   const sec = ts / 1000;
-  for (const inst of [...active]) renderOne(inst, sec, lerp, false);
-  if (active.size) raf = requestAnimationFrame(step);
+  for (const inst of [...active]) {
+    if (inst.reduced || inst.destroyed) { active.delete(inst); continue; }
+    renderOne(inst, sec, lerp, false, false);
+  }
+  if (active.size) {
+    const nextWin = [...active][0]?.win || win;
+    if (typeof nextWin?.requestAnimationFrame === 'function') {
+      rafWin = nextWin;
+      raf = nextWin.requestAnimationFrame(step);
+    }
+  } else {
+    lastTs = 0;
+  }
 }
 
 export function mountMatrixOrb(container, {size = 20, maxDensity = 6, state = 'thinking', density = 3, glow = true} = {}) {
   const doc = container.ownerDocument || document;
   const win = doc.defaultView || window;
-  const reduced = Boolean(win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  const mql = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-reduced-motion: reduce)') : null;
   const svg = doc.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', String(size));
@@ -182,21 +218,54 @@ export function mountMatrixOrb(container, {size = 20, maxDensity = 6, state = 't
   }
   container.replaceChildren(svg);
 
-  const inst = {svg, gBase, gGlow, fid, particles, state, density: initN, maxDensity: maxN, glow};
-  renderOne(inst, 0, 1, reduced);
-  if (!reduced && typeof win.requestAnimationFrame === 'function') {
+  const inst = {
+    win, svg, gBase, gGlow, fid, particles, state, density: initN, maxDensity: maxN, glow,
+    reduced: Boolean(mql?.matches), destroyed: false, seenConnected: Boolean(svg.isConnected), detachedTicks: 0,
+    destroy() {},
+  };
+
+  const onMotion = () => {
+    if (inst.destroyed) return;
+    inst.reduced = Boolean(mql?.matches);
+    if (inst.reduced) {
+      active.delete(inst);
+      stopLoopIfIdle();
+      renderOne(inst, 0, 1, true, true);
+    } else if (typeof win.requestAnimationFrame === 'function') {
+      active.add(inst);
+      startLoop(win);
+    }
+  };
+  if (mql) {
+    if (typeof mql.addEventListener === 'function') mql.addEventListener('change', onMotion);
+    else if (typeof mql.addListener === 'function') mql.addListener(onMotion);
+  }
+
+  inst.destroy = () => {
+    if (inst.destroyed) return;
+    inst.destroyed = true;
+    active.delete(inst);
+    stopLoopIfIdle();
+    if (mql) {
+      if (typeof mql.removeEventListener === 'function') mql.removeEventListener('change', onMotion);
+      else if (typeof mql.removeListener === 'function') mql.removeListener(onMotion);
+    }
+    svg.remove();
+  };
+
+  // Always paint the initial frame (including off-screen mounts before DOM insertion).
+  renderOne(inst, 0, 1, inst.reduced, true);
+  if (!inst.reduced && typeof win.requestAnimationFrame === 'function') {
     active.add(inst);
-    if (!raf) { lastTs = 0; raf = win.requestAnimationFrame(step); }
+    startLoop(win);
   }
   return {
     set(next = {}) {
+      if (inst.destroyed) return;
       if (next.state) inst.state = next.state;
       if (next.density != null) inst.density = clampDensity(next.density, inst.maxDensity);
-      if (reduced) renderOne(inst, 0, 1, true);
+      if (inst.reduced) renderOne(inst, 0, 1, true, true);
     },
-    destroy() {
-      active.delete(inst);
-      svg.remove();
-    },
+    destroy() { inst.destroy(); },
   };
 }

@@ -43,10 +43,12 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   order.forEach((s,i)=>s.touched??=Date.now()-i*60000);
   let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null,rowOrbs=[];
+  function clearOrbs(){for(const o of rowOrbs)o.destroy();rowOrbs=[]}
   const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
   function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
-  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close()});
+  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close();clearOrbs()});
+  window.addEventListener('pagehide',clearOrbs);
   const collapse=button('收起会话侧栏','fold',()=>layout.close(true),'nav-icon-btn nav-collapse',false);
   collapse.setAttribute('aria-controls',drawer.id);
   function open(focus=false){
@@ -199,7 +201,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   function row(s){
     const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
     const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
-    if(!s.archived&&s.botRow?.running){
+    if(layout.open&&!s.archived&&s.botRow?.running){
       const work=el('span','nav-working');work.setAttribute('aria-label','循迹思考中');
       const act=s.botRow.activity||{};
       rowOrbs.push(mountMatrixOrb(work,{size:16,maxDensity:4,state:act.state||'thinking',density:act.density||3}));
@@ -270,7 +272,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     for(const s of sessions.values())if(!order.includes(s)){s.touched??=Date.now();order.unshift(s)}
     for(let i=order.length-1;i>=0;i--)if(sessions.get(order[i].id)!==order[i])order.splice(i,1);
   }
-  function refreshBody(){for(const o of rowOrbs)o.destroy();rowOrbs=[];adopt();body.replaceChildren();threads()}
+  function refreshBody(){clearOrbs();adopt();body.replaceChildren();threads()}
   function render(){
     const focused=drawer.contains(document.activeElement)?keyOf(document.activeElement):null;
     const newButton=button('新建会话','new-chat',newThread,'nav-new');
