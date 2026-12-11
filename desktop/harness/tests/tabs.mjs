@@ -50,11 +50,15 @@ async function scenario(reduced) {
         .map(tabs => tabs.map(t => ({...t, x: t.x + b.x, y: t.y + b.y})));
     };
     const order = async () => (await rows()).map(tabs => tabs.map(t => t.t).join(' ')).sort().join(' | ');
-    // Press clear of the close button, move in steps, hold, look, let go.
-    async function drag(tab, fx, toX, toY, steps, look) {
+    // Press clear of the close button, move in steps (through any waypoints), hold, look, let go.
+    async function drag(tab, fx, toX, toY, steps, look, via = []) {
       const sx = tab.x + (tab.w - 28) * fx, sy = tab.y + tab.h / 2;
       await page.mouse.move(sx, sy); await page.mouse.down(); await delay(120);
-      for (let i = 1; i <= steps; i++) { await page.mouse.move(sx + (toX - sx) * i / steps, sy + (toY - sy) * i / steps); await delay(16); }
+      let x = sx, y = sy;
+      for (const [px, py] of [...via, [toX, toY]]) {
+        for (let i = 1; i <= steps; i++) { await page.mouse.move(x + (px - x) * i / steps, y + (py - y) * i / steps); await delay(16); }
+        x = px; y = py; await delay(120);
+      }
       await delay(350);
       const seen = look ? await look() : null;
       await page.mouse.up(); await delay(900);
@@ -89,6 +93,14 @@ async function scenario(reduced) {
     r = (await rows())[0];
     await drag(r[2], 0.1, r[2].x + (r[2].w - 28) * 0.1 - 6, r[2].y + r[2].h / 2, 6);
     expect(log.at(-1) === log[0], 'lifting and letting go in place moved a tab: ' + log.at(-1));
+    // Past a neighbour's middle and back to where it was pressed, both ways, pressed on either half: stays.
+    for (const [index, fx, toward] of [[2, 0.1, -1], [0, 0.95, 1], [1, 0.95, -1], [1, 0.1, 1]]) {
+      r = (await rows())[0];
+      const tab = r[index], neighbour = r[index + toward], sx = tab.x + (tab.w - 28) * fx, sy = tab.y + tab.h / 2;
+      const past = neighbour.x + neighbour.w * (toward < 0 ? 0.25 : 0.75);
+      await drag(tab, fx, sx, sy, 20, null, [[past, sy]]);
+      expect(log.at(-1) === log[0], `there and back (tab ${index}, pressed at ${fx}, toward ${toward}) moved a tab: ` + log.at(-1));
+    }
     // Within the row: lands where the gap was.
     for (const [from, toward] of [[0, 2.6], [3, 0.3], [1, 3.9], [2, 1.2]]) {
       r = (await rows())[0];

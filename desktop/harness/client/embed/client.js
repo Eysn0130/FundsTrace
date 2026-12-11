@@ -736,12 +736,13 @@ const WORDING = new Map([
 // Dragging a tab in upstream's dock (dockkit): a layer of motion over upstream's own gesture. Upstream still decides
 // where the tab goes (a hit test of the pointer against the tabs' boxes, shown by its caret, data-dockkit-caret) and
 // moves it on release; this only draws: the pressed tab comes away as a translucent copy that trails the pointer, and
-// on release the copy is drawn into the tab's new place. In its own row the lifted tab keeps its place in the layout
-// (upstream measures it), so the gap is honest: it stays where the tab was until upstream's caret moves (upstream shows
-// none for a drop that changes nothing), then the tabs the pointer has passed slide over by one place, and the gap is
-// where the tab will land. Those tabs are measured where they are drawn, so a tab slides back only once the pointer is
-// back past its middle. Once the pointer leaves the row the row closes. Rows of other panes keep upstream's own caret
-// line. Off when the person prefers reduced motion (upstream's own drag shows as before).
+// on release the copy is drawn into the tab's new place. In its own row the lifted tab keeps its place in the layout,
+// and the gap is upstream's own answer worked out here the way upstream works it out (insertion before the first tab
+// whose middle is right of the pointer, nothing for a drop that changes nothing) but over the tabs' laid-out boxes,
+// without this layer's shifts: the tabs between the lifted tab and that place slide over by one place. Arranged that
+// way, what upstream measures over the drawn tabs gives the same answer, at every pointer position and whatever path
+// the pointer took, so the gap is where the tab lands. Once the pointer leaves the row the row closes. Rows of other
+// panes keep upstream's own caret line. Off when the person prefers reduced motion (upstream's own drag as before).
 function tabMotion() {
   const style = document.createElement('style');
   style.textContent = [
@@ -807,25 +808,37 @@ function tabMotion() {
       const ty = near ? rect.top : pointer.y - rect.height / 2;
       drag.x += (tx - drag.x) * 0.35; drag.y += (ty - drag.y) * 0.35;
       ghost.style.translate = (drag.x - rect.left) + 'px ' + (drag.y - rect.top - 2) + 'px';
-      // Leaving or re-entering the row may change nothing upstream draws: check it here.
-      if (inRow() !== drag.inside) arrange();
+      arrange();
       drag.frame = requestAnimationFrame(follow);
     };
     drag.ghost = ghost;
     drag.frame = requestAnimationFrame(follow);
     arrange();
   }
+  // Where a tab is laid out: its drawn box less this layer's shift (a translateX only; mid-transition included).
+  const laidOut = node => {
+    const box = node.getBoundingClientRect(), shift = new DOMMatrixReadOnly(getComputedStyle(node).transform).m41 || 0;
+    return {left: box.left - shift, width: box.width};
+  };
   function arrange() {
     if (!drag || drag.landing) return;
     drag.inside = inRow();
     const items = children(drag.strip), from = items.indexOf(drag.chip);
-    const caret = drag.strip.querySelector(':scope > [data-dockkit-caret]');
-    const to = caret ? items.indexOf(caret) : -1;
+    const tabs = items.filter(isTab), source = tabs.indexOf(drag.chip);
+    // Upstream's answer over the laid-out row (dockkit insertionIndex, and no target for a drop in place).
+    let to = -1;
+    if (drag.inside) {
+      let index = 0;
+      for (const tab of tabs) { const box = laidOut(tab); if (pointer.x < box.left + box.width / 2) break; index++; }
+      if (index !== source && index !== source + 1) to = index;
+    }
+    const first = to < 0 ? -1 : items.indexOf(tabs[Math.min(to, source)]), last = to < 0 ? -1 : items.indexOf(tabs[Math.max(to, source + 1) - 1]);
     const shiftOf = index => {
       if (index === from) return 0;
-      // Upstream's caret in this row: the tabs between the lifted one and the caret move over by one place.
-      if (to >= 0) return to > from ? (index > from && index < to ? -drag.step : 0) : (index > to && index < from ? drag.step : 0);
-      // No caret while over the row: a drop here changes nothing, the gap stays where the tab was. Off the row it closes.
+      // The tabs between the lifted one and its new place move over by one place (with the slots between them).
+      if (to > source) return index > from && index <= last ? -drag.step : 0;
+      if (to >= 0) return index >= first && index < from ? drag.step : 0;
+      // Over the row with nothing to change: the gap stays where the tab was. Off the row it closes.
       return !drag.inside && index > from ? -drag.step : 0;
     };
     items.forEach((node, index) => {
@@ -834,6 +847,12 @@ function tabMotion() {
       node.setAttribute('data-ft-tab-shift', '');
       node.style.transform = next;
     });
+  }
+  // On release upstream measures once more: the row is shown where it is going, not mid-slide.
+  function snap() {
+    const moving = [...document.querySelectorAll('[data-ft-tab-shift]')];
+    for (const node of moving) node.style.transition = 'none';
+    if (moving.length) void moving[0].offsetWidth;
   }
   // Back to rest: the row this layer arranged.
   function rest(instant) {
@@ -848,9 +867,10 @@ function tabMotion() {
     const current = drag;
     current.landing = true;
     cancelAnimationFrame(current.frame);
-    // Upstream moves the tab on release; two frames later its new place is laid out.
+    // Upstream moves the tab on release, in the same change that ends its drag: the row goes back to rest now, and two
+    // frames later the tab's new place is laid out.
+    rest(true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      rest(true);
       const landed = document.querySelector('[data-dockkit-tab="' + CSS.escape(current.id) + '"]');
       // Unseen where it now is until the copy arrives.
       landed?.setAttribute('data-ft-tab-landing', '');
@@ -881,7 +901,14 @@ function tabMotion() {
   watch.observe(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-dockkit-caret']});
   addEventListener('pointerdown', onDown, true);
   addEventListener('pointermove', onMove, {capture: true, passive: true});
-  const end = () => { if (drag) settle(); };
+  // Before upstream's own release handling (capture): the row as it is going. Afterwards (its change is applied by then),
+  // settle in case the end of upstream's drag was not seen on the tab itself.
+  const end = () => {
+    if (!drag || drag.landing) return;
+    const current = drag;
+    arrange(); snap();
+    setTimeout(() => { if (drag === current) settle(); }, 0);
+  };
   addEventListener('pointerup', end, true);
   addEventListener('pointercancel', end, true);
   return () => {
