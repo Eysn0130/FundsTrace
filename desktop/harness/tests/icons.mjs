@@ -681,6 +681,13 @@ try {
   assert.equal(blocked.conv.isDetached(), false, 'removing an inactive session must not remove the shared Harness frame');
   assert.equal(await blocked.conv.locator('[data-conversation-region=chat]').first().getAttribute('data-conversation-session'), selected);
   assert.ok(await blockedComposer.isVisible());
+  const removedId = removedKey.slice('thread-'.length);
+  await blocked.conv.evaluate(id => window.FundsHarnessEmbed.open(id), selected);
+  await blocked.panel.getByRole('button', {name:'视图选项',exact:true}).click();
+  await blocked.panel.locator('.nav-menu:popover-open').getByRole('button', {name:'仅已归档',exact:true}).click();
+  await blocked.panel.getByText('暂无已归档会话', {exact:true}).waitFor();
+  assert.equal(await blocked.panel.evaluate(id => window.agentPreviewPanel.navigation.searchRecords().some(s => s.id === id), removedId), false,
+    'a later snapshot must not restore a removed live session to search or archives');
 
   const reactErrors = consoleErrors.filter(line => /removeChild|rightbar\.session|NotFoundError/i.test(line));
   assert.deepEqual(pageErrors, [], 'zero pageerrors: ' + JSON.stringify(pageErrors));

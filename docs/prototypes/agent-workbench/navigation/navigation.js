@@ -190,12 +190,15 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     if(s.historyPending||s.submitting||s.changing||!sessions.has(s.id))return;
     s.changing=true;
     try{
-      // Live sessions archive through Harness; FundsTrace deletion is an archive that stops any work.
-      if(live&&(s.harnessId||status!=='restored'))await live.archive(s,status!=='restored',status==='removed');
-      await dock.updateChat(window,s,status);applyArchive(s.id,status);
+      if (live && status === 'removed') await live.remove(s);
+      else {
+        if(live&&(s.harnessId||status!=='restored'))await live.archive(s,status!=='restored',false);
+        await dock.updateChat(window,s,status);
+      }
+      applyArchive(s.id,status);
       if(status==='archived')notify('会话已归档','success',()=>s.archived&&changeChat(s,'restored'));
       else if(status==='restored')notify('已取消归档','success');
-    }catch{notify('会话未更新，请重试','error')}finally{s.changing=false}
+    }catch(error){notify(error?.code==='ARCHIVED_ONLY'?error.message:'会话未更新，请重试','error')}finally{s.changing=false}
   }
   const archive=s=>changeChat(s,s.archived?'restored':'archived');
   async function removeChat(s){
@@ -386,7 +389,12 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   function views(anchor){menu(anchor,[
     ['最近更新','import-clock',()=>{sort='recent';render()},sort==='recent'],['手动排序','grip-vertical',()=>{sort='manual';render()},sort==='manual'],
-    ...[['active','隐藏已归档'],['all','全部对话'],['archived','仅已归档']].map(([key,label])=>[label,'folder',()=>{filter=key;render()},filter===key])
+    ...[['active','隐藏已归档'],['all','全部对话'],['archived','仅已归档']].map(([key,label])=>[label,'folder',async()=>{
+      filter=key;render();
+      if(live && key!=='active'){
+        try{await live.prepareArchiveList()}catch{if(filter===key)notify('归档会话尚未就绪，请重试')}
+      }
+    },filter===key])
   ])}
   function openSearch(){window.parent.agentPreviewDock.openSearch(window)}
   function searchRecords(){
