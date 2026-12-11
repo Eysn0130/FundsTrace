@@ -119,7 +119,7 @@ test('sandbox preload exposes only the narrow preferences API', () => {
     window: { addEventListener() {} },
     require(name) {
       assert.equal(name, 'electron');
-      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages', 'FundsRuntimeState'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
+      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages', 'FundsAgentStartup', 'FundsRuntimeState'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });

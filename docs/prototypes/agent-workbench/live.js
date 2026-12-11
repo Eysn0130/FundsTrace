@@ -170,7 +170,23 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     return embed;
   })();
   let failed = false;
-  ready.catch(() => { failed = true; avatar.state('lost', true); invalidate(); });
+  ready.catch(error => {
+    failed = true; avatar.state('lost', true); invalidate();
+    dock().startupReport?.('failed', error?.reason || 'session_failed');
+  });
+  // For the startup page: the active Session bound, then the conversation's own input showing.
+  void ready.then(async () => {
+    for (let i = 0; i < 600 && !active; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    if (!active) return;
+    const id = await sessionFor(active);
+    if (!await embed.bound(id)) return;
+    dock().startupReport?.('session-bound');
+    if (!document.documentElement.hasAttribute('data-upstream-composer')) await new Promise(resolve => {
+      const watch = new MutationObserver(() => { if (document.documentElement.hasAttribute('data-upstream-composer')) { watch.disconnect(); resolve(); } });
+      watch.observe(document.documentElement, {attributes: true, attributeFilter: ['data-upstream-composer']});
+    });
+    dock().startupReport?.('input-ready');
+  }).catch(() => {});
   // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
   // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
   window.FundsLivePreviewSession = async () => {

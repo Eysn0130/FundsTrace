@@ -4,6 +4,11 @@ const channel = 'funds-trace:startup';
 const listeners = new Set();
 const stageListeners = new Set();
 const STAGES = ['backend', 'database', 'workbench', 'data'];
+// The Agent's part (desktop/startup.cjs AGENT_KEYS and AGENT_REASONS; a source test keeps them the same).
+const AGENT_KEYS = ['agent-unpack', 'agent-check', 'agent-settings', 'agent-host', 'agent-session', 'agent-failed'];
+const AGENT_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
+const scaleListeners = new Set(), agentListeners = new Set();
+let scale = null, agent = null;
 let stage = null;
 let ready = false;
 let completed = false;
@@ -19,7 +24,25 @@ function acceptAppearance(value) {
 try { const arg = process.argv?.find(value => value.startsWith('--funds-appearance=')); if (arg) acceptAppearance(JSON.parse(arg.slice('--funds-appearance='.length))); } catch { /* Normal dark defaults. */ }
 ipcRenderer.on('funds-trace:appearance', (_event, value) => acceptAppearance(value));
 // Buffer an early Main notification until the local document has subscribed.
+function acceptAgent(value) {
+  if (!value || typeof value !== 'object' || !AGENT_KEYS.includes(value.key) || typeof value.at !== 'number' || !(value.at >= 0 && value.at <= 1)
+      || (agent && value.at < agent.at)) return null;
+  if (value.n !== undefined && !(Number.isInteger(value.n) && value.n >= 0 && value.n <= 99)) return null;
+  if ((value.key === 'agent-failed') !== AGENT_REASONS.includes(value.reason)) return null;
+  return Object.freeze({ key: value.key, at: value.at, ...(value.n === undefined ? {} : { n: value.n }),
+    ...(value.key === 'agent-failed' ? { reason: value.reason } : {}) });
+}
 ipcRenderer.on(channel, (_event, value) => {
+  if (!ready && value && typeof value === 'object' && !Array.isArray(value)) {
+    if (value.scale === 'first' && !scale) {
+      scale = 'first';
+      for (const callback of scaleListeners) { try { callback(scale); } catch { /* Keep delivery independent. */ } }
+    } else if (value.agent) {
+      const next = acceptAgent(value.agent);
+      if (next) { agent = next; for (const callback of agentListeners) { try { callback(agent); } catch { /* Keep delivery independent. */ } } }
+    }
+    return;
+  }
   if (!ready && STAGES.includes(value) && STAGES.indexOf(value) > STAGES.indexOf(stage)) {
     stage = value;
     for (const callback of stageListeners) { try { callback(stage); } catch { /* Keep delivery independent. */ } }
@@ -40,6 +63,18 @@ contextBridge.exposeInMainWorld('FundsTraceStartup', Object.freeze({
     stageListeners.add(callback);
     if (stage) callback(stage);
     return () => stageListeners.delete(callback);
+  },
+  onScale: callback => {
+    if (typeof callback !== 'function') return () => {};
+    scaleListeners.add(callback);
+    if (scale) callback(scale);
+    return () => scaleListeners.delete(callback);
+  },
+  onAgent: callback => {
+    if (typeof callback !== 'function') return () => {};
+    agentListeners.add(callback);
+    if (agent) callback(agent);
+    return () => agentListeners.delete(callback);
   },
   onReady: callback => {
     if (typeof callback !== 'function') return () => {};

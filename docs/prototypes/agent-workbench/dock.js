@@ -427,6 +427,8 @@
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
     runtimeReady,
+    // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
+    startupReport: (name, reason) => { if (live) window.FundsAgentStartup?.report(name, reason); },
     toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
