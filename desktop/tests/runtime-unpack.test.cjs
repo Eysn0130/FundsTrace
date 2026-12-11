@@ -144,10 +144,14 @@ test('a root too long for MAX_PATH falls back to its short form, then states pat
 
 test('the tree goes to LocalAppData\\FundsTrace\\r, and a package without archives uses the tree it carries', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-unpack-fallback-'));
-  const unpack = runtimeUnpack({ resourcesPath: base, localAppData: path.join(base, 'Local') });
+  const unpack = runtimeUnpack({ resourcesPath: base, localAppData: path.join(base, 'Local'), platform: 'darwin' });
   assert.deepEqual(await unpack.ready('harness'), { runtimeDir: path.join(base, 'harness-runtime') });
   assert.equal(unpack.state().harness.state, 'ready');
   assert.equal(fs.existsSync(path.join(base, 'Local')), false, 'nothing is created when nothing is unpacked');
+  // On Windows the package always carries its archives: no receipt is a damaged installation.
+  const windows = runtimeUnpack({ resourcesPath: base, localAppData: path.join(base, 'Local'), platform: 'win32' });
+  await assert.rejects(windows.ready('harness'), { code: 'unpack_failed' });
+  assert.equal(windows.state().harness.reason, 'unpack_failed');
   fs.rmSync(base, { recursive: true, force: true });
 });
 

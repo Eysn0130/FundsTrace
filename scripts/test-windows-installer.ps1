@@ -1030,6 +1030,7 @@ public static class FundsTraceUpdateWindowState {
         try {
             while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
             Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
+            if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }

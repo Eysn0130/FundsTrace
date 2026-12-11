@@ -74,16 +74,14 @@ def pack(source, archive, kind, skip=()):
     if deepest > DEEPEST[kind]:
         raise ArchiveError(f"{kind} name of {deepest} characters exceeds {DEEPEST[kind]}")
     size = 0
-    with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar:
+    # dereference: a hard-linked file goes in as a regular file with its data (symbolic links were refused above).
+    with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT, dereference=True) as tar:
         for name in files:
             info = tar.gettarinfo(Path(source, name), arcname=name)
             info.uid = info.gid = 0
             info.uname = info.gname = ""
             info.mtime = 0
             info.mode = 0o644
-            # A hard-linked file still goes in with its data.
-            info.type = tarfile.REGTYPE
-            info.linkname = ""
             info.pax_headers = {}
             size += info.size
             with open(Path(source, name), "rb") as handle:

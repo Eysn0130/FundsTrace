@@ -70,7 +70,7 @@ function runtimeUnpack({
   verify = verifyInWorker, shorten = shortPath, freeBytes = async dir => {
     const stat = await fsp.statfs(dir);
     return stat.bavail * stat.bsize;
-  }, quietMs = QUIET_MS, spawn = spawnProcess,
+  }, quietMs = QUIET_MS, spawn = spawnProcess, platform = process.platform,
 }) {
   let state = { state: 'idle', done: 0, total: 0 };
   let running = null, child = null, closed = false;
@@ -129,7 +129,7 @@ function runtimeUnpack({
     // Packages for other platforms carry the tree itself (electron-builder.cjs): nothing to unpack.
     // On Windows a missing receipt is a damaged installation.
     if (!fs.existsSync(path.join(resourcesPath, 'runtime-archives.json'))) {
-      if (process.platform === 'win32') throw new UnpackError('unpack_failed');
+      if (platform === 'win32') throw new UnpackError('unpack_failed');
       return { runtimeDir: path.join(resourcesPath, 'harness-runtime') };
     }
     const receipt = readReceipt(resourcesPath);

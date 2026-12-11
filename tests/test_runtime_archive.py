@@ -69,14 +69,28 @@ def test_the_review_host_unpacks_the_review_archive(trees):
     assert official_review_runtime.deepest_entry(out / "review-runtime.tar") == max(map(len, unpacked))
 
 
+def test_hard_linked_files_go_in_with_their_data(trees):
+    harness, _, out = trees
+    try:
+        os.link(harness / "node_modules" / "b" / "lib" / "x.js", harness / "node_modules" / "b" / "lib" / "y.js")
+    except OSError:
+        pytest.skip("hard links not permitted")
+    receipt, _ = ra.pack(harness, out.with_suffix(".tar"), "harness")
+    with tarfile.open(out.with_suffix(".tar")) as tar:
+        x, y = tar.getmember("node_modules/b/lib/x.js"), tar.getmember("node_modules/b/lib/y.js")
+        assert x.isfile() and y.isfile() and x.size == y.size == 2
+        assert tar.extractfile(y).read() == b"bb"
+    assert receipt["bytes"] == sum((harness / n).stat().st_size for n in ra._files(harness))
+
+
 @pytest.mark.skipif(shutil.which("tar") is None, reason="no tar program")
 def test_the_build_unpacks_once_with_tar_and_compares(trees):
     harness, review, out = trees
     ra.main([str(out), "--harness", str(harness), "--review", str(review), "--tar", shutil.which("tar")])
-    (out / "harness-runtime.tar").write_bytes(b"")
-    files = ra._files(harness)
-    with pytest.raises(Exception):
-        ra.check(shutil.which("tar"), out / "harness-runtime.tar", harness, files)
+    # The tree changes after packing: the comparison catches it.
+    (harness / "node_modules" / "a" / "index.js").write_bytes(b"changed")
+    with pytest.raises(ra.ArchiveError):
+        ra.check(shutil.which("tar"), out / "harness-runtime.tar", harness, ra._files(harness))
 
 
 @pytest.mark.parametrize("case", ["link", "non_ascii", "too_deep", "empty"])
