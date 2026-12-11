@@ -155,8 +155,9 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     `enough(name, target, finding)`, when given, is the program's own reading
     of each finding: True ends the looks and asks for the answer next, False
     takes the answer away from the next look (it must look), None leaves the
-    step as planned. The model is never trusted to judge on its own whether
-    it has seen enough. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    step as planned; only the booleans count. The model is never trusted to
+    judge on its own whether it has seen enough. When the looks run out the
+    last step answers even after a False: the receipt of that look says so. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
     if not steps or steps[-1].tools:
         raise ValueError("an investigation ends with a step that answers")
@@ -177,7 +178,6 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         number += 1
         if must_look and step.tools:
             step = step._replace(may_answer=False)
-        must_look = False
         if deadline is not None and time.monotonic() >= deadline:
             return ended("investigation_timeout")
         schema, offered = _schema(step, schemas, options)
@@ -185,6 +185,7 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             # None of the step's tools applies to this question: the step is passed, the next one runs.
             receipts.append({"step": number, "offered": [], "reply": "skipped"})
             continue
+        must_look = False
         text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, options)])
         receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
                    "prompt_sha256": _digest(text), "prompt_chars": len(text)}
@@ -283,6 +284,8 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
                 summary["cited"] = summary["cited"][:-1]
                 summary["cited_total"] = len(places)
+            if len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES:
+                raise ReviewToolFailure("summary_too_large")
             return finding.text, summary
         return run
 
