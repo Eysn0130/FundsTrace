@@ -169,6 +169,9 @@ function runtimeUnpack({
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);
+        // tar's listing need not reach the receipt's count, and reading every file back reports no progress of its
+        // own: the unpack part is done, so the count shows full while the check runs.
+        set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
         await verify(dir, resourcesPath, 'full');
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
