@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createFeedbackStore } from '../static/feedback-core.mjs';
+import { mountFeedbackViewport } from '../static/feedback-viewport.mjs';
 
 function clock() {
   let time = 0, next = 0;
@@ -167,6 +168,7 @@ function domHarness() {
     get inert() { return this._inert ?? false; }
     set inert(value) { this._inert = Boolean(value); changed(this, 'inert'); }
     get isConnected() { return this === document.body || !!this.parentElement?.isConnected; }
+    get ownerDocument() { return document; }
     set textContent(value) { this._text = String(value); this.children = []; }
     append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
     insertBefore(node, before) {
@@ -353,6 +355,54 @@ test('outgoing card owns the single slot until it fades and scope revocation rem
     await pendingExit;
     await Promise.resolve();
     assert.equal(view.querySelector('.ff-title').textContent, '本案新提示');
+  });
+});
+
+test('a detached slot cannot keep or open the window Toast when a connected publisher remains', async () => {
+  await withRenderer('synthetic-toast-detached-slot', (h, feedback) => {
+    const store = createFeedbackStore();
+    const host = h.document.createElement('section'), other = h.document.createElement('section');
+    h.document.body.append(host, other);
+    const first = mountFeedbackViewport(h.document, store, { host });
+    const second = mountFeedbackViewport(h.document, store, { host: other });
+    try {
+      store.notify({ severity: 'info', title: '合成面板提示' });
+      assert.equal(host.querySelector('.ff-title').textContent, '合成面板提示');
+      host.remove();
+      h.observers.forEach(observer => observer.fn());
+      assert.equal(other.querySelector('.ff-title').textContent, '合成面板提示');
+      other.remove();
+      store.notify({ severity: 'warning', title: '脱离面板后的合成回调' });
+      feedback.notify({ severity: 'success', title: '合成整窗提示' });
+      assert.equal(h.document.body.querySelector('.ff-title').textContent, '合成整窗提示');
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+    } finally { first.dispose(); second.dispose(); store.dispose(); }
+  });
+});
+
+test('separate module copies share the same live slot and pause a newly attached publisher during exit', async () => {
+  const bundled = await import('../static/feedback-viewport.mjs?synthetic-bundle-copy');
+  await withRenderer('synthetic-toast-two-module-copies', async (h, feedback) => {
+    feedback.notify({ severity: 'success', title: '静态宿主提示' });
+    const card = h.document.body.querySelector('.ff-toast');
+    let finish;
+    const exit = new Promise(resolve => { finish = resolve; });
+    card.getAnimations = () => [{ finished: exit }];
+    card.querySelector('.ff-close').click();
+    const { store, tick, timers } = clock();
+    store.notify({ severity: 'info', title: '打包面板提示' });
+    const panel = bundled.mountFeedbackViewport(h.document, store);
+    try {
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+      assert.equal(timers.size, 0);
+      tick(10000);
+      assert.equal(store.snapshot().toasts.length, 1);
+      finish();
+      await exit;
+      await Promise.resolve();
+      assert.equal(h.document.body.querySelector('.ff-title').textContent, '打包面板提示');
+      assert.equal(timers.size, 1);
+    } finally { panel.dispose(); store.dispose(); }
   });
 });
 

@@ -1,11 +1,11 @@
-// One presentation surface per document. Each publisher retains its own case binding and store.
-const viewports = new WeakMap();
+// Static loading and bundled panels can evaluate separate module copies in the same document.
+const viewportKey = Symbol.for('fundstrace.feedback.viewport');
 
 export function mountFeedbackViewport(document, store, { host = document.body, modalBlocked = false } = {}) {
-  let viewport = viewports.get(document);
+  let viewport = document[viewportKey];
   if (!viewport) {
     viewport = createViewport(document);
-    viewports.set(document, viewport);
+    Object.defineProperty(document, viewportKey, { value: viewport, configurable: true });
   }
   return viewport.attach(store, host, modalBlocked);
 }
@@ -96,6 +96,8 @@ function createViewport(document) {
     return entry.item.scope === null || entry.source.store.snapshot().scope === entry.binding;
   }
 
+  const connected = host => host.isConnected && host.ownerDocument === document;
+
   function makeRow(candidate) {
     const node = element('article', 'ff-toast');
     const title = element('span', 'ff-title');
@@ -112,7 +114,7 @@ function createViewport(document) {
     icon.append(x);
     close.append(icon); node.append(title, action, close);
     const entry = { ...candidate, node, title, action, close, trigger: document.activeElement };
-    const usable = () => row === entry && !entry.leaving && !blocked() && current(entry);
+    const usable = () => row === entry && node.isConnected && !entry.leaving && !blocked() && current(entry);
     close.onclick = () => {
       if (!usable()) return;
       if (node.contains(document.activeElement) && entry.trigger?.isConnected) entry.trigger.focus?.({ preventScroll: true });
@@ -157,7 +159,9 @@ function createViewport(document) {
     for (const source of sources.values()) {
       const { toasts, scope } = source.store.snapshot(), item = toasts[0];
       if (!item) continue;
-      const candidate = { source, item, binding: scope };
+      const mount = [...source.mounts].find(mount => connected(mount.host));
+      if (!mount) continue;
+      const candidate = { source, item, binding: scope, host: mount.host };
       if (row?.source === source && row.item.id === item.id) return candidate;
       if (!next || item.createdAt < next.item.createdAt) next = candidate;
     }
@@ -168,7 +172,7 @@ function createViewport(document) {
     const paused = blocked();
     suppressed = paused;
     // A binding revoked mid-fade leaves neither visible text nor an old live announcement.
-    if (row && (!current(row) || (paused && row.leaving))) removeRow();
+    if (row && (!current(row) || !root.isConnected || (paused && row.leaving))) removeRow();
     if (root.inert !== paused) root.inert = paused;
     if (paused) {
       visible(false); announce();
@@ -188,9 +192,8 @@ function createViewport(document) {
       visible(false); syncTimers(false);
       return;
     }
-    const host = next.source.mounts.values().next().value.host;
-    if (root.parentElement !== host) {
-      visible(false); host.append(root);
+    if (root.parentElement !== next.host) {
+      visible(false); next.host.append(root);
     }
     row ??= makeRow(next);
     updateRow(row, next.item);
@@ -213,20 +216,21 @@ function createViewport(document) {
   window.addEventListener('funds:feedback-modal', localModal);
   const observer = new window.MutationObserver(() => {
     const paused = blocked();
-    if (suppressed !== paused || root.inert !== paused) render();
+    if (suppressed !== paused || root.inert !== paused || (!root.isConnected && (row || nextCandidate()))) render();
   });
   observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'style', 'hidden', 'inert'], childList: true });
 
-  return {
+  const viewport = {
     attach(store, host, modalBlocked) {
       let source = sources.get(store);
       if (!source) {
+        store.pause(hold);
         source = { store, mounts: new Set(), unsubscribe: store.subscribe(render) };
         sources.set(store, source);
       }
       const mount = { host, blocked: modalBlocked };
       source.mounts.add(mount);
-      if (!root.isConnected) host.append(root);
+      if (!root.isConnected && connected(host)) host.append(root);
       render();
       return {
         setModalBlocked(value) {
@@ -248,10 +252,11 @@ function createViewport(document) {
             window.removeEventListener('funds:feedback-modal', localModal);
             root.remove();
             removeRow();
-            viewports.delete(document);
+            if (document[viewportKey] === viewport) delete document[viewportKey];
           }
         },
       };
     },
   };
+  return viewport;
 }
