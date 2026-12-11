@@ -65,7 +65,7 @@
         if (['parsing', 'importing'].includes(item.stage)) await window.FundsImportWorkflow.observeExternal(context, item.import_id, item.surface);
         if (token === intent && current(context)) await display(context, item);
       }
-      else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'err');
+      else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'warn');
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
   }
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary

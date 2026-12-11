@@ -10,7 +10,7 @@ describe('Toast-only shared feedback', () => {
     const controller = new AbortController(), channel = createFeedbackChannel({ scope: { caseId: '1', generation: 1 }, signal: controller.signal });
     const view = render(<FeedbackProvider port={channel.port}><Example /><FeedbackViewport store={channel.store} /></FeedbackProvider>);
     fireEvent.click(screen.getByRole('button', { name: '开始合成操作' }));
-    expect(screen.getByText('合成短提示')).toBeTruthy(); expect(screen.queryByText('合成任务待核对')).toBeNull();
+    expect(screen.getByText('合成短提示', { selector: '.ff-title' })).toBeTruthy(); expect(screen.queryByText('合成任务待核对')).toBeNull();
     act(() => controller.abort()); expect(screen.queryByText('合成短提示')).toBeNull();
     channel.port.notify({ severity: 'error', title: '旧案件回调' });
     expect(channel.store.snapshot().tasks).toHaveLength(0); expect(screen.queryByText('旧案件回调')).toBeNull(); view.unmount();
@@ -33,26 +33,49 @@ describe('Toast-only shared feedback', () => {
     vi.useFakeTimers(); const channel = localChannel(); channel.port.notify({ id: 'short', severity: 'info', title: '合成短消息', duration: 4000 });
     const view = render(<FeedbackViewport store={channel.store} />);
     try {
-      fireEvent.mouseEnter(document.querySelector('.ff-toast-stack')!); act(() => vi.advanceTimersByTime(9000)); expect(screen.getByText('合成短消息')).toBeTruthy();
-      fireEvent.mouseLeave(document.querySelector('.ff-toast-stack')!); act(() => vi.advanceTimersByTime(3999)); expect(screen.getByText('合成短消息')).toBeTruthy();
+      fireEvent.pointerEnter(document.querySelector('.ff-toast-stack')!); act(() => vi.advanceTimersByTime(9000)); expect(screen.getByText('合成短消息', { selector: '.ff-title' })).toBeTruthy();
+      fireEvent.pointerLeave(document.querySelector('.ff-toast-stack')!); act(() => vi.advanceTimersByTime(3999)); expect(screen.getByText('合成短消息', { selector: '.ff-title' })).toBeTruthy();
       act(() => vi.advanceTimersByTime(1)); expect(screen.queryByText('合成短消息')).toBeNull();
     } finally { view.unmount(); channel.dispose(); vi.useRealTimers(); }
   });
   it('hides messages for a modal and rejects captured actions until it closes', async () => {
     const channel = localChannel(), action = vi.fn();
     channel.port.notify({ id: 'read', severity: 'warning', title: '合成读取提示', duration: 0, actions: [{ id: 'read', label: '读取原结果', run: action }] });
-    const view = render(<FeedbackViewport store={channel.store} />), button = screen.getByRole('button', { name: '读取原结果' });
+    const view = render(<FeedbackViewport store={channel.store} />), button = screen.getByRole('button', { name: /读取原结果/ });
     const dialog = document.createElement('dialog'); document.body.append(dialog); dialog.showModal();
     act(() => window.dispatchEvent(new CustomEvent('funds:feedback-modal', { detail: { open: true } })));
     expect(screen.queryByText('合成读取提示')?.closest('[hidden]')).toBeTruthy(); fireEvent.click(button); expect(action).not.toHaveBeenCalled(); expect(channel.store.snapshot().toasts).toHaveLength(1);
     dialog.close(); dialog.remove(); act(() => window.dispatchEvent(new CustomEvent('funds:feedback-modal', { detail: { open: false } })));
-    await waitFor(() => expect(screen.getByRole('button', { name: '读取原结果' })).toBeTruthy()); fireEvent.click(button); expect(action).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByRole('button', { name: /读取原结果/ })).toBeTruthy()); fireEvent.click(button); expect(action).toHaveBeenCalledOnce();
     view.unmount(); channel.dispose();
   });
   it('rejects a captured Toast action after its case binding is revoked', () => {
     const channel = localChannel(), action = vi.fn(); channel.port.notify({ id: 'old', severity: 'warning', title: '合成旧提示', actions: [{ id: 'open', label: '旧案件动作', run: action }] });
-    const view = render(<FeedbackViewport store={channel.store} />), button = screen.getByRole('button', { name: '旧案件动作' });
+    const view = render(<FeedbackViewport store={channel.store} />), button = screen.getByRole('button', { name: /旧案件动作/ });
     act(() => channel.store.bind({ caseId: '2', generation: 2 })); fireEvent.click(button); expect(action).not.toHaveBeenCalled(); expect(screen.queryByText('合成旧提示')).toBeNull();
     view.unmount(); channel.dispose();
+  });
+  it('shares a single document slot across independent React channels without aging a queued message', () => {
+    vi.useFakeTimers();
+    const first = localChannel(), second = localChannel();
+    first.port.notify({ severity: 'info', title: '第一处的合成提示', duration: 0 });
+    second.port.notify({ severity: 'warning', title: '第二处的合成提示' });
+    const view = render(<><FeedbackViewport store={first.store} /><FeedbackViewport store={second.store} /></>);
+    try {
+      expect(document.querySelectorAll('.ff-root')).toHaveLength(1);
+      expect(document.querySelectorAll('.ff-toast')).toHaveLength(1);
+      expect(screen.getByText('第一处的合成提示', { selector: '.ff-title' })).toBeTruthy();
+      act(() => vi.advanceTimersByTime(9000));
+      expect(screen.queryByText('第二处的合成提示')).toBeNull();
+      act(() => first.store.bind({ caseId: '2', generation: 2 }));
+      expect(screen.queryByText('第一处的合成提示')).toBeNull();
+      expect(screen.getByText('第二处的合成提示', { selector: '.ff-title' })).toBeTruthy();
+      act(() => vi.advanceTimersByTime(3999));
+      expect(document.querySelectorAll('.ff-toast')).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByText('第二处的合成提示')).toBeNull();
+    } finally {
+      view.unmount(); first.dispose(); second.dispose(); vi.useRealTimers();
+    }
   });
 });

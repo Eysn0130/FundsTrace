@@ -36,17 +36,20 @@ test('snapshots stay stable between mutations and item actions expose no executa
   unsubscribe(); store.dismiss(id); assert.equal(changes, 1);
 });
 
-test('three visible messages, bounded queue, and dedupe update through the public notification API', () => {
+test('one visible message, bounded queue, and dedupe update through the public notification API', () => {
   const { store, tick } = clock();
   const id = store.notify({ severity: 'success', title: '已保存', dedupeKey: 'save' });
   assert.equal(store.notify({ severity: 'success', title: '再次保存', dedupeKey: 'save' }), id);
   assert.equal(store.snapshot().toasts.length, 1); assert.equal(store.snapshot().toasts[0].count, 2);
   for (let i = 0; i < 30; i++) store.notify({ id: `n-${i}`, severity: 'info', title: `通知${i}` });
-  assert.equal(store.snapshot().toasts.length, 3);
+  assert.deepEqual(store.snapshot().toasts.map(item => item.id), [id]);
   tick(4000);
-  // The oldest ten queued messages were replaced; visible messages were never displaced.
-  assert.deepEqual(store.snapshot().toasts.map(item => item.id), ['n-10', 'n-11', 'n-12']);
-  tick(32000); assert.equal(store.snapshot().toasts.length, 0);
+  // The oldest ten queued messages were replaced; the visible message was never displaced.
+  for (let i = 10; i < 30; i++) {
+    assert.deepEqual(store.snapshot().toasts.map(item => item.id), [`n-${i}`]);
+    tick(4000);
+  }
+  assert.equal(store.snapshot().toasts.length, 0);
 });
 
 test('hover, focus, hidden documents and modal pauses preserve the remaining four seconds', () => {
@@ -188,7 +191,7 @@ function domHarness() {
   }
   document = new EventTarget();
   Object.assign(document, { body: new Element('body'), hidden: false, readyState: 'complete', modal: false, legacyModal: null,
-    createElement: tag => new Element(tag), querySelector: () => document.modal ? {} : null,
+    createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), querySelector: () => document.modal ? {} : null,
     querySelectorAll: () => document.legacyModal ? [document.legacyModal] : [] });
   document.activeElement = document.body;
   const window = new EventTarget();
@@ -200,6 +203,9 @@ function domHarness() {
     observe(target, options) { this.target = target; this.options = options; }
     disconnect() { this.target = null; pendingMutations.delete(this); }
   }
+  document.defaultView = window;
+  window.parent = window;
+  window.MutationObserver = MutationObserver;
   return { window, document, MutationObserver, observers, timers,
     flushMutations(limit = 20) {
       let batches = 0;
@@ -302,7 +308,52 @@ test('embedded analysis retains feedback state without mounting duplicate global
     feedback.task({ id: 'internal', status: 'unknown', title: '原功能核对' });
     assert.equal(h.window.FundsFeedback, feedback); assert.equal(feedback.snapshot().tasks.length, 1);
     assert.equal(h.document.body.children.length, 0); assertToastOnly(h.document);
+  }, h => { h.window.location.search = '?embedded=1'; h.window.parent = {}; });
+});
+
+test('direct analysis entry mounts even when an embedded query parameter is present', async () => {
+  await withRenderer('synthetic-toast-direct', (h, feedback) => {
+    feedback.notify({ severity: 'info', title: '独立窗口短提示' });
+    assert.equal(h.document.body.querySelector('.ff-title').textContent, '独立窗口短提示');
   }, h => { h.window.location.search = '?embedded=1'; });
+});
+
+test('outgoing card owns the single slot until it fades and scope revocation removes its announcements immediately', async () => {
+  await withRenderer('synthetic-toast-serial-fade', async (h, feedback) => {
+    const view = h.document.body.querySelector('.ff-root');
+    feedback.bind({ caseId: 'first', generation: 1 });
+    feedback.notify({ severity: 'error', title: '第一条合成提示' });
+    feedback.notify({ severity: 'warning', title: '第二条合成提示' });
+    let finish;
+    const exit = new Promise(resolve => { finish = resolve; });
+    const first = view.querySelector('.ff-toast');
+    first.getAnimations = () => [{ finished: exit }];
+    first.querySelector('.ff-close').click();
+    assert.deepEqual(view.querySelectorAll('.ff-toast'), [first]);
+    assert.equal(first.inert, true);
+    assert.equal(h.timers.size, 0);
+    assert.equal(view.querySelectorAll('.ff-sr')[1].textContent, '');
+    finish();
+    await exit;
+    await Promise.resolve();
+    assert.equal(view.querySelectorAll('.ff-toast').length, 1);
+    assert.equal(view.querySelector('.ff-title').textContent, '第二条合成提示');
+    assert.equal(h.timers.size, 1);
+
+    let end;
+    const pendingExit = new Promise(resolve => { end = resolve; });
+    const second = view.querySelector('.ff-toast');
+    second.getAnimations = () => [{ finished: pendingExit }];
+    second.querySelector('.ff-close').click();
+    feedback.bind({ caseId: 'second', generation: 2 });
+    assert.equal(view.querySelectorAll('.ff-toast').length, 0);
+    assert.ok(view.querySelectorAll('.ff-sr').every(node => node.textContent === ''));
+    feedback.notify({ severity: 'success', title: '本案新提示' });
+    end();
+    await pendingExit;
+    await Promise.resolve();
+    assert.equal(view.querySelector('.ff-title').textContent, '本案新提示');
+  });
 });
 
 test('external modal state can pause before mounting and combines with native and legacy modal state', async () => {

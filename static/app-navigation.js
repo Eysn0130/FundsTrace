@@ -156,7 +156,6 @@
       if (item.dataset.navPage === page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
     }
     sync();
-    window.dispatchEvent(new CustomEvent('funds:feedback-layout', { detail: null }));
     const url = new URL(location.href);
     if (page === 'home') url.searchParams.delete('page'); else url.searchParams.set('page',page);
     history.replaceState(null,'',url);
@@ -377,20 +376,6 @@
     accountsChanged:()=>{sync();post({type:'accounts-changed',caseId:String(state.caseId),generation:state.caseGeneration});}});
   window.addEventListener('DOMContentLoaded',()=>{
     syncFeedback();
-    const positionFeedback = () => {
-      const host = document.querySelector('[data-feedback-host="static"]');
-      if (!host) return;
-      const top = page === 'home' ? document.querySelector('#editorToolbar') : document.querySelector('#browserCaption');
-      const bottom = top?.getBoundingClientRect().bottom || 32;
-      host.style.setProperty('--feedback-top', Math.max(16, bottom + 16) + 'px');
-    };
-    window.addEventListener('resize', positionFeedback);
-    window.addEventListener('funds:feedback-layout', positionFeedback);
-    if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(positionFeedback);
-      for (const node of [document.querySelector('#editorToolbar'), document.querySelector('#browserCaption')]) if (node) observer.observe(node);
-    }
-    positionFeedback();
     for (const item of document.querySelectorAll('[data-nav-page]')) item.onclick=()=>show(item.dataset.navPage);
     document.querySelector('#fAccount').addEventListener('input',event=>{delete event.currentTarget.dataset.exactAccount;});
     document.querySelector('#navAnalysis').onclick=()=>show('analysis');

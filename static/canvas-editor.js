@@ -559,7 +559,7 @@
         if (pending) message += `；${pending} 项锚点的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;
         if (uncertain) message += `；${uncertain} 项锚点存在先后依据不足的记录，未按导入顺序选取`;
         message += window.FundsFacts?.tracking?.(result.detail) || '';
-        toast(message);
+        toast(message, result.undrawable?.count || notMain || pending || uncertain ? 'warn' : 'ok');
       }
     }).then(ok => ok === true && confirmed);
   }

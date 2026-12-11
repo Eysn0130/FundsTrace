@@ -462,10 +462,9 @@
       if(!searchAvailable(sender))return false;
       return window.FundsFeedbackDialogs.confirm({...options,scope:caseContext()});
     },
-    chatNotice(sender,title,severity='info',undo){
+    chatNotice(sender,title,severity='info'){
       if(!searchAvailable(sender))return;
-      window.FundsFeedback.notify({scope:caseContext(),title,severity,
-        actions:undo?[{id:'undo',label:'撤销',run:()=>{if(searchAvailable(sender))return undo()}}]:[]});
+      window.FundsFeedback.notify({scope:caseContext(),title,severity});
     },
     previewConversationRows(sender){
       if(live)return [];
