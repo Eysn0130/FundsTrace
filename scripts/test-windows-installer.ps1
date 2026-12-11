@@ -337,7 +337,8 @@ function Remove-ReviewTraces([string]$Sid) {
 }
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
-        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt')) {
+        'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt',
+        'resources/harness-runtime.tar', 'resources/review-runtime.tar', 'resources/runtime-archives.json')) {
         if ((Get-Sha256 (Join-Path $InstallRoot $Relative)) -cne (Get-Sha256 (Join-Path $CandidateRoot $Relative))) {
             throw 'Installed candidate content differs from win-unpacked.'
         }
@@ -1013,6 +1014,43 @@ public static class FundsTraceUpdateWindowState {
     }
     $Report.checks.installedApplicationStartupClose = 'passed'
 
+    # The Agent panel's Harness ships as an archive: the first start unpacks it in the background to
+    # %LOCALAPPDATA%\FundsTrace\r\h-<id> and marks it h-<id>.ok after a full check (desktop/runtime-unpack.cjs).
+    # --agent turns the panel on while it is off by default (main.cjs AGENT_PANEL_DEFAULT).
+    $Stage = 'harnessRuntimeUnpacked'
+    $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
+    if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
+    $UnpackRoot = Join-Path $env:LOCALAPPDATA 'FundsTrace\r'
+    $UnpackMarker = Join-Path $UnpackRoot "h-$($Archives.harness.id).ok"
+    # A reused machine may hold a tree from an earlier run: start from none, so the first start really unpacks.
+    if (Test-Path -LiteralPath $UnpackRoot) {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "\\?\$UnpackRoot"
+        if (Test-Path -LiteralPath $UnpackRoot) { throw 'An earlier unpacked runtime could not be removed.' }
+    }
+    function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds) {
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+        try {
+            while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
+            Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
+            if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
+        } finally {
+            $Deadline = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }
+            if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
+        }
+    }
+    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
+    $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
+    $Report.checks.harnessRuntimeUnpacked = 'passed'
+    # A later start only checks the tree (a fresh unpack would delete the marker first and write it again).
+    $Stage = 'harnessRuntimeKept'
+    Start-AgentApp 'Harness later start (check only, fixed wait)' { $false } 45
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
+        (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
+    $Report.checks.harnessRuntimeKept = 'passed'
+
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
     $AppScreenshotPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app.png'
@@ -1084,6 +1122,7 @@ public static class FundsTraceUpdateWindowState {
     Invoke-Uninstall
     # Every file goes, including the Harness runtime's paths beyond MAX_PATH.
     if (Test-Path -LiteralPath (Join-Path $InstallRoot 'resources')) { throw 'Uninstall left installed resources behind.' }
+    if (Test-Path -LiteralPath $UnpackRoot) { throw 'Uninstall left the unpacked runtime trees.' }
     if ($null -ne (Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue)) {
         throw 'Uninstall left the model server''s error-reporting exclusion.'
     }
