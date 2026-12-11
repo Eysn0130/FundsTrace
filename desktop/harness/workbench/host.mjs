@@ -271,7 +271,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
       mark('hostReady',phase);
-      console.log('[agent-workbench] '+role+' Host started', JSON.stringify(timings));
+      // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
+      console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,sinceLaunch:Math.round(process.uptime()*1000)}));
       return {timings,port,peer,work,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
     } catch(error) { release(); throw error; }

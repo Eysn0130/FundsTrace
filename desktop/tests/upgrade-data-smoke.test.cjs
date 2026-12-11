@@ -264,3 +264,25 @@ for (const [name, states, message] of [
     await assert.rejects(settledRereads(server.ready, STORED, { budgetMs: 300, pollMs: 5 }), { message });
   } finally { await server.close(); }
 });
+
+for (const [name, hangs] of [['the first screen', route => route === '/'], ['the re-read state', route => route.endsWith('/reread')]]) {
+  test(`re-read settling names its own timeout when the backend never answers ${name}`, async () => {
+    const http = require('node:http');
+    const { settledRereads } = require('./upgrade-data-smoke.cjs');
+    const held = new Set();
+    const server = http.createServer((request, response) => {
+      if (hangs(request.url)) { held.add(response); return; }
+      response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ state: 'running' }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const started = Date.now();
+    try {
+      await assert.rejects(settledRereads({ origin: `http://127.0.0.1:${server.address().port}`, token: 'synthetic' }, STORED,
+        { budgetMs: 400, pollMs: 5 }), { message: 'REREAD_SETTLE_TIMEOUT' });
+      assert.ok(Date.now() - started < 3000, 'within its budget, not the request default');
+    } finally {
+      for (const response of held) response.destroy();
+      server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+    }
+  });
+}
