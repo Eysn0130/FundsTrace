@@ -36,7 +36,8 @@ def test_window_outflows_list_the_outflows_in_order_and_count_the_arrivals_betwe
     assert day.text == ('"SYN-B"于2026-01-01 10:00:00收100.00CNY（来自"SYN-A"），当天本账本同币种流出2笔（其中与收入同额1笔），'
                         '其间另有收入0笔：2026-01-01 10:00:00 出30.00CNY（同一时刻） 去向"SYN-C"；'
                         '2026-01-01（仅日期） 出100.00CNY（仅日期，先后不定） 去向"SYN-C"。')
-    assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1, "order_unknown": 1,
+    assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1,
+                             "arrivals_order_unknown": 0, "order_unknown": 1,
                              "other_basis": 0, "same_instant": 1, "listed": 3}
     assert three.cited == (("S", 1), ("S", 2), ("S", 3), ("S", 5))
     assert window_outflows(_LEDGER, "7days").numbers["outflows"] == 4
@@ -100,3 +101,54 @@ def test_rows_under_the_other_time_basis_are_listed_and_never_ordered_against_th
         plain.text
     assert "（时间基准不同，先后不可比）" in plain.text
     assert (offset.numbers["outflows"], offset.numbers["other_basis"]) == (2, 2), offset.text
+
+
+def test_arrivals_of_unknown_order_are_counted_apart():
+    found = window_outflows(Ledger(_IN, (_IN, _row("7", "in", datetime(2026, 1, 1), "9.00", day_only=True),
+                                         _row("8", "in", datetime(2026, 1, 1, 11), "8.00"))), "day")
+
+    assert "其间另有收入2笔（其中1笔与到账先后不定或不可比）" in found.text, found.text
+    assert (found.numbers["other_arrivals"], found.numbers["arrivals_order_unknown"]) == (2, 1)
+
+
+def _zoned(id, way, utc, wall, amount):
+    return _row(id, way, utc, amount)._replace(utc=True, wall=wall)
+
+
+def test_one_offset_ledger_counts_the_day_its_original_writes():
+    # +08:00: 07:00 is 23:00 UTC the day before; 09:00 the same morning is 01:00 UTC.
+    arrival = _zoned("1", "in", datetime(2026, 1, 1, 23), datetime(2026, 1, 2, 7), "100.00")
+    later = _zoned("2", "out", datetime(2026, 1, 2, 1), datetime(2026, 1, 2, 9), "100.00")
+
+    found = window_outflows(Ledger(arrival, (arrival, later)), "day")
+
+    assert found.numbers["outflows"] == 1 and "当天（按到账原件所写日期计）" in found.text, found.text
+
+
+def test_rows_of_another_offset_are_moved_to_the_arrival_offset():
+    # Arrival at -01:00 writes 01-01 23:30 (UTC 01-02 00:30): seven days run to 01-07. +01:00 rows writing
+    # 01-08 00:30 and 01-08 01:59 are 01-07 22:30 and 23:59 at the arrival's offset, inside; one writing
+    # 01-08 02:30 is 01-08 00:30 there, outside.
+    arrival = _zoned("1", "in", datetime(2026, 1, 2, 0, 30), datetime(2026, 1, 1, 23, 30), "100.00")
+    late = _zoned("2", "out", datetime(2026, 1, 7, 23, 30), datetime(2026, 1, 8, 0, 30), "100.00")
+    edge = _zoned("4", "out", datetime(2026, 1, 8, 0, 59), datetime(2026, 1, 8, 1, 59), "2.00")
+    past = _zoned("3", "out", datetime(2026, 1, 8, 1, 30), datetime(2026, 1, 8, 2, 30), "1.00")
+
+    found = window_outflows(Ledger(arrival, (arrival, late, edge, past)), "7days")
+
+    assert (found.numbers["outflows"], found.numbers["equal_amount"]) == (2, 1), found.text
+    assert "（原件写2026-01-01 23:30:00）" in found.text
+
+
+def test_the_read_reaches_rows_another_offset_writes_a_day_past_the_window(client, make_case):
+    cid = make_case("Synthetic trace two offsets")
+    register(client, cid, ledger("b.csv", ["2026-01-01T23:30:00-01:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00",
+                                           "2026-01-08T00:30:00+01:00,SYN-B-0002,SYN-C-0003,借,100.00,500.00"]))
+    anchor = next(str(row["id"]) for row in db.q_raw(
+        "select id from effective_flows where case_id=? and balance=600", [cid]))
+
+    found = evidence_trace.TOOLS["window_outflows"].run(
+        {"case_id": cid, "anchor_id": anchor, "analysis_revision": analysis_snapshot.revision(cid)},
+        {"window": "7days"})
+
+    assert found.numbers["outflows"] == 1, found.text
