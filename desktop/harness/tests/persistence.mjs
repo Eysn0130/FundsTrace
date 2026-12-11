@@ -73,6 +73,8 @@ try {
   await settings.dispose();
   startHost = await prepare();
   settings = workbenchSettings({startHost, settingsHome: homeFor(settingsRoot, SETTINGS_IDENTITY), idleMs: 600000});
+  // The settings Host runs again too (as when the settings page opens), on its own new relay port.
+  await settings.request('read', undefined, () => true);
   host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(host.timings.reused, 1, 'a later start with the relay on a new port reuses the check');
   const written = await readFile(path.join(home, 'workbench.yml'), 'utf8');
