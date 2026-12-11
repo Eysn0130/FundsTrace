@@ -126,7 +126,7 @@
   body.append(caseFrame, toolsFrame); page.append(body, gone);
 
   const nav = window.FundsAppNavigation;
-  nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); if (foldedForFull) fullScreen(false); } else sync(); paintDot(); }});
+  nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); fullScreen(false); } else sync(); paintDot(); }});
 
   // ---- rail entries ------------------------------------------------------
   const rail = document.getElementById('appRail');
@@ -541,7 +541,9 @@
     const tools = TOOL_TABS.has(target.tab);
     const path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.());
     if (!path || !view || frameTarget !== target) return;
-    frame = tools ? toolsFrame : caseFrame;
+    const nextFrame = tools ? toolsFrame : caseFrame;
+    if (frame !== nextFrame) fullScreen(false);
+    frame = nextFrame;
     caseFrame.hidden = tools; toolsFrame.hidden = !tools;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
@@ -563,24 +565,32 @@
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
   let foldedForFull = false;
   function fullScreen(on) {
+    frame.toggleAttribute('data-ft-fullscreen', on);
     const dockHidden = document.getElementById('agentPreviewDock')?.hidden;
     if (on && !dockHidden) { foldedForFull = true; window.FundsAgentPanel?.toggle(); }
     else if (!on && foldedForFull) { foldedForFull = false; if (dockHidden) window.FundsAgentPanel?.toggle(); }
   }
+  // Reopening Agent through its own control also exits the window-wide preview.
+  window.addEventListener('resize', () => {
+    if (frame.hasAttribute('data-ft-fullscreen') && !document.getElementById('agentPreviewDock')?.hidden) {
+      frame.removeAttribute('data-ft-fullscreen');
+      foldedForFull = false;
+    }
+  });
   // 返回 leaves the page; upstream keeps the open tabs for the next visit.
   function leave() {
     closeMenu();
-    if (foldedForFull) fullScreen(false);
+    fullScreen(false);
     const focus = returnFocus; returnFocus = null;
     nav.show('home');
     if (focus?.isConnected) focus.focus();
   }
   window.addEventListener('message', event => {
-    if (event.origin !== location.origin || (event.source !== caseFrame.contentWindow && event.source !== toolsFrame.contentWindow)) return;
+    if (event.origin !== location.origin || nav.page !== 'outputs' || event.source !== frame.contentWindow) return;
     if (event.data?.type === 'fundstrace-preview:escape') leave();
     // A board's web card: the page opens in the window's 浏览器.
     else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
-    else if (event.data?.type === 'fundstrace-preview:fullscreen') fullScreen(event.data.on === true);
+    else if (event.data?.type === 'fundstrace-preview:toggle-fullscreen') fullScreen(!frame.hasAttribute('data-ft-fullscreen'));
     else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
   });
 

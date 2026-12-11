@@ -61,6 +61,13 @@ export function apply(ctx) {
       }
       // File-access check: "FT-WRITE <absolute path>" asks upstream's write tool to create that file, then reports.
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
+      // Fixed test-only loopback links render through the ordinary Markdown delegate.
+      const probeInput = blocks.findLast(block => block.type === 'text' && block.text.startsWith('FT'))?.text;
+      if (/^FT-BROWSER-LINK http:\/\/127\.0\.0\.1:\d+\/article$/u.test(probeInput)) {
+        const url = probeInput.slice('FT-BROWSER-LINK '.length);
+        yield* textAnswer('[合成网页](' + url + ') · [不允许嵌入](' + new URL('/no-embed', url).href + ')');
+        return;
+      }
       // "FT-PROBE" writes an HTML page into the case folder that tries to read the app's API when previewed.
       const probe = lastUser.some(block => block.type === 'text' && block.text === 'FT-PROBE');
       const writeAsk = probe ? 'FT-WRITE probe.html'

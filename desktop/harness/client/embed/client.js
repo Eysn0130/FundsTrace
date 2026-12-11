@@ -102,8 +102,8 @@ window.__ModuleLoader__.load({
           // The left main area shows only the native file preview and diff column.
           'html[data-ft-embed=preview] [data-conversation-content]{display:none!important}',
           // Docked or in upstream's full screen, the document column is the whole frame (the frame itself is the left area).
-          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen]){grid-template-columns:0 0 minmax(0,1fr)!important}',
-          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen])>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
+          'html[data-ft-embed=preview] :has(> [data-rightbar-col]){grid-template-columns:0 0 minmax(0,1fr)!important}',
+          'html[data-ft-embed=preview] :has(> [data-rightbar-col])>:not([data-rightbar-col],[data-shell-overlay]){visibility:hidden;overflow:hidden}',
           'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
           // The file view is upstream's desktop document area as is: tab strip with +, split, full screen and the
           // collapse button (which returns to the canvas or 成果 list), path row and file navigator.
@@ -513,12 +513,16 @@ window.__ModuleLoader__.load({
             for (const el of document.querySelectorAll('svg[data-ft-icon]')) el.remove();
             for (const host of document.querySelectorAll('[data-ft-icon-host]')) host.removeAttribute('data-ft-icon-host');
           };
+          const frameElement = window.frameElement;
+          const t = ctx.locale.bind('sidebarRight');
           const name = () => {
             const label = backLabel();
+            const full = frameElement ? frameElement.hasAttribute('data-ft-fullscreen') : document.querySelector('[data-sidebar-right-mode]')?.getAttribute('data-sidebar-right-mode') === 'push';
+            const modeLabel = t(full ? 'chrome.exitFullscreen' : 'chrome.toFullscreen');
             for (const split of document.querySelectorAll('button[data-dockkit-split-button]')) swapIcon(split, 'i-split');
             for (const mode of document.querySelectorAll('button[data-sidebar-right-mode]')) {
-              const exit = mode.getAttribute('data-sidebar-right-mode') === 'push';
-              swapIcon(mode, exit ? 'i-exit-fullscreen' : 'i-fullscreen');
+              if (mode.getAttribute('aria-label') !== modeLabel) mode.setAttribute('aria-label', modeLabel);
+              swapIcon(mode, full ? 'i-exit-fullscreen' : 'i-fullscreen');
             }
             for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) {
               if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
@@ -534,20 +538,24 @@ window.__ModuleLoader__.load({
             }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {
               const walker = document.createTreeWalker(tip, NodeFilter.SHOW_TEXT);
-              for (let node = walker.nextNode(); node; node = walker.nextNode()) if (/^(收起侧边栏|收起右侧边栏)$/.test(node.data.trim())) node.data = label;
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const text = node.data.trim();
+                if (/^(收起侧边栏|收起右侧边栏)$/.test(text)) node.data = label;
+                else if (text !== modeLabel && (text === t('chrome.toFullscreen') || text === t('chrome.exitFullscreen'))) node.data = modeLabel;
+              }
             }
           };
-          // Full screen means the whole window content area in FundsTrace: the Agent panel steps aside meanwhile.
-          let full = null;
-          const fullscreen = () => {
-            const mode = document.querySelector('[data-sidebar-right-mode]');
-            const on = Boolean(mode) && mode.getAttribute('data-sidebar-right-mode') !== 'fullscreen';
-            if (on === full) return;
-            full = on;
-            window.parent.postMessage({type: 'fundstrace-preview:fullscreen', on}, location.origin);
+          // Dockkit's narrow-viewport presentation is automatic. Only an explicit
+          // fullscreen command (button or configured shortcut) resizes the outer workspace.
+          const right = ctx.sidebarRight, originalToggle = right.toggleFullscreen;
+          const toggle = target => {
+            if (target.host === 'dock' && right.isTargetCurrent(target) && right.isExpanded())
+              window.parent.postMessage({type: 'fundstrace-preview:toggle-fullscreen'}, location.origin);
           };
-          const naming = new MutationObserver(() => { name(); fullscreen(); });
+          if (frameElement) right.toggleFullscreen = toggle;
+          const naming = new MutationObserver(name);
           naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'data-sidebar-right-mode']});
+          if (frameElement) naming.observe(frameElement, {attributes: true, attributeFilter: ['data-ft-fullscreen']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
           const backKey = event => {
@@ -572,7 +580,7 @@ window.__ModuleLoader__.load({
             }
           };
           window.addEventListener('message', closeFile);
-          ctx.effect(() => () => { naming.disconnect(); clearIcons(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
+          ctx.effect(() => () => { naming.disconnect(); if (right.toggleFullscreen === toggle) right.toggleFullscreen = originalToggle; clearIcons(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).
