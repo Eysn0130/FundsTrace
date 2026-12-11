@@ -533,6 +533,7 @@ window.__ModuleLoader__.load({
           };
           const frameElement = window.frameElement;
           const t = ctx.locale.bind('sidebarRight');
+          const browserLabel = ctx.locale.bind('sidebarBrowser');
           const name = () => {
             // Upstream clears aria-busy when its web frame finishes. A refused address
             // has an inline alert instead. Neither requires reading a site's document.
@@ -565,6 +566,7 @@ window.__ModuleLoader__.load({
             }
             for (const shield of document.querySelectorAll('[class*="_toolbar"] button[aria-pressed]')) {
               const disabled = shield.getAttribute('aria-pressed') === 'true';
+              if (shield.getAttribute('aria-label') !== browserLabel(disabled ? 'sandbox.enable' : 'sandbox.disable')) continue;
               swapIcon(shield, disabled ? 'i-shield-off' : 'i-shield-check');
             }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {

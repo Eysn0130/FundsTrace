@@ -41,7 +41,11 @@ try {
   // A pre-existing, unrelated native file chip must survive edits to the annotation group.
   assert.ok(await composer.evaluate(el=>el.ownerDocument.defaultView.FundsHarnessEmbed.reference('合成笔记.txt')));
   async function pick(text, action) {
-    await preview.getByRole('button',{name:'选取元素',exact:true}).click();
+    const picker=preview.getByRole('button',{name:'选取元素',exact:true});
+    await picker.waitFor();
+    assert.equal(await picker.locator('svg[viewBox="0 0 24 24"] rect[stroke-dasharray]').isVisible(),true,
+      'element picker must retain its visible dashed selection glyph');
+    await picker.click();
     const rect=await web.getByText(text,{exact:true}).boundingBox();
     await page.mouse.click(rect.x+rect.width/2,rect.y+rect.height/2);
     await preview.getByRole('button',{name:action,exact:true}).click();

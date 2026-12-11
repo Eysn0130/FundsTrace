@@ -528,7 +528,7 @@ try {
       fullscreen: inspect('button[data-sidebar-right-mode]'),
       back: inspect('[data-sidebar-right-toggle]'),
       external: inspect('[class*="_toolbar"] form + button, button:has(svg[data-icon="dsw-icon-right-up-outline-regular"])'),
-      shield: inspect('[class*="_toolbar"] button[aria-pressed]'),
+      shield: inspect('[class*="_toolbar"] button[aria-label*="沙箱"][aria-pressed]'),
       addressVisible: Boolean(document.querySelector('input[aria-label="输入 HTTP(S) 地址"]')),
     };
   });
@@ -561,7 +561,7 @@ try {
   await until(async () => (await readPreviewIcons()).fullscreen?.iconId === 'i-fullscreen', 'fullscreen re-exited', 10000);
 
   // Shield toggle round-trip (i-shield-check <-> i-shield-off)
-  const shieldBtn = preview.locator('[class*="_toolbar"] button[aria-pressed]').first();
+  const shieldBtn = preview.locator('[class*="_toolbar"] button[aria-label*="沙箱"][aria-pressed]').first();
   await shieldBtn.click();
   await until(async () => (await readPreviewIcons()).shield?.iconId === 'i-shield-off', 'shield toggled to i-shield-off', 10000);
   await shieldBtn.click();
