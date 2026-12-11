@@ -30,7 +30,8 @@ async function verifyNode(nodePath) {
 
 // mode 'full' (packaging, first start after install) reads every file; 'quick' (every start) checks the reviewed
 // inventory, that exactly its files are present, and the digests of the CLI and every native file. Both guard against
-// a damaged or partial install, not tampering: the install folder is the user's to write.
+// a damaged or partial install, not tampering: the install folder is the user's to write. 'manifest' is for a tree
+// its caller has just checked itself (runtime-unpack.cjs, before handing it over): the reviewed inventory and its CLI.
 async function verifyStage(stagePath, { mode = 'full' } = {}) {
   const root = path.resolve(stagePath)
   const rootStat = await fs.lstat(root)
@@ -44,6 +45,12 @@ async function verifyStage(stagePath, { mode = 'full' } = {}) {
   const manifest = JSON.parse(bytes)
   if (manifest.target !== target || manifest.lockSha256 !== approved.lockSha256) {
     throw new Error('Harness target or lock mismatch')
+  }
+  if (mode === 'manifest') {
+    const cliPath = path.join(root, manifest.cli)
+    const cli = await fs.lstat(cliPath).catch(() => null)
+    if (!cli?.isFile() || cli.isSymbolicLink()) throw new Error('Missing Harness file')
+    return { cliPath, manifestPath, manifestSha256 }
   }
 
   const files = Object.keys(manifest.files)
