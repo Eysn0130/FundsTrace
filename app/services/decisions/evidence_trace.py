@@ -48,10 +48,13 @@ def _after(arrival, row):
     return "after" if row.time > arrival.time else None
 
 
-def _day(row, other):
-    """The day a row counts in a window beside `other`: its UTC day when both carry an offset (two offsets write
-    different wall days for one instant), else the day it writes."""
-    return row.time.date() if row.utc and other.utc else row.wall.date()
+def _day(row, arrival):
+    """The day a row counts in the arrival's window: the calendar day the arrival's original writes. A row with an
+    offset, beside an arrival with one, is moved to the arrival's offset first (two offsets write different days
+    for one instant); any other row counts on the day it writes."""
+    if row.utc and arrival.utc:
+        return (row.time + (arrival.wall - arrival.time)).date()
+    return row.wall.date()
 
 
 _MARK = {"after": "", "same": "（同一时刻）", "undated_arrival": "（到账仅日期，先后不定）",
@@ -65,7 +68,7 @@ def window_outflows(ledger, window):
     label, span = WINDOWS[window]
     arrival = ledger.arrival
     placed = [(row, _after(arrival, row)) for row in ledger.rows
-              if row.id != arrival.id and 0 <= (_day(row, arrival) - _day(arrival, row)).days <= span.days]
+              if row.id != arrival.id and 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days]
     placed = [(row, where) for row, where in placed if where is not None]
     out = [(row, where) for row, where in placed if row.way == "out"]
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
@@ -73,7 +76,7 @@ def window_outflows(ledger, window):
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
     head = (f"{_show(arrival.account)}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
             + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
-            + f"，{label}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
+            + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
              + (f" 去向{_show(row.counterpart)}" if row.counterpart else "")
@@ -108,13 +111,14 @@ def load(case_id, anchor_id):
     arrival, = _records(case_id, found, _ENDS)
     if arrival.way != "in":
         raise Unavailable("not_an_arrival")
-    # A day either side: rows of another offset can write a neighbouring day for the same UTC day.
-    first = arrival.wall.date() - timedelta(days=1)
+    # Two days either side: moved to the arrival's offset, a row of another offset can count up to two days
+    # away from the day it writes.
+    first = arrival.wall.date() - timedelta(days=2)
     rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
         and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit {_MOST_ROWS + 1}""",
                     [case_id, arrival.account, arrival.currency, first,
-                     first + max(span for _label, span in WINDOWS.values()) + timedelta(days=2)])
+                     first + max(span for _label, span in WINDOWS.values()) + timedelta(days=4)])
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
     return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)))

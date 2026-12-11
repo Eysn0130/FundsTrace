@@ -173,7 +173,7 @@ def same_time(group, record):
              and item.way == own.way]
     others = [item for item in outside if item not in alike]
     span = "同一天" if own.day_only else "同一时刻（含只写日期的同日行）"
-    head = (f"#{record}（{_SIDE[own.side]}，{_when(own)}）本账本{span}另有{len(around)}笔"
+    head = (f"#{record}（{_SIDE[own.side]}，{_when(own)}{_written(own) if apart else ''}）本账本{span}另有{len(around)}笔"
             + (f"：组内{'、'.join(f'#{number}' for number in inside)}" if inside else "")
             + (f"；同日另有{len(apart)}笔时间基准不同（{'不带' if own.utc else '带'}时区），先后不可比" if apart else ""))
     listed = ([("组外同额同向", item) for item in alike] + [("组外其它", item) for item in others]
@@ -192,7 +192,8 @@ def _fold(value):
     return unicodedata.normalize("NFKC", value or "").strip().upper()
 
 
-_DATED = re.compile(r"((?:19|20)[0-9]{2})[-./]?([0-9]{1,2})[-./]?([0-9]{1,2})(?:T?([0-9]{2})([0-9]{2})?([0-9]{2})?)?")
+_DATED = re.compile(r"((?:19|20)[0-9]{2})[-./]?([0-9]{1,2})[-./]?([0-9]{1,2})"
+                    r"(?:[-.T]?([0-9]{2})(?:[-.]?([0-9]{2}))?(?:[-.]?([0-9]{2}))?)?")
 _MONTHLY = re.compile(r"((?:19|20)[0-9]{2})[-./]?([0-9]{1,2})")
 _DAY_FIRST = re.compile(r"([0-9]{1,2})[-./]([0-9]{1,2})[-./]((?:19|20)[0-9]{2})")
 _MONEY = re.compile(r"[0-9]+\.[0-9]{1,2}")
@@ -200,8 +201,8 @@ _JOINS = str.maketrans("", "", "-_. /")
 
 
 def _is_date(token):
-    """A calendar date, written 20260101, 2026-01-01, 2026.1.1, 2026/01/01 or 01-01-2026, maybe followed (directly
-    or after a T) by hh, mm and ss; or a year and month, 202601 or 2026-01."""
+    """A calendar date, written 20260101, 2026-01-01, 2026.1.1, 2026/01/01, 31-12-2026 or 12-31-2026, maybe
+    followed (directly, after a T, - or .) by hh, mm and ss; or a year and month, 202601 or 2026-01."""
     marked = any(mark in token for mark in "-./")
     readings = []
     if (found := _DATED.fullmatch(token)) is not None:
@@ -212,8 +213,8 @@ def _is_date(token):
         year, month = found.groups()
         readings.append(([int(year), int(month), 1], len(month) == 2))
     if marked and (found := _DAY_FIRST.fullmatch(token)) is not None:
-        day, month, year = found.groups()
-        readings.append(([int(year), int(month), int(day)], True))
+        first, second, year = found.groups()
+        readings += [([int(year), int(second), int(first)], True), ([int(year), int(first), int(second)], True)]
     for parts, bare in readings:
         if marked or bare:
             try:
@@ -270,7 +271,11 @@ def compare_numbers(group, record, other):
                for text in (item.amount, item.amount.rstrip("0").rstrip("."), item.amount.split(".")[0])}
     (ours, our_dates), (theirs, their_dates) = _tokens(left, ends, amounts), _tokens(right, ends, amounts)
     shared = sorted(set(ours) & set(theirs))
-    dated = sorted(our_dates & their_dates)
+    # A date-like string both write, read as a date on at least one side (a serial may start with a date).
+    dated = sorted(((set(ours) | our_dates) & (set(theirs) | their_dates)) - set(shared))
+    kinds = {token: f"{ours.get(token, '摘要')}／{theirs.get(token, '摘要')}" for token in dated}
+    ours = {token: kind for token, kind in ours.items() if token not in dated}
+    theirs = {token: kind for token, kind in theirs.items() if token not in dated}
     waiting = {}
     for token in sorted(theirs):
         if token not in ours and _shape(token) is not None:
@@ -293,7 +298,7 @@ def compare_numbers(group, record, other):
                                                     for token in shared)] if shared else ["没有共同号码"])
     if dated:
         parts.append(f"；形似日期的相同数字串{len(dated)}个（可能是日期，也可能是以日期开头的号码）："
-                     + "、".join(_show(token) for token in dated))
+                     + "、".join(f"{_show(token)}（{kinds[token]}）" for token in dated))
     parts += [f"；同前缀同长不同值：{_show(a)}（#{record}{ours[a]}）／{_show(b)}（#{other}{theirs[b]}）"
               for a, b in differ]
     parts += [f"；仅#{record}有{_show(token)}（{ours[token]}）" for token in only_left]

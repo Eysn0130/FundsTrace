@@ -234,7 +234,7 @@ def test_ties_are_named_only_within_one_ledger_and_several_accounts_of_a_side_ar
 
 
 @pytest.mark.parametrize("text", ["2026-01-01T10", "20260101T100000", "2026-01", "202601", "01-01-2026",
-                                  "31.12.2025"])
+                                  "31.12.2025", "12-31-2026", "20260101-103000", "2026.01.01.10"])
 def test_more_date_forms_are_no_numbers(text):
     group = Group((_rec("1", "payer", _T, summary=text), _rec("2", "payee", _T, summary="X")))
 
@@ -248,7 +248,7 @@ def test_a_shared_bare_date_like_string_is_shown_apart_not_dropped():
     found = compare_numbers(group, 1, 2)
 
     assert (found.numbers["shared"], found.numbers["shared_datelike"]) == (0, 1), found.text
-    assert '形似日期的相同数字串1个（可能是日期，也可能是以日期开头的号码）："20260101000123"' in found.text
+    assert '形似日期的相同数字串1个（可能是日期，也可能是以日期开头的号码）："20260101000123"（摘要／摘要）' in found.text
     assert "2026-01-01" not in found.text
 
 
@@ -280,3 +280,13 @@ def test_a_case_deleted_between_checks_is_stale(monkeypatch):
         evidence_pair._revision(1)
 
     assert raised.value.args == ("stale",)
+
+
+def test_a_serial_the_other_side_writes_in_its_summary_is_never_one_side_only():
+    group = Group((_rec("1", "payer", _T, trade_no="20260101000123"),
+                   _rec("2", "payee", _T, summary="收款 20260101000123")))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert (found.numbers["shared_datelike"], found.numbers["only_record"], found.numbers["only_other"]) == (1, 0, 0)
+    assert '"20260101000123"（流水号／摘要）' in found.text, found.text
