@@ -118,13 +118,19 @@ def _fits(value, schema):
     return True
 
 
-def _instruction(step, offered, descriptions, options):
+def _instruction(step, offered, descriptions, options, narrowed):
+    listed = "\n".join(f"{code}：{label}" for code, label in options.items())
     if not offered:
-        return "现在作答，只回答一个选项代号：\n" + "\n".join(f"{code}：{label}" for code, label in options.items())
+        return ("现在作答，只能在下列选项里选，只回答一个选项代号：\n" if narrowed
+                else "现在作答，只回答一个选项代号：\n") + listed
     lines = ["这一步" + ("可以查一项证据，或者直接作答：" if step.may_answer else "先查一项证据：")]
     lines += [f"- {name}：{descriptions[name]}" for name in offered]
-    lines.append("查证据就给出 tool 和 target；" + ("证据已足够时给出 answer（选项代号）。" if step.may_answer
-                                                 else "这一步不能作答。"))
+    if not step.may_answer:
+        lines.append("查证据就给出 tool 和 target；这一步不能作答。")
+    elif narrowed:
+        lines.append("查证据就给出 tool 和 target；证据已足够时给出 answer，只能是下列选项代号之一：\n" + listed)
+    else:
+        lines.append("查证据就给出 tool 和 target；证据已足够时给出 answer（选项代号）。")
     return "\n".join(lines)
 
 
@@ -163,7 +169,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     the program's last reading was True (the abstention and the first answers'
     choices): where the program could not tell whether the evidence settles
     the question, the review may side with a first answer or abstain, never
-    bring a new answer. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    bring a new answer. The caller includes the abstention code in `narrow`.
+    A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
     if not steps or steps[-1].tools:
         raise ValueError("an investigation ends with a step that answers")
@@ -172,6 +179,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     errors = _argument_errors() if errors is None else tuple(errors)
     descriptions = {name: tool.description for name, tool in tools.items()}
     if narrow is not None:
+        if isinstance(narrow, str):
+            raise ValueError("narrow is a collection of option codes")
         narrow = [code for code in options if code in set(narrow)]
         if enough is None or not narrow:
             raise ValueError("narrowing needs the program's reading and at least one option")
@@ -200,9 +209,11 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             receipts.append({"step": number, "offered": [], "reply": "skipped"})
             continue
         must_look = False
-        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, held)])
+        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, held, held is not options)])
         receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
                    "prompt_sha256": _digest(text), "prompt_chars": len(text)}
+        if held is not options and receipt["may_answer"]:
+            receipt["narrowed"] = list(held)
         receipts.append(receipt)
         if max_chars is not None and len(text) > max_chars:
             receipt["reply"] = "not_asked"
@@ -216,8 +227,6 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             if getattr(provider, "last_review_stage", None) == "prompt_over_budget":
                 return ended("input_over_budget")
             return ended("investigation_unserved")
-        if held is not options:
-            receipt["narrowed"] = list(held)
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
                 and reply["answer"] in held
                 and receipt["may_answer"]):
