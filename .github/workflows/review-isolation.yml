@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -35,7 +35,13 @@ jobs:
           python -m pip download --quiet --platform win_amd64 --python-version 3.11 --implementation cp --abi cp311 --only-binary=:all: --require-hashes -r requirements-dev.lock -d (Join-Path $env:RUNNER_TEMP 'wheels')
           Compress-Archive -Path (Join-Path $env:RUNNER_TEMP 'wheels') -DestinationPath (Join-Path $bundle 'wheels.zip')
           git archive --format=zip -o (Join-Path $bundle 'repo.zip') HEAD app tests contracts resources static desktop scripts desktop_backend.py requirements-dev.lock pyproject.toml
+          # The fail-fast stand-in for item 9, built here with the runner's compiler (static CRT, kernel32 only).
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT w2kit\w2-failfast.c /Fe:w2kit\w2-failfast.exe /link /SUBSYSTEM:CONSOLE"
+          if (-not (Test-Path w2kit/w2-failfast.exe)) { throw 'fail-fast stand-in' }
+          Remove-Item w2kit/w2-failfast.obj -ErrorAction SilentlyContinue
           Compress-Archive -Path w2kit/* -DestinationPath (Join-Path $bundle 'kit.zip')
+          "W2_BUNDLE=$bundle" >> $env:GITHUB_ENV
           Get-ChildItem $bundle | Select-Object Name, Length | Format-Table -AutoSize | Out-String
       - name: Keep the bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -43,3 +49,24 @@ jobs:
           name: w2-bundle
           path: ${{ runner.temp }}/bundle
           retention-days: 3
+      - name: Fetch the candidate installer
+        uses: actions/download-artifact@v4
+        with:
+          name: fundstrace-windows-x64-candidate-48721641107
+          run-id: 48721641107
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Rehearse the acceptance run (fail-fast cells, reading, uninstall, clean)
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem -Recurse (Join-Path $env:RUNNER_TEMP 'candidate') -Filter 'FundsTrace-*.exe' | Select-Object -First 1).FullName
+          Expand-Archive (Join-Path $env:W2_BUNDLE 'kit.zip') C:\ft-w2-kit
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\ft-w2-kit\bootstrap_w2.ps1 -Bundle $env:W2_BUNDLE -Installer $setup -Work 'C:\ft-w2' -Uninstall -FailFast -Clean
+      - name: Keep the rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: w2-rehearsal
+          path: |
+            C:\ft-w2\out
+            C:\ft-w2\bootstrap.transcript.txt

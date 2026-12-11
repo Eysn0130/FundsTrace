@@ -13,10 +13,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Python,
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$Installer = '',
-    [string]$Phases = 'facts,matrix,failure,crash',
+    [string]$Phases = 'facts,matrix,failure,crash,images',
     [switch]$NoCapture,
     [switch]$KeepFirewallOn,
-    [switch]$StageAsNormalUser
+    [switch]$StageAsNormalUser,
+    # Item 9 with fail-fast crashes: WER is switched on by policy for those crashes only and put back.
+    [switch]$FailFast,
+    # Real-time protection on for one prepare-and-review pass (the image switches it off by local policy).
+    [switch]$DefenderPass
 )
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version 2
@@ -155,7 +159,14 @@ if ($ArchiveForm) {
 # ---- item 7: capture
 $AuditGuids = @('{0CCE922B-69AE-11D9-BED3-505054503030}', '{0CCE9226-69AE-11D9-BED3-505054503030}')
 $CaptureStart = (Get-Date).ToUniversalTime()
+$DnsLog = 'Microsoft-Windows-DNS-Client/Operational'
+$DnsWasEnabled = $null
+$CaptureOpen = $false
+try {
 if (-not $NoCapture) {
+    $CaptureOpen = $true
+    $DnsWasEnabled = ((& wevtutil.exe gl $DnsLog) -match '^enabled:\s*true').Count -gt 0
+    & wevtutil.exe sl $DnsLog /e:true | Out-Null
     & auditpol.exe /backup ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
     foreach ($Guid in $AuditGuids) { & auditpol.exe /set ("/subcategory:" + $Guid) /success:enable /failure:enable | Out-Null }
     & pktmon.exe filter remove | Out-Null
@@ -169,14 +180,17 @@ try {
     if (-not $KeepFirewallOn) { $States += 'off' }
     foreach ($State in $States) {
         Set-NetFirewallProfile -All -Enabled ($(if ($State -eq 'on') { 'True' } else { 'False' }))
+        # What is in force, not only what was asked: a local policy could hold the firewall in another state.
+        $Active = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { [ordered]@{ name = $_.Name; enabled = [string]$_.Enabled } })
         $Marks = @{ start = (Get-Date).ToUniversalTime() }
         $Code = Invoke-AsNormalUser ('w2-fw-' + $State) @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
             '--out', $Out, '--label', ('fw-' + $State), '--phases', $(if ($State -eq 'on') { $Phases } else { 'matrix' }))
-        $Summary[('fw_' + $State)] = [ordered]@{ exit = $Code; start_utc = $Marks.start.ToString('o'); end_utc = (Get-Date).ToUniversalTime().ToString('o') }
+        $Summary[('fw_' + $State)] = [ordered]@{ exit = $Code; active = $Active; start_utc = $Marks.start.ToString('o'); end_utc = (Get-Date).ToUniversalTime().ToString('o') }
     }
 } finally {
     foreach ($Name in $OriginalFirewall.Keys) { Set-NetFirewallProfile -Name $Name -Enabled $OriginalFirewall[$Name] }
 }
+$Summary.firewall_after_rounds = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { [ordered]@{ name = $_.Name; enabled = [string]$_.Enabled } })
 
 # ---- contract tests of the product against the installed runtime, normal-user token
 if ($ArchiveForm) {
@@ -187,14 +201,37 @@ if ($ArchiveForm) {
 $Summary.contract_exit = Invoke-AsNormalUser 'contract' @('-m', 'pytest', 'tests/test_official_review_runtime.py', '-q', '-p', 'no:cacheprovider', '-rA',
     ('--junitxml=' + (Join-Path $Out 'contract.xml'))) $ReviewEnvironment
 
+# ---- item 9: fail-fast crashes with WER switched on by policy for these crashes only
+if ($FailFast) {
+    $WerPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
+    $WerBefore = (Get-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue).Disabled
+    $Summary.wer_policy_disabled_before = $WerBefore
+    try {
+        if (-not (Test-Path -LiteralPath $WerPolicy)) { New-Item -Path $WerPolicy -Force | Out-Null }
+        Set-ItemProperty -LiteralPath $WerPolicy -Name Disabled -Value 0 -Type DWord
+        $Summary.failfast_window = [ordered]@{ start_utc = (Get-Date).ToUniversalTime().ToString('o') }
+        $Summary.failfast_exit = Invoke-AsNormalUser 'w2-failfast' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+            '--out', $Out, '--label', 'failfast', '--phases', 'failfast')
+        $Summary.failfast_window.end_utc = (Get-Date).ToUniversalTime().ToString('o')
+    } finally {
+        if ($null -eq $WerBefore) { Remove-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -LiteralPath $WerPolicy -Name Disabled -Value $WerBefore -Type DWord }
+        $Summary.wer_policy_disabled_after = (Get-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue).Disabled
+    }
+}
+
 # ---- item 6: loopback exemption, administrator only
 foreach ($Pair in $ReviewEnvironment.GetEnumerator()) { Set-Item -Path ('env:' + $Pair.Key) -Value $Pair.Value }
+Push-Location -LiteralPath $Repo
 & $Python -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider -rA -k loopback ('--junitxml=' + (Join-Path $Out 'loopback.xml')) *> (Join-Path $Out 'loopback.log')
 $Summary.loopback_exit = $LASTEXITCODE
 & CheckNetIsolation.exe LoopbackExempt -s *> (Join-Path $Out 'loopback-exemptions-after.txt')
+Pop-Location
 
 # ---- item 7: stop capture and export
 if (-not $NoCapture) {
+    $DnsQuery = "*[System[TimeCreated[@SystemTime>='{0}']]]" -f $CaptureStart.ToString('yyyy-MM-ddTHH:mm:ss.000Z')
+    & wevtutil.exe epl $DnsLog (Join-Path $Out 'dns-client.evtx') ("/q:" + $DnsQuery) /ow:true
     & pktmon.exe stop | Out-Null
     & pktmon.exe etl2txt (Join-Path $Out 'pktmon.etl') -o (Join-Path $Out 'pktmon.txt') | Out-Null
     & pktmon.exe filter remove | Out-Null
@@ -214,6 +251,59 @@ if (-not $NoCapture) {
         $Rows[$Key] = 1 + [int]$Rows[$Key]
     }
     $Summary.review_node_connections = $Rows
+}
+} finally {
+    # Whatever stopped the run, the PC's own settings go back as they were.
+    if ($CaptureOpen) {
+        & pktmon.exe stop 2>$null | Out-Null
+        & pktmon.exe filter remove 2>$null | Out-Null
+        & auditpol.exe /restore ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
+        if ($DnsWasEnabled -eq $false) { & wevtutil.exe sl $DnsLog /e:false | Out-Null }
+    }
+    foreach ($Name in $OriginalFirewall.Keys) { Set-NetFirewallProfile -Name $Name -Enabled $OriginalFirewall[$Name] }
+    $Summary.restored_firewall = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { [ordered]@{ name = $_.Name; enabled = [string]$_.Enabled } })
+}
+
+# ---- Defender on for one pass: fresh unpack, check, container, one review in the container
+if ($DefenderPass) {
+    $Pol = Join-Path $env:SystemRoot 'System32\GroupPolicy\Machine\Registry.pol'
+    $PolBackup = Join-Path $Out 'Registry.pol.bak'
+    Copy-Item -LiteralPath $Pol -Destination $PolBackup -Force
+    try {
+        # The local policy holds DisableRealtimeMonitoring=1: its DWORD data is set to 0 for this pass (PReg entry).
+        $Bytes = [IO.File]::ReadAllBytes($Pol)
+        $Name = [Text.Encoding]::Unicode.GetBytes('DisableRealtimeMonitoring')
+        $At = -1
+        for ($i = 0; $i -le $Bytes.Length - $Name.Length; $i++) {
+            $Match = $true
+            for ($j = 0; $j -lt $Name.Length; $j++) { if ($Bytes[$i + $j] -ne $Name[$j]) { $Match = $false; break } }
+            if ($Match) { $At = $i; break }
+        }
+        if ($At -lt 0) { throw 'DisableRealtimeMonitoring is not in the local policy.' }
+        # name, NUL (2), ';' (2), type (4), ';' (2), size (4), ';' (2), data (4)
+        $Data = $At + $Name.Length + 2 + 2 + 4 + 2 + 4 + 2
+        $Bytes[$Data] = 0; $Bytes[$Data + 1] = 0; $Bytes[$Data + 2] = 0; $Bytes[$Data + 3] = 0
+        [IO.File]::WriteAllBytes($Pol, $Bytes)
+        & gpupdate.exe /target:computer /force | Out-Null
+        Start-Sleep -Seconds 10
+        $Summary.defender_on = (Get-MpComputerStatus).RealTimeProtectionEnabled
+        $Fresh = Join-Path $env:LOCALAPPDATA 'FundsTrace\r-defender'
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $Summary.defender_tree_exit = Invoke-AsNormalUser 'w2-defender-tree' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+            '--out', $Out, '--label', 'defender-tree', '--phases', 'tree', '--unpack-root', $Fresh)
+        $DefTree = Get-Content -Raw -LiteralPath (Join-Path $Out 'defender-tree\tree.json') -Encoding UTF8 | ConvertFrom-Json
+        $Summary.defender_prepare = $DefTree.prepare
+        $Summary.defender_review_exit = Invoke-AsNormalUser 'w2-defender-review' @('-m', 'pytest', 'tests/test_official_review_runtime.py', '-q', '-p', 'no:cacheprovider', '-rA',
+            '-k', 'runs_in_a_container_that_reaches_only_its_pipe', ('--junitxml=' + (Join-Path $Out 'defender-review.xml'))) @{ FUNDS_TRACE_REVIEW_FILES = $DefTree.files; FUNDS_TRACE_REVIEW_NODE = $DefTree.node }
+        $Summary.defender_seconds = [math]::Round($Watch.Elapsed.TotalSeconds, 1)
+        $Summary.defender_detections = @(Get-MpThreatDetection -ErrorAction SilentlyContinue).Count
+        cmd /d /c rd /s /q ("\\?\" + $Fresh)
+    } finally {
+        Copy-Item -LiteralPath $PolBackup -Destination $Pol -Force
+        & gpupdate.exe /target:computer /force | Out-Null
+        Start-Sleep -Seconds 10
+        $Summary.defender_after = (Get-MpComputerStatus).RealTimeProtectionEnabled
+    }
 }
 
 $Summary.ended_utc = (Get-Date).ToUniversalTime().ToString('o')

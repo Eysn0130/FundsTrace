@@ -8,7 +8,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [string]$Work = 'C:\ft-w2',
     [switch]$SkipInstall,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$FailFast,
+    [switch]$DefenderPass,
+    [switch]$Clean
 )
 $ErrorActionPreference = 'Stop'
 $Log = New-Item -ItemType Directory -Path $Work -Force
@@ -49,8 +52,17 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $Resources 'review-runtime.tar'))) { throw 'The installation carries no review archive.' }
 
     $Out = Join-Path $Work 'out'
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Kit 'run_w2.ps1') -Repo $Repo -Resources $Resources -Python $Python -Out $Out -Installer $Installer -StageAsNormalUser
+    $Extra = @()
+    if ($FailFast) { $Extra += '-FailFast' }
+    if ($DefenderPass) { $Extra += '-DefenderPass' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Kit 'run_w2.ps1') -Repo $Repo -Resources $Resources -Python $Python -Out $Out -Installer $Installer -StageAsNormalUser @Extra
     $Run = Get-ChildItem -LiteralPath $Out -Directory | Sort-Object Name | Select-Object -Last 1
+    # Item 7, read here: the audit log, the DNS client log and pktmon by time window.
+    & $Python (Join-Path $Kit 'read_w2.py') $Run.FullName
+    # What exactly ran: the source subset and every kit file.
+    $Identity = [ordered]@{ repo_zip_sha256 = (Get-FileHash -LiteralPath (Join-Path $Bundle 'repo.zip')).Hash
+        kit = @(Get-ChildItem -LiteralPath $Kit -File | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash } }) }
+    $Identity | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Run.FullName 'identity.json') -Encoding UTF8
 
     if ($Uninstall) {
         # Item 10 on this PC: the real uninstall removes the container profile and the crash-report exclusion.
@@ -63,6 +75,20 @@ try {
         $After = [ordered]@{ container = (Test-Path -LiteralPath (Join-Path $Mappings $Sid)); exclusion = $null -ne (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications' -Name 'fundstrace-review-node.exe' -ErrorAction SilentlyContinue); unpacked = (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'FundsTrace\r')) }
         [ordered]@{ exit = $Done.ExitCode; before = $Before; after = $After } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Run.FullName 'uninstall.json') -Encoding UTF8
     }
+    if ($Clean) {
+        # Leave the PC as before the run: the container profile, both exclusions, unpacked and staged trees.
+        & $Python -c "import ctypes, sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; w.delete_container(); ctypes.WinDLL('wer').WerRemoveExcludedApplication(w.NODE_NAME, 0)" $Repo
+        foreach ($Path in @((Join-Path $env:LOCALAPPDATA 'FundsTrace\r'), (Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace 复审'))) {
+            if (Test-Path -LiteralPath $Path) { cmd /d /c rd /s /q ("\\?\" + $Path) }
+        }
+        $Left = [ordered]@{ unpacked = (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'FundsTrace\r'));
+            staged = (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace 复审')) }
+        $Left | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Run.FullName 'cleanup.json') -Encoding UTF8
+    }
+    # Every file of the run, the late ones included.
+    Get-ChildItem -LiteralPath $Run.FullName -Recurse -File | Where-Object Name -ne 'EVIDENCE-ALL.sha256' | Sort-Object FullName | ForEach-Object {
+        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + "`t" + $_.FullName.Substring($Run.FullName.Length + 1)
+    } | Set-Content -LiteralPath (Join-Path $Run.FullName 'EVIDENCE-ALL.sha256') -Encoding UTF8
     $Zip = Join-Path $Work ('w2-evidence-' + $Run.Name + '.zip')
     if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($Run.FullName, $Zip)

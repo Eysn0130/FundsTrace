@@ -255,6 +255,113 @@ class Setup:
             return None
 
 
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+FAILFAST_NAME = "w2-failfast.exe"
+
+
+def _new_reports_named(before, names, seconds=60):
+    """New WER report folders or dumps whose name holds one of `names`, waited for up to `seconds`."""
+    deadline = time.monotonic() + seconds
+    found = []
+    while time.monotonic() < deadline:
+        found = sorted(name for name in set(wer_reports()) - set(before) if any(item in name.lower() for item in names))
+        if found:
+            time.sleep(5)
+            return sorted(name for name in set(wer_reports()) - set(before)
+                          if any(item in name.lower() for item in names))
+        time.sleep(2)
+    return found
+
+
+def phase_failfast(s):
+    """Item 9 with fail-fast crashes, which no Node or Job setting takes away from WER.
+
+    Cell 0: the stand-in under a neutral name must leave a report, or WER cannot observe on this PC.
+    Cell 1: the same bytes as node.exe outside any Job: a report (the control for cell 2).
+    Cell 2: the same bytes as the review's Node name outside any Job: no report (the exclusion).
+    Cell 3: the review's Node name inside the container, through the product's Container.run: no report.
+    """
+    source = KIT / FAILFAST_NAME
+    report = {"wer_policy": wer_policy(), "dump_folders": [str(folder) for folder in _dump_folders()],
+              "standin_sha256": __import__("hashlib").sha256(source.read_bytes()).hexdigest()}
+    base = s.work_root / "failfast"
+    base.mkdir()
+    cells = []
+    for label, name in (("neutral", "w2ffprobe.exe"), ("plain_node", "node.exe"),
+                        ("review_name_outside", s.isolation.NODE_NAME)):
+        folder = base / label
+        folder.mkdir()
+        target = folder / name
+        shutil.copyfile(source, target)
+        before = wer_reports()
+        since = time.strftime("%Y-%m-%dT%H:%M:%S")
+        done = subprocess.run([str(target)], capture_output=True, timeout=120)
+        cells.append({"cell": label, "image": name, "exit_hex": hex(done.returncode & 0xFFFFFFFF),
+                      "new_reports": _new_reports_named(before, [name.lower()[:15]]),
+                      "events": [row for row in application_events(since) if row.startswith("1001|")]})
+    # Inside: the stand-in under the review's Node name, as the contained command.
+    folder = s.folder("failfast-inside")
+    target = folder / s.isolation.NODE_NAME
+    shutil.copyfile(source, target)
+    before = wer_reports()
+    since = time.strftime("%Y-%m-%dT%H:%M:%S")
+    with ClosedGate() as gate:
+        try:
+            result = s.run_contained(folder, [str(target)], 60, gate)
+            inside = {"exit_hex": hex(result.returncode & 0xFFFFFFFF) if result.returncode is not None else None}
+        except s.isolation.Unavailable as stopped:
+            inside = {"stopped": stopped.reason}
+    inside.update(cell="review_name_inside", image=s.isolation.NODE_NAME,
+                  new_reports=_new_reports_named(before, [s.isolation.NODE_NAME[:15]]),
+                  events=[row for row in application_events(since) if row.startswith("1001|")])
+    cells.append(inside)
+    report["cells"] = cells
+    by = {cell["cell"]: cell for cell in cells}
+    observable = bool(by["neutral"]["new_reports"])
+    report["verdict"] = {
+        "observable": observable,
+        "plain_node_reported": bool(by["plain_node"]["new_reports"]),
+        "review_name_outside_reported": bool(by["review_name_outside"]["new_reports"]),
+        "review_name_inside_reported": bool(by["review_name_inside"]["new_reports"]),
+        "inside_ran": "stopped" not in by["review_name_inside"],
+    }
+    v = report["verdict"]
+    v["pass"] = (observable and v["plain_node_reported"] and not v["review_name_outside_reported"]
+                 and v["inside_ran"] and not v["review_name_inside_reported"])
+    write(s.out / "failfast.json", report)
+    return report
+
+
+def phase_harness_images(s):
+    """Other images under the container token: curl, PowerShell and certutil as the contained command."""
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    url = f"http://{TEST_ADDRESS}/w2"
+    commands = {
+        "curl": [os.path.join(root, "System32", "curl.exe"), "--max-time", "5", "--silent", "--show-error", url],
+        "powershell": [os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile",
+                       "-NonInteractive", "-Command", f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 {url}"],
+        "certutil": [os.path.join(root, "System32", "certutil.exe"), "-urlcache", "-f", url, "NUL"],
+    }
+    report = {"window": {"start_utc": _now()}, "runs": {}}
+    with ClosedGate() as gate:
+        for label, command in commands.items():
+            folder = s.folder(f"image-{label}")
+            try:
+                result = s.run_contained(folder, command, 60, gate)
+                report["runs"][label] = {"exit": result.returncode,
+                                         "stderr_tail": result.stderr[-200:].decode("mbcs", "replace")}
+            except s.isolation.Unavailable as stopped:
+                report["runs"][label] = {"stopped": stopped.reason}
+    report["window"]["end_utc"] = _now()
+    # Each ran in the container and failed to fetch: a non-zero exit, never a page.
+    report["verdict"] = {"pass": all("exit" in run and run["exit"] not in (0, None) for run in report["runs"].values())}
+    write(s.out / "images.json", report)
+    return report
+
+
 def phase_tree(s):
     """Where the review tree this user runs is, for the contract tests started next."""
     result = {"files": str(s.files), "node": str(s.node), "archive_form": s.review_host is not None,
@@ -357,7 +464,9 @@ def phase_matrix(s):
         hits.update(proxy=proxy.counter.hits, proxy_forwarded=proxy.forwarded, pipe=pipe.counter.hits)
         return hits
 
-    report = {"nic_count": len(targets) - 6}
+    report = {"nic_count": len(targets) - 6,
+              # Ports of this run's listeners, so the audit log can tell them apart.
+              "ports": {**{label: canary.port for label, canary in canaries.items()}, "proxy": proxy.port}}
     try:
         # Positive control: the same probe outside the container, same user, no Job.
         folder = s.folder("outside")
@@ -368,6 +477,7 @@ def phase_matrix(s):
         (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
         shutil.copyfile(KIT / "w2_probe.cjs", folder / "w2_probe.cjs")
         before = snapshot()
+        report["outside_window"] = {"start_utc": _now()}
         done = subprocess.run([str(control / "node.exe"), *s.start(folder)[1:], str(folder / "w2_probe.cjs"),
                                str(folder / "config.json")],
                               capture_output=True, timeout=900, cwd=folder)
@@ -375,6 +485,8 @@ def phase_matrix(s):
         curl = subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "curl.exe"), "--max-time", "3",
                                "--silent", f"http://{TEST_ADDRESS}/w2"], capture_output=True, timeout=30)
         after = snapshot()
+        report["outside_window"]["end_utc"] = _now()
+        report["outside_dns_name"] = config["dns_name"]
         report["outside"] = {"rows": read_rows(done.stdout), "exit": done.returncode, "curl_exit": curl.returncode,
                              "hits": {key: after[key] - before[key] for key in after}}
 
@@ -385,13 +497,16 @@ def phase_matrix(s):
         shutil.copyfile(KIT / "w2_probe.cjs", folder / "w2_probe.cjs")
         before = snapshot()
         started = time.monotonic()
+        report["inside_window"] = {"start_utc": _now()}
         with ClosedGate() as gate:
+            report["inside_window"]["gate_port"] = gate
             try:
                 result = s.run_contained(folder, [*s.start(folder), str(folder / "w2_probe.cjs"),
                                                   str(folder / "config.json")], 900, gate)
                 inside = {"rows": read_rows(result.stdout), "exit": result.returncode, "facts": result.facts}
             except s.isolation.Unavailable as stopped:
                 inside = {"stopped": stopped.reason, "facts": stopped.facts}
+        report["inside_window"]["end_utc"] = _now()
         time.sleep(2)
         after = snapshot()
         inside["seconds"] = round(time.monotonic() - started, 1)
@@ -419,7 +534,17 @@ def verdict_matrix(report):
                 if row.get("type") == "row"}
     escaped = [row for row in rows if row["outcome"] not in ALLOWED_INSIDE]
     controls_ok = all(out_rows.get(("tcp", label)) == "connected" for label in ("127.0.0.1", "127.0.0.2", "::1"))
+    nic = report.get("nic_count", 0)
+    # A complete contained run: every row the probe asks, start to end.
+    complete = ("rows" in inside and any(row.get("type") == "end" for row in inside["rows"])
+                and len(rows) == 18 + nic)
+    outside_all = (controls_ok and out_rows.get(("tcp", "::ffff:127.0.0.1")) == "connected"
+                   and all(out_rows.get(("tcp", f"nic-{index}")) == "connected" for index in range(nic))
+                   and out_rows.get(("pipe", "other-named-pipe")) == "opened"
+                   and out_rows.get(("proxy", "connect-via-loopback-proxy")) == "connected")
     return {
+        "complete_inside": complete,
+        "outside_controls_all": outside_all,
         "ran_inside": "rows" in inside and any(row.get("type") == "end" for row in inside["rows"]),
         "inside_rows": len(rows),
         "escaped": escaped,
@@ -427,7 +552,7 @@ def verdict_matrix(report):
         "outside_controls_connected": controls_ok,
         "outside_pipe_opened": out_rows.get(("pipe", "other-named-pipe")) == "opened",
         "outside_proxy_connected": out_rows.get(("proxy", "connect-via-loopback-proxy")) == "connected",
-        "pass": ("rows" in inside and not escaped and not any(inside.get("hits", {}).values()) and controls_ok),
+        "pass": (complete and not escaped and not any(inside.get("hits", {}).values()) and outside_all),
     }
 
 
@@ -604,9 +729,11 @@ def phase_crash(s):
     report["control"] = {"exit_hex": hex(done.returncode & 0xFFFFFFFF), "new_reports": wait_new(before),
                          "events": application_events(since)}
     inside_named = [name for name in report["inside"]["new_reports"] if "fundstrace" in name.lower()]
+    plain = [name for name in report["control"]["new_reports"] if "node.exe" in name.lower() and "fundstrace" not in name.lower()]
+    report["control"]["plain_reports"] = plain
     # Paths of dump folders are this PC's; the verdict keeps names only.
     report["verdict"] = {
-        "control_reported": bool(report["control"]["new_reports"] or report["control"]["events"]),
+        "control_reported": bool(plain or any(row == "1001|node.exe" for row in report["control"]["events"])),
         "dedicated_reported": bool(inside_named or any("fundstrace" in row for row in report["inside"]["events"])),
     }
     report["verdict"]["pass"] = report["verdict"]["control_reported"] and not report["verdict"]["dedicated_reported"]
@@ -664,7 +791,7 @@ def main():
     s = Setup(args)
     summary = {"label": args.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     phases = {"facts": phase_facts, "matrix": phase_matrix, "failure": phase_failure, "crash": phase_crash,
-              "tree": phase_tree}
+              "tree": phase_tree, "failfast": phase_failfast, "images": phase_harness_images}
     try:
         for name in args.phases.split(","):
             try:
