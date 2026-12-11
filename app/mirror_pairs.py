@@ -1616,11 +1616,13 @@ def _world(case_id):
     return [row for row in rows if row["id"] not in paired]
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None):
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
-    why no proof held, for measuring the dots a reason costs."""
+    why no proof held, for measuring the dots a reason costs. With ``census`` (a list), each folded pair
+    adds (proof kind, payer, payee, group size, whether only the order counterpart may meet), for measuring
+    what each proof carries (diagnostic, 2026-12-11)."""
     def wait(reason, rows):
         if reasons is not None:
             reasons.append((reason, sorted(row["id"] for row in rows)))
@@ -1770,6 +1772,21 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if crossing(chosen + presumed):
                 wait("number_against_order", every)
                 continue
+            if census is not None:
+                for payer, payee in chosen:
+                    serial = _plain_serial(payer)
+                    kind = ("serial" if serial is not None and serial == _plain_serial(payee) else
+                            "reference" if any(set(values) & set((references.get(payee["id"]) or {}).get(scope, ()))
+                                               for scope, values in (references.get(payer["id"]) or {}).items())
+                            else "cell")
+                    census.append((kind, payer, payee, len(left) + len(chosen), True))
+                order_kind = ("order_one" if len(presumed) == 1 and not any(row["id"] in dated for row in rest)
+                              else "order_many" if not any(row["id"] in dated for row in rest) else "same_day")
+                for index, (payer, payee) in enumerate(presumed):
+                    # Only its order counterpart may meet each record: no other pairing of the group exists.
+                    alone = all(not _may_meet(payer, other, dated) for other_index, (_, other) in enumerate(presumed)
+                                if other_index != index)
+                    census.append((order_kind, payer, payee, len(presumed), alone))
             chosen += presumed
             for payer, payee in chosen:
                 if payer["id"] in dated or payee["id"] in dated:
@@ -1785,6 +1802,21 @@ def unproven_reasons(case_id):
     reasons = []
     proved(case_id, reasons=reasons)
     return Counter(reason for reason, _ in reasons)
+
+
+def proof_census(case_id):
+    """Diagnostic for measurement (2026-12-11): Counter of the window folds by (proof kind, both ledgers
+    closed around the pair by balance chains, only the order counterpart may meet), and the unproven
+    reasons. Proof kinds: serial, reference, cell (a whole coded summary), order_one, order_many, same_day."""
+    found, reasons = [], []
+    proved(case_id, reasons=reasons, census=found)
+    if not found:
+        return Counter(), Counter(reason for reason, _ in reasons)
+    rows = [row for _, payer, payee, _, _ in found for row in (payer, payee)]
+    dated = _precision(case_id, rows)
+    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated)}
+    tally = Counter((kind, (payer["id"], payee["id"]) in closed, alone) for kind, payer, payee, _, alone in found)
+    return tally, Counter(reason for reason, _ in reasons)
 
 
 def _keeping(found, classes):
