@@ -185,6 +185,8 @@ def test_an_account_or_name_answer_must_have_the_shape_of_its_field_over_five_wr
     assert shape("counter_name", names[:19] + ["6222000011112222"]) == "fits"
     assert shape("counter_name", names[:18] + ["6222000011112222", "账户2"]) == "misfits"
     assert shape("counter_name", ["甲公司"] * 20) == "misfits"
+    # Full-width and padded copies of one value are one value.
+    assert shape("self_account", ["111", "１１１", " 111", "111　", "222", "333"]) == "fits"
     # Distinct at most max(3, 5%): three own accounts in a short column still fit.
     assert shape("self_account", ["111", "222", "333", "111", "222"]) == "fits"
     assert shape("self_account", ["111", "222", "333", "444", "111"]) == "misfits"

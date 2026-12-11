@@ -91,9 +91,10 @@ def shape_refusal(field, heading, values):
 # real-original questions with the answer heading hidden: the review alone
 # cannot tell own from counterparty accounts or names by their data). Before an
 # account or name answer is staged, the answer column's whole content must look
-# like the field; otherwise the answer is not offered at all. Thresholds as
-# measured (`enough_rule.fits`); fewer than five written rows cannot be judged
-# and count as not fitting. Direction keeps its own gate.
+# like the field; otherwise the answer is not offered at all. Thresholds as the
+# measurement line measured them; fewer than five written rows cannot be judged
+# and count as not fitting. Cells are compared after NFKC and trimming, so
+# full-width and padded copies of one value count once. Direction keeps its own gate.
 SHAPED = frozenset({"self_account", "counter_account", "self_name", "counter_name"})
 SHAPE_ROWS = 5
 _DIGIT = re.compile(r"[0-9]")
@@ -102,17 +103,18 @@ _DIGITS_ONLY = re.compile(r"[0-9]+")
 
 def field_shape(field, texts):
     """Whether a column's written cells look like `field`: "fits", "misfits" or "too_few" (fewer than five)."""
-    cells = [str(text) for text in texts if text is not None and str(text).strip()]
+    cells = [unicodedata.normalize("NFKC", str(text)).strip() for text in texts if text is not None]
+    cells = [cell for cell in cells if cell]
     if len(cells) < SHAPE_ROWS:
         return "too_few"
     written, distinct = len(cells), len(set(cells))
     few = distinct <= max(3, written * 0.05)
     many = distinct >= written * 0.30
     if field in ("self_account", "counter_account"):
-        digits = sum(bool(_DIGITS_ONLY.fullmatch(unicodedata.normalize("NFKC", cell).strip())) for cell in cells)
+        digits = sum(bool(_DIGITS_ONLY.fullmatch(cell)) for cell in cells)
         fits = digits >= written * 0.95 and (few if field == "self_account" else many)
     elif field in ("self_name", "counter_name"):
-        numbered = sum(bool(_DIGIT.search(unicodedata.normalize("NFKC", cell))) for cell in cells)
+        numbered = sum(bool(_DIGIT.search(cell)) for cell in cells)
         fits = numbered <= written * 0.05 and (few if field == "self_name" else many)
     elif field == "direction":
         fits = few

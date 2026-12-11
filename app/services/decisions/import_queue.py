@@ -312,7 +312,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         # The material digest covers the open columns as well.
         return Evidence(binding, asked.sha256)
 
-    def answer(provider, evidence):
+    # The answer column's shape (account and name fields), judged when the answer
+    # is in and before adoption: reading the whole region back can take as long
+    # as the preview's parse and must not run under the database lock adoption holds.
+    shapes = {}
+
+    def answered(provider, evidence):
         decision = import_columns.answer(provider, asked)
         if evidence.binding["review"] == "none":
             return decision
@@ -323,6 +328,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
 
+    def answer(provider, evidence):
+        decision = answered(provider, evidence)
+        gate = decision.review_gate or decision.gate
+        column = decision.payload.get("column") if isinstance(decision.payload, dict) else None
+        if field in import_agreement.SHAPED and gate.passed and type(column) is int:
+            texts = _whole_column(case_id, import_id, scope, column)
+            shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
+        return decision
+
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
             return refused
@@ -330,10 +344,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return "stale"
         column = decision.payload["column"]
         if field in import_agreement.SHAPED:
-            texts = _whole_column(case_id, import_id, scope, column, values.get(column, ()))
-            if texts is None:
+            # Judged in `answer`; a column it did not judge is not offered.
+            if shapes.get(column) == "stale":
                 return "stale"
-            if import_agreement.field_shape(field, texts) != "fits":
+            if shapes.get(column) != "fits":
                 return SHAPE_VETO
         header = _header_digest(headings)
         # Three votes of three on the first answers' own choice only: a
@@ -370,24 +384,25 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
     return Pending(int(case_id), DOMAIN, position, evidence, answer, adopt)
 
 
-def _whole_column(case_id, import_id, scope, column, sampled):
-    """The answer column's cells over the whole region, read back from the retained original;
-    the sampled cells where the region cannot be read whole (its last row unknown, or the original gone);
-    None when the preview moved on meanwhile."""
+def _whole_column(case_id, import_id, scope, column):
+    """The answer column's ledger cells over the whole region, read back from the retained original;
+    None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
+    row unknown, past the evidence read's cell limit, or the original gone): the shape cannot be told
+    from a sample, so the answer is then not offered."""
     from . import evidence_import
 
     if type(scope.get("region_last_row")) is not int:
-        return sampled
+        return ()
     binding = {"case_id": int(case_id), "import_id": import_id,
                **{key: scope[key] for key in ("preview_revision", "source_sha256", "member_path", "header_row",
                                               "region_last_row")}}
     try:
         region = evidence_import._read(binding)
     except evidence_import.Unavailable as refused:
-        return None if refused.args[:1] == ("stale",) else sampled
+        return None if refused.args[:1] == ("stale",) else ()
     except ValueError:
-        return sampled
-    return region.cells.get(column, sampled)
+        return ()
+    return region.cells.get(column, ())
 
 
 def _stage(case_id, import_id, revision, position, staged):
