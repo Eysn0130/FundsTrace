@@ -69,6 +69,17 @@ test('unpacks once to the versioned folder with progress, then only checks', { s
   assert.deepEqual(first.unpack.state().harness, { state: 'ready', done: f.receipt.entries, total: f.receipt.entries });
   for (const s of first.states) assert.deepEqual(Object.keys(s).sort(), ['done', 'state', 'total']);
 
+  // The count is full before every file is read back, whatever tar's listing reached (here a tar that lists nothing).
+  const g = fixture(t), seen = [];
+  const silent = path.join(g.base, 'silent-tar');
+  fs.writeFileSync(silent, `#!/bin/sh\nexec ${TAR} "$@" >/dev/null 2>&1\n`, { mode: 0o755 });
+  const watched = service(g, { tar: silent, verify: (dir, resources, mode) => {
+    if (mode === 'full') seen.push({ ...watched.unpack.state().harness });
+    return checked(dir, resources, mode);
+  } });
+  await watched.unpack.ready();
+  assert.deepEqual(seen, [{ state: 'preparing', done: g.receipt.entries, total: g.receipt.entries }]);
+
   let unpacked = false;
   const modes = [];
   const counted = runtimeUnpack({ resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12,
