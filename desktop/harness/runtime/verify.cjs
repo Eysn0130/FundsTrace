@@ -31,7 +31,7 @@ async function verifyNode(nodePath) {
 // mode 'full' (packaging, first start after install) reads every file; 'quick' (every start) checks the reviewed
 // inventory, that exactly its files are present, and the digests of the CLI and every native file. Both guard against
 // a damaged or partial install, not tampering: the install folder is the user's to write.
-async function verifyStage(stagePath, { mode = 'full' } = {}) {
+async function verifyStage(stagePath, { mode = 'full', onProgress = () => {} } = {}) {
   const root = path.resolve(stagePath)
   const rootStat = await fs.lstat(root)
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('Invalid Harness stage')
@@ -57,6 +57,7 @@ async function verifyStage(stagePath, { mode = 'full' } = {}) {
   }
   const pendingDirs = ['']
   let seen = 0
+  onProgress(seen, files.length)
   while (pendingDirs.length) {
     const current = pendingDirs.pop()
     const entries = await fs.readdir(path.join(root, current), { withFileTypes: true })
@@ -80,6 +81,7 @@ async function verifyStage(stagePath, { mode = 'full' } = {}) {
       }))
     }
     seen += toHash.length
+    onProgress(seen, files.length)
   }
   if (seen !== files.length) throw new Error('Missing Harness file')
   return { cliPath: path.join(root, manifest.cli), manifestPath, manifestSha256 }

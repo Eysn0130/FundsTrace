@@ -57,13 +57,20 @@ function shortPath(folder) {
 }
 
 // The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
-async function verifyInWorker(dir, resourcesPath, mode = 'full', track = () => {}) {
+// progress(checked, total) follows the files read back, at most once per percent; a verifier without onProgress
+// reports nothing.
+async function verifyInWorker(dir, resourcesPath, mode = 'full', track = () => {}, progress = () => {}) {
   const { Worker } = require('node:worker_threads');
   const verifier = path.join(resourcesPath, 'harness-adapter', 'runtime', 'verify.cjs');
   await new Promise((resolve, reject) => {
-    const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)} })
+    const worker = new Worker(`const { parentPort } = require('node:worker_threads'); let last = -1;
+      const onProgress = (checked, total) => {
+        if (checked === total || checked - last >= total / 100) { last = checked; parentPort.postMessage([checked, total]); }
+      };
+      require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)}, onProgress })
       .then(() => process.exit(0), () => process.exit(1))`, { eval: true });
     track(worker);
+    worker.on('message', ([checked, total]) => progress(checked, total));
     worker.once('error', reject);
     worker.once('exit', code => (code === 0 ? resolve() : reject(new UnpackError('verify_failed'))));
   });
@@ -169,10 +176,12 @@ function runtimeUnpack({
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);
-        // tar's listing need not reach the receipt's count, and reading every file back reports no progress of its
-        // own: the unpack part is done, so the count shows full while the check runs.
+        // tar's listing need not reach the receipt's count: the unpack part is done, so the count shows full while
+        // the check runs (done === total), and the files read back so far follow as checked of checkTotal.
         set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
-        await verify(dir, resourcesPath, 'full');
+        await verify(dir, resourcesPath, 'full', () => {}, (checked, checkTotal) => {
+          if (!closed) set({ state: 'preparing', done: receipt.entries, total: receipt.entries, checked, checkTotal });
+        });
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
         return { runtimeDir: dir, verified: 'full' };
