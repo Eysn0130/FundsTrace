@@ -43,8 +43,43 @@ try {
   await composer.click(); await composer.pressSequentially('FT-BROWSER-LINK ' + article); await composer.press('Enter');
   const link = chat.locator('a').filter({hasText:'合成网页'}).first();
   await link.waitFor({state: 'visible'});
-  // Make the file area narrower than the upstream auto-fullscreen breakpoint.
-  await page.setViewportSize({width: 1160, height: 720});
+  const host = await app.evaluateHandle(({BrowserWindow}, url) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      const view = win.contentView.children.find(child => child.webContents?.getURL() === url);
+      if (view) return {win, view};
+    }
+    throw Error('native window containing the case canvas missing');
+  }, page.url());
+  const assertWindowFilled = async () => {
+    const {content, view, zoom} = await host.evaluate(({win, view}) => ({
+      content: win.getContentBounds(), view: view.getBounds(), zoom: view.webContents.getZoomFactor()
+    }));
+    assert.equal(view.x, 0);
+    assert.equal(view.width, content.width);
+    assert.equal(view.y + view.height, content.height);
+    const rendered = await page.evaluate(() => {
+      const shell = document.getElementById('appShell').getBoundingClientRect();
+      const dock = document.getElementById('agentPreviewDock');
+      const bounds = dock.getBoundingClientRect(), style = getComputedStyle(dock);
+      return {width: innerWidth, height: innerHeight, shellRight: shell.right, shellBottom: shell.bottom,
+        dockRight: bounds.right + parseFloat(style.marginRight), dockBottom: bounds.bottom + parseFloat(style.marginBottom)};
+    });
+    assert.ok(Math.abs(rendered.width * zoom - view.width) <= 1, 'renderer must fill native view width');
+    assert.ok(Math.abs(rendered.height * zoom - view.height) <= 1, 'renderer must fill native view height');
+    for (const right of [rendered.shellRight, rendered.dockRight]) assert.ok(Math.abs(right - rendered.width) <= 1, 'unused strip on right');
+    for (const bottom of [rendered.shellBottom, rendered.dockBottom]) assert.ok(Math.abs(bottom - rendered.height) <= 1, 'unused strip below');
+    return [content.width, content.height];
+  };
+  const initialSize = await assertWindowFilled();
+  // Resize the real desktop window. Viewport emulation can leave the native surface unpainted.
+  const resizeWindow = async ([width, height]) => {
+    await host.evaluate(({win}, [w, h]) => win.setContentSize(w, h), [width, height]);
+    await until(() => host.evaluate(({win, view}, [w, h]) => {
+      const bounds = view.getBounds(), [cw, ch] = win.getContentSize();
+      return cw === w && ch === h && bounds.width === w && bounds.y + bounds.height === h;
+    }, [width, height]), 'native business view did not resize');
+  };
+  await resizeWindow([Math.min(1280, initialSize[0]), Math.min(760, initialSize[1])]);
   await page.locator('#agentPreviewSplitter').press('End');
   await page.waitForFunction(() => document.getElementById('appPageHost').clientWidth < 768);
   await page.evaluate(() => {
@@ -73,7 +108,7 @@ try {
   });
   await delay(1400); // Let responsive layouts settle across several transition frames.
   const opened = await layout();
-
+  const narrowSize = await assertWindowFilled();
   assert.equal(opened.changes, 0, 'opening a link must not fold or reopen the conversation');
   assert.equal(opened.dockHidden, false);
   assert.ok(Math.abs(opened.offset) < 2 && Math.abs(opened.panelWidth - opened.width) < 2, 'browser should occupy the entire file area');
@@ -89,6 +124,8 @@ try {
   }, 'the wide browser did not fill the file area');
   await page.locator('#agentPreviewSplitter').press('End');
   await until(async () => (await layout()).width < 768, 'did not reach the narrow layout');
+  await resizeWindow(initialSize);
+  await assertWindowFilled();
   assert.equal((await layout()).changes, 0);
   const mode = left.locator('button[data-sidebar-right-mode]').last();
   await mode.click();
@@ -114,6 +151,7 @@ try {
   assert.equal(await address.inputValue(), new URL('/no-embed',article).href);
   assert.equal((await layout()).changes, 6, 'a non-embeddable page cannot bounce the conversation');
   assert.ok(!left.childFrames().some(f => f.url() === new URL('/no-embed',article).href), 'the browser honored the page’s frame policy');
+  console.log('Native window content (DIP):', {initialSize, narrowSize});
   console.log('Reply links loaded in the left area. Narrow/wide resize, button and keyboard fullscreen, return and refused content stayed stable.');
 } finally {
   await app?.close();
