@@ -9,6 +9,8 @@
 // failing the first two is deleted and unpacked again before use; one failing the background read may serve until
 // then, is marked for a fresh unpack at the next start and reported now. The background review's tree is unpacked
 // by the data service itself (app/services), not here.
+// ready() names how the tree was checked before this use: verified 'full' (just unpacked) or 'quick' (reused); the
+// unchecked tree of other platforms carries no verified, so callers check it themselves.
 // State crossing IPC carries only state, counts and a reason code: no path, archive name or exception text.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -158,7 +160,7 @@ function runtimeUnpack({
           set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
           await verify(dir, resourcesPath, 'quick');
           recheck = { dir, marker };
-          return { runtimeDir: dir };
+          return { runtimeDir: dir, verified: 'quick' };
         }
         await fsp.rm(marker, REMOVE);
         await fsp.rm(dir, REMOVE);
@@ -170,7 +172,7 @@ function runtimeUnpack({
         await verify(dir, resourcesPath, 'full');
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
-        return { runtimeDir: dir };
+        return { runtimeDir: dir, verified: 'full' };
       } catch (error) {
         reason = REASONS.includes(error?.code) ? error.code : 'unpack_failed';
         if (reason === 'disk_full') break;
