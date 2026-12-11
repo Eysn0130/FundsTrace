@@ -222,3 +222,45 @@ test('coverage compatibility is opt-in only at the three upgraded verification c
   assert.equal((verify.match(/verifyOriginal\(ready, stored, dataDir, true\)/g) || []).length, 3);
   assert.doesNotMatch(verify, /verifyOriginal\(ready, stored, dataDir\)/);
 });
+
+// A loopback stand-in for the backend: answers the first-screen routes and a scripted re-read state per case.
+async function rereadServer(states) {
+  const http = require('node:http');
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    seen.push(`${request.headers[require('../host-policy.cjs').HEADER.toLowerCase()] || ''} ${request.url}`);
+    const match = request.url.match(/^\/api\/v1\/cases\/(\d+)\/reread$/);
+    if (!match) { response.end('ok'); return; }
+    const queue = states[match[1]], state = queue.length > 1 ? queue.shift() : queue[0];
+    response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ state }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { ready: { origin: `http://127.0.0.1:${server.address().port}`, token: 'synthetic' }, seen,
+    close: () => new Promise(resolve => server.close(resolve)) };
+}
+const STORED = { original: { caseId: '3' }, isolated: { caseId: '4' } };
+
+test('re-read settling answers the first screen, then waits until both prior cases settle', async () => {
+  const { settledRereads } = require('./upgrade-data-smoke.cjs');
+  const server = await rereadServer({ 3: ['pending', 'running', 'current'], 4: ['none'] });
+  try {
+    await settledRereads(server.ready, STORED, { budgetMs: 5000, pollMs: 5 });
+    assert.ok(server.seen.every(line => line.startsWith('synthetic ')));
+    const routes = server.seen.map(line => line.split(' ')[1]);
+    assert.deepEqual(routes.slice(0, 3), ['/', '/api/cases', '/api/stats?case_id=3']);
+    assert.deepEqual(routes.slice(3), ['/api/v1/cases/3/reread', '/api/v1/cases/3/reread', '/api/v1/cases/3/reread',
+      '/api/v1/cases/4/reread']);
+  } finally { await server.close(); }
+});
+
+for (const [name, states, message] of [
+  ['a re-read that needs review', { 3: ['running', 'review'], 4: ['none'] }, 'REREAD_NOT_SETTLED'],
+  ['a failed re-read', { 3: ['current'], 4: ['failed'] }, 'REREAD_NOT_SETTLED'],
+  ['a re-read that never settles', { 3: ['running'], 4: ['none'] }, 'REREAD_SETTLE_TIMEOUT'],
+]) test(`re-read settling rejects ${name}`, async () => {
+  const { settledRereads } = require('./upgrade-data-smoke.cjs');
+  const server = await rereadServer(states);
+  try {
+    await assert.rejects(settledRereads(server.ready, STORED, { budgetMs: 300, pollMs: 5 }), { message });
+  } finally { await server.close(); }
+});
