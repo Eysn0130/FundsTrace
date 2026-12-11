@@ -26,8 +26,10 @@ FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False, "chat_te
 ANSWER_FORMATS = ("json_schema", "none")
 SERIALIZATION = "fundstrace-compact-v1"
 _DESCRIPTION = "Read one registered column page of the active source when more evidence is needed."
-# A product evidence tool: lower-case name, served over MCP only.
-_PRODUCT_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
+# A product evidence tool: lower-case name, served over MCP only. The host's MCP client keeps a
+# presented name (`mcp__fundstrace__` plus this) whole only up to 64 characters, so 47 is the limit.
+_PRODUCT_NAME = re.compile(r"[a-z][a-z0-9_]{0,46}")
+_KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _PRODUCT_PREFIX = f"mcp__{MCP_SERVER}__"
 PRODUCT_DESCRIPTION_LIMIT = 400
 PRODUCT_TARGET_LIMIT = 96
@@ -77,8 +79,11 @@ class ReviewTool:
     `input_schema` is closed by the caller for this one question: an object whose every
     property is required and is an integer or a string from its own `enum`; a tool without
     arguments has no properties. `run(arguments)` returns `(text, summary)`: the text goes to
-    the model, the small summary into the receipt. It runs in the gate's process, outside the
-    review container. Any object with these four attributes serves.
+    the model, the small summary into the receipt; the summary and the arguments are recorded,
+    so neither may carry an original value. `run` is called synchronously on the gate's request
+    thread, outside the review container: it must return well before the review's deadline and
+    must not wait for a lock its caller holds while the review runs. Any object with these four
+    attributes serves.
     """
     name: str
     description: str
@@ -100,7 +105,7 @@ def _closed_schema(schema):
             or set(schema["required"]) != schema["properties"].keys()):
         return False
     for key, rule in schema["properties"].items():
-        if (type(key) is not str or not _PRODUCT_NAME.fullmatch(key) or type(rule) is not dict
+        if (type(key) is not str or not _KEY_NAME.fullmatch(key) or type(rule) is not dict
                 or rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
                 or type(rule["enum"]) is not list or not rule["enum"]):
             return False
@@ -201,9 +206,19 @@ def _product_tool(protocol, tool):
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
 
 
+def _visible(definition):
+    return definition["function"]["name"] if "function" in definition else definition["name"]
+
+
 def offered_tools(protocol, pages, tools, *, name):
-    """Every tool definition a request of this review carries, in the order the host lists them."""
-    return ([_tool(protocol, pages, name=name)] if pages else []) + [_product_tool(protocol, tool) for tool in tools]
+    """Every tool definition a request of this review carries, in the order the host sends them.
+
+    The pinned host (dsh-system-prompt `orderTools`, no `toolOrder` in the review profile)
+    sorts the tools by the name the model sees, comparing code units. The names are ASCII,
+    so Python's string order is the same.
+    """
+    offered = ([_tool(protocol, pages, name=name)] if pages else []) + [_product_tool(protocol, tool) for tool in tools]
+    return sorted(offered, key=_visible)
 
 
 def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=(), tools=()):

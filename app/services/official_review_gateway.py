@@ -4,6 +4,7 @@ from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import json
 import re
 import secrets
 from time import monotonic
@@ -259,17 +260,21 @@ class _ReviewExchange:
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": ([wire.mcp_tool(self.pages)] if offered else [])
-                    + [wire.mcp_product_tool(tool) for tool in self.tools]}
+            # In the order the host sends them on, by name (see `wire.offered_tools`).
+            return {"tools": sorted(([wire.mcp_tool(self.pages)] if offered else [])
+                                    + [wire.mcp_product_tool(tool) for tool in self.tools],
+                                    key=lambda tool: tool["name"])}
         lent = {tool.name: tool for tool in self.tools}
-        if (method != "tools/call" or params.keys() - {"name", "arguments", "_meta"}
-                or not (offered and params.get("name") == wire.TOOL or params.get("name") in lent)):
+        name = params.get("name")
+        if (method != "tools/call" or params.keys() - {"name", "arguments", "_meta"} or type(name) is not str
+                or not (offered and name == wire.TOOL or name in lent)):
             self._refuse("mcp_request_unregistered", "Unregistered MCP method or tool")
-        if params["name"] in lent:
-            tool = lent[params["name"]]
-            # The call answers the model's open call of this tool, with its target.
+        if name in lent:
+            tool = lent[name]
+            # The call answers the model's open call of this tool, with exactly its arguments.
+            arguments = params.get("arguments", {})
             if (self.call is None or self.call.target is None or self.call.name != wire.offered_name(tool)
-                    or params.get("arguments", {}) != self.call.target):
+                    or not wire.fits(arguments, tool.input_schema) or arguments != self.call.target):
                 raise ValueError("No matching native tool call")
             text = self._run(tool)
             self.tool_receipt["mcp_method"] = method
@@ -319,6 +324,10 @@ class _ReviewExchange:
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
         return data
 
+    def _run_shape_failure(self):
+        self.tool_failure = "result_shape"
+        self._refuse("tool_failed", "Review tool answered outside its shape")
+
     def _run(self, tool):
         """Run the lent tool for the open call, once. Its failure ends the review: nothing is made up."""
         if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
@@ -329,21 +338,27 @@ class _ReviewExchange:
             raise ValueError("Review is closed")
         started = monotonic()
         try:
-            text, summary = tool.run(dict(self.call.target))
+            outcome = tool.run(dict(self.call.target))
         except Exception as error:  # A domain tool's own failure, of any kind, is this review's tool failure.
             # The domain's fixed failure code, when it gives one; never its message.
             code = getattr(error, "code", None)
             self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             self._refuse("tool_failed", "Review tool failed")
         seconds = round(monotonic() - started, 3)
+        if type(outcome) is not tuple or len(outcome) != 2:
+            self._run_shape_failure()
+        text, summary = outcome
         try:
-            summary_text = models._json(summary)
-        except (TypeError, ValueError):
-            summary_text = None
-        if (type(text) is not str or not text or type(summary) is not dict or summary_text is None
+            # A plain JSON object of string keys, without NaN or infinities; the receipt keeps this copy.
+            summary_text = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            kept = json.loads(summary_text)
+            data = text.encode() if type(text) is str else None
+            summary_text.encode()
+        except (TypeError, ValueError, UnicodeError):
+            self._run_shape_failure()
+        if (type(text) is not str or not text or type(summary) is not dict or kept != summary
                 or len(summary_text.encode()) > 1024):
-            self._refuse("tool_failed", "Review tool answered outside its shape")
-        data = text.encode()
+            self._run_shape_failure()
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
         self.witness = text
@@ -351,7 +366,9 @@ class _ReviewExchange:
         self.tool_receipt = {"tool": tool.name, "target": dict(self.call.target),
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
-                             "summary": summary, "seconds": seconds}
+                             "summary": kept, "seconds": seconds,
+                             # Its place among all the review's calls, page reads included.
+                             "sequence": len(self.rounds) + 1}
         return text
 
     def fit(self):
@@ -381,8 +398,10 @@ class _ReviewExchange:
         estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in (*texts, *offered))
         if estimate > window - models._PREDICT - _CLIENT_RESERVE:
             self._refuse(stage, "Review text exceeds the conversation allowance of its host")
+        # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
+        counted = texts + offered if self.tools else texts
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
-            "content": "\n".join(texts), "add_special": False, "parse_special": False}).get("tokens")
+            "content": "\n".join(counted), "add_special": False, "parse_special": False}).get("tokens")
         if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
             self._refuse(stage, "Review text exceeds the model's context")
 
@@ -511,7 +530,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.last_tool_failure = None
         if fresh is None:
             # Only a review that binds no changeable source has nothing to check again.
-            if offers or read is not None or binding is not None:
+            if offers or read is not None or binding is not None or tools:
                 raise ValueError("A review of a bound source needs its freshness check")
             fresh = _unbound
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
