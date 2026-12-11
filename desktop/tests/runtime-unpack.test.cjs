@@ -1,7 +1,7 @@
 'use strict';
 
-// The Harness archive's background unpack: receipt, folder name, progress, full check before every use, damaged or
-// partial trees unpacked again, two failures then a stated reason, old versions cleaned, long paths. A synthetic
+// The Harness archive's background unpack: receipt, folder name, progress, full check on unpack, quick check on
+// reuse, damaged or partial trees unpacked again, two failures then a stated reason, old versions cleaned, long paths. A synthetic
 // archive and the host's tar stand in for the reviewed stage and Windows tar.exe (the installer lifecycle runs the
 // real ones).
 const test = require('node:test');
@@ -61,8 +61,9 @@ test('the root sits beside the models in Local AppData', () => {
 test('unpacks once to the versioned folder with progress, then only checks', { skip: !TAR }, async t => {
   const f = fixture(t);
   const first = service(f);
-  const { runtimeDir } = await first.unpack.ready();
+  const { runtimeDir, verified } = await first.unpack.ready();
   assert.equal(runtimeDir, path.join(f.root, `h-${ID}`));
+  assert.equal(verified, 'full', 'a fresh tree is read in full before use');
   assert.equal(fs.readFileSync(path.join(f.root, `h-${ID}.ok`), 'utf8'), ID);
   assert.ok(first.states.some(s => s.state === 'preparing' && s.done > 0 && s.done <= s.total));
   assert.deepEqual(first.unpack.state().harness, { state: 'ready', done: f.receipt.entries, total: f.receipt.entries });
@@ -73,7 +74,7 @@ test('unpacks once to the versioned folder with progress, then only checks', { s
   const counted = runtimeUnpack({ resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12,
     verify: (dir, resources, mode) => { modes.push(mode); return checked(dir, resources, mode); },
     spawn: () => { unpacked = true; throw Error('no'); } });
-  assert.equal((await counted.ready()).runtimeDir, runtimeDir);
+  assert.deepEqual(await counted.ready(), { runtimeDir, verified: 'quick' });
   assert.equal(modes[0], 'quick', 'a quick check before use');
   await counted.checked();
   assert.deepEqual(modes, ['quick', 'full'], 'every file read once the panel is ready');
@@ -100,7 +101,8 @@ test('a damaged tree or a folder without its marker is deleted and unpacked agai
   const quick = (d, _r, mode) => (mode === 'quick' && !fs.existsSync(path.join(d, 'node_modules', 'pkg', 'f2.js'))
     ? Promise.reject(Object.assign(Error('missing'), { code: 'verify_failed' })) : checked(d, _r, mode));
   fs.rmSync(path.join(dir, 'node_modules', 'pkg', 'f2.js'));
-  assert.equal((await service(f, { verify: quick }).unpack.ready()).runtimeDir, dir);
+  assert.deepEqual(await service(f, { verify: quick }).unpack.ready(), { runtimeDir: dir, verified: 'full' },
+    'a tree failing the quick check is unpacked again, never returned as quick');
   assert.equal(fs.existsSync(path.join(dir, 'node_modules', 'pkg', 'f2.js')), true);
 
   fs.rmSync(path.join(f.root, `h-${ID}.ok`));
