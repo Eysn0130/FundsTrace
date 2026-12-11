@@ -93,7 +93,7 @@ def shape_refusal(field, heading, values):
 # account or name answer is staged, the answer column's whole content must look
 # like the field; otherwise the answer is not offered at all. Thresholds as the
 # measurement line measured them; fewer than five written rows cannot be judged
-# and count as not fitting. Cells are compared after NFKC and trimming, so
+# and are not offered either. Cells are compared after NFKC and trimming, so
 # full-width and padded copies of one value count once. Direction keeps its own gate.
 SHAPED = frozenset({"self_account", "counter_account", "self_name", "counter_name"})
 SHAPE_ROWS = 5
