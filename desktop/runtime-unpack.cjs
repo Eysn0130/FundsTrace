@@ -9,8 +9,8 @@
 // failing the first two is deleted and unpacked again before use; one failing the background read may serve until
 // then, is marked for a fresh unpack at the next start and reported now. The background review's tree is unpacked
 // by the data service itself (app/services), not here.
-// ready() names how the tree was checked before this use: verified 'full' (just unpacked) or 'quick' (reused); the
-// unchecked tree of other platforms carries no verified, so callers check it themselves.
+// ready() names how the tree was checked when this start prepared it (once per process): verified 'full' (just
+// unpacked) or 'quick' (reused); the unchecked tree of other platforms carries no verified, so callers check it.
 // State crossing IPC carries only state, counts and a reason code: no path, archive name or exception text.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -183,8 +183,8 @@ function runtimeUnpack({
     throw new UnpackError(reason);
   }
 
-  // A difference found in the background: the tree is not used again. Its marker goes, so the next start unpacks
-  // it afresh, and the panel shows the reason now.
+  // A difference found in the background: the next start does not reuse the tree. Its marker goes, so it is unpacked
+  // afresh then, and the panel shows the reason now.
   // A read that fails once may be a file held for a moment (an antivirus scan): one more try before deciding.
   async function checkInBackground({ dir, marker }) {
     for (let attempt = 0; attempt < 2; attempt++) {

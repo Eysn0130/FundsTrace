@@ -1,7 +1,7 @@
 'use strict';
 
-// The Harness archive's background unpack: receipt, folder name, progress, full check before every use, damaged or
-// partial trees unpacked again, two failures then a stated reason, old versions cleaned, long paths. A synthetic
+// The Harness archive's background unpack: receipt, folder name, progress, full check on unpack, quick check on
+// reuse, damaged or partial trees unpacked again, two failures then a stated reason, old versions cleaned, long paths. A synthetic
 // archive and the host's tar stand in for the reviewed stage and Windows tar.exe (the installer lifecycle runs the
 // real ones).
 const test = require('node:test');
@@ -101,7 +101,8 @@ test('a damaged tree or a folder without its marker is deleted and unpacked agai
   const quick = (d, _r, mode) => (mode === 'quick' && !fs.existsSync(path.join(d, 'node_modules', 'pkg', 'f2.js'))
     ? Promise.reject(Object.assign(Error('missing'), { code: 'verify_failed' })) : checked(d, _r, mode));
   fs.rmSync(path.join(dir, 'node_modules', 'pkg', 'f2.js'));
-  assert.equal((await service(f, { verify: quick }).unpack.ready()).runtimeDir, dir);
+  assert.deepEqual(await service(f, { verify: quick }).unpack.ready(), { runtimeDir: dir, verified: 'full' },
+    'a tree failing the quick check is unpacked again, never returned as quick');
   assert.equal(fs.existsSync(path.join(dir, 'node_modules', 'pkg', 'f2.js')), true);
 
   fs.rmSync(path.join(f.root, `h-${ID}.ok`));
