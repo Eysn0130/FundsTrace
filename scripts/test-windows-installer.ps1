@@ -1059,20 +1059,6 @@ public static class FundsTraceUpdateWindowState {
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
         (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
     $Report.checks.harnessRuntimeKept = 'passed'
-    # Measurement only (no gate): what each kind of check of the unpacked tree costs on this machine, for deciding
-    # how later starts check it. Printed as timings and counts; no paths.
-    $VerifyTimes = Invoke-Native -FileName (Join-Path $InstallRoot 'resources/harness-node/bin/node.exe') -Arguments @('-e', @'
-const { verifyStage } = require(process.argv[1]); const fs = require('node:fs/promises'); const path = require('node:path');
-const time = async (label, run) => { const t = process.hrtime.bigint(); const n = await run(); console.log(`Harness ${label}: ${(Number(process.hrtime.bigint() - t) / 1e9).toFixed(1)} s${n === undefined ? '' : ` (${n})`}`); };
-(async () => {
-  const dir = process.argv[2];
-  await time('check quick', () => verifyStage(dir, { mode: 'quick' }).then(() => undefined));
-  await time('check sizes (stat every file)', async () => { let n = 0; const walk = async d => { for (const e of await fs.readdir(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) await walk(p); else { await fs.lstat(p); n++; } } }; await walk(dir); return n; });
-  await time('check full', () => verifyStage(dir, { mode: 'full' }).then(() => undefined));
-  await time('check quick again', () => verifyStage(dir, { mode: 'quick' }).then(() => undefined));
-})().catch(error => { console.error(error.message); process.exit(1); });
-'@, (Join-Path $InstallRoot 'resources/harness-adapter/runtime/verify.cjs'), ($UnpackMarker -replace '\.ok$', '')) -TimeoutSeconds 300
-    Write-Host $VerifyTimes
 
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
