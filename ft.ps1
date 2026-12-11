@@ -6,8 +6,19 @@ New-Item -ItemType Directory -Force $Root | Out-Null
 function L($m) { $line = "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'))Z $m"; Add-Content -LiteralPath $Log -Value $line; Write-Host $line }
 $mp = Get-MpComputerStatus
 L "defender realtime=$($mp.RealTimeProtectionEnabled) mode=$($mp.AMRunningMode) user=$env:USERNAME"
-if ($Step -in 'all','install') {
-  $u = 'https://productionresultssa13.blob.core.windows.net/actions-results/3d4be274-04ab-41f1-8be8-e95f9040fe5a/workflow-job-run-188fe01e-e899-50b1-9e22-713ec5b054a6/artifacts/923638e1924399eea6e1ce81494dc673b6c532c24dd92622eeaa721d11b9e5a4.zip?rscd=attachment%3B+filename%3D%22fundstrace-windows-x64-candidate-48702290522.zip%22&rsct=application%2Fzip&se=2026-12-11T05%3A32%3A42Z&sig=vjfEhxtc94wYGTvBgCeNl3JH%2B2efg%2Ftb1Us0WNrcObE%3D&ske=2026-12-11T08%3A42%3A38Z&skoid=ca7593d4-ee42-46cd-af88-8b886a2f84eb&sks=b&skt=2026-12-11T04%3A42%3A38Z&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skv=2025-11-05&sp=r&spr=https&sr=b&st=2026-12-11T05%3A22%3A37Z&sv=2025-11-05'
+if ($Step -eq 'local') {
+  $n = 24
+  $t = Measure-Command {
+    $out = [IO.File]::Create((Join-Path $Root 'cand.zip'))
+    0..($n-1) | ForEach-Object { $f = "$Root\p$_"; if (Test-Path "$Root\q$_") { $f = "$Root\q$_" }; $b = [IO.File]::ReadAllBytes($f); $out.Write($b, 0, $b.Length) }
+    $out.Close()
+  }
+  L "joined bytes=$((Get-Item (Join-Path $Root 'cand.zip')).Length)"
+  $Step = 'installonly'
+}
+if ($Step -in 'all','install','installonly') {
+ if ($Step -ne 'installonly') {
+  $u = '__URL__'
   Get-Process curl -ErrorAction SilentlyContinue | Stop-Process -Force
   $head = & curl.exe -sS -r 0-0 -D - -o NUL $u
   $size = [int64](($head | Select-String 'Content-Range: bytes 0-0/(\d+)').Matches[0].Groups[1].Value)
@@ -24,6 +35,7 @@ if ($Step -in 'all','install') {
     $out.Close()
   }
   L "download s=$([math]::Round($t.TotalSeconds,1)) bytes=$((Get-Item (Join-Path $Root 'cand.zip')).Length)"
+ }
   Remove-Item -Recurse -Force (Join-Path $Root 'cand') -ErrorAction SilentlyContinue
   Expand-Archive (Join-Path $Root 'cand.zip') (Join-Path $Root 'cand') -Force
   $exe = Get-ChildItem (Join-Path $Root 'cand') -Recurse -Filter '*.exe' | Sort-Object Length -Descending | Select-Object -First 1
