@@ -98,7 +98,7 @@ class Region(NamedTuple):
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments;
     `timed` counts the proven rows of segments ordered by two or more times of day;
-    `doubted` the steps left unproven because their date-ordered segment meets
+    `doubted` the steps left unproven because their segment, not ordered by the clock, meets
     a settled direction the other way (see `settle`).
     """
     member_path: str
@@ -264,7 +264,7 @@ def compare_columns(region, left, right):
         cited += ((region.member_path, first_differ, left), (region.member_path, first_differ, right))
     numbers = {"rows": len(region.rows), "same_rows": same, "format_only_rows": loose, "differ_rows": differ,
                "only_left_rows": only_left, "only_right_rows": only_right, "empty_rows": empty,
-               "first_differ_row": first_differ}
+               **({"first_differ_row": first_differ} if first_differ is not None else {})}
     return Finding(text, numbers, cited, cut)
 
 
@@ -397,7 +397,7 @@ def direction_balance(region, column):
     ("反"), never as proven, and so are the other steps of a date-ordered
     segment it falls in. Known edge (D4): on a ledger with dates only, a
     day's rows may close either way and the chain takes the balance as the
-    one after each row, as the rules do; the text then says 仅日期定序 (or
+    one after each row, as the rules do; the text then says 未按时刻定序 (or
     how many proven rows are not ordered by the clock), and a caller adopting
     a direction must check `numbers["timed"]` against `numbers["proven"]`.
     """
@@ -415,7 +415,7 @@ def direction_balance(region, column):
     proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
     against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
     head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
-            + ("" if proven == region.timed else "，仅日期定序" if not region.timed
+            + ("" if proven == region.timed else "，未按时刻定序" if not region.timed
                else f"，其中{proven - region.timed}行未按时刻定序")
             + (f"；另{against}行余额与规则已定方向相反或为余额断点，不计" if against else "")
             + (f"；另{region.doubted}行与之同段、未按时刻定序，不计" if region.doubted else "") + "）：")
@@ -468,7 +468,7 @@ def settle(entries, written, breaks):
     A step against a direction the rules have settled, or on a row they record
     as a chain breakpoint, is CONFLICT. A segment is ordered by the clock only
     when its proven rows read at least two distinct times of day; any other
-    segment (dates only, one time, or one time on several rows) has taken one
+    segment (dates only, or a single time of day on its proven rows) has taken one
     reading of its order, and once one of its steps is CONFLICT that reading is
     doubtful, so none of its steps stands as proven (`doubted` counts them). A
     clock-ordered segment keeps its other steps: one wrong flag there blames
