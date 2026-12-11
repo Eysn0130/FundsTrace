@@ -368,15 +368,32 @@ test('a detached slot cannot keep or open the window Toast when a connected publ
     try {
       store.notify({ severity: 'info', title: '合成面板提示' });
       assert.equal(host.querySelector('.ff-title').textContent, '合成面板提示');
+      first.setModalBlocked(true);
       host.remove();
       h.observers.forEach(observer => observer.fn());
       assert.equal(other.querySelector('.ff-title').textContent, '合成面板提示');
+      assert.equal(other.querySelector('.ff-toast-stack').hidden, false);
       other.remove();
       store.notify({ severity: 'warning', title: '脱离面板后的合成回调' });
       feedback.notify({ severity: 'success', title: '合成整窗提示' });
       assert.equal(h.document.body.querySelector('.ff-title').textContent, '合成整窗提示');
       assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
     } finally { first.dispose(); second.dispose(); store.dispose(); }
+  });
+});
+
+test('a pending publisher becomes visible when its slot is connected beside an idle window root', async () => {
+  await withRenderer('synthetic-toast-reconnected-slot', (h) => {
+    const store = createFeedbackStore(), host = h.document.createElement('section');
+    const viewport = mountFeedbackViewport(h.document, store, { host });
+    try {
+      store.notify({ severity: 'info', title: '新面板的合成提示' });
+      assert.equal(h.document.body.querySelector('.ff-toast'), null);
+      h.document.body.append(host);
+      h.observers.forEach(observer => observer.fn());
+      assert.equal(host.querySelector('.ff-title').textContent, '新面板的合成提示');
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+    } finally { viewport.dispose(); store.dispose(); }
   });
 });
 

@@ -34,8 +34,10 @@ function createViewport(document) {
   urgent.setAttribute('aria-live', 'assertive'); urgent.setAttribute('aria-atomic', 'true');
   root.append(stack, polite, urgent);
 
+  const connected = node => node.isConnected && node.ownerDocument === document;
+
   function blocked() {
-    if (document.hidden || [...sources.values()].some(source => [...source.mounts].some(mount => mount.blocked))) return true;
+    if (document.hidden || [...sources.values()].some(source => [...source.mounts].some(mount => mount.blocked && connected(mount.host)))) return true;
     if (modalSignal && document.querySelector('dialog[open]')) return true;
     // The class also covers older non-native dialogs in the G6 workspace.
     try { if (document.querySelector('dialog:modal')) return true; }
@@ -96,8 +98,6 @@ function createViewport(document) {
     return entry.item.scope === null || entry.source.store.snapshot().scope === entry.binding;
   }
 
-  const connected = host => host.isConnected && host.ownerDocument === document;
-
   function makeRow(candidate) {
     const node = element('article', 'ff-toast');
     const title = element('span', 'ff-title');
@@ -114,7 +114,7 @@ function createViewport(document) {
     icon.append(x);
     close.append(icon); node.append(title, action, close);
     const entry = { ...candidate, node, title, action, close, trigger: document.activeElement };
-    const usable = () => row === entry && node.isConnected && !entry.leaving && !blocked() && current(entry);
+    const usable = () => row === entry && connected(node) && !entry.leaving && !blocked() && current(entry);
     close.onclick = () => {
       if (!usable()) return;
       if (node.contains(document.activeElement) && entry.trigger?.isConnected) entry.trigger.focus?.({ preventScroll: true });
@@ -172,7 +172,9 @@ function createViewport(document) {
     const paused = blocked();
     suppressed = paused;
     // A binding revoked mid-fade leaves neither visible text nor an old live announcement.
-    if (row && (!current(row) || !root.isConnected || (paused && row.leaving))) removeRow();
+    if (row && (!current(row) || !connected(root) || (paused && row.leaving))) removeRow();
+    // Adopting a panel into another document must not transplant its case notices.
+    if (root.ownerDocument !== document) document.adoptNode(root);
     if (root.inert !== paused) root.inert = paused;
     if (paused) {
       visible(false); announce();
@@ -216,7 +218,9 @@ function createViewport(document) {
   window.addEventListener('funds:feedback-modal', localModal);
   const observer = new window.MutationObserver(() => {
     const paused = blocked();
-    if (suppressed !== paused || root.inert !== paused || (!root.isConnected && (row || nextCandidate()))) render();
+    const detached = !connected(root);
+    if (suppressed !== paused || root.inert !== paused || root.ownerDocument !== document ||
+        (detached && row) || (!paused && (!row || detached) && nextCandidate())) render();
   });
   observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'style', 'hidden', 'inert'], childList: true });
 
@@ -230,7 +234,7 @@ function createViewport(document) {
       }
       const mount = { host, blocked: modalBlocked };
       source.mounts.add(mount);
-      if (!root.isConnected && connected(host)) host.append(root);
+      if (!connected(root) && connected(host)) host.append(root);
       render();
       return {
         setModalBlocked(value) {

@@ -78,4 +78,24 @@ describe('Toast-only shared feedback', () => {
       view.unmount(); first.dispose(); second.dispose(); vi.useRealTimers();
     }
   });
+  it('clears a panel that moves to another document and rejects its captured recovery action', async () => {
+    const channel = localChannel(), action = vi.fn();
+    channel.port.notify({ severity: 'error', title: '原文档合成案件提示',
+      actions: [{ id: 'open', label: '打开原记录', run: action }] });
+    const view = render(<section className="funds-trace"><FeedbackViewport store={channel.store} /></section>);
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const other = frame.contentDocument!;
+    const slot = view.container.firstElementChild!;
+    const button = screen.getByRole('button', { name: /打开原记录/ });
+    try {
+      other.body.append(slot);
+      fireEvent.click(button);
+      expect(action).not.toHaveBeenCalled();
+      await waitFor(() => expect(other.body.querySelector('.ff-root')).toBeNull());
+      expect(other.body.textContent).not.toContain('原文档合成案件提示');
+    } finally {
+      view.container.append(slot); view.unmount(); frame.remove(); channel.dispose();
+    }
+  });
 });
