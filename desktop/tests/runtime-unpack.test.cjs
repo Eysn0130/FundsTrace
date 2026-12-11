@@ -32,9 +32,10 @@ function fixture(t, { files = 40, id = ID, deepest } = {}) {
   return { base, tree, resources, root, archive, receipt };
 }
 
-const checked = dir => {
-  // Stand-in for verifyStage(full): every file of the synthetic tree present with its content.
+const checked = (dir, _resources, mode = 'full') => {
+  // Stand-in for verifyStage: 'quick' sees that the files are there, 'full' also reads each one.
   const names = fs.readdirSync(path.join(dir, 'node_modules', 'pkg'));
+  if (mode === 'quick') return Promise.resolve();
   for (const name of names) {
     if (fs.readFileSync(path.join(dir, 'node_modules', 'pkg', name), 'utf8') !== `module.exports = ${name.slice(1, -3)}\n`) {
       throw Object.assign(Error('verify'), { code: 'verify_failed' });
@@ -67,11 +68,16 @@ test('unpacks once to the versioned folder with progress, then only checks', { s
   assert.deepEqual(first.unpack.state().harness, { state: 'ready', done: f.receipt.entries, total: f.receipt.entries });
   for (const s of first.states) assert.deepEqual(Object.keys(s).sort(), ['done', 'state', 'total']);
 
-  let unpacked = false, verified = 0;
+  let unpacked = false;
+  const modes = [];
   const counted = runtimeUnpack({ resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12,
-    verify: dir => { verified++; return checked(dir); }, spawn: () => { unpacked = true; throw Error('no'); } });
+    verify: (dir, resources, mode) => { modes.push(mode); return checked(dir, resources, mode); },
+    spawn: () => { unpacked = true; throw Error('no'); } });
   assert.equal((await counted.ready()).runtimeDir, runtimeDir);
-  assert.equal(verified, 1, 'checked before use');
+  assert.equal(modes[0], 'quick', 'a quick check before use');
+  await counted.checked();
+  assert.deepEqual(modes, ['quick', 'full'], 'every file read once the panel is ready');
+  assert.equal(counted.state().harness.state, 'ready');
   assert.equal(unpacked, false);
 });
 
@@ -79,8 +85,23 @@ test('a damaged tree or a folder without its marker is deleted and unpacked agai
   const f = fixture(t);
   const dir = (await service(f).unpack.ready()).runtimeDir;
   fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'f3.js'), 'tampered');
+  // The quick check passes; the background full check finds the change, drops the marker and reports it.
+  const damaged = service(f);
+  assert.equal((await damaged.unpack.ready()).runtimeDir, dir);
+  await damaged.unpack.checked();
+  assert.deepEqual(damaged.unpack.state().harness, { state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
+  assert.equal(fs.existsSync(path.join(f.root, `h-${ID}.ok`)), false);
+  // The next start unpacks it afresh.
   assert.equal((await service(f).unpack.ready()).runtimeDir, dir);
   assert.equal(fs.readFileSync(path.join(dir, 'node_modules', 'pkg', 'f3.js'), 'utf8'), 'module.exports = 3\n');
+  assert.equal(fs.existsSync(path.join(f.root, `h-${ID}.ok`)), true);
+
+  // A missing file fails the quick check itself: deleted and unpacked again before use.
+  const quick = (d, _r, mode) => (mode === 'quick' && !fs.existsSync(path.join(d, 'node_modules', 'pkg', 'f2.js'))
+    ? Promise.reject(Object.assign(Error('missing'), { code: 'verify_failed' })) : checked(d, _r, mode));
+  fs.rmSync(path.join(dir, 'node_modules', 'pkg', 'f2.js'));
+  assert.equal((await service(f, { verify: quick }).unpack.ready()).runtimeDir, dir);
+  assert.equal(fs.existsSync(path.join(dir, 'node_modules', 'pkg', 'f2.js')), true);
 
   fs.rmSync(path.join(f.root, `h-${ID}.ok`));
   fs.writeFileSync(path.join(dir, 'leftover'), 'partial');

@@ -51,11 +51,11 @@ function shortPath(folder) {
 }
 
 // The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
-async function verifyInWorker(dir, resourcesPath) {
+async function verifyInWorker(dir, resourcesPath, mode = 'full') {
   const { Worker } = require('node:worker_threads');
   const verifier = path.join(resourcesPath, 'harness-adapter', 'runtime', 'verify.cjs');
   await new Promise((resolve, reject) => {
-    const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: 'full' })
+    const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)} })
       .then(() => process.exit(0), () => process.exit(1))`, { eval: true });
     worker.once('error', reject);
     worker.once('exit', code => (code === 0 ? resolve() : reject(new UnpackError('verify_failed'))));
@@ -73,7 +73,7 @@ function runtimeUnpack({
   }, quietMs = QUIET_MS, spawn = spawnProcess, platform = process.platform,
 }) {
   let state = { state: 'idle', done: 0, total: 0 };
-  let running = null, child = null, closed = false;
+  let running = null, child = null, input = null, closed = false, recheck = null, background = Promise.resolve();
   const set = next => { state = Object.freeze({ ...next }); notify(state); };
 
   async function clean(base, keep) {
@@ -118,7 +118,7 @@ function runtimeUnpack({
         finish(hash.digest('hex') === receipt.sha256 ? null : new UnpackError('verify_failed'));
       });
       alive();
-      const input = fs.createReadStream(archive);
+      input = fs.createReadStream(archive);
       input.on('data', bytes => hash.update(bytes));
       input.once('error', () => { proc.kill(); finish(new UnpackError('unpack_failed')); });
       input.pipe(proc.stdin);
@@ -147,8 +147,12 @@ function runtimeUnpack({
     for (let attempt = 0; attempt < ATTEMPTS && !closed; attempt++) {
       try {
         if (fs.existsSync(marker) && fs.existsSync(dir)) {
+          // A tree read in full when it was unpacked: before use only its inventory, that exactly its files are
+          // present and the CLI and native digests (the installed tree's check before archives); every file is
+          // read again in the background once the panel is ready.
           set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
-          await verify(dir, resourcesPath);
+          await verify(dir, resourcesPath, 'quick');
+          recheck = { dir, marker };
           return { runtimeDir: dir };
         }
         await fsp.rm(marker, REMOVE);
@@ -158,7 +162,7 @@ function runtimeUnpack({
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);
-        await verify(dir, resourcesPath);
+        await verify(dir, resourcesPath, 'full');
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
         return { runtimeDir: dir };
@@ -172,9 +176,20 @@ function runtimeUnpack({
     throw new UnpackError(reason);
   }
 
+  // A difference found in the background: the tree is not used again. Its marker goes, so the next start unpacks
+  // it afresh, and the panel shows the reason now.
+  async function checkInBackground({ dir, marker }) {
+    try { await verify(dir, resourcesPath, 'full'); } catch {
+      if (closed) return;
+      await fsp.rm(marker, REMOVE).catch(() => {});
+      set({ state: 'failed', done: 0, total: 0, reason: 'verify_failed' });
+    }
+  }
+
   function start() {
     running ||= prepare().then(result => {
       set({ state: 'ready', done: state.total, total: state.total });
+      if (recheck) background = checkInBackground(recheck);
       return result;
     }, error => {
       set({ state: 'failed', done: 0, total: 0, reason: REASONS.includes(error?.code) ? error.code : 'unpack_failed' });
@@ -187,11 +202,18 @@ function runtimeUnpack({
     start,
     ready: () => start(),
     state: () => ({ harness: state }),
+    // Settles when the background full check of a reused tree has ended (tests; nothing waits on it otherwise).
+    checked: () => background,
     // Clear old versions' folders even when the panel is off and nothing is unpacked this run.
     clean: () => {
       try { return clean(root, `h-${readReceipt(resourcesPath).id}`); } catch { return Promise.resolve(); }
     },
-    close() { closed = true; child?.kill(); },
+    // Ends tar and lets go of the archive at once; it never throws.
+    close() {
+      closed = true;
+      try { child?.kill(); } catch {}
+      input?.destroy();
+    },
   };
 }
 
