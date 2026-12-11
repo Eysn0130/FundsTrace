@@ -51,6 +51,9 @@
 .nav-thread-pick .nav-icon,.nav-expand .nav-icon{width:13px;height:13px;color:var(--nav-quiet)}
 .nav-unread{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .nav-working{flex:none;width:16px;height:16px;display:grid;place-items:center}
+.nav-working:empty::before{content:"";width:100%;height:100%;background:radial-gradient(circle,var(--orb-ink,var(--accent)) 26%,transparent 30%) 0 0 / var(--ft-orb-pitch,33.3333%) var(--ft-orb-pitch,33.3333%)}
+.nav-working[data-activity=waiting]{--orb-ink:var(--state-warning)}
+.nav-working[data-activity=composing]{--orb-ink:var(--state-success)}
 .nav-ellipsis{opacity:0;width:26px;height:26px}
 .nav-unpin{width:26px;height:26px;display:grid;place-items:center;flex:none}
 .nav-unpin .nav-icon{width:14px;height:14px;color:var(--muted)}

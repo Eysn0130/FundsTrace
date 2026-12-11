@@ -54,7 +54,7 @@ export function apply(ctx) {
     async *stream(options) {
       const blocks = options.messages.filter(message => message.role === 'user')
         .flatMap(message => message.content);
-      const input = blocks.findLast(block => block.type === 'text' && /^FT164-[a-f0-9]{12}$/u.test(block.text))?.text;
+      const input = blocks.findLast(block => block.type === 'text' && /^(?:FT164|FT-ORB)-[a-f0-9]{12}$/u.test(block.text))?.text;
       if (options.purpose) {
         yield* textAnswer('Synthetic session title');
         return;
@@ -84,6 +84,28 @@ export function apply(ctx) {
         return;
       }
       assert.ok(input, 'Expected a generated acceptance message');
+      // The icon regression observes quiet thinking, streamed tool arguments,
+      // a real pending question and streamed text through the same composer.
+      if (input.startsWith('FT-ORB-')) {
+        const id = 'question-' + input;
+        if (options.messages.some(m => m.role === 'tool' && m.toolCallId === id)) {
+          for (const chunk of textAnswer('已收到合成答复')) {
+            yield chunk;
+            if (chunk.type === 'text-delta') await hold(gateDir, input, 'composing', options.signal);
+          }
+          return;
+        }
+        await hold(gateDir, input, 'thinking', options.signal);
+        const name = 'ask_user_question';
+        const args = JSON.stringify({questions: [{id: 'choice', question: '选择一个合成验收选项',
+          options: [{label: '合成选项甲'}, {label: '合成选项乙'}]}]});
+        yield {type: 'block-start', index: 0, blockType: 'tool-call'};
+        yield {type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args};
+        await hold(gateDir, input, 'searching', options.signal);
+        yield {type: 'block-end', index: 0, block: {type: 'tool-call', id, name, arguments: args}};
+        yield {type: 'finish', reason: {kind: 'tool-calls'}};
+        return;
+      }
       const callId = 'todo-' + input;
       const result = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === callId);
       if (result) {

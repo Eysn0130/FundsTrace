@@ -16,10 +16,15 @@ function ensureMatrixOrb(onLoaded){
   }
   const spec=orbAttempts===0?'./matrix-orb.js':'./matrix-orb.js?retry='+orbAttempts;
   orbAttempts++;
-  orbLoading=import(spec).then(mod=>{
+  const sources=[import(spec)];
+  if(window.parent.agentPreviewDock?.harness)sources.push(import('/__agent/loader.js'));
+  orbLoading=Promise.any(sources.map(async source=>{
+    const mod=await source;
+    if(typeof mod.mountMatrixOrb!=='function')throw Error('Missing point matrix renderer');
+    return mod;
+  })).then(mod=>{
     orbLoading=null;
-    if(typeof mod?.mountMatrixOrb==='function'){mountMatrixOrb=mod.mountMatrixOrb;onLoaded?.();return true}
-    orbRetryAt=Date.now()+1500;return false;
+    mountMatrixOrb=mod.mountMatrixOrb;onLoaded?.();return true;
   },()=>{
     orbLoading=null;orbRetryAt=Date.now()+1500;
     if(onLoaded&&!orbRetryTimer){
@@ -228,12 +233,17 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
     const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
     if(layout.open&&!s.archived&&s.botRow?.running){
+      const work=el('span','nav-working');
+      const act=s.botRow.activity||{state:'thinking',density:3};
+      work.setAttribute('aria-hidden','true');
+      pick.setAttribute('aria-description',act.label||'循迹思考中');
+      work.dataset.activity=act.state;
+      work.style.setProperty('--ft-orb-pitch',(100/Math.min(4,act.density))+'%');
+      pick.prepend(work);
       if(mountMatrixOrb){
         try{
-          const work=el('span','nav-working');work.setAttribute('aria-label','循迹思考中');
-          const act=s.botRow.activity||{};
           const ctrl=mountMatrixOrb(work,{size:16,maxDensity:4,state:act.state||'thinking',density:act.density||3});
-          if(work.querySelector('svg[data-ft-matrix-orb]')){rowOrbs.push(ctrl);pick.prepend(work)}
+          if(work.querySelector('svg[data-ft-matrix-orb]'))rowOrbs.push(ctrl);
           else ctrl?.destroy?.();
         }catch{}
       }else{

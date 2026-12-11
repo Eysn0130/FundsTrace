@@ -10,10 +10,10 @@
 //          * borderless matrix-dot working orb from the very first visible working frame (dark / light / reduced-motion),
 //          * running wording & live elapsed timer ("循迹思考中，用时 …") without rewriting user draft text,
 //          * session navigation drawer ("本案工作台"), 24x24 icon sprite, running row orb, new/switch session.
-//      - Fault-fallback path (active module block -> whale visible = fallback success):
-//          * blocking matrix-orb.js in BOTH parent panel and conversation frames still allows "本案工作台" to open,
-//            create/switch sessions and send messages, while the reply area cleanly falls back to upstream's animated
-//            and reduced-motion static whales; lifting the block recovers both orbs live; upstream class drift cleans up.
+//      - Fault path (the branded dots must remain visible, even with an asset blocked):
+//          * blocking standalone matrix-orb.js in BOTH frames still allows "本案工作台" to open,
+//            create/switch sessions and send messages; the full FundsTrace renderer remains visible in both frames,
+//            including reduced motion and upstream icon class changes. Neither upstream whale may appear.
 //
 // Run:
 //   FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> FUNDS_TRACE_PYTHON=<python> node desktop/harness/tests/icons.mjs
@@ -282,16 +282,16 @@ try {
   assert.equal(darkSnap.overflow, 'visible');
   assert.equal(darkSnap.totalCircles, 36);
   assert.ok(darkSnap.activeDots >= 9, 'dark mode active dots painted');
-  assert.ok(darkSnap.text.startsWith('循迹思考中'), 'running text uses 循迹思考中: ' + darkSnap.text);
+  assert.ok(darkSnap.text.startsWith('循迹整理回复中'), 'running text follows composing: ' + darkSnap.text);
   assert.equal(darkSnap.text.includes('深度求索中'), false, 'running text never contains 深度求索中');
-  assert.equal(darkSnap.srText, '循迹思考中', 'a11y live region announces 循迹思考中');
+  assert.equal(darkSnap.srText, '循迹整理回复中', 'a11y live region announces composing');
 
   // Verify live timer updates (upstream clamps 0..1999ms to 1秒 before ticking to 2秒)
   const timerSnap = await until(async () => {
     const snap = await readOrbSnap();
-    return snap.text !== darkSnap.text && /^循迹思考中，用时\s*\d+/.test(snap.text) ? snap : null;
+    return snap.text !== darkSnap.text && /^循迹整理回复中，用时\s*\d+/.test(snap.text) ? snap : null;
   }, 'elapsed timer updated from ' + darkSnap.text, 6000, 200);
-  assert.match(timerSnap.text, /^循迹思考中，用时\s*\d+/, 'elapsed timer shown: ' + timerSnap.text);
+  assert.match(timerSnap.text, /^循迹整理回复中，用时\s*\d+/, 'elapsed timer shown: ' + timerSnap.text);
   assert.notEqual(timerSnap.text, darkSnap.text, 'elapsed timer updated');
 
   // Light theme check
@@ -306,7 +306,7 @@ try {
   assert.notDeepEqual(lightSnap.fills, darkSnap.fills, 'light mode palette differs from dark mode');
   await setTheme('dark');
 
-  // Reduced-motion static check + resume animation check
+  // This activity indicator keeps animating under either motion preference.
   await page.emulateMedia({reducedMotion: 'reduce'});
   await delay(150);
   const rm1 = await readOrbSnap();
@@ -316,7 +316,7 @@ try {
   assert.equal(rm1.svgVisible, true, 'STYLE REGRESSION: reduced motion matrix-orb svg is not visible');
   assert.ok(rm1.svgWidth > 0 && rm1.svgHeight > 0, 'STYLE REGRESSION: reduced motion matrix-orb svg has zero size');
   assert.ok(rm1.activeDots >= 9, 'reduced motion renders painted dots');
-  assert.equal(rm1.sig, rm2.sig, 'reduced motion stays strictly static across consecutive samples');
+  assert.notEqual(rm1.sig, rm2.sig, 'activity animation remains live with reduced motion enabled');
 
   await page.emulateMedia({reducedMotion: 'no-preference'});
   await delay(260);
@@ -398,6 +398,71 @@ try {
   assert.deepEqual(watchResult.whaleViolations, [], 'STYLE REGRESSION: upstream whale appeared on normal path');
   assert.deepEqual(watchResult.blankViolations, [], 'STYLE REGRESSION: blank/unmounted icon appeared on normal path');
   assert.equal(watchResult.leftoverOrbs, 0, 'no leftover orb DOM after turn end');
+
+  // Observe one real Harness turn with controlled pauses. Keeping the drawer
+  // docked makes both indicators visible while the composer or question has focus.
+  const splitter = page.locator('#agentPreviewSplitter');
+  await splitter.press('End');
+  const quietPrompt = 'FT-ORB-' + randomBytes(6).toString('hex');
+  await composer.click();
+  await composer.pressSequentially(quietPrompt);
+  await composer.press('Enter');
+  const thinkingGate = await waitGate(quietPrompt + '.thinking');
+  await openDrawer(panel);
+  await conv.evaluate(() => {
+    window.__ftStopQuietWatch = window.FundsHarnessEmbed.subscribe(snapshot => {
+      const row = snapshot.sessions.find(item => item.id === snapshot.current);
+      window.__ftQuietActivity = [snapshot.state?.activity, row?.activity];
+    });
+  });
+  const rowPick = panel.locator('.nav-thread[data-active=true] .nav-thread-pick');
+  const rowDots = rowPick.locator('.nav-working circle');
+  const painted = circles => circles.filter(c => +c.getAttribute('r') > 0.5 && +c.getAttribute('opacity') > 0.15).length;
+  const phases = [];
+  async function expectActivity(state, density, label) {
+    await until(async () => {
+      const published = await conv.evaluate(() => window.__ftQuietActivity);
+      if (!published.every(a => a?.state === state && a.density === density)) return false;
+      const reply = await readOrbSnap();
+      return reply.activeDots === density ** 2 && await rowDots.evaluateAll(painted) === Math.min(density, 4) ** 2
+        && reply.srText === label && reply.text.startsWith(label + '，用时')
+        && await rowPick.getAttribute('aria-description') === label;
+    }, state + ' ' + density + ': matching dots, wording and accessible status', 18000);
+    phases.push([state, density]);
+  }
+  async function motionSample() {
+    const radii = circles => circles.map(c => c.getAttribute('r') + '/' + c.getAttribute('opacity')).join('|');
+    return Promise.all([conv.locator('[data-ft-orb-active] circle').evaluateAll(radii), rowDots.evaluateAll(radii)]);
+  }
+  try {
+    await expectActivity('thinking', 3, '循迹思考中');
+    await expectActivity('solving', 5, '循迹深度研判中');
+    const moving = await motionSample();
+    await delay(320);
+    (await motionSample()).forEach((sample, i) => assert.notEqual(sample, moving[i], 'both quiet-turn orbs keep moving'));
+    await expectActivity('solving', 6, '循迹深度研判中');
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await delay(150);
+    const withReduce = await motionSample();
+    await delay(320);
+    (await motionSample()).forEach((sample, i) => assert.notEqual(sample, withReduce[i], 'both orbs keep moving with reduced motion enabled'));
+    await writeFile(thinkingGate + '.release', '', {flag: 'wx'});
+    const searchingGate = await waitGate(quietPrompt + '.searching');
+    await expectActivity('searching', 4, '循迹检索查证中');
+    await writeFile(searchingGate + '.release', '', {flag: 'wx'});
+    await expectActivity('waiting', 3, '循迹等待确认');
+    const card = conv.locator('[data-question-key]').last();
+    await card.getByText('合成选项甲', {exact: true}).click();
+    await card.getByRole('button', {name: '提交', exact: true}).click();
+    const composingGate = await waitGate(quietPrompt + '.composing');
+    await expectActivity('composing', 4, '循迹整理回复中');
+    await writeFile(composingGate + '.release', '', {flag: 'wx'});
+    await until(() => conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn ended');
+  } finally {
+    await conv.evaluate(() => window.__ftStopQuietWatch());
+  }
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await splitter.press('Home');
 
   // =========================================================================
   // 2. Five preview toolbar icons & dual states + fullscreen React safety
@@ -487,9 +552,9 @@ try {
   await delay(300);
 
   // =========================================================================
-  // 3. Fault fallback path: dual-frame block -> navigation, new/switch session,
-  //    send message & upstream whale MUST work (whale here = fallback success);
-  //    unblock -> live recovery; upstream class drift -> clean teardown
+  // 3. Blocked standalone module: navigation, new/switch session,
+  //    sending and both FundsTrace indicators must keep working;
+  //    a CSS-module rename must never bring back the upstream whale
   // =========================================================================
   blockingOrb = true;
   blockedLog.length = 0;
@@ -521,7 +586,7 @@ try {
   await threads.nth(0).click();
   await delay(300);
 
-  // Send message under block and confirm upstream whale fallback succeeds
+  // Send a message while the standalone asset is blocked.
   const blockedComposer = blocked.conv.locator('[data-conversation-variant=main] [data-composer-input]').first();
   await blockedComposer.click();
   const msg2 = 'FT164-' + randomBytes(6).toString('hex');
@@ -532,105 +597,45 @@ try {
   await openDrawer(blocked.panel);
   await delay(250);
 
-  const fallbackSnap = await blocked.conv.evaluate(() => {
-    const inspectVisibleBox = el => {
-      if (!el || !el.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
-      const ownCs = getComputedStyle(el);
-      let visible = true;
-      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
-        const cs = getComputedStyle(cur);
-        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
-          visible = false;
-          break;
-        }
-      }
-      const r = el.getBoundingClientRect();
-      return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height, display: ownCs.display};
-    };
-    const icon = document.querySelector('[data-chat-running] [class*="_runningIcon"]');
-    const anim = icon?.querySelector('[class*="_runningWhaleAnimated"]');
-    const csAnim = anim ? getComputedStyle(anim) : null;
-    return {
-      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
-      orbCircles: document.querySelectorAll('svg[data-ft-matrix-orb] circle').length,
-      animBox: inspectVisibleBox(anim),
-      animMask: csAnim?.maskImage || csAnim?.webkitMaskImage || null,
-    };
+  // Use the original nodes when testing a rename, so a selector miss cannot
+  // be mistaken for a hidden whale.
+  const indicators = await blocked.conv.evaluateHandle(() => {
+    const status = document.querySelector('[data-chat-running]');
+    return {status, seat: status.querySelector('[class*="_runningIcon"]'),
+      animated: status.querySelector('[class*="_runningWhaleAnimated"]'),
+      still: status.querySelector('[class*="_runningWhaleStill"]')};
   });
-  assert.equal(fallbackSnap.orbActive, false, 'orb host stays inactive when blocked');
-  assert.equal(fallbackSnap.orbCircles, 0, 'no broken orb circles when blocked');
-  assert.equal(fallbackSnap.animBox.exists, true, 'FALLBACK REGRESSION: upstream animated whale node missing when blocked');
-  assert.equal(fallbackSnap.animBox.visible, true, 'FALLBACK REGRESSION: upstream animated whale not visible when blocked');
-  assert.ok(fallbackSnap.animBox.width > 0 && fallbackSnap.animBox.height > 0, 'FALLBACK REGRESSION: upstream animated whale has zero size when blocked');
-  assert.ok(fallbackSnap.animMask && fallbackSnap.animMask !== 'none', 'upstream whale mask intact when blocked');
-
-  await page.emulateMedia({reducedMotion: 'reduce'});
-  await delay(150);
-  const fallbackStill = await blocked.conv.evaluate(() => {
-    const still = document.querySelector('[data-chat-running] [class*="_runningWhaleStill"]');
-    if (!still || !still.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
-    const ownCs = getComputedStyle(still);
-    let visible = true;
-    for (let cur = still; cur && cur !== document.documentElement; cur = cur.parentElement) {
-      const cs = getComputedStyle(cur);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
-        visible = false;
-        break;
-      }
+  const observeRunningIcon = () => indicators.evaluate(({status, seat, animated, still}) => {
+    const visible = el => {
+      if (!el?.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    };
+    const svg = seat.querySelector('svg[data-ft-matrix-orb]');
+    return {dots: svg?.querySelectorAll('circle').length ?? 0, visible: visible(svg),
+      hosts: status.querySelectorAll('[data-ft-matrix-orb-host]').length,
+      animated: visible(animated), still: visible(still)};
+  });
+  const expected = {dots: 36, visible: true, hosts: 1, animated: false, still: false};
+  for (const mode of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion: mode});
+    assert.deepEqual(await observeRunningIcon(), expected, 'branded reply under module failure: ' + mode);
+    const rowOrb = blocked.panel.locator('.nav-thread[data-active=true] .nav-working svg[data-ft-matrix-orb]');
+    assert.ok(await rowOrb.isVisible(), 'branded session row under module failure');
+    assert.equal(await rowOrb.locator('circle').count(), 36);
+    for (const key of ['animated', 'seat']) {
+      const original = await indicators.evaluate((parts, key) => {
+        const node = parts[key], original = node.className;
+        node.className = 'changed-upstream-class';
+        return original;
+      }, key);
+      await blocked.conv.evaluate(() => new Promise(requestAnimationFrame));
+      assert.deepEqual(await observeRunningIcon(), expected, 'upstream renamed ' + key + ' (' + mode + ')');
+      await indicators.evaluate((parts, {key, original}) => { parts[key].className = original; }, {key, original});
     }
-    const r = still.getBoundingClientRect();
-    return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height, display: ownCs.display};
-  });
-  assert.equal(fallbackStill.exists, true, 'FALLBACK REGRESSION: static whale node missing in reduced motion when blocked');
-  assert.equal(fallbackStill.visible, true, 'FALLBACK REGRESSION: static whale hidden in reduced motion when blocked');
-  assert.ok(fallbackStill.width > 0 && fallbackStill.height > 0, 'FALLBACK REGRESSION: static whale has zero size in reduced motion when blocked');
-  await page.emulateMedia({reducedMotion: 'no-preference'});
-  await delay(150);
-
-  // Lift block -> live recovery of BOTH orbs
+  }
   blockingOrb = false;
-  const recovered = await until(async () => {
-    const convOk = await blocked.conv.evaluate(() => {
-      const host = document.querySelector('[data-ft-orb-active]');
-      const svg = host?.querySelector('svg[data-ft-matrix-orb]');
-      if (!host || !svg || !svg.isConnected) return 0;
-      const r = svg.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || getComputedStyle(svg).display === 'none' || getComputedStyle(svg).visibility === 'hidden') return 0;
-      const circles = svg.querySelectorAll('circle').length;
-      const anim = host.querySelector('[class*="_runningWhaleAnimated"]');
-      return circles === 36 && anim && getComputedStyle(anim).display === 'none' ? circles : 0;
-    });
-    const panelOk = await blocked.panel.evaluate(() => {
-      const svg = document.querySelector('.nav-working svg[data-ft-matrix-orb]');
-      if (!svg || !svg.isConnected) return 0;
-      const r = svg.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || getComputedStyle(svg).display === 'none' || getComputedStyle(svg).visibility === 'hidden') return 0;
-      return svg.querySelectorAll('circle').length;
-    });
-    return convOk === 36 && panelOk === 36 ? {convCircles: convOk, panelCircles: panelOk} : null;
-  }, 'both orbs recovered live after unblocking matrix-orb.js', 12000, 200);
-
-  // Simulate upstream class rename on mounted node -> host tears down cleanly
-  const driftTeardown = await blocked.conv.evaluate(async () => {
-    const whale = document.querySelector('[data-ft-orb-active] [class*="_runningWhaleAnimated"]');
-    if (!whale) return null;
-    const origClass = whale.className;
-    whale.className = 'drifted-upstream-class';
-    await new Promise(r => setTimeout(r, 80));
-    const afterDrift = {
-      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
-      orbHosts: document.querySelectorAll('[data-ft-matrix-orb-host]').length,
-    };
-    whale.className = origClass;
-    await new Promise(r => setTimeout(r, 80));
-    const afterRestore = {
-      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
-      orbHosts: document.querySelectorAll('[data-ft-matrix-orb-host]').length,
-    };
-    return {afterDrift, afterRestore};
-  });
-  assert.deepEqual(driftTeardown?.afterDrift, {orbActive: false, orbHosts: 0}, 'upstream class drift cleanly removes host orb');
-  assert.deepEqual(driftTeardown?.afterRestore, {orbActive: true, orbHosts: 1}, 'matching class re-mounts host orb');
+  await indicators.dispose();
 
   // Finish turn 2 cleanly
   await writeFile(gate2Open + '.release', '', {flag: 'wx'});
@@ -645,6 +650,7 @@ try {
   console.log(JSON.stringify({
     pass: true,
     normalPath: {
+      phases,
       samples: watchResult.samples,
       firstVisibleMs: watchResult.firstVisibleMs,
       whaleViolations: 0,
@@ -654,7 +660,7 @@ try {
       timerUpdatedText: timerSnap.text,
       lightThemeApplied: lightSnap.theme === 'light',
       lightOrbBox: {width: lightSnap.svgWidth, height: lightSnap.svgHeight},
-      reducedMotionStatic: true,
+      animatedWithReducedMotion: true,
       reducedMotionOrbBox: {width: rm1.svgWidth, height: rm1.svgHeight},
       navSymbolsChecked: NAV_SYMBOLS.length,
       navRowOrbBox: {width: navCheck.rowBox.width, height: navCheck.rowBox.height},
@@ -664,10 +670,8 @@ try {
       blockedParent,
       blockedConv,
       threadCount,
-      upstreamAnimatedWhale: {exists: fallbackSnap.animBox.exists, visible: fallbackSnap.animBox.visible, width: fallbackSnap.animBox.width, height: fallbackSnap.animBox.height},
-      upstreamStaticWhaleInReducedMotion: {exists: fallbackStill.exists, visible: fallbackStill.visible, width: fallbackStill.width, height: fallbackStill.height},
-      liveRecovery: recovered,
-      classDriftTeardown: true,
+      brandedWhileBlocked: true,
+      parentAndChildRenames: true,
     },
     pageErrors: 0,
     reactErrors: 0,

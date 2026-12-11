@@ -48,7 +48,7 @@ function readPalette(doc) {
   };
 }
 
-function renderOne(inst, sec, lerp, reduced, force = false) {
+function renderOne(inst, sec, lerp, force = false) {
   if (inst.destroyed) { active.delete(inst); return; }
   if (inst.svg.isConnected) {
     inst.seenConnected = true;
@@ -76,46 +76,42 @@ function renderOne(inst, sec, lerp, reduced, force = false) {
     let intensity = 0;
     if (tgt.active) {
       const ringInfo = perim.get(tgt.row + ',' + tgt.col);
-      if (reduced) {
-        intensity = ringInfo ? (ringInfo.idx % 3 === 0 ? 0.9 : 0.45) : 0.65;
-      } else {
-        let ringEnergy = 0;
-        if (ringInfo) {
-          if (state === 'waiting') {
-            ringEnergy = 0.45 + 0.35 * Math.sin(sec * 2.2);
-          } else {
-            const speed = state === 'solving' ? 1.05 : state === 'searching' ? 0.85 : state === 'composing' ? 0.55 : 0.72;
-            const head = (sec * speed * ringInfo.len) % ringInfo.len;
-            const dist = (head - ringInfo.idx + ringInfo.len) % ringInfo.len;
-            const tail = Math.max(2.6, ringInfo.len * 0.34);
-            const head2 = (head + ringInfo.len / 2) % ringInfo.len;
-            const dist2 = (head2 - ringInfo.idx + ringInfo.len) % ringInfo.len;
-            const e1 = dist < tail ? Math.pow(1 - dist / tail, 1.55) : 0;
-            const e2 = (targetN >= 5 && dist2 < tail * 0.75) ? 0.78 * Math.pow(1 - dist2 / (tail * 0.75), 1.6) : 0;
-            ringEnergy = Math.max(e1, e2);
-          }
+      let ringEnergy = 0;
+      if (ringInfo) {
+        if (state === 'waiting') {
+          ringEnergy = 0.45 + 0.35 * Math.sin(sec * 2.2);
+        } else {
+          const speed = state === 'solving' ? 1.05 : state === 'searching' ? 0.85 : state === 'composing' ? 0.55 : 0.72;
+          const head = (sec * speed * ringInfo.len) % ringInfo.len;
+          const dist = (head - ringInfo.idx + ringInfo.len) % ringInfo.len;
+          const tail = Math.max(2.6, ringInfo.len * 0.34);
+          const head2 = (head + ringInfo.len / 2) % ringInfo.len;
+          const dist2 = (head2 - ringInfo.idx + ringInfo.len) % ringInfo.len;
+          const e1 = dist < tail ? Math.pow(1 - dist / tail, 1.55) : 0;
+          const e2 = (targetN >= 5 && dist2 < tail * 0.75) ? 0.78 * Math.pow(1 - dist2 / (tail * 0.75), 1.6) : 0;
+          ringEnergy = Math.max(e1, e2);
         }
-        let innerEnergy = 0;
-        if (!ringInfo || state === 'searching' || state === 'composing') {
-          if (state === 'thinking') {
-            innerEnergy = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(sec * 3.1 - (tgt.row + tgt.col) * 0.9));
-          } else if (state === 'searching') {
-            const scan = (sec * 2.4) % (targetN + 1.4);
-            const d = Math.abs(tgt.col - scan + tgt.row * 0.18);
-            innerEnergy = Math.max(0, 1 - d * 0.75);
-          } else if (state === 'solving') {
-            const d = Math.hypot(tgt.row - mid, tgt.col - mid);
-            const ang = Math.atan2(tgt.row - mid, tgt.col - mid);
-            innerEnergy = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(sec * 4.6 - d * 1.7 + ang));
-          } else if (state === 'composing') {
-            const wave = Math.sin(sec * 3.6 - tgt.col * 0.95 + Math.sin(tgt.row * 0.7) * 0.5);
-            innerEnergy = 0.22 + 0.72 * (0.5 + 0.5 * wave);
-          } else {
-            innerEnergy = 0.28 + 0.42 * (0.5 + 0.5 * Math.sin(sec * 2.2 - 0.8));
-          }
-        }
-        intensity = ringInfo ? Math.max(ringEnergy, innerEnergy * 0.45) : innerEnergy;
       }
+      let innerEnergy = 0;
+      if (!ringInfo || state === 'searching' || state === 'composing') {
+        if (state === 'thinking') {
+          innerEnergy = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(sec * 3.1 - (tgt.row + tgt.col) * 0.9));
+        } else if (state === 'searching') {
+          const scan = (sec * 2.4) % (targetN + 1.4);
+          const d = Math.abs(tgt.col - scan + tgt.row * 0.18);
+          innerEnergy = Math.max(0, 1 - d * 0.75);
+        } else if (state === 'solving') {
+          const d = Math.hypot(tgt.row - mid, tgt.col - mid);
+          const ang = Math.atan2(tgt.row - mid, tgt.col - mid);
+          innerEnergy = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(sec * 4.6 - d * 1.7 + ang));
+        } else if (state === 'composing') {
+          const wave = Math.sin(sec * 3.6 - tgt.col * 0.95 + Math.sin(tgt.row * 0.7) * 0.5);
+          innerEnergy = 0.22 + 0.72 * (0.5 + 0.5 * wave);
+        } else {
+          innerEnergy = 0.28 + 0.42 * (0.5 + 0.5 * Math.sin(sec * 2.2 - 0.8));
+        }
+      }
+      intensity = ringInfo ? Math.max(ringEnergy, innerEnergy * 0.45) : innerEnergy;
     }
 
     const targetR = tgt.active ? tgt.r * (0.72 + 0.44 * intensity) : 0.01;
@@ -158,10 +154,7 @@ function step(ts) {
   lastTs = ts;
   const lerp = 1 - Math.exp(-dt * 7.5);
   const sec = ts / 1000;
-  for (const inst of [...active]) {
-    if (inst.reduced || inst.destroyed) { active.delete(inst); continue; }
-    renderOne(inst, sec, lerp, false, false);
-  }
+  for (const inst of active) renderOne(inst, sec, lerp);
   if (active.size) {
     const nextWin = [...active][0]?.win || win;
     if (typeof nextWin?.requestAnimationFrame === 'function') {
@@ -176,7 +169,6 @@ function step(ts) {
 export function mountMatrixOrb(container, {size = 20, maxDensity = 6, state = 'thinking', density = 3, glow = true} = {}) {
   const doc = container.ownerDocument || document;
   const win = doc.defaultView || window;
-  const mql = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-reduced-motion: reduce)') : null;
   const svg = doc.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', String(size));
@@ -220,42 +212,22 @@ export function mountMatrixOrb(container, {size = 20, maxDensity = 6, state = 't
 
   const inst = {
     win, svg, gBase, gGlow, fid, particles, state, density: initN, maxDensity: maxN, glow,
-    reduced: Boolean(mql?.matches), destroyed: false, seenConnected: Boolean(svg.isConnected), detachedTicks: 0,
+    destroyed: false, seenConnected: Boolean(svg.isConnected), detachedTicks: 0,
     destroy() {},
   };
-
-  const onMotion = () => {
-    if (inst.destroyed) return;
-    inst.reduced = Boolean(mql?.matches);
-    if (inst.reduced) {
-      active.delete(inst);
-      stopLoopIfIdle();
-      renderOne(inst, 0, 1, true, true);
-    } else if (typeof win.requestAnimationFrame === 'function') {
-      active.add(inst);
-      startLoop(win);
-    }
-  };
-  if (mql) {
-    if (typeof mql.addEventListener === 'function') mql.addEventListener('change', onMotion);
-    else if (typeof mql.addListener === 'function') mql.addListener(onMotion);
-  }
 
   inst.destroy = () => {
     if (inst.destroyed) return;
     inst.destroyed = true;
     active.delete(inst);
     stopLoopIfIdle();
-    if (mql) {
-      if (typeof mql.removeEventListener === 'function') mql.removeEventListener('change', onMotion);
-      else if (typeof mql.removeListener === 'function') mql.removeListener(onMotion);
-    }
     svg.remove();
   };
 
   // Always paint the initial frame (including off-screen mounts before DOM insertion).
-  renderOne(inst, 0, 1, inst.reduced, true);
-  if (!inst.reduced && typeof win.requestAnimationFrame === 'function') {
+  renderOne(inst, 0, 1, true);
+  // The running-state animation stays active under either OS motion preference.
+  if (typeof win.requestAnimationFrame === 'function') {
     active.add(inst);
     startLoop(win);
   }
@@ -264,7 +236,6 @@ export function mountMatrixOrb(container, {size = 20, maxDensity = 6, state = 't
       if (inst.destroyed) return;
       if (next.state) inst.state = next.state;
       if (next.density != null) inst.density = clampDensity(next.density, inst.maxDensity);
-      if (inst.reduced) renderOne(inst, 0, 1, true, true);
     },
     destroy() { inst.destroy(); },
   };
