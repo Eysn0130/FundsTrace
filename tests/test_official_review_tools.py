@@ -1,0 +1,251 @@
+"""Product evidence tools lent to one review: listed, checked, run, receipted and budgeted by the gate."""
+import json
+import os
+from pathlib import Path
+import sys
+
+import pytest
+
+from app.services import desktop_model_trial as models, official_review_host as host, official_review_wire as wire
+from app.services.official_review_gateway import OfficialReviewProvider
+import test_official_review_mcp as gate
+
+GROUP = "interval_closure"
+STEP = "balance_recount"
+TARGETS = ("G1", "G2")
+FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
+PROFILE = Path(__file__).resolve().parents[1] / "desktop/review-runtime/profile"
+
+
+def _schema(targets=TARGETS):
+    return {"type": "object", "additionalProperties": False, "required": ["target"],
+            "properties": {"target": {"type": "string", "enum": list(targets)}}}
+
+
+def _tool(name=GROUP, targets=TARGETS, run=None, description="Count the synthetic group's interval closure.",
+          schema=None):
+    calls = []
+
+    def default(arguments):
+        calls.append(arguments.get("target", arguments))
+        return f"{name}:{arguments.get('target', '')}:合成结论", {"reason": "closed", "rows": 2}
+
+    tool = wire.ReviewTool(name, description, _schema(targets) if schema is None else schema, run or default)
+    return tool, calls
+
+
+def calls(name, target, call_id="call_1"):
+    arguments = target if isinstance(target, dict) else {"target": target}
+    call = {"index": 0, "id": call_id, "type": "function",
+            "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(arguments)}}
+    return gate._stream(gate._chunk({"role": "assistant", "content": None, "tool_calls": [call]}),
+                        gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
+
+
+def _definition(tool):
+    return {"type": "function", "function": {"name": "mcp__fundstrace__" + tool.name, "description": tool.description,
+                                             "parameters": tool.input_schema}}
+
+
+def _round(name, target, text, call_id="call_1"):
+    arguments = target if isinstance(target, dict) else {"target": target}
+    return [{"role": "assistant", "content": None, "tool_calls": [{
+                "id": call_id, "type": "function",
+                "function": {"name": "mcp__fundstrace__" + name, "arguments": gate._compact(arguments)}}]},
+            {"role": "tool", "content": text, "tool_call_id": call_id}]
+
+
+def _request(turns, tools, *, pages=()):
+    request = gate._native_request(turns, pages=pages)
+    request["tools"] = request.get("tools", []) + [_definition(tool) for tool in tools]
+    return request
+
+
+def _review(replies, tools, *, offers=None, **options):
+    """A review that lends `tools`; by default it registers no source page."""
+    offers = {} if offers is None else offers
+    source = gate.Source()
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, gate.Host(gate.Session.review),
+                                          wire.CHAT)
+        try:
+            answer = provider.review_counterparty(gate.PROMPT, offers, source.read if offers else None,
+                                                  (lambda: None), gate.BINDING if offers else None, tools=tools,
+                                                  **options)
+        except models.ProviderError:
+            answer = None
+    return answer, provider, seen
+
+
+def test_a_lent_tool_is_listed_called_once_and_receipted():
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G2"), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, provider.last_review_stage, ran) == (gate.ANSWER, "terminal_matched", ["G2"])
+    text = f"{GROUP}:G2:合成结论"
+    assert seen == [gate._sent(_request([gate.USER], [tool])),
+                    gate._sent(_request([gate.USER, *_round(GROUP, "G2", text)], [tool]))]
+    receipt = provider.official_review_receipt
+    assert receipt["tools_lent"] == [GROUP] and receipt["tool_count"] == 1 and receipt["tool_budget"] == 2
+    [call] = receipt["tool_calls"]
+    assert {key: call[key] for key in ("tool", "target", "result_chars", "summary", "mcp_method")} == {
+        "tool": GROUP, "target": {"target": "G2"}, "result_chars": len(text), "summary": {"reason": "closed", "rows": 2},
+        "mcp_method": "tools/call"}
+    assert call["result_sha256"] == gate._digest(text) and "witness" not in receipt
+
+
+def test_tools_ride_beside_the_source_pages_in_one_listing():
+    tool, _ = _tool()
+    answer, provider, seen = _review([gate.asks("P17"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+                                     (tool,), offers=gate.OFFERS)
+
+    assert answer == gate.ANSWER
+    assert seen[0] == gate._sent(_request([gate.USER], [tool], pages=tuple(gate.OFFERS)))
+    receipt = provider.official_review_receipt
+    assert receipt["witness"]["page"] == "P17" and [call["target"] for call in receipt["tool_calls"]] == [{"target": "G1"}]
+    assert receipt["tool_count"] == 2
+
+
+@pytest.mark.parametrize("name,target", [(GROUP, "G9"), ("other_tool", "G1")])
+def test_a_tool_or_target_the_review_did_not_lend_closes_it(name, target):
+    tool, ran = _tool()
+    answer, provider, _ = _review([calls(name, target), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, ran) == (None, [])
+
+
+def test_the_last_call_the_budget_allows_withdraws_the_tools_and_constrains_the_answer():
+    tool, _ = _tool()
+    schema = {"type": "object", "additionalProperties": False, "required": ["account_column"],
+              "properties": {"account_column": {"type": "string", "enum": ["C17", "C18"]}}}
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,), tool_budget=1,
+                                     answer_schema=schema)
+
+    assert answer == gate.ANSWER
+    final = seen[1]
+    assert "tools" not in final and final["json_schema"] == schema
+    receipt = provider.official_review_receipt
+    assert receipt["native_turns"][1]["tools_withdrawn"] is True
+    assert receipt["forwarding"]["answer_format"]["mode"] == "json_schema"
+
+
+def test_a_call_beyond_the_budget_closes_the_review():
+    tool, ran = _tool()
+    answer, provider, _ = _review([calls(GROUP, "G1"), calls(GROUP, "G2", "call_2"), gate.says(gate.ANSWER)],
+                                  (tool,), tool_budget=1)
+
+    assert (answer, provider.last_review_stage, ran) == (None, "tool_budget_exceeded", ["G1"])
+
+
+class _Failure(Exception):
+    def __init__(self, code):
+        super().__init__("synthetic detail that must not reach the receipt")
+        self.code = code
+
+
+@pytest.mark.parametrize("outcome,code", [(RuntimeError("synthetic"), "unclassified"), (_Failure("source_changed"), "source_changed"),
+                                          (_Failure("Not A Code!"), "unclassified"), (("", {}), None),
+                                          (("text", {"raw": "x" * 2000}), None), (("text", "not a summary"), None)])
+def test_a_tool_that_fails_or_answers_out_of_shape_fails_the_review(outcome, code):
+    def run(arguments):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    tool, _ = _tool(run=run)
+    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", code)
+
+
+def test_a_tool_result_too_large_for_the_model_is_refused_not_cut():
+    tool, _ = _tool(run=lambda arguments: ("合" * 40000, {}))
+    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, provider.last_review_stage) == (None, "witness_over_budget")
+
+
+def test_two_tools_keep_their_order_and_each_its_own_targets():
+    first, _ = _tool()
+    second, ran = _tool(STEP, ("S1",), description="Recount the synthetic balance step.")
+    answer, provider, seen = _review([calls(STEP, "S1"), gate.says(gate.ANSWER)], (first, second))
+
+    assert (answer, ran) == (gate.ANSWER, ["S1"])
+    assert seen[0] == gate._sent(_request([gate.USER], [first, second]))
+
+
+def test_tools_without_arguments_or_with_two_closed_arguments_are_served():
+    listing, _ = _tool("declarations", schema={"type": "object", "additionalProperties": False, "required": [],
+                                               "properties": {}})
+    pair_schema = {"type": "object", "additionalProperties": False, "required": ["column", "other"],
+                   "properties": {"column": {"type": "integer", "enum": [3, 4]},
+                                  "other": {"type": "integer", "enum": [3, 4]}}}
+    pairs, ran = _tool("compare_columns", schema=pair_schema)
+    answer, provider, seen = _review([calls("declarations", {}), calls("compare_columns", {"column": 3, "other": 4},
+                                                                        "call_2"), gate.says(gate.ANSWER)],
+                                     (listing, pairs))
+
+    assert answer == gate.ANSWER and ran == [{"column": 3, "other": 4}]
+    assert seen[0] == gate._sent(_request([gate.USER], [listing, pairs]))
+    assert [call["target"] for call in provider.official_review_receipt["tool_calls"]] == [{}, {"column": 3, "other": 4}]
+
+
+@pytest.mark.parametrize("arguments", [{"column": 3}, {"column": 3, "other": 5}, {"column": True, "other": 4},
+                                       {"column": "3", "other": 4}, {"column": 3, "other": 4, "more": 1}])
+def test_arguments_outside_the_closed_schema_close_the_review(arguments):
+    schema = {"type": "object", "additionalProperties": False, "required": ["column", "other"],
+              "properties": {"column": {"type": "integer", "enum": [1, 3]}, "other": {"type": "integer", "enum": [4]}}}
+    tool, ran = _tool("compare_columns", schema=schema)
+    answer, _, _ = _review([calls("compare_columns", arguments), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, ran) == (None, [])
+
+
+def _open(**rule):
+    return {"type": "object", "additionalProperties": False, "required": ["target"], "properties": {"target": rule}}
+
+
+@pytest.mark.parametrize("bad", [
+    lambda: (_tool("Read")[0],),
+    lambda: (_tool("read_source_witness")[0],),
+    lambda: (_tool(targets=())[0],),
+    lambda: (_tool(targets=("G1", "G1"))[0],),
+    lambda: (_tool(targets=("x" * 97,))[0],),
+    lambda: (_tool(description="d" * 401)[0],),
+    lambda: (_tool()[0], _tool()[0]),
+    lambda: (_tool(schema=_open(type="string"))[0],),
+    lambda: (_tool(schema=_open(type="number", enum=[1.5]))[0],),
+    lambda: (_tool(schema=_open(type="integer", enum=[True]))[0],),
+    lambda: (_tool(schema={**_schema(), "additionalProperties": True})[0],),
+    lambda: (_tool(schema={**_schema(), "required": []})[0],),
+    lambda: ("not a tool",),
+])
+def test_tools_that_cannot_be_served_exactly_are_refused_before_the_review(bad):
+    with pytest.raises(ValueError):
+        wire.check_tools(bad())
+
+
+def test_without_tools_the_review_is_unchanged():
+    done = gate._review([gate.says(gate.ANSWER)])
+
+    assert done.seen == [gate._sent(gate._native_request([gate.USER]))]
+    assert "tools_lent" not in done.receipt and "tool_calls" not in done.receipt
+
+
+# The real Harness against the gate: it lists the lent tool over MCP, offers it to the model
+# under its MCP name and calls it through the gate. Same switch as the other contract tests.
+
+@pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                    reason="needs the reviewed Harness installation")
+def test_the_real_harness_lists_calls_and_answers_with_a_lent_tool(monkeypatch):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G2"), gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
+                                          wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool,))
+
+    assert (answer, provider.last_review_stage, ran) == (gate.ANSWER, "terminal_matched", ["G2"])
+    # The host offered exactly the lent definition, under its MCP name.
+    assert seen[0]["tools"] == [_definition(tool)]
+    assert provider.official_review_receipt["tool_calls"][0]["target"] == {"target": "G2"}
