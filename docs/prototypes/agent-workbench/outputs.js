@@ -20,8 +20,8 @@
     text: {name: '文本', icon: 'markdown'},
     browser: {name: '浏览器', page: 'browser', symbol: 'dsw-icon-globe-outline-regular'},
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
-    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
-    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
+    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the unified 24x24 outline style.
+    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="14" width="7.5" height="6" rx="1.5"/><path d="M10.5 7h4a2.5 2.5 0 0 1 2.5 2.5V14"/></svg>'},
     files: {name: '全部文件', page: 'files', icon: 'folder'},
   };
   // 「···」 (design 第五版修订二): four groups, every item always shown. File kinds list the case's files on hover;
@@ -335,6 +335,7 @@
       r.insertBefore(el('span', 'cf-when', when(f.mtime)), r.querySelector('.cf-unread') || null);
       const more = el('button', 'cf-more'); more.type = 'button'; more.tabIndex = -1;
       more.setAttribute('aria-label', nameOf(f.id) + ' 更多操作'); more.title = '更多操作';
+      more.innerHTML = navIcon('i-more');
       more.addEventListener('click', event => { event.stopPropagation(); const b = more.getBoundingClientRect(); openActions(r, f, b.left, b.bottom + 4); });
       r.append(more);
       // Opened after the button is released: the release would otherwise light-dismiss the new menu (macOS opens on press).

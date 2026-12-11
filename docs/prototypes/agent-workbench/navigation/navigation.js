@@ -2,6 +2,7 @@ import {discardAttachment} from '../attachments.js';
 import {seedMessages} from '../dsh/seed-copy.js';
 import {extraChatNames} from './session-seeds.js';
 import {installLayout} from './layout.js';
+import {mountMatrixOrb} from './matrix-orb.js';
 
 const destinations={plugins:['layers','插件'],tasks:['calendar','自动化']};
 function el(tag,cls,text){
@@ -41,7 +42,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     order[1].pinned=true;order[3].unread=true;
   }
   order.forEach((s,i)=>s.touched??=Date.now()-i*60000);
-  let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null;
+  let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null,rowOrbs=[];
   const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
   function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
@@ -198,6 +199,12 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   function row(s){
     const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
     const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
+    if(!s.archived&&s.botRow?.running){
+      const work=el('span','nav-working');work.setAttribute('aria-label','循迹思考中');
+      const act=s.botRow.activity||{};
+      rowOrbs.push(mountMatrixOrb(work,{size:16,maxDensity:4,state:act.state||'thinking',density:act.density||3}));
+      pick.prepend(work);
+    }
     if(s===current())pick.setAttribute('aria-current','true');if(s.unread)pick.prepend(el('i','nav-unread'));
     const more=button(s.name+'的操作','dots',e=>rowMenu(s,e.currentTarget),'nav-ellipsis',false);more.setAttribute('aria-haspopup','true');
     r.oncontextmenu=e=>{e.preventDefault();rowMenu(s,more)};
@@ -263,7 +270,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     for(const s of sessions.values())if(!order.includes(s)){s.touched??=Date.now();order.unshift(s)}
     for(let i=order.length-1;i>=0;i--)if(sessions.get(order[i].id)!==order[i])order.splice(i,1);
   }
-  function refreshBody(){adopt();body.replaceChildren();threads()}
+  function refreshBody(){for(const o of rowOrbs)o.destroy();rowOrbs=[];adopt();body.replaceChildren();threads()}
   function render(){
     const focused=drawer.contains(document.activeElement)?keyOf(document.activeElement):null;
     const newButton=button('新建会话','new-chat',newThread,'nav-new');

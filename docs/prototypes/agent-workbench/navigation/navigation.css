@@ -50,6 +50,7 @@
 .nav-thread-pick{flex:1;min-width:0}
 .nav-thread-pick .nav-icon,.nav-expand .nav-icon{width:13px;height:13px;color:var(--nav-quiet)}
 .nav-unread{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.nav-working{flex:none;width:16px;height:16px;display:grid;place-items:center}
 .nav-ellipsis{opacity:0;width:26px;height:26px}
 .nav-unpin{width:26px;height:26px;display:grid;place-items:center;flex:none}
 .nav-unpin .nav-icon{width:14px;height:14px;color:var(--muted)}

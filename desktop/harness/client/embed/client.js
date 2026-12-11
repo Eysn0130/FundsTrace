@@ -92,14 +92,42 @@ window.__ModuleLoader__.load({
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
         fundstraceLocale(ctx);
-        if (!previewing) composerSkin(ctx);
-
-        const listeners = new Set();
         let current = null, watched = null, unwatch = () => {}, queued = false;
-        const catalogs = new Map();
+        const catalogs = new Map(), runSince = new Map();
         let restoreTokens = () => {};
 
         function binding(id) { return id ? ctx.sessions.binding(id) : undefined; }
+        // Derive FundsTrace matrix-orb state (3x3..6x6) from live Harness signals without touching upstream code.
+        function activityOf(id, isRunning) {
+          if (!isRunning) { runSince.delete(id); return null; }
+          if (!runSince.has(id)) runSince.set(id, Date.now());
+          const elapsed = (Date.now() - runSince.get(id)) / 1000;
+          if (id === current) {
+            const card = document.querySelector('[data-conversation-variant=main] [data-composer-seat] [data-composer-card]');
+            if (card && !card.getClientRects().length) return {state: 'waiting', density: 3};
+          }
+          const entries = binding(id)?.session?.eventSource?.getSnapshot?.()?.entries || [];
+          let tools = 0, lastKind = '';
+          for (let i = Math.max(0, entries.length - 24); i < entries.length; i++) {
+            const ev = entries[i]?.type === 'event' ? entries[i].event : entries[i];
+            const type = String(ev?.type || '').toLowerCase();
+            if (!type) continue;
+            if (/tool|search|read|exec|call|command/.test(type)) { tools++; lastKind = 'searching'; }
+            else if (/text|delta|content|output|answer|reply/.test(type) && !/reason|think/.test(type)) lastKind = 'composing';
+            else if (/reason|think|plan|analysis/.test(type)) lastKind = 'thinking';
+            else if (/approval|question|permission|confirm/.test(type)) lastKind = 'waiting';
+          }
+          if (lastKind === 'waiting') return {state: 'waiting', density: 3};
+          if (lastKind === 'composing') return {state: 'composing', density: 4};
+          if (elapsed >= 25 || tools >= 6) return {state: 'solving', density: 6};
+          if (elapsed >= 12 || tools >= 3) return {state: 'solving', density: 5};
+          if (lastKind === 'searching') return {state: 'searching', density: 4};
+          return {state: 'thinking', density: 3};
+        }
+        if (!previewing) composerSkin(ctx, () => {
+          const live = binding(current)?.session.getSnapshot();
+          return activityOf(current, Boolean(live?.running)) || {state: 'thinking', density: 3};
+        });
         function snapshot() {
           const list = ctx.sessions.list.getSnapshot();
           const ws = ctx.workspaces.list.getSnapshot();
@@ -108,14 +136,16 @@ window.__ModuleLoader__.load({
           for (const item of ws.items || []) for (const id of item.sessionIds) owner.set(id, item.workspaceId);
           const sessions = list.ids.map(id => list.byId[id]).filter(row => row && !row.parentId).map(row => ({
             id: row.id, title: row.title || '', displayTitle: row.displayTitle, updatedAt: row.updatedAt,
-            running: row.running, blank: row.blank, workspaceId: owner.get(row.id) ?? null,
+            running: row.running, activity: activityOf(row.id, Boolean(row.running)),
+            blank: row.blank, workspaceId: owner.get(row.id) ?? null,
             pinned: pinned.has(row.id), archived: archived.has(row.id),
           }));
           const live = binding(current)?.session.getSnapshot();
           return {
             phase: list.phase, sessions, current,
             workspaces: (ws.items || []).map(item => ({id: item.workspaceId, path: item.path})),
-            state: live ? {running: live.running, blank: live.blank, awaiting: live.awaitingFirstTurn,
+            state: live ? {running: live.running, activity: activityOf(current, Boolean(live.running)),
+              blank: live.blank, awaiting: live.awaitingFirstTurn,
               error: live.promptError ? String(live.promptError.message || live.promptError.code || '发送失败') : null,
               agentError: live.lastAgentError || null} : null,
           };
@@ -298,16 +328,31 @@ window.__ModuleLoader__.load({
             event.preventDefault(); event.stopImmediatePropagation();
             window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
           };
+          const FT_ICONS = '/__agent/ui/navigation/art/icons.svg';
+          const swapIcon = (button, iconId, size = '16') => {
+            const glyph = button?.querySelector('svg');
+            if (!glyph) return;
+            if (glyph.getAttribute('data-ft-icon') === iconId) return;
+            glyph.outerHTML = '<svg data-ft-icon="' + iconId + '" aria-hidden="true" width="' + size + '" height="' + size + '"><use href="' + FT_ICONS + '#' + iconId + '"></use></svg>';
+          };
           const name = () => {
             const label = backLabel();
+            for (const split of document.querySelectorAll('button[data-dockkit-split-button]')) swapIcon(split, 'i-split');
+            for (const mode of document.querySelectorAll('button[data-sidebar-right-mode]')) {
+              const exit = mode.getAttribute('data-sidebar-right-mode') === 'push';
+              swapIcon(mode, exit ? 'i-exit-fullscreen' : 'i-fullscreen');
+            }
             for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) {
               if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
-              // The only icon not taken from upstream (design v4 §10): the Agent sidebar's own fold glyph, same size and colour.
-              const glyph = toggle.querySelector('svg');
-              if (glyph && !glyph.hasAttribute('data-ft-fold')) {
-                const size = glyph.getAttribute('width') || '16';
-                glyph.outerHTML = '<svg data-ft-fold="" aria-hidden="true" width="' + size + '" height="' + size + '" class="' + (glyph.getAttribute('class') || '') + '"><use href="/__agent/ui/navigation/art/icons.svg#i-fold"></use></svg>';
-              }
+              // Dedicated return-to-canvas glyph (no upstream horizontal flip class).
+              swapIcon(toggle, 'i-return-canvas');
+            }
+            for (const ext of document.querySelectorAll('[class*="_toolbar"] form + button, button:has(svg[data-icon="dsw-icon-right-up-outline-regular"])')) {
+              swapIcon(ext, 'i-external');
+            }
+            for (const shield of document.querySelectorAll('[class*="_toolbar"] button[aria-pressed]')) {
+              const disabled = shield.getAttribute('aria-pressed') === 'true';
+              swapIcon(shield, disabled ? 'i-shield-off' : 'i-shield-check');
             }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {
               const walker = document.createTreeWalker(tip, NodeFilter.SHOW_TEXT);
@@ -324,7 +369,7 @@ window.__ModuleLoader__.load({
             window.parent.postMessage({type: 'fundstrace-preview:fullscreen', on}, location.origin);
           };
           const naming = new MutationObserver(() => { name(); fullscreen(); });
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-sidebar-right-mode']});
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'data-sidebar-right-mode']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
           const backKey = event => {
@@ -502,9 +547,11 @@ const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
   'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease',
-  'scope-face', 'state-danger', 'surface-control', 'border-strong', 'text-subtle'];
+  'scope-face', 'state-danger', 'state-warning', 'state-success', 'surface-control', 'border-strong', 'text-subtle'];
 function mirrorAppearance() {
   try {
+    const parentTheme = window.parent.document.documentElement.dataset.ftTheme;
+    if (parentTheme) document.documentElement.dataset.ftTheme = parentTheme;
     const footer = window.parent.document.querySelector('footer');
     if (!footer) return;
     const style = window.parent.getComputedStyle(footer), root = document.documentElement.style;
@@ -518,7 +565,7 @@ function mirrorAppearance() {
 // The upstream composer keeps every interaction (quotes, @ references, / commands, attachments,
 // drafts, history, queue and steer, stop, context meter); FundsTrace only lays it out as the
 // confirmed capsule and tells the panel where its top edge is, so the case/canvas row sits on it.
-function composerSkin(ctx) {
+function composerSkin(ctx, getActivity) {
   const C = 'html[data-ft-embed=""] [data-composer-card]';
   const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
@@ -613,11 +660,15 @@ function composerSkin(ctx) {
     // The capsule's corner change is motion only when the person allows it.
     '@media (prefers-reduced-motion:no-preference){html[data-ft-embed=""] [data-composer-card]{transition:border-radius .18s var(--ft-interaction-ease,ease)}}',
     '@media (forced-colors:active){html[data-ft-embed=""] [data-composer-card]{border-color:CanvasText!important}}',
+    // Replace upstream's whale animation slot with FundsTrace's borderless matrix-dot orb without disturbing React children.
+    'html[data-ft-embed=""] [class*="_runningWhaleAnimated"]{background:none!important;display:inline-grid!important;place-items:center;width:20px!important;height:20px!important;vertical-align:middle}',
+    'html[data-ft-embed=""] [class*="_runningWhaleAnimated"] > :not([data-ft-matrix-orb-host]){display:none!important}',
   ].join('\n');
   document.head.append(style);
   mirrorAppearance();
   const stopTiles = tileProgress();
   const stopWording = plainWording();
+  const stopOrb = runningOrb(getActivity);
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
@@ -666,7 +717,7 @@ function composerSkin(ctx) {
   });
   watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { stopTiles(); stopWording(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { stopTiles(); stopWording(); stopOrb(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
 }
 
 // Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
@@ -732,17 +783,68 @@ const WORDING = new Map([
   ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
 ]);
 function plainWording() {
-  const swap = root => {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = WORDING.get(node.data.trim());
-      if (text) node.data = text;
+  const rewrite = node => {
+    const raw = node.data;
+    const trimmed = raw.trim();
+    const mapped = WORDING.get(trimmed);
+    if (mapped) { if (node.data !== mapped) node.data = mapped; return; }
+    if (raw.includes('深度求索中')) {
+      const next = raw.replace(/深度求索中/g, '循迹思考中');
+      if (next !== raw) node.data = next;
     }
   };
-  const watch = new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) swap(node); });
+  const swap = root => {
+    if (!root) return;
+    if (root.nodeType === Node.TEXT_NODE) { rewrite(root); return; }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) rewrite(node);
+  };
+  const watch = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'characterData') rewrite(record.target);
+      else for (const node of record.addedNodes) swap(node);
+    }
+  });
   swap(document.body);
-  watch.observe(document.body, {childList: true, subtree: true});
+  watch.observe(document.body, {childList: true, subtree: true, characterData: true});
   return () => watch.disconnect();
+}
+
+function runningOrb(getActivity) {
+  let mountFn = null, disposed = false;
+  const mounted = new Map();
+  const sync = () => {
+    if (disposed || !mountFn) return;
+    const act = getActivity?.() || {state: 'thinking', density: 3};
+    for (const [host, entry] of [...mounted]) {
+      if (!host.isConnected) { entry.ctrl.destroy(); entry.slot.remove(); mounted.delete(host); }
+      else entry.ctrl.set(act);
+    }
+    for (const host of document.querySelectorAll('[class*="_runningWhaleAnimated"]')) {
+      if (!mounted.has(host)) {
+        const slot = document.createElement('span');
+        slot.setAttribute('data-ft-matrix-orb-host', '');
+        slot.style.cssText = 'display:inline-grid;place-items:center;width:20px;height:20px';
+        host.append(slot);
+        mounted.set(host, {slot, ctrl: mountFn(slot, {size: 20, maxDensity: 6, state: act.state, density: act.density, glow: true})});
+      }
+    }
+  };
+  import('/__agent/ui/navigation/matrix-orb.js').then(mod => {
+    if (disposed || typeof mod?.mountMatrixOrb !== 'function') return;
+    mountFn = mod.mountMatrixOrb;
+    sync();
+  }, () => {});
+  const watch = new MutationObserver(sync);
+  watch.observe(document.body, {childList: true, subtree: true});
+  const timer = setInterval(sync, 1000);
+  return () => {
+    disposed = true;
+    clearInterval(timer);
+    watch.disconnect();
+    for (const entry of mounted.values()) { entry.ctrl.destroy(); entry.slot.remove(); }
+    mounted.clear();
+  };
 }
 
 function tileProgress() {
