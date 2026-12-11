@@ -123,6 +123,13 @@ Var FundsTraceInstallerFailureMessage
     DetailPrint "FundsTrace background review container removal result $0."
     System::Call 'wer::WerRemoveExcludedApplication(w "fundstrace-review-node.exe", i 0) i .r0'
     DetailPrint "FundsTrace background review crash-report exclusion removal result $0."
+    ; The Harness and review trees the app unpacked from the installed archives (desktop/runtime-unpack.cjs,
+    ; app/services/official_review_host.py), beside the downloaded models, which stay. Their paths may pass MAX_PATH.
+    ${if} ${FileExists} "$LOCALAPPDATA\FundsTrace\r\*.*"
+      nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$LOCALAPPDATA\FundsTrace\r"`
+      Pop $0
+      RMDir /r "$LOCALAPPDATA\FundsTrace\r"
+    ${endIf}
   ${endIf}
 !macroend
 

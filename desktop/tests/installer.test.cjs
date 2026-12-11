@@ -232,3 +232,10 @@ test('Windows process gate scopes exact directories, waits for owned executables
   assert.equal(checkDirectory(root).status, 0);
   assert.equal(unrelated.exitCode, null);
 });
+
+test('a real uninstall removes the unpacked runtime trees beside the models, past MAX_PATH, and an update keeps them', () => {
+  const hook = installer.split('!macro customUnInstall\n')[1].split('!macroend')[0];
+  const [, real] = hook.split('${ifNot} ${isUpdated}');
+  assert.match(real, /rd \/s \/q "\\\\\?\\\$LOCALAPPDATA\\FundsTrace\\r"/);
+  assert.doesNotMatch(hook, /FundsTrace\\models/, 'downloaded models stay');
+});
