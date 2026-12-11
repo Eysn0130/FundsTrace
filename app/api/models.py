@@ -1561,10 +1561,13 @@ class DecisionPosition(ContractModel):
 ReasonClass = Literal["improvable", "undecidable", "unfinished"]
 
 
-class DecisionEnded(DecisionPosition):
+class DecisionEnded(ContractModel):
     """A same-pair group (`group:<group_key>`) or trace step
     (`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended
-    without an answer: the yellow dot stays, with the program's reason and its class."""
+    without an answer: the yellow dot stays, with the program's reason and its class.
+    A key whose members or canvas changed stays listed and simply matches nothing."""
+    domain: Literal["pair", "trace"]
+    position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
     reason: str
     reason_class: ReasonClass
 
@@ -1581,7 +1584,7 @@ class DecisionStatus(ContractModel):
     models: DecisionModels
     busy: bool
     pending: list[DecisionPosition]
-    ended: list[DecisionEnded] = Field(default_factory=list)
+    ended: list[DecisionEnded]
 
 
 class DecisionReasonClasses(ContractModel):

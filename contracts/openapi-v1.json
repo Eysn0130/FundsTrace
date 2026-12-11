@@ -1387,11 +1387,10 @@
       },
       "DecisionEnded": {
         "additionalProperties": false,
-        "description": "A same-pair group (`group:<group_key>`) or trace step\n(`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended\nwithout an answer: the yellow dot stays, with the program's reason and its class.",
+        "description": "A same-pair group (`group:<group_key>`) or trace step\n(`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended\nwithout an answer: the yellow dot stays, with the program's reason and its class.\nA key whose members or canvas changed stays listed and simply matches nothing.",
         "properties": {
           "domain": {
             "enum": [
-              "import",
               "pair",
               "trace"
             ],
@@ -1545,7 +1544,8 @@
           "analysis_revision",
           "models",
           "busy",
-          "pending"
+          "pending",
+          "ended"
         ],
         "title": "DecisionStatus",
         "type": "object"

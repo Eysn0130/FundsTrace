@@ -87,9 +87,47 @@ def test_a_group_or_step_that_ended_without_an_answer_is_listed_with_its_class(c
     assert ended == [
         {"domain": "pair", "position": group, "reason": "first_disagree", "reason_class": "unfinished"},
         {"domain": "trace", "position": step, "reason": "window_empty", "reason_class": "undecidable"}]
-    # Asked again and adopted: no longer ended.
+    # Asked again and adopted: no longer ended; a later binding that ends again is listed again.
     registry.record(case, "pair", group, binding_sha256="5" * 64, outcome="adopted")
     assert [item["domain"] for item in status(client, case).json()["ended"]] == ["trace"]
+    registry.record(case, "pair", group, binding_sha256="6" * 64, outcome="undecided", reason="first_abstained")
+    assert [item["domain"] for item in status(client, case).json()["ended"]] == ["pair", "trace"]
+    # A stale question is asked again, not ended.
+    registry.record(case, "trace", step, binding_sha256="7" * 64, outcome="stale", reason="evidence_changed")
+    assert [item["domain"] for item in status(client, case).json()["ended"]] == ["pair"]
+
+
+def test_a_stored_reason_this_program_does_not_know_still_reads_and_a_queued_one_is_not_ended(client, make_case):
+    from app import db
+    from app.services.decisions import registry
+
+    case = make_case()
+    group = registry.pair_position("b" * 32)
+    db.x("""insert into model_attempts(case_id, domain, position, binding_sha256, outcome, reason, gate_passed,
+            counts_json, material_sha256, runtime_revision, recorded_at)
+            values (?, 'pair', ?, ?, 'undecided', 'renamed_long_ago', null, '{}', null, null, now())""",
+         [case, group, "8" * 64])
+    [item] = status(client, case).raise_for_status().json()["ended"]
+    assert item["reason"] == "renamed_long_ago" and item["reason_class"] == "unfinished"
+    client.app.state.model_runtime = Runtime()
+    queue = decision_queue.for_app(client.app)
+    hold = threading.Event()
+
+    def evidence():
+        hold.wait(10)
+        return "stale"
+
+    item = Pending(case, "pair", group, evidence, lambda provider, found: "model_error",
+                   lambda decision, found: None)
+    try:
+        queue.submit(item)
+        assert status(client, case).json()["ended"] == []
+    finally:
+        hold.set()
+        queue.wait_idle(10)
+        queue.close()
+        del client.app.state.decision_queue
+        del client.app.state.model_runtime
 
 
 def test_every_reason_code_has_one_class(client):
@@ -98,6 +136,10 @@ def test_every_reason_code_has_one_class(client):
     classes = client.get("/api/v1/decisions/reason-classes").raise_for_status().json()["classes"]
     assert classes["window_empty"] == "undecidable" and classes["mixed_basis"] == "improvable"
     assert classes["counts_unequal"] == "unfinished" and classes["heading_not_single_line"] == "improvable"
+    # The codes the graph gives today for trace steps all have a class.
+    from app.services import tracing
+    assert {tracing.JUDGMENT_GONE, "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
+            "window_empty", "window_limit", "original_refuted", "destination_withdrawn"} <= classes.keys()
     assert set(classes.values()) <= set(registry.CLASSES)
     import pytest
     with pytest.raises(ValueError):

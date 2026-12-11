@@ -144,29 +144,35 @@ _PAIR_TRACE = {
                    "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",
                    "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
-                   "destination_withdrawn", "judgment_gone"},
+                   "destination_withdrawn", "judgment_record_gone"},
 }
+
+
+def _loaded():
+    # The domains register their reasons when loaded.
+    from . import import_queue, investigate  # noqa: F401
 
 
 def classes():
     """Every reason the domains register, with its class."""
-    # The domains register their reasons when loaded.
-    from . import import_queue, investigate  # noqa: F401
-
+    _loaded()
     return dict(sorted(_CLASS.items()))
 
 
 def ended(case_id, domains):
     """The latest ending without an adopted answer of each position of these domains,
     with its reason and class; positions since asked again are not ended."""
+    _loaded()
     domains = list(domains)
     rows = db.q_raw(f"""select domain, position, outcome, reason from model_attempts
                         where case_id=? and domain in ({",".join("?" * len(domains))})
                         order by recorded_at, rowid""", [int(case_id), *domains])
     latest_rows = {(row["domain"], row["position"]): row for row in rows}
+    # A stale question was not answered at all: it is asked again, not ended. A
+    # stored reason this program no longer knows (renamed since) counts as unfinished.
     return [{"domain": domain, "position": position, "reason": row["reason"],
-             "reason_class": reason_class(row["reason"])}
-            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] != "adopted"]
+             "reason_class": _CLASS.get(row["reason"], "unfinished")}
+            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "stale")]
 
 
 def latest(case_id, domain, positions):
