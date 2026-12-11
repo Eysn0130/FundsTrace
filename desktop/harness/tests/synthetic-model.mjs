@@ -102,8 +102,12 @@ export function apply(ctx) {
         const id = 'question-' + input;
         if (options.messages.some(m => m.role === 'tool' && m.toolCallId === id)) {
           for (const chunk of textAnswer('已收到合成答复')) {
-            yield chunk;
-            if (chunk.type === 'text-delta') await hold(gateDir, input, 'composing', options.signal);
+            if (chunk.type === 'text-delta') {
+              yield {...chunk, text: '已收到'};
+              await hold(gateDir, input, 'composing', options.signal);
+              yield {...chunk, text: '合成答复'};
+              await hold(gateDir, input, 'composing-tail', options.signal);
+            } else yield chunk;
           }
           return;
         }

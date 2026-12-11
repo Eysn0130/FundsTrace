@@ -417,6 +417,13 @@ try {
   });
   const rowPick = panel.locator('.nav-thread[data-active=true] .nav-thread-pick');
   const rowDots = rowPick.locator('.nav-working circle');
+  // Keep references to the real nodes: recreating identical markup on each
+  // snapshot used to flash the external SVGs and restart the matrix animation.
+  const drawerNodes = await panel.evaluateHandle(() => {
+    const row = document.querySelector('.nav-thread[data-active=true]');
+    return {row, orb: row.querySelector('svg[data-ft-matrix-orb]'), more: row.querySelector('.nav-ellipsis'),
+      newIcon: document.querySelector('.nav-new svg'), searchIcon: document.querySelector('.nav-tools svg')};
+  });
   const painted = circles => circles.filter(c => +c.getAttribute('r') > 0.5 && +c.getAttribute('opacity') > 0.15).length;
   const phases = [];
   async function expectActivity(state, density, label) {
@@ -428,6 +435,8 @@ try {
         && reply.srText === label && reply.text.startsWith(label + '，用时')
         && await rowPick.getAttribute('aria-description') === label;
     }, state + ' ' + density + ': matching dots, wording and accessible status', 18000);
+    assert.equal(await drawerNodes.evaluate(nodes => Object.values(nodes).every(node => node?.isConnected)), true,
+      'session row, working orb and navigation controls stay mounted during ' + state);
     phases.push([state, density]);
   }
   async function motionSample() {
@@ -436,7 +445,12 @@ try {
   }
   try {
     await expectActivity('thinking', 3, '循迹思考中');
+    const more = panel.locator('.nav-thread[data-active=true] .nav-ellipsis');
+    await more.click();
     await expectActivity('solving', 5, '循迹深度研判中');
+    assert.equal(await more.getAttribute('aria-expanded'), 'true', 'stream updates preserve the open menu anchor');
+    await panel.locator('.nav-menu:popover-open button:focus').press('Escape');
+    assert.equal(await more.evaluate(button => button === document.activeElement), true, 'Escape returns to the original button');
     const moving = await motionSample();
     await delay(320);
     (await motionSample()).forEach((sample, i) => assert.notEqual(sample, moving[i], 'both quiet-turn orbs keep moving'));
@@ -456,9 +470,18 @@ try {
     await card.getByRole('button', {name: '提交', exact: true}).click();
     const composingGate = await waitGate(quietPrompt + '.composing');
     await expectActivity('composing', 4, '循迹整理回复中');
+    await more.click();
     await writeFile(composingGate + '.release', '', {flag: 'wx'});
+    const tail = await waitGate(quietPrompt + '.composing-tail');
+    await conv.getByText('已收到合成答复', {exact:true}).first().waitFor({state:'visible'});
+    assert.equal(await drawerNodes.evaluate(nodes => Object.values(nodes).every(node => node.isConnected)), true,
+      'streamed text preserves the drawer SVGs and their controls');
+    assert.equal(await more.getAttribute('aria-expanded'), 'true', 'streamed text preserves the menu anchor');
+    await panel.locator('.nav-menu:popover-open button:focus').press('Escape');
+    await writeFile(tail + '.release', '', {flag: 'wx'});
     await until(() => conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn ended');
   } finally {
+    await drawerNodes.dispose();
     await conv.evaluate(() => window.__ftStopQuietWatch());
   }
   await page.emulateMedia({reducedMotion: 'no-preference'});
@@ -642,6 +665,22 @@ try {
   const gate2Tool = await waitGate(msg2 + '.tool-result');
   await writeFile(gate2Tool + '.release', '', {flag: 'wx'});
   await until(() => blocked.conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 2 ended', 25000);
+
+  // Both sessions have been opened in this frame. Removing the inactive row
+  // must leave the selected session's conversation and composer connected.
+  await openDrawer(blocked.panel);
+  const selected = await blocked.conv.locator('[data-conversation-region=chat]').first().getAttribute('data-conversation-session');
+  const inactive = blocked.panel.locator('.nav-thread[data-active=false]').first();
+  const removedKey = await inactive.locator('.nav-thread-pick').getAttribute('data-focus-key');
+  await inactive.locator('.nav-ellipsis').click();
+  await blocked.panel.locator('.nav-menu:popover-open').getByRole('button', {name:'删除', exact:true}).click();
+  await page.locator('dialog.feedback-confirm[open]').getByRole('button', {name:'删除', exact:true}).click();
+  await openDrawer(blocked.panel);
+  await until(() => blocked.panel.evaluate(key => document.querySelector('.nav-thread[data-active=true]') &&
+    !document.querySelector('[data-focus-key="' + CSS.escape(key) + '"]'), removedKey), 'inactive session removed');
+  assert.equal(blocked.conv.isDetached(), false, 'removing an inactive session must not remove the shared Harness frame');
+  assert.equal(await blocked.conv.locator('[data-conversation-region=chat]').first().getAttribute('data-conversation-session'), selected);
+  assert.ok(await blockedComposer.isVisible());
 
   const reactErrors = consoleErrors.filter(line => /removeChild|rightbar\.session|NotFoundError/i.test(line));
   assert.deepEqual(pageErrors, [], 'zero pageerrors: ' + JSON.stringify(pageErrors));
