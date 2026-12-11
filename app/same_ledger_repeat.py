@@ -12,6 +12,8 @@ postings is a repeat of one posting when the balance proves it:
 
 * the entry balance is the balance every row of the previous time group
   states (they must agree; the group must exist in the same unbroken stream);
+* the next time group, in the same unbroken stream, reads on from the exit
+  balance (so no row of the group's moment lies beyond a breakpoint);
 * the exit balance is the balance of the group's last row in booking order;
 * entry + every posting's movement != exit, while entry + the movements with
   k - 1 postings of the cluster left out == exit;
@@ -22,9 +24,15 @@ postings is a repeat of one posting when the balance proves it:
   repeats left out, each row states the running balance.
 
 Anything not provable is left as it was: a missing balance, a group or a
-previous group whose balances disagree, the first group of a stream, a stream
-whose clock is not monotone or states only dates, a breakpoint (a data row
-that did not become a transaction) between the groups, rows of no own ledger.
+previous group whose balances disagree, the first or last group of an
+unbroken stream, a stream whose clock is not monotone or states only dates
+(00:00:00 without an offset reads as a date, as in ``balance_chain``), more
+than ``MAX_CHOICES`` ways of leaving rows out, a breakpoint between the groups
+(a data row that did not become a transaction, a row of another own ledger
+of the member, a reversal-class or liability-book row), a member whose
+balance heading is not in ``balance_chain``'s ordinary vocabulary, rows of no
+own ledger, and two repeats each already holding its own registered flow
+(otherwise the one holding a registered flow is kept).
 The rows left out are written as duplicates of the kept row's flow (they never
 enter ``effective_flows``); their records keep their original row and state
 the proof (``DETAIL_FIELD``).
@@ -54,7 +62,6 @@ LABEL = "同账本同刻重复行读法"
 PLAN_KEY = "_same_ledger_repeats"
 # The record detail of a row left out: its proof, as compact JSON.
 DETAIL_FIELD = "same_ledger_repeat"
-REASON = "same_ledger_repeat"
 # The most ways of leaving rows out a group is searched for (product of the
 # cluster sizes plus one): beyond it nothing is provable.
 MAX_CHOICES = 4096
@@ -71,6 +78,9 @@ class Row:
     balance: Decimal | None
     content: tuple
     posting: tuple
+    # Whether the row belongs to a fact-equal cluster of this upload: only
+    # groups holding one are kept while the stream is read.
+    candidate: bool = True
 
 
 BREAK = None
@@ -96,9 +106,12 @@ def decimal(value):
     if value is None or value == "":
         return None
     try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
+        found = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
         return None
+    # NaN or an infinity states no balance or amount (and a signalling NaN
+    # would raise on comparison): not provable.
+    return found if found.is_finite() else None
 
 
 def movement(row):
@@ -113,31 +126,34 @@ def movement(row):
     return amount if own == payee else -amount
 
 
-def _groups(rows):
-    """Consecutive rows of one moment, in booking order, or None when the stream proves no order."""
-    if len(rows) < 2 or any(row.date_only for row in rows):
-        return None
-    moments = [row.moment for row in rows]
-    if len({basis for basis, _ in moments}) != 1:
-        return None
-    rising = all(left[1] <= right[1] for left, right in zip(moments, moments[1:]))
-    falling = all(left[1] >= right[1] for left, right in zip(moments, moments[1:]))
-    if rising == falling:
-        # One moment only (nothing before it), or a clock both ways.
-        return None
-    ordered = rows if rising else rows[::-1]
-    groups = []
-    for row in ordered:
-        if groups and groups[-1][0].moment == row.moment:
-            groups[-1].append(row)
-        else:
-            groups.append([row])
-    return groups
+def _connects(exit_, group):
+    """Whether the next time group reads on from ``exit_``: each row the group's closing balance, or each the running one."""
+    if not group or any(row.balance is None for row in group):
+        return False
+    movements = {}
+    for row in group:
+        movements.setdefault(row.posting, row.movement)
+    if all(row.balance == exit_ + sum(movements.values()) for row in group):
+        return True
+    running, after = exit_, {}
+    for row in group:
+        if row.posting not in after:
+            running += row.movement
+            after[row.posting] = running
+        if row.balance != after[row.posting]:
+            return False
+    return True
 
 
-def _prove(previous, group):
-    """{left-out position: (kept position, proof)} for one time group, empty when nothing is proved."""
-    if any(row.balance is None for row in (*previous, *group)):
+def _prove(previous, group, following):
+    """{left-out position: (kept position, proof)} for one time group, empty when nothing is proved.
+
+    ``previous`` and ``following`` are the time groups before and after it in
+    booking order, in the same unbroken stream: the entry balance comes from
+    the one, and the other must read on from the exit balance (the group is
+    then whole: no row of its moment lies beyond a breakpoint).
+    """
+    if not previous or not following or any(row.balance is None for row in (*previous, *group)):
         return {}
     entry = previous[0].balance
     if any(row.balance != entry for row in previous):
@@ -175,7 +191,13 @@ def _prove(previous, group):
     for found, count in zip(kinds, choice):
         if not count:
             continue
-        kept, *others = sorted(found, key=lambda rows: min(row.position for row in rows))
+        # The kept posting is the one a registered flow already holds, if any
+        # (its flow is never dropped); two such flows are two registered
+        # postings, which the balance of one upload does not merge.
+        linked = [rows for rows in found if rows[0].posting[0] == "flow"]
+        if len({rows[0].posting for rows in linked}) > 1:
+            return {}
+        kept, *others = sorted(found, key=lambda rows: (rows[0].posting[0] != "flow", min(row.position for row in rows)))
         anchor = min(row.position for row in kept)
         for rows in others:
             for row in rows:
@@ -196,30 +218,88 @@ def _prove(previous, group):
         if any(by_position[position].balance != after[by_position[anchor].posting]
                for position, anchor in left_out.items()):
             return {}
+    if not _connects(exit_, following):
+        return {}
     proof = {"policy": POLICY, "entry_balance": format(entry, "f"), "exit_balance": format(exit_, "f")}
     return {position: (anchor, {**proof, "kept_row": by_position[anchor].source_row})
             for position, anchor in left_out.items()}
 
 
+class Stream:
+    """One own ledger's rows, fed in physical order (``Row`` or ``BREAK``); ``finish`` gives what is proved.
+
+    Bounded: it keeps the current group of one moment, the group before it,
+    and for each group holding a candidate that group and its two
+    neighbours, never the whole ledger. A segment (between breakpoints) is
+    decided when it ends: its booking order is the direction its clock runs
+    (rising or falling, not both, not neither), and a candidate group's
+    previous group in that order gives the entry balance.
+    """
+
+    def __init__(self):
+        self.found = {}
+        self._reset()
+
+    def _reset(self):
+        self.valid, self.rising, self.falling, self.basis = True, True, True, None
+        self.group, self.before, self.windows, self.awaiting = [], None, [], None
+
+    def feed(self, row):
+        if row is BREAK:
+            self._end()
+            return
+        if row.date_only or self.basis not in (None, row.moment[0]):
+            # Only dates, or two clock bases: no booking order to prove.
+            self.valid, self.windows, self.awaiting = False, [], None
+        self.basis = row.moment[0]
+        if self.group and self.group[0].moment == row.moment:
+            self.group.append(row)
+            return
+        if self.group:
+            earlier, now = self.group[0].moment[1], row.moment[1]
+            self.rising = self.rising and earlier <= now
+            self.falling = self.falling and earlier >= now
+            if not (self.rising or self.falling):
+                self.valid, self.windows, self.awaiting = False, [], None
+            self._close()
+        self.group = [row]
+
+    def _close(self):
+        group = self.group
+        if self.awaiting is not None:
+            self.awaiting[2], self.awaiting = group, None
+        if self.valid and any(row.candidate for row in group):
+            self.awaiting = [self.before, group, None]
+            self.windows.append(self.awaiting)
+        self.before = group
+
+    def _end(self):
+        if self.group:
+            self._close()
+        if self.valid and self.rising != self.falling:
+            for before, group, after in self.windows:
+                previous, following = (before, after) if self.rising else (after, before)
+                self.found.update(_prove(
+                    previous, group if self.rising else group[::-1],
+                    (following if self.rising else following[::-1]) if following else None))
+        self._reset()
+
+    def finish(self):
+        self._end()
+        return self.found
+
+
 def repeats(stream):
-    """{left-out position: (kept position, proof)} over one own-ledger stream.
+    """{left-out position: (kept position, proof)} over one own-ledger stream (``Stream``).
 
     ``stream`` is the member's rows of one own account and currency in
     physical order, ``Row`` or ``BREAK`` where a data row did not become a
     transaction (the stream is cut there).
     """
-    found, segment = {}, []
-    for item in [*stream, BREAK]:
-        if item is not BREAK:
-            segment.append(item)
-            continue
-        groups = _groups(segment)
-        segment = []
-        if not groups:
-            continue
-        for previous, group in zip(groups, groups[1:]):
-            found.update(_prove(previous, group))
-    return found
+    reader = Stream()
+    for item in stream:
+        reader.feed(item)
+    return reader.finish()
 
 
 def detail(proof):

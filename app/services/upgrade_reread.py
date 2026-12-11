@@ -12,6 +12,7 @@ not been written since. Originals and receipts are never changed. See
 docs/import-lifecycle.md「升级后自动重读」.
 """
 import datetime as dt
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -422,6 +423,16 @@ def _capture(name, case_id, side):
         select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
+@contextlib.contextmanager
+def _rolled_back_cleanly():
+    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
+    try:
+        yield
+    except BaseException:
+        _after_rollback()
+        raise
+
+
 def _drop_temp():
     for name in _TEMP:
         db.con().execute(f"drop table if exists {name}")
@@ -429,12 +440,23 @@ def _drop_temp():
 
 def _release(error=None):
     """Drop the comparison tables. A failure to drop them never hides the error that ended
-    the write (an aborted transaction refuses every statement): it is recorded on its own."""
+    the write. When that error aborted the write's transaction (an engine error such as an
+    out-of-memory inside a query), the transaction refuses every statement: the tables are
+    then dropped after its rollback (``_after_rollback``), never recorded as a second failure."""
     try:
         _drop_temp()
-    except Exception as cleanup:
+    except Exception:
         if error is None:
             raise
+
+
+def _after_rollback():
+    """After a failed write rolled back: drop what the aborted transaction could not.
+    A failure here is a real second failure and is recorded on its own."""
+    try:
+        with db._lock:
+            _drop_temp()
+    except Exception as cleanup:
         diagnostics.record("import_failed", error=cleanup, code="upgrade_reread_cleanup_failed")
 
 
@@ -506,6 +528,19 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
+    # Counted flows of equal facts the re-read now writes as one (the same-ledger
+    # repeat reading, I7): every original row still names a flow of its facts, so
+    # none is unmatched above, yet the flows its rows used before are fewer
+    # now. Each flow beyond the first is counted as removed, with its amount.
+    merged = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
+                cast(b.amount as decimal(38,2)) amount
+            from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
+              and b.fact_digest is not distinct from a.fact_digest),
+            groups as (select aid, currency, count(distinct bid) - 1 n, any_value(amount) amount
+                       from pairs group by aid, currency having count(distinct bid) > 1)
+        select currency, cast(sum(n) as bigint) n, cast(sum(n * amount) as varchar) total
+        from groups group by currency order by currency""")
+    counts["removed"] += sum(row["n"] for row in merged)
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
@@ -521,6 +556,11 @@ def _diff():
         entry[row["kind"]] += row["n"]
         if row["kind"] in ("added", "removed"):
             entry[f"{row['kind']}_amount"] += Decimal(row["total"])
+    for row in merged:
+        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
+                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry["removed"] += row["n"]
+        entry["removed_amount"] += Decimal(row["total"])
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
@@ -952,7 +992,7 @@ def reread_case(case_id):
             staging = directory
             with db.transaction():
                 _set(case_id, staging_dir=str(staging))
-        with db.import_transaction():
+        with _rolled_back_cleanly(), db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
