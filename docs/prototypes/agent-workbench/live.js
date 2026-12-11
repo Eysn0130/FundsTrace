@@ -40,6 +40,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     cutRow();
   };
   window.FundsLiveReference = path => Boolean(embed?.reference(path));
+  window.FundsLiveAnnotationTarget = () => {
+    const id = active?.harnessId;
+    if (!id || frame.style.visibility === 'hidden') return null;
+    const draft = embed?.annotationDraft(id);
+    return draft && {id, draft};
+  };
+  window.FundsLiveAnnotationsChanged = sender => {
+    if (sender === frame.contentWindow) dock().annotationsChanged(window);
+  };
+  window.FundsLocateAnnotation = (sender,id) => sender === frame.contentWindow && dock().locateAnnotation(window,id);
   window.FundsComposerTop = (sender, top, menu = false, usage = null, holes = []) => {
     if (sender !== frame.contentWindow) return;
     composerTop = top; composerMenu = menu; composerHoles = Array.isArray(holes) ? holes.filter(hole => Array.isArray(hole) && hole.length === 4 && hole.every(Number.isFinite)) : [];
@@ -237,6 +247,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     },
     select(session) {
       active = session;
+      queueMicrotask(() => dock().annotationsChanged(window));
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
       frame.style.visibility = session.harnessId ? '' : 'hidden';

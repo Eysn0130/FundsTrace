@@ -553,14 +553,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar .ribbon-panel select { min-height: 28px; height: 28px; }
 /* The context row reflows inside its slot; commands keep their own scroller. */
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) { --ribbon-context-height: 72px; --ribbon-panel-height: 72px; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-tabbar { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(80px,auto) 28px; grid-template-rows: 36px 36px; height: var(--ribbon-context-height); gap: 0 6px; align-items: center; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs { grid-area: 1 / 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-tabbar { display: grid; grid-template-columns: auto minmax(0,1fr) minmax(0,1fr) 28px 28px; grid-template-rows: 36px 36px; height: var(--ribbon-context-height); gap: 0 6px; align-items: center; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs { grid-area: 1 / 1 / 2 / 3; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs [role="tab"] { min-height: 36px; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-quick { grid-area: 1 / 2; margin: 0; padding-left: 6px; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #btnWorkspaceView { grid-area: 1 / 3; justify-self: end; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-quick { grid-area: 2 / 1; margin: 0; padding-left: 6px; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #btnWorkspaceView { grid-area: 2 / 2; justify-self: start; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #btnWorkspaceView > :first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-collapse-button { grid-area: 1 / 4; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #graphToolbar .case-box { grid-area: 2 / 1 / auto / 3; width: 100%; margin: 0; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-collapse-button { grid-area: 2 / 5; }
+#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #graphToolbar .case-box { grid-area: 1 / 3 / 2 / -1; width: 100%; margin: 0; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .case-box label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #graphToolbar .case-box select { flex: 1 1 140px; width: 0; min-width: 96px; max-width: 240px; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonSelectionStatus { grid-area: 2 / 3; margin: 0; }
@@ -578,6 +578,8 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #toolbarDisplayExtra .ribbon-field { flex-basis: auto; }
 /* These two commands remain in the adjacent canvas menu in a narrow slot. */
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) :is(#btnCanvasClone,#btnCanvasRemove) { display: none; }
+#editorToolbar[data-ribbon-layout="stacked"] #ribbonTabs [role="tab"] { min-width: 40px; padding-inline: 5px; white-space: nowrap; }
+#editorToolbar[data-ribbon-layout="stacked"] #graphToolbar .case-box select { min-width: 0; }
 /* Medium slots retain one context row, with names yielding space to history. */
 #editorToolbar[data-ribbon-layout="narrow"] { --ribbon-context-height: 44px; }
 #editorToolbar[data-ribbon-layout="narrow"] .ribbon-tabbar { display: flex; height: var(--ribbon-context-height); gap: 5px; }

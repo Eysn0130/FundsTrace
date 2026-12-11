@@ -13,6 +13,11 @@
 
 .outputs-page {position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text-primary);font-size:13px;line-height:20px}
 .outputs-page[hidden], .outputs-page [hidden] {display:none!important}
+.outputs-page[hidden][data-opening-browser] {display:flex!important;background:transparent;pointer-events:none}
+.outputs-page[hidden][data-opening-browser] .op-body {opacity:0}
+.outputs-page[data-opening-browser] .op-tools {position:absolute;inset:0;height:100%;opacity:0;pointer-events:none}
+.op-opening {display:none}
+.outputs-page[data-opening-browser] .op-opening {position:absolute;inset-block-start:8px;inset-inline-end:8px;display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-raised);pointer-events:auto}
 .op-body {flex:1;min-height:0;display:flex}
 .op-frame {flex:1;width:100%;border:0;background:var(--surface)}
 .op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}

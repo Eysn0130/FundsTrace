@@ -125,8 +125,29 @@
   let frame = caseFrame;
   body.append(caseFrame, toolsFrame); page.append(body, gone);
 
+  const opening = el('div', 'op-opening');
+  const openingStatus = el('span', '', '正在打开网页…');
+  openingStatus.setAttribute('role', 'status');
+  const cancelOpening = el('button', 'btn small', '取消切换');
+  cancelOpening.type = 'button';
+  opening.append(openingStatus, cancelOpening); page.append(opening);
+
+  let previousFile;
+  function finishOpening(ready = false) {
+    if (previousFile) {
+      if (ready) presentFrame(toolsFrame);
+      else { view = previousFile.view; frameTarget = previousFile.target; toolsFrame.hidden = true; }
+    }
+    previousFile = null;
+    page.removeAttribute('data-opening-browser'); body.inert = false; toolsFrame.inert = false;
+  }
+  cancelOpening.onclick = () => {
+    finishOpening();
+    if (nav.page === 'outputs') frame.focus();
+    else { returnFocus?.focus(); returnFocus = null; }
+  };
   const nav = window.FundsAppNavigation;
-  nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); fullScreen(false); } else sync(); paintDot(); }});
+  nav.registerPage('outputs', {element: page, shown(active) { finishOpening(); if (!active) { closeMenu(); fullScreen(false); } else { sync(); queueMicrotask(updateAnnotations); } paintDot(); }});
 
   // ---- rail entries ------------------------------------------------------
   const rail = document.getElementById('appRail');
@@ -503,6 +524,7 @@
     if (nav.page !== 'outputs') { returnFocus = focus || document.activeElement; nav.show('outputs'); }
   }
   async function openFile(id, {from = 'canvas', focus = null, mode = 'content'} = {}) {
+    finishOpening();
     if (!loaded) await refresh();
     view = {id, from, mode: mode === 'diff' && meta.diff[id] ? 'diff' : 'content'};
     enter(focus);
@@ -510,8 +532,15 @@
     show();
   }
   function openPage(tab, focus = null, extra = {}) {
+    finishOpening();
+    if (tab === 'browser' && extra.url && (nav.page === 'home' || (nav.page === 'outputs' && frame === caseFrame))) {
+      closeMenu();
+      if (nav.page === 'home') returnFocus = focus || document.activeElement;
+      else previousFile = {view, target: frameTarget};
+      page.setAttribute('data-opening-browser', '');
+      body.inert = nav.page === 'home'; toolsFrame.inert = true;
+    } else enter(focus);
     view = {tab, from: 'canvas', ...extra};
-    enter(focus);
     show();
   }
   async function show() {
@@ -535,30 +564,40 @@
     load(target);
   }
   let frameTarget = null, loads = 0;
+  function presentFrame(next) {
+    if (frame !== next) fullScreen(false);
+    frame = next;
+    caseFrame.hidden = next !== caseFrame; toolsFrame.hidden = next !== toolsFrame;
+  }
   async function load(target, force = false) {
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
     const tools = TOOL_TABS.has(target.tab);
-    const path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.());
-    if (!path || !view || frameTarget !== target) return;
+    let path;
+    try { path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.()); }
+    catch (error) { if (!tools) throw error; }
+    if (!view || frameTarget !== target) return;
+    if (!path) {
+      if (tools && (nav.page === 'outputs' || page.hasAttribute('data-opening-browser'))) unavailable(target.tab);
+      return;
+    }
     const nextFrame = tools ? toolsFrame : caseFrame;
-    if (frame !== nextFrame) fullScreen(false);
-    frame = nextFrame;
-    caseFrame.hidden = tools; toolsFrame.hidden = !tools;
+    if (previousFile && tools) toolsFrame.hidden = false;
+    else presentFrame(nextFrame);
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
     // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
     let live = false;
-    try { live = Boolean(frame.contentDocument?.body?.childElementCount); } catch { live = false; }
-    if (!force && live && frame.getAttribute('src')?.startsWith(path)) { frame.contentWindow.location.hash = hash; return; }
-    frame.src = path + hash;
+    try { live = Boolean(nextFrame.contentDocument?.body?.childElementCount); } catch { live = false; }
+    if (!force && live && nextFrame.getAttribute('src')?.startsWith(path)) { nextFrame.contentWindow.location.hash = hash; return; }
+    nextFrame.src = path + hash;
     // A load cancelled under way (the page moving the frame while it switches) leaves an empty document behind the
     // same src: give it one more start.
     const started = loads;
     setTimeout(() => {
       let empty = false;
-      try { empty = frame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
-      if (empty && loads === started && frameTarget === target && view) { frame.removeAttribute('src'); frame.src = path + hash; }
+      try { empty = nextFrame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
+      if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
   }
   function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
@@ -585,13 +624,99 @@
     nav.show('home');
     if (focus?.isConnected) focus.focus();
   }
+  // The tools document survives a case switch. Its selected page and the intended
+  // conversation must both still match when the user accepts a selection.
+  const annotationPages = new WeakMap();
+  let pendingLocate = null;
+  function locateAnnotation(context,item) {
+    const annotationPage = annotationPages.get(frame);
+    if (nav.page === 'outputs' && annotationPage && !frame.hidden &&
+        item.source.kind === annotationPage.kind && item.source.resource === annotationPage.resource) {
+      frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',context,id:item.id},location.origin);
+      return true;
+    }
+    if (item.source.kind === 'file') {
+      const match = /^dsh-resource:\/\/file\/session\/(session-[\da-f-]+)\/(.+)$/i.exec(item.source.resource);
+      let path;
+      try { if (match) path = decodeURIComponent(match[2]); } catch { /* Invalid stored address. */ }
+      const matches = path ? files.filter(f => path === f.id || path.endsWith('/'+f.id)) : [];
+      if (matches.length === 1 && sessions.some(s => s.id === match[1])) {
+        pendingLocate = {context,id:item.id,resource:item.source.resource};
+        view = {id:matches[0].id,from:'canvas',mode:'content',sessionId:match[1]};
+        enter(); load({address:item.source.resource,sessionId:match[1],back:'返回画布'});
+        return true;
+      }
+      window.FundsFeedback?.notify?.({scope:caseContext(),title:'请重新打开引用的文件，再定位选区',severity:'info'});
+      return false;
+    }
+    window.FundsFeedback?.notify?.({scope:caseContext(),title:'请切回引用的网页，再定位所选元素',severity:'info'});
+    return false;
+  }
+  function updateAnnotations() {
+    const annotationPage = annotationPages.get(frame);
+    if (!annotationPage || nav.page !== 'outputs' || frame.hidden) return;
+    const {kind,resource} = annotationPage;
+    const target = dock().annotationTarget();
+    const items = (target?.draft.items() || []).filter(item => item.source.kind === kind && item.source.resource === resource);
+    frame.contentWindow.postMessage({type:'fundstrace-preview:annotations',kind,resource,
+      context:target?.context || '',items},location.origin);
+    if (pendingLocate && pendingLocate.context !== target?.context) pendingLocate = null;
+    if (pendingLocate?.resource === resource && items.some(item => item.id === pendingLocate.id)) {
+      frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',...pendingLocate},location.origin);
+      pendingLocate = null;
+    }
+  }
+  window.addEventListener('funds:annotations-changed',updateAnnotations);
+  window.addEventListener('funds:feedback-binding',updateAnnotations);
+  function unavailable(tab) {
+    finishOpening();
+    window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
+  }
   window.addEventListener('message', event => {
-    if (event.origin !== location.origin || nav.page !== 'outputs' || event.source !== frame.contentWindow) return;
+    if (event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.type === 'fundstrace-preview:annotations-request') {
+      const sender = [caseFrame,toolsFrame].find(f => f.contentWindow === event.source);
+      if (!sender || !['web','file'].includes(data.kind) || typeof data.resource !== 'string') return;
+      annotationPages.set(sender,{kind:data.kind,resource:data.resource});
+      updateAnnotations();
+      return;
+    }
+    if (page.hasAttribute('data-opening-browser') && event.source === toolsFrame.contentWindow && event.data?.n === loads) {
+      if (event.data.type === 'fundstrace-preview:browser-ready' && event.data.url === frameTarget?.url) {
+        finishOpening(true);
+        queueMicrotask(updateAnnotations);
+        if (nav.page !== 'outputs') nav.show('outputs');
+      }
+      else if (event.data.type === 'fundstrace-preview:unavailable') unavailable('browser');
+      return;
+    }
+    if (nav.page !== 'outputs' || event.source !== frame.contentWindow) return;
+    const annotationPage = annotationPages.get(frame);
+    if (data?.type === 'fundstrace-preview:annotate' || data?.type === 'fundstrace-preview:annotation-focus') {
+      const target = dock().annotationTarget();
+      if (!target || target.context !== data.context || frame.hidden || !annotationPage) {
+        updateAnnotations(); return;
+      }
+      let ok = false;
+      if (data.type === 'fundstrace-preview:annotate' &&
+          data.source?.kind === annotationPage.kind && data.source.resource === annotationPage.resource &&
+          ['comment','quote'].includes(data.action)) {
+        const shown = dock().annotationTarget(true);
+        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'comment' && !data.comment);
+      } else if (data.type === 'fundstrace-preview:annotation-focus' &&
+          target.draft.items().some(item => item.id === data.id && item.source.resource === annotationPage.resource && item.source.kind === annotationPage.kind)) {
+        const shown = dock().annotationTarget(true);
+        ok = shown?.context === data.context && shown.draft.show(data.id);
+      }
+      if (!ok) window.FundsFeedback?.notify?.({scope:caseContext(),title:'当前会话无法添加或打开这条注释',severity:'warning'});
+      return;
+    }
     if (event.data?.type === 'fundstrace-preview:escape') leave();
     // A board's web card: the page opens in the window's 浏览器.
     else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
     else if (event.data?.type === 'fundstrace-preview:toggle-fullscreen') fullScreen(!frame.hasAttribute('data-ft-fullscreen'));
-    else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
+    else if (event.data?.type === 'fundstrace-preview:unavailable') unavailable(event.data.tab);
   });
 
   // ---- data --------------------------------------------------------------
@@ -635,6 +760,7 @@
   function sync() {
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
+    finishOpening();
     generation++; caseId = next; files = []; loaded = false; sessions = [];
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
     caseFrame.removeAttribute('src');
@@ -709,5 +835,5 @@
   }
 
   sync(); drawPins();
-  window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh});
+  window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh, locateAnnotation});
 })();

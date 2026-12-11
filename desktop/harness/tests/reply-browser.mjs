@@ -1,7 +1,7 @@
-// Real assistant Markdown -> the left file-area browser. All networking stays on loopback.
+// Real assistant Markdown -> the left browser. Run with --from-file to start with an open case document.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -11,9 +11,13 @@ import {_electron as electron} from 'playwright-core';
 
 const desktop = fileURLToPath(new URL('../../', import.meta.url));
 const dir = await mkdtemp(path.join(tmpdir(), 'ft-reply-link-'));
+const fromFile = process.argv.includes('--from-file');
 const visits = [];
-const site = createServer((req, res) => {
+let releaseArticle;
+const articleReady = new Promise(resolve => { releaseArticle = resolve; });
+const site = createServer(async (req, res) => {
   visits.push(req.url);
+  if (req.url === '/article') await articleReady;
   if (req.url === '/no-embed') res.setHeader('X-Frame-Options', 'DENY');
   res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'}).end('<title>Synthetic browser page</title><p>Local synthetic article</p>');
 });
@@ -39,7 +43,7 @@ try {
   await page.evaluate(() => { if (document.getElementById('agentPreviewDock').hidden) window.FundsAgentPanel.toggle(); });
   const chat = await until(() => page.frames().find(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url())), 'conversation missing');
   await chat.waitForFunction(() => Boolean(window.FundsHarnessEmbed), null, {timeout: 45000});
-  const composer = chat.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  const composer = chat.locator('[data-conversation-variant=main] [data-composer-input][contenteditable="true"]').first();
   await composer.click(); await composer.pressSequentially('FT-BROWSER-LINK ' + article); await composer.press('Enter');
   const link = chat.locator('a').filter({hasText:'合成网页'}).first();
   await link.waitFor({state: 'visible'});
@@ -82,6 +86,35 @@ try {
   await resizeWindow([Math.min(1280, initialSize[0]), Math.min(760, initialSize[1])]);
   await page.locator('#agentPreviewSplitter').press('End');
   await page.waitForFunction(() => document.getElementById('appPageHost').clientWidth < 768);
+  const topRow = async () => {
+    await page.waitForFunction(() => {
+      const toolbar = document.getElementById('editorToolbar'), slot = document.getElementById('appPageHost');
+      return toolbar.dataset.ribbonLayout === 'stacked' && Math.abs(toolbar.getBoundingClientRect().width - slot.clientWidth) < 1;
+    });
+    const rectangles = await page.evaluate(() => {
+      const ids = ['appPageHost', 'ribbonTab-common', 'ribbonTab-view', 'caseSelect', 'canvasSel'];
+      return ids.map(id => document.getElementById(id).getBoundingClientRect().toJSON());
+    });
+    const [slot, firstTab, lastTab, caseSelect, canvasSelect] = rectangles;
+    for (const select of [caseSelect, canvasSelect]) {
+      assert.ok(Math.abs((select.top + select.height / 2) - (firstTab.top + firstTab.height / 2)) < 2, 'selectors belong in the tabs row');
+      assert.ok(select.width >= 74 && select.right <= slot.right, 'both names and arrows fit inside the left pane ' + JSON.stringify({slot, select}));
+    }
+    assert.ok(lastTab.right <= caseSelect.left && caseSelect.right <= canvasSelect.left, 'tabs and selectors must not overlap');
+    await page.locator('#ribbonTab-common').press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'caseSelect');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'canvasSel');
+    return Math.round(slot.width);
+  };
+  const slotWidths = [await topRow()];
+  const zoom = await host.evaluate(({view}) => view.webContents.getZoomFactor());
+  await host.evaluate(({view}, factor) => view.webContents.setZoomFactor(factor), zoom * 1.25);
+  await page.locator('#agentPreviewSplitter').press('End');
+  await page.waitForFunction(() => document.getElementById('appPageHost').clientWidth <= 420);
+  slotWidths.push(await topRow());
+  await host.evaluate(({view}, factor) => view.webContents.setZoomFactor(factor), zoom);
+  await page.locator('#agentPreviewSplitter').press('End');
   await page.evaluate(() => {
     window.dockVisibilityChanges = 0;
     new MutationObserver(records => {window.dockVisibilityChanges += records.length;}).observe(
@@ -94,7 +127,41 @@ try {
     });
     observer.observe(document.body, {subtree:true,childList:true});
   });
+  if (fromFile) {
+    const root = path.dirname(await app.evaluate(({app}) => app.getPath('userData')));
+    const cases = (await readdir(root)).filter(name => name.startsWith('agent-case-'));
+    assert.equal(cases.length, 1);
+    await writeFile(path.join(root, cases[0], 'workspace', 'reply-preview.md'), '# Synthetic document\n\nFirst preview fixture');
+    await page.evaluate(async () => {
+      await window.FundsAgentOutputs.refresh();
+      const sessionId = await window.agentPreviewDock.previewSession();
+      await window.FundsAgentOutputs.openTarget({sessionId, address:'dsh-resource://file/session/' + sessionId + '/reply-preview.md'});
+    });
+    const doc = await until(() => page.frames().find(f => f.url().includes('reply-preview.md')), 'case document missing');
+    await doc.getByText('First preview fixture').first().waitFor();
+  }
+  // Hold the web response and sample the surface under the pointer on every animation frame.
+  await page.evaluate(file => {
+    const previous = document.querySelector(file ? '#outputsPage .op-frame:not(.op-tools)' : '#graphPage');
+    window.paintedBeforeArticle = [];
+    const sample = () => {
+      const {left, top, width, height} = previous.getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      window.paintedBeforeArticle.push(previous.contains(hit));
+      window.paintSample = requestAnimationFrame(sample);
+    };
+    sample();
+  }, fromFile);
   await link.click();
+  await until(() => visits.includes('/article'), 'web request did not start');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const keptPrevious = await page.evaluate(() => {
+    cancelAnimationFrame(window.paintSample);
+    return window.paintedBeforeArticle.length > 1 && window.paintedBeforeArticle.every(Boolean);
+  });
+  assert.ok(keptPrevious, 'the blank case or starting tools frame appeared before the article');
+  releaseArticle();
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('page') === 'outputs');
   const left = await until(() => page.frames().find(f => f.url().includes('#ft-preview=') && f.url().includes('browser')), 'file-area browser missing');
   const address = left.locator('input[aria-label="输入 HTTP(S) 地址"]').first();
   await address.waitFor({state:'attached', timeout:45000});
@@ -143,17 +210,23 @@ try {
   await mode.click();
   await page.locator('#agentPreviewReopen').click();
   await until(async () => await mode.getAttribute('aria-label') === '全屏', 'agent reopen left a stale fullscreen button');
-  await left.locator('button[data-sidebar-right-toggle]').last().click();
-  await page.waitForFunction(() => new URL(location.href).searchParams.get('page') !== 'outputs');
+  const existingBrowser = await left.evaluateHandle(() => document);
+  if (!fromFile) {
+    await left.locator('button[data-sidebar-right-toggle]').last().click();
+    await page.waitForFunction(() => new URL(location.href).searchParams.get('page') !== 'outputs');
+  }
   await chat.locator('a').filter({hasText:'不允许嵌入'}).first().click();
   await until(() => visits.includes('/no-embed'), 'second reply link did not open');
-  await delay(500);
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('page') === 'outputs');
   assert.equal(await address.inputValue(), new URL('/no-embed',article).href);
+  assert.ok(await existingBrowser.evaluate(doc => doc === document), 'another reply link must reuse the browser document');
+  assert.equal(visits.filter(url => url === '/no-embed').length, 1);
   assert.equal((await layout()).changes, 6, 'a non-embeddable page cannot bounce the conversation');
   assert.ok(!left.childFrames().some(f => f.url() === new URL('/no-embed',article).href), 'the browser honored the page’s frame policy');
-  console.log('Native window content (DIP):', {initialSize, narrowSize});
+  console.log('Native window content (DIP):', {initialSize, narrowSize, slotWidths});
   console.log('Reply links loaded in the left area. Narrow/wide resize, button and keyboard fullscreen, return and refused content stayed stable.');
 } finally {
+  releaseArticle();
   await app?.close();
   site.close();
   await rm(dir, {recursive:true,force:true});

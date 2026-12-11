@@ -61,6 +61,21 @@ export function apply(ctx) {
       }
       // File-access check: "FT-WRITE <absolute path>" asks upstream's write tool to create that file, then reports.
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
+      // The first turn may have a context injection after the human message.
+      const marked = options.messages.findLast(message => message.role === 'user' && message.content.some(
+        block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|ANNOTATION-RECEIPT|BROWSER-LINK|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
+      const currentText = marked?.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+      if (currentText?.includes('FT-ANNOTATION-RECEIPT')) {
+        const fields = ['合成样本甲为 43', '合成样本乙为 26', '第二处评论', '/article', 'FT-ANNOTATION-RECEIPT'];
+        yield* textAnswer('引用到达模型 ' + fields.map(field => currentText.includes(field) ? '1' : '0').join(''));
+        return;
+      }
+      if (currentText?.includes('FT-FILE-ANNOTATION')) {
+        const fields = ['A distinct synthetic', 'A2 = 成都', '000042', '仅显示标签', '查看这个区域', 'Synthetic file text'];
+        const flags = [...fields.map(field => currentText.includes(field)), !currentText.includes('987654')];
+        yield* textAnswer('文件选区送达 ' + flags.map(value => value ? '1' : '0').join(''));
+        return;
+      }
       // Fixed test-only loopback links render through the ordinary Markdown delegate.
       const probeInput = blocks.findLast(block => block.type === 'text' && block.text.startsWith('FT'))?.text;
       if (/^FT-BROWSER-LINK http:\/\/127\.0\.0\.1:\d+\/article$/u.test(probeInput)) {

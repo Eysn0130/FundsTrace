@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -193,7 +194,15 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // Bound documents are loaded only by the app itself (a second guard behind Main's request rules).
     const site = req.headers['sec-fetch-site'];
     if (binding && site && site !== 'same-origin' && site !== 'none') { res.writeHead(403).end(); return; }
-    const next = binding
+    const sheetQuote = binding && target === binding.path + 'fundstrace-sheet-quote';
+    if (sheetQuote && (view.binding !== binding || req.method !== 'POST' ||
+        !Number.isSafeInteger(Number(req.headers['content-length'])) ||
+        !(Number(req.headers['content-length']) > 0 && Number(req.headers['content-length']) <= 8*1024*1024+1024))) {
+      res.writeHead(403).end(); return;
+    }
+    const next = sheetQuote
+      ? forward(req,backend.port,'/__desktop/sheet-quote',{[desktopHeader]:bootstrap,'x-ft-sheet-parser':'1'})
+      : binding
       ? forward(req,binding.host.port,'/'+target.slice(binding.path.length),{'x-ft-harness':binding.host.peer})
       : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
     if (binding) track(binding,next);
@@ -241,6 +250,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   origin='http://127.0.0.1:'+server.address().port;
   return {
     origin,
+    browserPoint(contents, request) {
+      const tools = owners.get(contents.id)?.tools;
+      const active = () => tools?.host && owners.get(contents.id)?.tools === tools && !tools.retired;
+      return active() ? inspectBrowserPoint(contents, origin + tools.path, request, active) : null;
+    },
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
       const view=owners.get(id);

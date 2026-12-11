@@ -495,6 +495,10 @@ else {
           harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
             settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           origin = agentGateway.origin;
+          ipcMain.handle('fundstrace:browser-point', (event, request) => {
+            if (quitting || !updates.allowed(event, origin, owned)) return null;
+            return agentGateway.browserPoint(event.sender, request);
+          });
         } catch (error) {
           console.error('[agent-workbench] unavailable:', error?.message);
           await agentGateway?.dispose().catch(() => {});
