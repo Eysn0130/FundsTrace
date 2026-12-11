@@ -194,27 +194,28 @@ def test_the_first_connection_records_the_engine_default(database, monkeypatch):
     assert db._engine_memory == default and _limit() == "1.0 GiB"
 
 
-def test_a_failed_reset_is_recorded_and_never_fails_the_write(database, monkeypatch, machine):
-    real = db.con()
-
-    class Refusing:
-        def execute(self, sql, *args):
-            if sql == "set memory_limit=?":
-                raise RuntimeError("synthetic reset failure")
-            return real.execute(sql, *args)
+def test_a_reset_the_engine_refuses_is_recorded_and_the_next_write_puts_the_budget_back(
+        database, monkeypatch, machine):
+    """Another connection (no read admission) holds memory the engine cannot free: lowering fails."""
+    import duckdb
     seen = len(_events())
-    monkeypatch.setattr(db, "con", lambda: Refusing())
+    other = duckdb.connect(str(db.DB_PATH))
     with db.memory_headroom("synthetic") as budget:
         assert budget == 4 * GiB
-    monkeypatch.setattr(db, "con", lambda: real)
+        spill = other.execute("select current_setting('temp_directory')").fetchone()[0]
+        other.execute("set temp_directory=''")
+        other.execute("create temp table pinned as select range i, repeat('x', 100) || range s from range(15000000)")
     assert [(event["event"], event.get("code")) for event in _events()[seen:]] == [
         ("memory_headroom_reset_failed", "synthetic")]
-    # The budget stays raised until the process restarts; a later context changes nothing.
+    # High for the time being; the write's outcome is untouched.
     assert _limit() == "4.0 GiB"
+    other.execute("drop table pinned")
+    other.execute("set temp_directory=?", [spill])
+    other.close()
+    # The next write puts back the budget from before the first one.
     with db.memory_headroom("synthetic") as budget:
-        assert budget == 4 * GiB
-    assert _limit() == "4.0 GiB"
-    real.execute("set memory_limit='1GiB'")
+        assert budget == 4 * GiB and _limit() == "4.0 GiB"
+    assert _limit() == "1.0 GiB"
 
 
 def test_a_nested_headroom_changes_nothing_and_only_memory_limit_moves(database, machine):
@@ -229,6 +230,22 @@ def test_a_nested_headroom_changes_nothing_and_only_memory_limit_moves(database,
     assert _limit() == "1.0 GiB" and db.q_raw(settings) == before
 
 
+def test_the_inner_headroom_does_not_hold_the_read_admission(database, machine):
+    import threading
+    admitted = []
+
+    def admit():
+        if db._read_admission.acquire(timeout=5):
+            admitted.append(True)
+            db._read_admission.release()
+    with db.memory_headroom("outer"):
+        with db.memory_headroom("inner"):
+            other = threading.Thread(target=admit)
+            other.start()
+            other.join(10)
+    assert admitted == [True]
+
+
 def test_a_headroom_inside_a_transaction_is_refused(database, machine):
     with db.transaction():
         with pytest.raises(RuntimeError):
@@ -237,9 +254,14 @@ def test_a_headroom_inside_a_transaction_is_refused(database, machine):
     assert _limit() == "1.0 GiB"
 
 
-def test_the_budget_comes_back_to_the_value_before_entry(database, machine):
-    db.con().execute("set memory_limit='1536MiB'")
-    with db.memory_headroom("synthetic"):
-        assert _limit() == "4.0 GiB"
-    assert _limit() == "1.5 GiB"
-    db.con().execute("set memory_limit='1GiB'")
+@pytest.mark.parametrize("resting", [1500, 1700, 3840])
+def test_a_budget_of_no_round_figure_comes_back_exact_round_after_round(database, machine, resting):
+    with db._lock, db._read_admission:
+        db._set_memory_limit(db.con(), resting * 1024**2)
+    shown = _limit()
+    for _ in range(4):
+        with db.memory_headroom("synthetic"):
+            assert _limit() == "4.0 GiB"
+        assert _limit() == shown and db._memory_limit == resting * 1024**2
+    with db._lock, db._read_admission:
+        db._set_memory_limit(db.con(), GiB)
