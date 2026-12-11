@@ -53,6 +53,7 @@ from bisect import bisect_left, bisect_right
 from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 import hashlib
 from itertools import accumulate
 import json
@@ -1816,7 +1817,100 @@ def proof_census(case_id):
     dated = _precision(case_id, rows)
     closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated)}
     tally = Counter((kind, (payer["id"], payee["id"]) in closed, alone) for kind, payer, payee, _, alone in found)
+    order = [(payer, payee) for kind, payer, payee, _, _ in found
+             if kind in {"order_one", "order_many", "same_day"} and (payer["id"], payee["id"]) not in closed]
+    for key, count in unclosed_census(case_id, order, dated).items():
+        tally[("unclosed", *key)] += count
     return tally, Counter(reason for reason, _ in reasons)
+
+
+def _span_of(pair, dated):
+    low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
+              else row["trade_time"] - TOLERANCE for row in pair)
+    high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
+               else row["trade_time"] + TOLERANCE for row in pair)
+    return low, high
+
+
+def _chain_by_time(rows):
+    """Whether the rows close as a balance chain in time order, with any order inside a tie of one time
+    (tried exhaustively up to 6 rows a tie). Returns (closes, needed a reordered tie, smallest residual)."""
+    from itertools import permutations
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["trade_time"]].append(row)
+    ordered = [groups[key] for key in sorted(groups)]
+    signed = lambda row: row["amount"] if row["self_account"] == row["payee_account"] else -row["amount"]  # noqa: E731
+    residual, reordered = Decimal(0), False
+
+    def chains(previous, group):
+        """Some order of the tie continues the chain from previous: the last row of that order, or None."""
+        for order in permutations(group) if len(group) <= 6 else [tuple(group)]:
+            balance, ok = previous, True
+            for row in order:
+                if balance is not None and row["balance"] - balance != signed(row):
+                    ok = False
+                    break
+                balance = row["balance"]
+            if ok:
+                return order
+        return None
+    previous = None
+    for group in ordered:
+        order = chains(previous, group)
+        if order is None:
+            # The smallest gap of the plain order, to tell fees and rounding from a missing row.
+            balance = previous
+            for row in group:
+                if balance is not None:
+                    gap = abs(row["balance"] - balance - signed(row))
+                    residual = gap if not residual or gap < residual else residual
+                balance = row["balance"]
+            return False, reordered, residual
+        reordered = reordered or list(order) != group
+        previous = order[-1]["balance"]
+    return True, reordered, residual
+
+
+def unclosed_census(case_id, pairs, dated):
+    """Counter of why a side of each pair is not closed around it (diagnostic, 2026-12-11): no_balance,
+    source_edge (no record of that ledger before or after the span), same_time_duplicate (two records of the
+    ledger at one time, one amount and direction in the span), tie_order (closes in time order once a tie is
+    reordered), small_gap (a gap of at most 1.00 or 1% of the amount), closes_by_time (the rows close in time
+    order: the chain evidence alone says otherwise), broken (a true break). Keys (side, reason)."""
+    from . import balance_chain
+    tally = Counter()
+    spans = [(row, _span_of(pair, dated)) for pair in pairs for row in pair]
+    closed = balance_chain.closed_spans(case_id, [(row["self_account"], row["currency"], low, high)
+                                                  for row, (low, high) in spans])
+    reasons = [["closed", "closed"] for _ in pairs]
+    for index, ((row, (low, high)), ok) in enumerate(zip(spans, closed)):
+        side = "payer" if index % 2 == 0 else "payee"
+        if ok:
+            continue
+        found = balance_chain._span_rows(case_id, row["self_account"], row["currency"], low, high, whole=False) or {}
+        rows = sorted(found.values(), key=lambda item: (item["trade_time"], int(item["id"])))
+        inside = [item for item in rows if low <= item["trade_time"] <= high]
+        if any(item["balance"] is None for item in inside) or not inside:
+            reason = "no_balance"
+        elif not any(item["trade_time"] < low for item in rows) or not any(item["trade_time"] > high for item in rows):
+            reason = "source_edge"
+        elif any(count > 1 for count in Counter((item["trade_time"], item["amount"], item["self_account"] == item["payee_account"])
+                                                for item in inside).values()):
+            reason = "same_time_duplicate"
+        else:
+            closes, reordered, residual = _chain_by_time(rows)
+            if closes:
+                reason = "tie_order" if reordered else "closes_by_time"
+            elif residual and residual <= max(Decimal("1.00"), row["amount"] / 100):
+                reason = "small_gap"
+            else:
+                reason = "broken"
+        tally[side, reason] += 1
+        reasons[index // 2][index % 2] = reason
+    for payer_reason, payee_reason in reasons:
+        tally["pair", payer_reason, payee_reason] += 1
+    return tally
 
 
 def _keeping(found, classes):
