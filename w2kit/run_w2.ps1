@@ -1,0 +1,228 @@
+﻿# W2 formal evidence, the administrator side. Windows PowerShell 5.1 or later.
+#
+# Run in the terminal user's interactive session. The tested processes run under a
+# Safer normal-user token (Administrators deny-only, Medium integrity); this script
+# itself only switches audit, pktmon and the firewall, grants the loopback exemption
+# for item 6, and exports the logs. Synthetic inputs only.
+#
+#   powershell -ExecutionPolicy Bypass -File run_w2.ps1 -Repo C:\ft-w2\repo -Resources "<install>\resources" `
+#       -Python C:\ft-w2\py\python.exe -Out C:\ft-w2\out [-Installer C:\ft-w2\FundsTrace-Setup.exe]
+param(
+    [Parameter(Mandatory = $true)][string]$Repo,
+    [Parameter(Mandatory = $true)][string]$Resources,
+    [Parameter(Mandatory = $true)][string]$Python,
+    [Parameter(Mandatory = $true)][string]$Out,
+    [string]$Installer = '',
+    [string]$Phases = 'facts,matrix,failure,crash',
+    [switch]$NoCapture,
+    [switch]$KeepFirewallOn,
+    [switch]$StageAsNormalUser
+)
+$ErrorActionPreference = 'Continue'
+Set-StrictMode -Version 2
+$Kit = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RunId = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+$Out = Join-Path ([IO.Path]::GetFullPath($Out)) $RunId
+[void](New-Item -ItemType Directory -Path $Out -Force)
+$TestAddress = '203.0.113.7'
+$Summary = [ordered]@{ run = $RunId; started_utc = (Get-Date).ToUniversalTime().ToString('o') }
+
+function Save-Json([string]$Name, $Value) {
+    [IO.File]::WriteAllText((Join-Path $Out $Name), ($Value | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SaferLaunch {
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SaferCreateLevel(uint scope, uint level, uint openFlags, out IntPtr handle, IntPtr reserved);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SaferComputeTokenFromLevel(IntPtr level, IntPtr inToken, out IntPtr outToken, uint flags, IntPtr reserved);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SaferCloseLevel(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSidToSid(string sid, out IntPtr psid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetTokenInformation(IntPtr token, int infoClass, ref TOKEN_MANDATORY_LABEL info, int length);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string app, string cmd, IntPtr pa, IntPtr ta, bool inherit,
+        uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("userenv.dll", SetLastError = true)]
+    static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+    [StructLayout(LayoutKind.Sequential)]
+    struct SID_AND_ATTRIBUTES { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TOKEN_MANDATORY_LABEL { public SID_AND_ATTRIBUTES Label; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO { public int cb; public string r; public string d; public string t; public int x, y, w, h, cx, cy, fill, flags;
+        public short show, r2; public IntPtr r3, i, o, e; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION { public IntPtr process, thread; public int pid, tid; }
+
+    // Runs `cmd` under the Safer normal-user token at Medium integrity and returns its exit code.
+    public static int Run(string cmd, string dir, uint timeoutMs) {
+        IntPtr level, token;
+        if (!SaferCreateLevel(2, 0x20000, 1, out level, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+        try {
+            if (!SaferComputeTokenFromLevel(level, IntPtr.Zero, out token, 0, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+        } finally { SaferCloseLevel(level); }
+        IntPtr medium;
+        if (!ConvertStringSidToSid("S-1-16-8192", out medium)) throw new System.ComponentModel.Win32Exception();
+        TOKEN_MANDATORY_LABEL label = new TOKEN_MANDATORY_LABEL();
+        label.Label.Sid = medium; label.Label.Attributes = 0x20;
+        if (!SetTokenInformation(token, 25, ref label, Marshal.SizeOf(label) + 12)) throw new System.ComponentModel.Win32Exception();
+        IntPtr env;
+        if (!CreateEnvironmentBlock(out env, token, false)) throw new System.ComponentModel.Win32Exception();
+        STARTUPINFO si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si);
+        PROCESS_INFORMATION pi;
+        // CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_CONSOLE
+        if (!CreateProcessAsUserW(token, null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x400 | 0x10, env, dir, ref si, out pi))
+            throw new System.ComponentModel.Win32Exception();
+        CloseHandle(pi.thread);
+        try {
+            if (WaitForSingleObject(pi.process, timeoutMs) != 0) return -2;
+            uint code; GetExitCodeProcess(pi.process, out code); return (int)code;
+        } finally { CloseHandle(pi.process); CloseHandle(token); }
+    }
+}
+'@
+
+function Invoke-AsNormalUser([string]$Label, [string[]]$Arguments, [hashtable]$Environment = @{}, [int]$TimeoutMinutes = 30) {
+    # Every path goes through a UTF-8 JSON file: the command line carries only ASCII-safe quoting of that file.
+    $Spec = [ordered]@{ argv = @($Python) + $Arguments; cwd = $Repo; env = $Environment
+        log = (Join-Path $Out ($Label + '.log')); whoami = (Join-Path $Out ($Label + '.whoami.csv')) }
+    $SpecPath = Join-Path $Out ($Label + '.spec.json')
+    [IO.File]::WriteAllText($SpecPath, ($Spec | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    $Line = '"' + $Python + '" "' + (Join-Path $Kit 'w2_exec.py') + '" "' + $SpecPath + '"'
+    return [SaferLaunch]::Run($Line, $Repo, [uint32]($TimeoutMinutes * 60000))
+}
+
+# ---- item 1: baseline
+$Os = Get-CimInstance Win32_OperatingSystem
+$Display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion')
+$Baseline = [ordered]@{
+    caption = $Os.Caption; version = $Os.Version; build = $Os.BuildNumber; ubr = $Display.UBR; display = $Display.DisplayVersion
+    enable_lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+    repo_head = (& git -C $Repo rev-parse HEAD 2>$null)
+    firewall = @(Get-NetFirewallProfile | ForEach-Object { [ordered]@{ name = $_.Name; enabled = [string]$_.Enabled } })
+    third_party_security = 'not covered'
+}
+if ($Installer) { $Baseline.installer_sha256 = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash }
+$ReviewArchive = Join-Path $Resources 'review-runtime.tar'
+if (Test-Path -LiteralPath $ReviewArchive -PathType Leaf) { $Baseline.review_archive_sha256 = (Get-FileHash -LiteralPath $ReviewArchive -Algorithm SHA256).Hash }
+$ReviewRoot = Join-Path $Resources 'review-runtime'
+$Manifest = Join-Path $Out 'review-runtime.sha256.tsv'
+$Files = Get-ChildItem -LiteralPath $ReviewRoot -Recurse -File | Sort-Object FullName
+$Writer = [IO.StreamWriter]::new($Manifest, $false, [Text.UTF8Encoding]::new($false))
+foreach ($File in $Files) { $Writer.WriteLine((Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash + "`t" + $File.FullName.Substring($ReviewRoot.Length + 1)) }
+$Writer.Close()
+$Baseline.review_runtime_files = $Files.Count
+$Baseline.review_runtime_manifest_sha256 = (Get-FileHash -LiteralPath $Manifest -Algorithm SHA256).Hash
+Save-Json 'baseline.json' $Baseline
+$OriginalFirewall = @{}
+foreach ($Profile in Get-NetFirewallProfile) { $OriginalFirewall[$Profile.Name] = $Profile.Enabled }
+
+if ($StageAsNormalUser) {
+    # See stage_copy in w2_run.py: the files must be owned by the user the review runs as. On the acceptance PC
+    # (administrator, UAC off) the installer's files belong to Administrators, which the normal-user token holds
+    # deny-only; a standard user's own per-user installation owns them, which this copy reproduces.
+    $Staged = Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace 复审\resources'
+    $Summary.staged_exit = Invoke-AsNormalUser 'stage' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+        '--out', $Out, '--label', 'stage', '--stage-to', $Staged)
+    if ($Summary.staged_exit -ne 0) { throw 'Staging the review runtime as the normal user failed.' }
+    $Resources = $Staged
+    $ReviewRoot = Join-Path $Resources 'review-runtime'
+    $Summary.staged = $true
+}
+$ArchiveForm = Test-Path -LiteralPath (Join-Path $Resources 'review-runtime.tar') -PathType Leaf
+$Summary.archive_form = $ArchiveForm
+if ($ArchiveForm) {
+    # The installed form: the product's host, as this user, unpacks the archive into this user's folder and checks it.
+    $Summary.tree_exit = Invoke-AsNormalUser 'tree' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+        '--out', $Out, '--label', 'tree', '--phases', 'tree')
+    if ($Summary.tree_exit -ne 0) { throw 'Preparing the review tree as the normal user failed.' }
+    $Tree = Get-Content -Raw -LiteralPath (Join-Path $Out 'tree\tree.json') -Encoding UTF8 | ConvertFrom-Json
+    $Summary.review_prepare = $Tree.prepare
+}
+
+# ---- item 7: capture
+$AuditGuids = @('{0CCE922B-69AE-11D9-BED3-505054503030}', '{0CCE9226-69AE-11D9-BED3-505054503030}')
+$CaptureStart = (Get-Date).ToUniversalTime()
+if (-not $NoCapture) {
+    & auditpol.exe /backup ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
+    foreach ($Guid in $AuditGuids) { & auditpol.exe /set ("/subcategory:" + $Guid) /success:enable /failure:enable | Out-Null }
+    & pktmon.exe filter remove | Out-Null
+    & pktmon.exe filter add w2-test -i $TestAddress | Out-Null
+    & pktmon.exe start --capture --pkt-size 128 -f (Join-Path $Out 'pktmon.etl') | Out-Null
+}
+
+try {
+    # ---- items 2 to 5, 8, 9 under the normal-user token, firewall on then off
+    $States = @('on')
+    if (-not $KeepFirewallOn) { $States += 'off' }
+    foreach ($State in $States) {
+        Set-NetFirewallProfile -All -Enabled ($(if ($State -eq 'on') { 'True' } else { 'False' }))
+        $Marks = @{ start = (Get-Date).ToUniversalTime() }
+        $Code = Invoke-AsNormalUser ('w2-fw-' + $State) @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+            '--out', $Out, '--label', ('fw-' + $State), '--phases', $(if ($State -eq 'on') { $Phases } else { 'matrix' }))
+        $Summary[('fw_' + $State)] = [ordered]@{ exit = $Code; start_utc = $Marks.start.ToString('o'); end_utc = (Get-Date).ToUniversalTime().ToString('o') }
+    }
+} finally {
+    foreach ($Name in $OriginalFirewall.Keys) { Set-NetFirewallProfile -Name $Name -Enabled $OriginalFirewall[$Name] }
+}
+
+# ---- contract tests of the product against the installed runtime, normal-user token
+if ($ArchiveForm) {
+    $ReviewEnvironment = @{ FUNDS_TRACE_REVIEW_FILES = $Tree.files; FUNDS_TRACE_REVIEW_NODE = $Tree.node }
+} else {
+    $ReviewEnvironment = @{ FUNDS_TRACE_REVIEW_FILES = (Join-Path $ReviewRoot 'files'); FUNDS_TRACE_REVIEW_NODE = (Join-Path $ReviewRoot 'fundstrace-review-node.exe') }
+}
+$Summary.contract_exit = Invoke-AsNormalUser 'contract' @('-m', 'pytest', 'tests/test_official_review_runtime.py', '-q', '-p', 'no:cacheprovider', '-rA',
+    ('--junitxml=' + (Join-Path $Out 'contract.xml'))) $ReviewEnvironment
+
+# ---- item 6: loopback exemption, administrator only
+foreach ($Pair in $ReviewEnvironment.GetEnumerator()) { Set-Item -Path ('env:' + $Pair.Key) -Value $Pair.Value }
+& $Python -m pytest tests/test_official_review_runtime.py -q -p no:cacheprovider -rA -k loopback ('--junitxml=' + (Join-Path $Out 'loopback.xml')) *> (Join-Path $Out 'loopback.log')
+$Summary.loopback_exit = $LASTEXITCODE
+& CheckNetIsolation.exe LoopbackExempt -s *> (Join-Path $Out 'loopback-exemptions-after.txt')
+
+# ---- item 7: stop capture and export
+if (-not $NoCapture) {
+    & pktmon.exe stop | Out-Null
+    & pktmon.exe etl2txt (Join-Path $Out 'pktmon.etl') -o (Join-Path $Out 'pktmon.txt') | Out-Null
+    & pktmon.exe filter remove | Out-Null
+    $Query = "*[System[(EventID=4688 or EventID=5156 or EventID=5157) and TimeCreated[@SystemTime>='{0}']]]" -f $CaptureStart.ToString('yyyy-MM-ddTHH:mm:ss.000Z')
+    & wevtutil.exe epl Security (Join-Path $Out 'security.evtx') ("/q:" + $Query) /ow:true
+    & auditpol.exe /restore ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
+    $Summary.pktmon_lines_test_address = @(Select-String -LiteralPath (Join-Path $Out 'pktmon.txt') -SimpleMatch -Pattern $TestAddress -ErrorAction SilentlyContinue).Count
+    # Connection events of the review Node, by verdict and destination class.
+    $Rows = @{}
+    foreach ($Event in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $CaptureStart.ToLocalTime() } -ErrorAction SilentlyContinue)) {
+        $Xml = [xml]$Event.ToXml(); $Data = @{}
+        foreach ($Node in $Xml.Event.EventData.Data) { $Data[$Node.Name] = [string]$Node.'#text' }
+        if ($Data['Application'] -notmatch 'fundstrace-review-node|\\control(-node)?\\node\.exe') { continue }
+        $Image = Split-Path -Leaf $Data['Application']
+        $Class = if ($Data['DestAddress'] -match '^(127\.|::1$|::ffff:127\.)') { 'loopback' } elseif ($Data['DestAddress'] -eq $TestAddress) { 'test' } else { 'other' }
+        $Key = '{0}|{1}|{2}|{3}|{4}' -f $(if ($Event.Id -eq 5157) { 'blocked' } else { 'allowed' }), $Image, $Data['Direction'], $Class, $Data['DestPort']
+        $Rows[$Key] = 1 + [int]$Rows[$Key]
+    }
+    $Summary.review_node_connections = $Rows
+}
+
+$Summary.ended_utc = (Get-Date).ToUniversalTime().ToString('o')
+foreach ($Name in @('fw-on', 'fw-off')) {
+    $File = Join-Path $Out ($Name + '\summary.json')
+    if (Test-Path -LiteralPath $File) { $Summary[$Name] = Get-Content -Raw -LiteralPath $File | ConvertFrom-Json }
+}
+Save-Json 'summary.json' $Summary
+Get-ChildItem -LiteralPath $Out -Recurse -File | Sort-Object FullName | ForEach-Object {
+    (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + "`t" + $_.FullName.Substring($Out.Length + 1)
+} | Set-Content -LiteralPath (Join-Path $Out 'EVIDENCE.sha256') -Encoding UTF8
+$Summary | ConvertTo-Json -Depth 6
