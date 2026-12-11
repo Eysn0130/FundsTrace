@@ -138,7 +138,7 @@ def _cited(finding):
 
 
 def investigate(provider, *, prompt, options, tools, schemas, binding, steps, deadline=None, max_chars=None,
-                errors=None):
+                errors=None, enough=None):
     """Run `steps` on one question.
 
     `prompt` is the round's fixed text (question, first-round material, the
@@ -150,7 +150,13 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     already asked runs to the provider's own time limit. `max_chars` bounds a
     step's text.
     `errors` are the argument errors a tool raises for a target it refuses
-    (by default the evidence modules' own). A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    (by default the evidence modules' own).
+
+    `enough(name, target, finding)`, when given, is the program's own reading
+    of each finding: True ends the looks and asks for the answer next, False
+    takes the answer away from the next look (it must look), None leaves the
+    step as planned. The model is never trusted to judge on its own whether
+    it has seen enough. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
     if not steps or steps[-1].tools:
         raise ValueError("an investigation ends with a step that answers")
@@ -159,11 +165,19 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     errors = _argument_errors() if errors is None else tuple(errors)
     descriptions = {name: tool.description for name, tool in tools.items()}
     found, receipts, cited = [], [], []
+    must_look = False
 
     def ended(reason, answer=None):
         return Investigation(answer, reason, tuple(receipts), tuple(dict.fromkeys(cited)))
 
-    for number, step in enumerate(steps, 1):
+    steps = list(steps)
+    number = 0
+    while steps:
+        step = steps.pop(0)
+        number += 1
+        if must_look and step.tools:
+            step = step._replace(may_answer=False)
+        must_look = False
         if deadline is not None and time.monotonic() >= deadline:
             return ended("investigation_timeout")
         schema, offered = _schema(step, schemas, options)
@@ -213,6 +227,13 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
                        cited=[list(place) if isinstance(place, tuple) else place for place in places],
                        truncated=finding.truncated)
         found.append(f"第{number}步查证 {name} {_json(target)}：{finding.text}")
+        verdict = None if enough is None else enough(name, target, finding)
+        if verdict is True:
+            receipt["enough"] = True
+            steps = [steps[-1]]
+        elif verdict is False:
+            receipt["enough"] = False
+            must_look = True
     return ended("investigation_reply_invalid")  # unreachable: the last step answers or fails above
 
 
@@ -226,6 +247,10 @@ class ReviewTool(NamedTuple):
     input_schema: Mapping[str, Any]
     # run(arguments) -> (text, receipt); raises ReviewToolFailure.
     run: Any
+
+
+# Measured with every non-ASCII character escaped and default separators, the longest way the host may write it.
+SUMMARY_BYTES = 1024
 
 
 class ReviewToolFailure(Exception):
@@ -250,11 +275,15 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             except errors as exc:
                 # The domain's one line on what to send names tools, columns and record numbers only.
                 raise ReviewToolFailure("target_invalid", str(exc)) from None
-            places = _cited(finding)
-            return finding.text, {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
-                                  "numbers": _receipt_numbers(finding.numbers),
-                                  "cited": [list(place) if isinstance(place, tuple) else place for place in places],
-                                  "truncated": finding.truncated}
+            places = [list(place) if isinstance(place, tuple) else place for place in _cited(finding)]
+            summary = {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
+                       "numbers": _receipt_numbers(finding.numbers), "cited": places,
+                       "truncated": finding.truncated}
+            # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
+            while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
+                summary["cited"] = summary["cited"][:-1]
+                summary["cited_total"] = len(places)
+            return finding.text, summary
         return run
 
     return tuple(ReviewTool(name, tool.description, schemas[name], bound(name))

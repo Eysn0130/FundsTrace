@@ -238,3 +238,32 @@ def test_host_tools_report_a_stale_original_by_its_code(tools, monkeypatch):
     with pytest.raises(ReviewToolFailure) as failed:
         as_review_tools(found, schemas, BINDING)[0].run({"column": 5})
     assert failed.value.args == ("stale",)
+
+
+def test_the_program_may_end_the_looks_or_require_another(tools):
+    calls = []
+
+    def enough(name, target, finding):
+        calls.append(name)
+        return name == "compare_columns" or (False if name == "declarations" else None)
+
+    host = Host({"tool": "declarations", "target": {}},
+                {"tool": "compare_columns", "target": {"column": 5, "other": 6}},
+                {"answer": "C5"})
+    done = _run(host, tools, limited(tuple(evidence_import.TOOLS), 4), enough=enough)
+    assert done.answer == "C5" and calls == ["declarations", "compare_columns"]
+    # After declarations the next look could not answer; after compare_columns the answer came at once.
+    assert "anyOf" in host.asked[1][1] and all("answer" not in shape["properties"] for shape in host.asked[1][1]["anyOf"])
+    assert host.asked[2][1]["required"] == ["answer"] and len(done.steps) == 3
+    assert [step.get("enough") for step in done.steps] == [False, True, None]
+
+
+def test_a_host_summary_stays_within_its_size_and_counts_the_places_it_drops(monkeypatch):
+    many = evidence.Finding("长清单", {"rows": 40}, tuple(("成员/很长的中文路径名称示例.xlsx", row, 3) for row in range(40)),
+                            False)
+    tool = evidence.Tool(1500, lambda binding, target: many, "清单", {"type": "object", "additionalProperties": False,
+                                                                     "required": [], "properties": {}})
+    [offered] = as_review_tools({"listing": tool}, {"listing": tool.target_schema}, {})
+    _text, summary = offered.run({})
+    assert len(__import__("json").dumps(summary, ensure_ascii=True).encode()) <= investigate.SUMMARY_BYTES
+    assert summary["cited_total"] == 40 and 0 < len(summary["cited"]) < 40
