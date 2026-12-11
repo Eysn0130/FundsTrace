@@ -65,6 +65,24 @@ function normalizeSnapshot(snapshot, rows) {
   }
   return value;
 }
+// After an upgrade the backend re-reads retained originals as a new revision (P5, app/services/upgrade_reread.py): the
+// same rows get new flow and batch ids, and tracking and canvas edges follow them. Compare every fact through each
+// row's transaction number instead: rows keep their case and facts, rows that shared a batch still share one,
+// tracking and edges name the same rows. Only the allocated numbers themselves may change.
+function byTradeNumber(value) {
+  const trade = new Map(value.rows.map(row => [String(row.id), row.trade_no]));
+  assert.equal(trade.size, value.rows.length); assert.equal(new Set(trade.values()).size, value.rows.length);
+  const batches = new Map();
+  const rows = value.rows.map(({ id, batch_id, ...row }) => {
+    const key = batch_id == null ? null : String(batch_id);
+    if (key !== null && !batches.has(key)) batches.set(key, `batch-${batches.size + 1}`);
+    return { ...row, batch: key === null ? null : batches.get(key) };
+  });
+  const named = ids => ids.map(id => { assert.ok(trade.has(String(id))); return trade.get(String(id)); }).sort();
+  return { ...value, rows, defaultTrackedIds: named(value.defaultTrackedIds),
+    canvases: value.canvases.map(canvas => ({ ...canvas, trackedIds: named(canvas.trackedIds),
+      snapshot: canvas.snapshot && typeof canvas.snapshot === 'object' ? normalizeSnapshot(canvas.snapshot, value.rows) : canvas.snapshot })) };
+}
 function canvasSnapshot(rows) {
   return { case_name: CASE, w: 1200, h: 800,
     nodes: ACCOUNTS.map((id, i) => ({ id, x: 140 + i * 240, y: 180 + (i % 2) * 100, label: NAMES[i],
@@ -153,7 +171,36 @@ function assertOriginalSnapshot(current, original, allowCoverageAddition = false
     assert.equal(current.stats.analysis_revision, upgradedRevisions.get(key));
     comparable = { ...comparable, stats: { ...comparable.stats, analysis_revision: original.stats.analysis_revision } };
   }
-  assert.deepEqual(comparable, original);
+  assert.deepEqual(byTradeNumber(comparable), byTradeNumber(original));
+}
+// The re-read starts once the workbench's first screen has been answered (or 60 s after start). Answer those requests
+// and wait, so each verification reads one settled revision instead of racing it. One budget bounds every request
+// here and stays well inside the lifecycle script's limit for the whole helper, so a slow re-read fails at this
+// stage's own name instead of the outer timeout.
+const REREAD_SETTLED = new Set(['none', 'current']), REREAD_ACTIVE = new Set(['pending', 'running']);
+async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  // A request the budget cuts off (while connecting or reading its body) is this stage's timeout, under its own name.
+  const read = async (route, body) => {
+    const remaining = deadline - Date.now(); assert.ok(remaining > 0, 'REREAD_SETTLE_TIMEOUT');
+    try {
+      const answer = await fetch(`${ready.origin}${route}`, { redirect: 'manual', headers: { [HEADER]: ready.token },
+        signal: AbortSignal.timeout(remaining) });
+      return { status: answer.status, value: await body(answer) };
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new assert.AssertionError({ message: 'REREAD_SETTLE_TIMEOUT' });
+      throw error;
+    }
+  };
+  for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) await read(route, answer => answer.arrayBuffer());
+  for (const caseId of [stored.original.caseId, stored.isolated.caseId]) {
+    while (true) {
+      const { status, value } = await read(`/api/v1/cases/${caseId}/reread`, answer => answer.json()); assert.equal(status, 200);
+      if (REREAD_SETTLED.has(value.state)) break;
+      assert.ok(REREAD_ACTIVE.has(value.state), 'REREAD_NOT_SETTLED'); assert.ok(Date.now() + pollMs < deadline, 'REREAD_SETTLE_TIMEOUT');
+      await delay(pollMs);
+    }
+  }
 }
 async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = false) {
   for (const original of [stored.original, stored.isolated]) {
@@ -300,6 +347,7 @@ async function main() {
       await fs.writeFile(snapshotFile, `${JSON.stringify(stored, null, 2)}\n`, { flag: 'wx' });
     } else {
       const stored = JSON.parse(await fs.readFile(snapshotFile, 'utf8')); assert.equal(stored.schemaVersion, 1);
+      stage = 'upgradedRereadSettled'; await settledRereads(ready, stored); checks.upgradedRereadSettled = true;
       stage = 'upgradedOriginalFacts'; await verifyOriginal(ready, stored, dataDir, true);
       checks.upgradedFactsUnchanged = true; checks.upgradedCanvasAndTracking = true; checks.upgradedSourceFilesUnchanged = true;
       stage = 'legacyPackageImport'; const exported = await fs.readFile(packageFile); assert.equal(digest(exported), stored.packageSha256);
@@ -308,7 +356,7 @@ async function main() {
       const imported = await importedMatches(ready, stored.original, String(importedResult.case_id)); checks.legacyPackageRoundTrip = true;
       stage = 'upgradedAnalysis'; Object.assign(checks, await analysis(ready, imported));
       await verifyOriginal(ready, stored, dataDir, true); await stop();
-      stage = 'upgradedEofReopen'; ready = await boot(); await verifyOriginal(ready, stored, dataDir, true); await stop(); checks.upgradedEofReopened = true;
+      stage = 'upgradedEofReopen'; ready = await boot(); await settledRereads(ready, stored); await verifyOriginal(ready, stored, dataDir, true); await stop(); checks.upgradedEofReopened = true;
     }
   } finally { for (const instance of owned) await instance.backend.stop(); }
   process.stdout.write(`${JSON.stringify(checks)}\n`);
@@ -318,4 +366,4 @@ if (require.main === module) main().catch(error => {
   const line = String(error.stack || '').match(/upgrade-data-smoke\.cjs:(\d+):/)?.[1] || '0';
   process.stderr.write(`Upgrade data smoke failed at ${stage} line ${line}.\n`); process.exitCode = 1;
 });
-module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot };
+module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads };

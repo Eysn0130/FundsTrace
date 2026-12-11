@@ -6,6 +6,11 @@ the session only through a repreview of that same preview revision:
 
 - a choice proved against the whole column (`admission` "auto") enters as
   `model_verified`;
+- a choice the three models named independently, in a field opened for it
+  (`decisions/import_agreement.py`), enters without the user as `model_agreed`
+  ("智能映射"); the user can withdraw it before the import
+  (`rejected_by_user`), and the same column under the same heading row is
+  then only suggested again;
 - an unproved choice enters only when the user confirms it in its mapping cell
   (`confirmed_by_user`), as the user's own choice (`manual_override`, marked
   `model_suggested`).
@@ -15,7 +20,7 @@ the reading gate, the import task and a same-version redo), with no model
 call. It fills only a field the rules left without a candidate, in the one
 region it was decided for, and passes every guard a mapped column passes
 (`table_import._inject_model_columns`). A program update never replays it: the
-redo of a proved choice waits for the user (`imports._fresh_upload_reproduces`);
+redo of a proved or agreed choice waits for the user (`imports._fresh_upload_reproduces`);
 a choice the user confirmed follows the rules of a manual mapping.
 """
 from datetime import datetime, timezone
@@ -24,6 +29,7 @@ import json
 from app import db, table_import
 
 from .cases import ServiceError
+from .decisions import import_agreement
 
 KEY = "_column_decision_v1"
 VERSION = 1
@@ -33,6 +39,7 @@ REMEMBERED = "remembered_confirmation"
 REMEMBERED_BY = "user_memory"
 VERIFIED = table_import.MODEL_COLUMN_BASIS
 CONFIRMED = "manual_override"
+AGREED = import_agreement.AGREED
 
 
 def frozen(request):
@@ -43,7 +50,7 @@ def frozen(request):
 def needs_proof(request):
     """Whether a frozen choice stands on a model proof, which a program update must not replay.
     A choice the user confirmed is the user's own, as a manual mapping is."""
-    return any(entry["basis"] == VERIFIED for entry in frozen(request))
+    return any(entry["basis"] in (VERIFIED, AGREED) for entry in frozen(request))
 
 
 def regions(request):
@@ -55,9 +62,9 @@ def regions(request):
     return chosen or None
 
 
-def _store(request, decisions, superseded):
-    if decisions or superseded:
-        request[KEY] = {"version": VERSION, "decisions": decisions, "superseded": superseded}
+def _store(request, decisions, superseded, rejected):
+    if decisions or superseded or rejected:
+        request[KEY] = {"version": VERSION, "decisions": decisions, "superseded": superseded, "rejected": rejected}
     else:
         request.pop(KEY, None)
 
@@ -67,32 +74,59 @@ def supersede(request):
     current = request.get(KEY) or {}
     decisions = list(current.get("decisions", ()))
     if decisions:
-        _store(request, [], [*current.get("superseded", ()), *decisions][-64:])
-        # A confirmation the user went back on is not offered again.
+        _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
+        # A confirmation the user went back on is not offered again, and a
+        # column the models agreed on is from now on only suggested (the user
+        # remapping is how a wrong adoption is corrected).
         for entry in decisions:
+            if entry["basis"] == AGREED:
+                import_agreement.withdraw(entry["decision"].get("header_sha256"), entry["field"], entry["column"])
             if header := entry["decision"].get("header_sha256"):
                 db.x("delete from import_column_memory where header_sha256=? and field=? and column_number=?",
                      [header, entry["field"], entry["column"]])
 
 
 def admit(case_id, import_id, session, request, choices, revision):
-    """Freeze the staged choices of preview `revision` into `request`, all or none."""
+    """Freeze the staged choices of preview `revision` into `request`, and drop
+    the agreed ones the user withdrew, all or none."""
     if revision is None:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
-    entries = [_entry(case_id, import_id, session, choice, revision) for choice in choices]
-    places = {(entry["member_path"], entry["header_row"], entry["field"]) for entry in entries}
-    if len(places) != len(entries):
-        raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
     current = request.get(KEY) or {}
+    rejected = list(current.get("rejected", ()))
+    entries, withdrawn = [], []
+    applied = {item["receipt_id"]: item for item in current.get("decisions", ())}
+    for choice in choices:
+        if choice.rejected_by_user and choice.receipt_id in applied:
+            # An agreed column already read into this session (the preview's revision has moved on since).
+            if choice.confirmed_by_user or applied[choice.receipt_id]["basis"] != AGREED:
+                raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+            withdrawn.append((choice.receipt_id, applied[choice.receipt_id]["decision"]))
+            continue
+        staged = _staged(case_id, import_id, session, choice, revision)
+        if choice.rejected_by_user:
+            withdrawn.append((choice.receipt_id, staged))
+        else:
+            entries.append(_entry(choice, staged, {item["receipt_id"] for item in rejected}))
+    places = {(entry["member_path"], entry["header_row"], entry["field"]) for entry in entries}
+    gone = {receipt for receipt, _staged_ in withdrawn}
+    if len(places) != len(entries) or len(gone) != len(withdrawn) or gone & {entry["receipt_id"] for entry in entries}:
+        raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
     decisions = [item for item in current.get("decisions", ())
-                 if (item["member_path"], item["header_row"], item["field"]) not in places] + entries
+                 if (item["member_path"], item["header_row"], item["field"]) not in places
+                 and item["receipt_id"] not in gone] + entries
     columns = [(item["member_path"], item["header_row"], item["column"]) for item in decisions]
     if len(set(columns)) != len(columns):
         raise ServiceError(422, "column_decision_invalid", "同一原列不能确认为两种用途")
-    _store(request, decisions, list(current.get("superseded", ())))
+    # A suggestion the user withdrew and then confirmed is the user's own choice.
+    rejected = [item for item in rejected if item["receipt_id"] not in {entry["receipt_id"] for entry in entries}]
+    rejected += [{"receipt_id": receipt, "decision": staged} for receipt, staged in withdrawn
+                 if receipt not in {item["receipt_id"] for item in rejected}]
+    _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])
     for entry in entries:
         if entry["basis"] == CONFIRMED and entry["decision"].get("header_sha256"):
             _remember(entry)
+    for _receipt, staged in withdrawn:
+        import_agreement.withdraw(staged.get("header_sha256"), staged["field"], staged["column"])
 
 
 def _remember(entry):
@@ -120,7 +154,7 @@ def forget(header_sha256, field):
     return bool(found)
 
 
-def _entry(case_id, import_id, session, choice, revision):
+def _staged(case_id, import_id, session, choice, revision):
     rows = db.q_raw("""select preview_revision, decision_json from import_column_decisions
                        where case_id=? and import_id=? and position=?""",
                     [int(case_id), import_id, choice.receipt_id])
@@ -132,15 +166,28 @@ def _entry(case_id, import_id, session, choice, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import.MODEL_COLUMN_FIELDS:
         raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
-    proved = staged["proof"]["kind"] != "none" and staged["admission"] == "auto"
-    if not proved and choice.confirmed_by_user is not True:
-        raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
+    if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] != import_agreement.PROOF_KIND):
+        raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+    return staged
+
+
+def _entry(choice, staged, rejected):
+    scope = staged["scope"]
     remembered = staged["basis"] == REMEMBERED
+    if choice.confirmed_by_user is True:
+        basis = CONFIRMED
+    else:
+        # Rechecked now: the field's switch and the user's withdrawals may have changed since staging.
+        now = import_agreement.current(staged)
+        kind = now["proof"]["kind"]
+        if now["admission"] != "auto" or kind == "none" or choice.receipt_id in rejected:
+            raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
+        basis = AGREED if kind == import_agreement.PROOF_KIND else VERIFIED
     return {"member_path": scope["member_path"], "header_row": scope["header_row"],
             "field": staged["field"], "column": staged["column"], "heading_sha256": staged["heading_sha256"],
-            "basis": VERIFIED if proved else CONFIRMED, "model_suggested": not (proved or remembered),
+            "basis": basis, "model_suggested": basis == CONFIRMED and not remembered,
             "decided_by": REMEMBERED_BY if remembered else DECIDED_BY, "receipt_id": choice.receipt_id,
-            "proof_kind": staged["proof"]["kind"], "decision": staged}
+            "proof_kind": staged["proof"]["kind"] if basis != CONFIRMED else "none", "decision": staged}
 
 
 def check_applied(request, plan):
@@ -176,5 +223,6 @@ def listed(request):
     current = request.get(KEY) or {}
     return [{"position": entry["receipt_id"], **entry["decision"], "status": status}
             for status, items in (("frozen", current.get("decisions", ())),
-                                  ("superseded", current.get("superseded", ())))
+                                  ("superseded", current.get("superseded", ())),
+                                  ("rejected", current.get("rejected", ())))
             for entry in items]

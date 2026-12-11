@@ -662,9 +662,62 @@
         "title": "CleanupResult",
         "type": "object"
       },
+      "ColumnApplyRequest": {
+        "additionalProperties": false,
+        "description": "Use late 2+1 suggestions of an imported preview: the source is read again with them.",
+        "properties": {
+          "column_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnDecisionChoice"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Column Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "column_decisions"
+        ],
+        "title": "ColumnApplyRequest",
+        "type": "object"
+      },
+      "ColumnApplyResult": {
+        "additionalProperties": false,
+        "description": "The session that replaces the source. `committed`: its import started at\nonce (only the user's own confirmations); otherwise `preview` waits for the\nuser's \"导入\", and `changed` says how its rows differ from the import's\n(rows_changed).",
+        "properties": {
+          "changed": {
+            "items": {
+              "const": "rows_changed",
+              "type": "string"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "committed": {
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "import_id": {
+            "title": "Import Id",
+            "type": "string"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ImportPreview"
+          }
+        },
+        "required": [
+          "import_id",
+          "committed",
+          "preview",
+          "changed"
+        ],
+        "title": "ColumnApplyResult",
+        "type": "object"
+      },
       "ColumnDecisionChoice": {
         "additionalProperties": false,
-        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice.",
+        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice. A choice staged with `admission`\n\"auto\" enters without it; `rejected_by_user` withdraws such a choice\ninstead (it is then only suggested again).",
         "properties": {
           "confirmed_by_user": {
             "default": false,
@@ -675,6 +728,11 @@
             "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
             "title": "Receipt Id",
             "type": "string"
+          },
+          "rejected_by_user": {
+            "default": false,
+            "title": "Rejected By User",
+            "type": "boolean"
           }
         },
         "required": [
@@ -803,7 +861,7 @@
       },
       "ColumnUseDecision": {
         "additionalProperties": false,
-        "description": "One staged background 2+1 answer for an import column (v0): the column\nboth first models named for a field the rules left open, before any program\nproof. `admission` stays `confirm_required` until the import's write entry\nproves the whole column; it is never a mapping by itself. Codes, positions,\ncounts and digests only.",
+        "description": "One staged background 2+1 answer for an import column (v0): the column\nboth first models named for a field the rules left open, before any program\nproof. `admission` is `auto` only where the three models named the column\nindependently in a field opened for it (or a program proof exists);\notherwise `confirm_required`. It is never a mapping by itself. Codes, positions,\ncounts and digests only.",
         "properties": {
           "admission": {
             "enum": [
@@ -812,6 +870,18 @@
             ],
             "title": "Admission",
             "type": "string"
+          },
+          "agreement": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement"
           },
           "basis": {
             "enum": [
@@ -884,6 +954,20 @@
             "title": "Material Sha256",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "position": {
             "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
             "title": "Position",
@@ -925,7 +1009,8 @@
             "enum": [
               "suggested",
               "frozen",
-              "superseded"
+              "superseded",
+              "rejected"
             ],
             "title": "Status",
             "type": "string"
@@ -3911,6 +3996,7 @@
           "basis": {
             "enum": [
               "model_verified",
+              "model_agreed",
               "manual_override"
             ],
             "title": "Basis",
@@ -13911,6 +13997,130 @@
           }
         },
         "summary": "Ask Column Use",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions/apply": {
+      "post": {
+        "description": "Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them.",
+        "operationId": "v1_apply_column_use",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ColumnApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnApplyResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Apply Column Use",
         "tags": [
           "v1"
         ]

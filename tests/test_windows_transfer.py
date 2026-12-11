@@ -264,7 +264,8 @@ def test_transfer_accepts_actual_startup_shell_package_and_source_assets(current
     verify_host_report(report, package["version"], package, files.__getitem__)
 
 
-@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json"])
+@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json",
+                                  "runtime-unpack.cjs"])
 @pytest.mark.parametrize("change", ["missing", "changed"])
 def test_transfer_rejects_missing_or_changed_startup_shell_source(current_host, name, change):
     files, original, package, _ = current_host
@@ -282,6 +283,29 @@ def test_startup_shell_host_rejects_unreviewed_extra_files(current_host, name):
     files, original, package, _ = current_host
     report = deepcopy(original)
     report["hostFiles"][name] = hashlib.sha256(b"unreviewed extra").hexdigest()
+    with pytest.raises(AssertionError):
+        verify_host_report(report, package["version"], package, files.__getitem__)
+
+
+def test_runtime_unpack_counts_only_when_main_loads_it(current_host):
+    # Only Main's own `try { unpack = require('./runtime-unpack.cjs'); }` admits that one module.
+    files, original, package, _ = current_host
+    assert "runtime-unpack.cjs" in original["hostFiles"]
+    files = dict(files, **{"main.cjs": files["main.cjs"].replace(b"require('./runtime-unpack.cjs')", b"require('./other.cjs')")})
+    report = deepcopy(original)
+    # Every listed digest still matches: only the allowlist can refuse.
+    report["hostFiles"]["main.cjs"] = hashlib.sha256(files["main.cjs"]).hexdigest()
+    with pytest.raises(AssertionError):
+        verify_host_report(report, package["version"], package, files.__getitem__)
+    del report["hostFiles"]["runtime-unpack.cjs"]
+    verify_host_report(report, package["version"], package, files.__getitem__)
+
+
+def test_runtime_unpack_admits_no_other_extra_file(current_host):
+    files, original, package, _ = current_host
+    report = deepcopy(original)
+    files = dict(files, **{"runtime-unpack-extra.cjs": b"unreviewed extra"})
+    report["hostFiles"]["runtime-unpack-extra.cjs"] = hashlib.sha256(files["runtime-unpack-extra.cjs"]).hexdigest()
     with pytest.raises(AssertionError):
         verify_host_report(report, package["version"], package, files.__getitem__)
 

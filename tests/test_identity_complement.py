@@ -765,3 +765,42 @@ def test_identity_marks_are_counted_alike_in_every_carrier(client, make_case):
         assert response.status_code == 200, response.text
         counts[carrier] = response.json()["table_summary"].get("question_counts", {}).get(identity_complement.CONFLICT_FIELD)
     assert counts == {"alone": 1, "zip": 1, "directory": 1}, counts
+
+
+# A row of no balance stream between two rows of one (a blank or text-only
+# line) is a break balance_chain.streams marks with an item-less entry; the
+# balance alert read that entry as a record and the parse failed (measured on
+# an archive member during the generation-6 re-read).
+NOTE_ROW = ["2024-02-01 09:30:00", "", "", "", "", "", "", "", "", "冲销说明"]
+
+
+@pytest.mark.parametrize("extra", [[""] * len(HEAD), NOTE_ROW], ids=["blank", "text"])
+def test_a_break_inside_a_stream_never_fails_the_balance_alert(client, make_case, monkeypatch, extra):
+    rows = interleaved()
+    payload = lines(HEAD, *rows[:10], extra, *rows[10:])
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as target:
+        target.writestr("ledger.csv", payload)
+
+    def read(carrier, case):
+        base = f"/api/v1/cases/{case}/imports"
+        if carrier == "directory":
+            response = client.post(base + "/directory/preview", files=[("files", ("ledger.csv", payload))])
+        else:
+            upload = ("ledger.csv", payload) if carrier == "alone" else ("ledger.zip", zipped.getvalue())
+            response = client.post(base + "/preview", files={"file": upload})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    for carrier in ("alone", "zip", "directory"):
+        view = read(carrier, make_case(f"alert {carrier} {extra[0]}"))
+        summary = view["table_summary"]
+        assert summary["accepted"] == 24, (carrier, summary["reason_counts"])
+        assert summary["question_counts"][identity_complement.BALANCE_FIELD] == 24, carrier
+        _job, flows, _stats = committed(client, int(view["case_id"]), view)
+        with monkeypatch.context() as quiet:
+            quiet.setattr(identity_complement, "ALERT_MIN_ROWS", 10 ** 6)
+            plain = read(carrier, make_case(f"no alert {carrier} {extra[0]}"))
+            assert identity_complement.BALANCE_FIELD not in plain["table_summary"].get("question_counts", {})
+            _job, plain_flows, _stats = committed(client, int(plain["case_id"]), plain)
+        assert edges(flows) == edges(plain_flows), carrier
