@@ -2092,7 +2092,10 @@ class ColumnQuestionState(ContractModel):
     red choice for the user and carries the program's reason code and its
     class: `improvable` (a rule, tool or material is missing), `undecidable`
     (the original cannot settle it) or `unfinished` (models unavailable, out
-    of time or budget, or not investigated to the end)."""
+    of time or budget, or not investigated to the end). Cells past the
+    question limit are listed (`question_limit`); cells offered from the
+    user's confirmed memory are not. A question that went stale while queued
+    is `undecided` until the cell asks again."""
     position: str
     member_path: str
     header_row: int

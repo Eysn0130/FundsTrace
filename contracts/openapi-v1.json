@@ -804,7 +804,7 @@
       },
       "ColumnQuestionState": {
         "additionalProperties": false,
-        "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). An undecided cell stays a\nred choice for the user and carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end).",
+        "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). An undecided cell stays a\nred choice for the user and carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`); cells offered from the\nuser's confirmed memory are not. A question that went stale while queued\nis `undecided` until the cell asks again.",
         "properties": {
           "field": {
             "enum": [

@@ -96,6 +96,12 @@ def test_reasons_fall_in_three_classes_and_keep_the_one_they_were_given():
     assert registry.reason_class("synthetic_no_unique_answer") == "undecidable"
     with pytest.raises(ValueError):
         registry.register_reasons({"synthetic_no_unique_answer"}, kind="improvable")
+    # A base reason keeps its class too, and a refused registration registers nothing.
+    with pytest.raises(ValueError):
+        registry.register_reasons({"first_disagree", "synthetic_fresh"}, kind="undecidable")
+    assert registry.reason_class("first_disagree") == "unfinished"
+    with pytest.raises(ValueError):
+        registry.reason_class("synthetic_fresh")
     with pytest.raises(ValueError):
         registry.register_reasons({"synthetic_other"}, kind="later")
     with pytest.raises(ValueError):

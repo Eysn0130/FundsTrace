@@ -33,7 +33,7 @@ _REASONS = {
 # on the product path, two first answers that disagree or abstain were not
 # investigated to the end.
 CLASSES = ("improvable", "undecidable", "unfinished")
-_CLASS: dict[str, str] = {}
+_CLASS: dict[str, str] = dict.fromkeys(_REASONS, "unfinished")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _POSITION = re.compile(r"[a-z0-9][a-z0-9_.:/-]{0,199}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -47,19 +47,19 @@ def register_reasons(codes, kind="unfinished"):
         raise ValueError("reasons must be codes")
     if kind not in CLASSES:
         raise ValueError("a reason class must be one of " + ", ".join(CLASSES))
+    # A class is global to every domain: a code keeps the one it was first given.
+    clash = sorted(code for code in codes if _CLASS.get(code, kind) != kind)
+    if clash:
+        raise ValueError(f"reasons already registered in another class: {', '.join(clash)}")
     _REASONS.update(codes)
-    for code in codes:
-        if code in _CLASS and _CLASS[code] != kind:
-            raise ValueError(f"reason {code} is already registered as {_CLASS[code]}")
-        if kind != "unfinished":
-            _CLASS[code] = kind
+    _CLASS.update(dict.fromkeys(codes, kind))
 
 
 def reason_class(code):
     """The class of a registered reason."""
     if code not in _REASONS:
         raise ValueError("an unregistered reason has no class")
-    return _CLASS.get(code, "unfinished")
+    return _CLASS[code]
 
 
 def _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
@@ -119,13 +119,15 @@ def terminal(case_id, domain, position, binding_sha256):
 
 
 def latest(case_id, domain, positions):
-    """The latest recorded outcome and reason per position, whatever its binding."""
+    """The latest recorded outcome and reason per position, whatever its binding
+    (a position names its preview or analysis revision; a later binding there
+    differs only in the review key, the runtime or the rule policy)."""
     positions = list(positions)
     if not positions:
         return {}
     rows = db.q_raw(f"""select position, outcome, reason from model_attempts
                         where case_id=? and domain=? and position in ({",".join("?" * len(positions))})
-                        order by recorded_at""", [int(case_id), domain, *positions])
+                        order by recorded_at, rowid""", [int(case_id), domain, *positions])
     return {row["position"]: (row["outcome"], row["reason"]) for row in rows}
 
 
