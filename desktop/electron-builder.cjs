@@ -46,8 +46,9 @@ module.exports = {
     const { verifyStage, verifyNode } = require('./harness/runtime/verify.cjs');
     if (context.electronPlatformName !== process.platform) throw new Error('Pack the Harness on its own platform (its receipts are per target)');
     if (process.platform === 'win32') {
-      // Windows ships the archives (runtime-unpack.cjs and the backend unpack them); the build unpacked and compared
-      // them with the trees, which verifyStage had passed. Here the archives must still be the bytes the receipt names.
+      // Windows ships the archives (runtime-unpack.cjs and the backend unpack them); the build unpacked each once and
+      // compared it with its tree. The Harness tree is read in full here, and the archives must be the receipt's bytes.
+      await verifyStage(harnessStage, { mode: 'full' });
       const receipts = JSON.parse(await fs.promises.readFile(path.join(runtimeArchives, 'runtime-archives.json'), 'utf8'));
       for (const kind of ['harness', 'review']) {
         const { archive, sha256 } = receipts[kind];

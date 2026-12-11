@@ -1017,23 +1017,35 @@ public static class FundsTraceUpdateWindowState {
     $Stage = 'harnessRuntimeUnpacked'
     $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
     if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
-    $UnpackRoot = Join-Path $env:LOCALAPPDATA 'FundsTrace/r'
+    $UnpackRoot = Join-Path $env:LOCALAPPDATA 'FundsTrace\r'
     $UnpackMarker = Join-Path $UnpackRoot "h-$($Archives.harness.id).ok"
-    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) {
+    # A reused machine may hold a tree from an earlier run: start from none, so the first start really unpacks.
+    if (Test-Path -LiteralPath $UnpackRoot) {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "\\?\$UnpackRoot"
+        if (Test-Path -LiteralPath $UnpackRoot) { throw 'An earlier unpacked runtime could not be removed.' }
+    }
+    function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds) {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false })
         try {
-            while (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -and $Watch.Elapsed.TotalSeconds -lt 600 -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
-            Write-Host ("Harness first-start unpack: {0:N1} s" -f $Watch.Elapsed.TotalSeconds)
-            if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
+            while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) { Start-Sleep -Milliseconds 500 }
+            Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) { $App.Refresh(); [void]$App.CloseMainWindow(); Start-Sleep -Milliseconds 500 }
-            if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after unpacking.' }
+            if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
         }
     }
+    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
     $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
     $Report.checks.harnessRuntimeUnpacked = 'passed'
+    # A later start only checks the tree (a fresh unpack would delete the marker first and write it again).
+    $Stage = 'harnessRuntimeKept'
+    Start-AgentApp 'Harness later start (check only, fixed wait)' { $false } 45
+    if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
+        (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
+    $Report.checks.harnessRuntimeKept = 'passed'
 
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
@@ -1099,10 +1111,6 @@ public static class FundsTraceUpdateWindowState {
     if ((Get-ItemProperty -LiteralPath $WerExclusions -Name $LlamaServerName -ErrorAction SilentlyContinue).$LlamaServerName -ne 1) {
         throw 'The installed backend did not prepare its local model runtime.'
     }
-    # Later starts check the unpacked tree and keep it: no second unpack.
-    $Stage = 'harnessRuntimeKept'
-    if ((Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
-    $Report.checks.harnessRuntimeKept = 'passed'
     $Stage = 'uninstallRegistrationRemoved'
     $UninstallPreferencesSha256 = Get-Sha256 $PreferenceFile
     $Traces = Test-ReviewTraces $ReviewSid

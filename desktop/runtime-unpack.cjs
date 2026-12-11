@@ -46,7 +46,8 @@ function readReceipt(resourcesPath) {
 function shortPath(folder) {
   return new Promise(resolve => execFile(path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'),
     ['/d', '/c', `for %I in ("${folder}") do @echo %~sI`], { windowsHide: true, timeout: 10_000 },
-    (error, stdout) => resolve(!error && stdout.trim() ? stdout.trim() : folder)));
+    // A short name the console page cannot spell (a non-ASCII user name) does not resolve: keep the long one.
+    (error, stdout) => resolve(!error && stdout.trim() && fs.existsSync(stdout.trim()) ? stdout.trim() : folder)));
 }
 
 // The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
@@ -126,7 +127,11 @@ function runtimeUnpack({
 
   async function prepare() {
     // Packages for other platforms carry the tree itself (electron-builder.cjs): nothing to unpack.
-    if (!fs.existsSync(path.join(resourcesPath, 'runtime-archives.json'))) return { runtimeDir: path.join(resourcesPath, 'harness-runtime') };
+    // On Windows a missing receipt is a damaged installation.
+    if (!fs.existsSync(path.join(resourcesPath, 'runtime-archives.json'))) {
+      if (process.platform === 'win32') throw new UnpackError('unpack_failed');
+      return { runtimeDir: path.join(resourcesPath, 'harness-runtime') };
+    }
     const receipt = readReceipt(resourcesPath);
     const archive = path.join(resourcesPath, receipt.archive);
     const name = `h-${receipt.id}`;
@@ -148,7 +153,8 @@ function runtimeUnpack({
         }
         await fsp.rm(marker, REMOVE);
         await fsp.rm(dir, REMOVE);
-        if (await freeBytes(base) < receipt.bytes * 1.1) throw new UnpackError('disk_full');
+        // The files' bytes plus up to one 4 KiB cluster each.
+        if (await freeBytes(base) < receipt.bytes + receipt.entries * 4096) throw new UnpackError('disk_full');
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);

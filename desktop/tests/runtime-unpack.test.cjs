@@ -110,7 +110,7 @@ test('two failures end in a stated reason, without paths, and nothing half done 
 test('a tar that stops reporting is ended and counted as a failure', { skip: !TAR }, async t => {
   const f = fixture(t);
   const sleeper = path.join(f.base, 'sleeper.sh');
-  fs.writeFileSync(sleeper, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  fs.writeFileSync(sleeper, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
   const started = Date.now();
   await assert.rejects(service(f, { tar: sleeper, quietMs: 300 }).unpack.ready(), { code: 'unpack_failed' });
   assert.ok(Date.now() - started < 10_000);
@@ -149,4 +149,17 @@ test('the tree goes to LocalAppData\\FundsTrace\\r, and a package without archiv
   assert.equal(unpack.state().harness.state, 'ready');
   assert.equal(fs.existsSync(path.join(base, 'Local')), false, 'nothing is created when nothing is unpacked');
   fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('the default check runs the shipped verifier (outside app.asar) in a worker', { skip: !TAR }, async t => {
+  for (const pass of [true, false]) {
+    const f = fixture(t);
+    const runtime = path.join(f.resources, 'harness-adapter', 'runtime');
+    fs.mkdirSync(runtime, { recursive: true });
+    fs.writeFileSync(path.join(runtime, 'verify.cjs'),
+      `exports.verifyStage = async (dir, { mode }) => { if (mode !== 'full' || !${pass}) throw Error('no'); };\n`);
+    const unpack = runtimeUnpack({ resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12 });
+    if (pass) assert.ok((await unpack.ready('harness')).runtimeDir.endsWith(`h-${f.receipt.id}`));
+    else await assert.rejects(unpack.ready('harness'), { code: 'verify_failed' });
+  }
 });

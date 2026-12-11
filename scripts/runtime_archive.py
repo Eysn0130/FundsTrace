@@ -41,8 +41,9 @@ def _files(source, skip=()):
     out = []
     for folder, dirs, names in os.walk(source):
         for name in dirs + names:
-            entry = Path(folder, name)
-            if stat.S_ISLNK(os.lstat(entry).st_mode) or (hasattr(entry, "is_junction") and entry.is_junction()):
+            info = os.lstat(Path(folder, name))
+            # Symbolic links, and junctions and other reparse points on Windows (Python 3.11 has no is_junction).
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
                 raise ArchiveError("link in tree")
         dirs.sort()
         for name in names:
@@ -80,6 +81,9 @@ def pack(source, archive, kind, skip=()):
             info.uname = info.gname = ""
             info.mtime = 0
             info.mode = 0o644
+            # A hard-linked file still goes in with its data.
+            info.type = tarfile.REGTYPE
+            info.linkname = ""
             info.pax_headers = {}
             size += info.size
             with open(Path(source, name), "rb") as handle:
