@@ -16,6 +16,7 @@ the same heading row before (`import_column_rejections`).
 """
 from datetime import datetime, timezone
 import re
+import unicodedata
 
 from ... import db, table_import
 
@@ -34,8 +35,10 @@ AUTO_FIELDS: dict[str, dict] = {}
 
 # One wrong column here makes the whole source wrong (every row's side, or its
 # owner): these open only on a program proof, never on three votes
-# (coordinator, 2026-12-10).
-NEVER_BY_VOTES = frozenset({"direction", "self_account"})
+# (coordinator, 2026-12-10). Account and name answers are a prefill for the
+# user only, never adopted by votes: on 408 real-original questions the review
+# could not tell own from counterparty by the data (coordinator, 2026-12-11).
+NEVER_BY_VOTES = frozenset({"direction", "self_account", "counter_account", "self_name", "counter_name"})
 
 
 def _opened(field):
@@ -82,6 +85,40 @@ def shape_refusal(field, heading, values):
     if field == "direction" and any(cell not in table_import._IN and cell not in table_import._OUT for cell in cells):
         return "column_shape"
     return None
+
+
+# The shape veto (coordinator, 2026-12-11, from the measurement line's 408
+# real-original questions with the answer heading hidden: the review alone
+# cannot tell own from counterparty accounts or names by their data). Before an
+# account or name answer is staged, the answer column's whole content must look
+# like the field; otherwise the answer is not offered at all. Thresholds as
+# measured (`enough_rule.fits`); fewer than five written rows cannot be judged
+# and count as not fitting. Direction keeps its own gate.
+SHAPED = frozenset({"self_account", "counter_account", "self_name", "counter_name"})
+SHAPE_ROWS = 5
+_DIGIT = re.compile(r"[0-9]")
+_DIGITS_ONLY = re.compile(r"[0-9]+")
+
+
+def field_shape(field, texts):
+    """Whether a column's written cells look like `field`: "fits", "misfits" or "too_few" (fewer than five)."""
+    cells = [str(text) for text in texts if text is not None and str(text).strip()]
+    if len(cells) < SHAPE_ROWS:
+        return "too_few"
+    written, distinct = len(cells), len(set(cells))
+    few = distinct <= max(3, written * 0.05)
+    many = distinct >= written * 0.30
+    if field in ("self_account", "counter_account"):
+        digits = sum(bool(_DIGITS_ONLY.fullmatch(unicodedata.normalize("NFKC", cell).strip())) for cell in cells)
+        fits = digits >= written * 0.95 and (few if field == "self_account" else many)
+    elif field in ("self_name", "counter_name"):
+        numbered = sum(bool(_DIGIT.search(unicodedata.normalize("NFKC", cell))) for cell in cells)
+        fits = numbered <= written * 0.05 and (few if field == "self_name" else many)
+    elif field == "direction":
+        fits = few
+    else:
+        raise ValueError("no shape for this field")
+    return "fits" if fits else "misfits"
 
 
 def withdrawn(header_sha256, field, column):

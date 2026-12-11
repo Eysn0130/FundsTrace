@@ -8,7 +8,7 @@ import time
 import pytest
 
 from app import db
-from app.services.decisions import import_columns, import_queue, queue as decision_queue, registry
+from app.services.decisions import import_agreement, import_columns, import_queue, queue as decision_queue, registry
 from test_automatic_table_import import preview
 
 model_runtime = pytest.importorskip("app.services.model_runtime")
@@ -388,3 +388,33 @@ def test_another_case_or_revision_has_no_questions(client, make_case, models):
     assert import_queue.cells(client.app, case, view["import_id"], "0" * 64) == []
     assert import_queue.cells(client.app, make_case("Synthetic other"), view["import_id"],
                               view["ready_evidence"]["revision"]) == []
+
+
+def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_offered(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.95)})
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    # SYN-B… are not digits, and three written rows cannot tell: the answer is not staged.
+    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_VETO)
+    assert attempts(case)["direction"] == ("adopted", None)
+    assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
+             for item in staged(client, case, view).json()["questions"]}
+    assert shown["counter_account"] == ("undecided", "answer_shape_mismatch", "unfinished")
+
+
+def test_an_account_answer_is_judged_on_the_whole_column_and_stays_a_suggestion(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+    rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,62220000111{n:05d}\n" for n in range(1, 9))
+    case = make_case()
+    view = preview(client, case, ("交易时间,交易金额,标记,账号,对方\n" + rows).encode())
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"] == ("adopted", None)
+    [decision] = [item for item in staged(client, case, view).json()["decisions"]
+                  if item["field"] == "counter_account"]
+    # Fewer rows were sampled than the five the shape needs: the whole column was read back.
+    assert len(decision["material_counts"]["sampled_rows"]) < import_agreement.SHAPE_ROWS
+    assert decision["column"] == 5 and decision["admission"] == "confirm_required"
