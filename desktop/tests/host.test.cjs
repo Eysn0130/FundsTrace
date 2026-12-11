@@ -284,7 +284,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -310,7 +310,7 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   const adapter = builder.extraResources[3].filter;
   for (const kept of ['workbench/**', 'policy/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
   for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
-  // The stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; another platform's pack is refused (receipts are per target).
+  // Other platforms: the stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; Windows ships it as an archive (runtime-unpack.cjs). Another platform's pack is refused (receipts are per target).
   await assert.rejects(builder.afterPack({ electronPlatformName: process.platform === 'win32' ? 'darwin' : 'win32', appOutDir: '/nonexistent',
     packager: { getResourcesDir: dir => path.join(dir, 'resources') } }), /its own platform/);
   // Missing native backend must fail rather than create an Electron-only package.
@@ -351,7 +351,7 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {} } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
   const app = new EventEmitter();
   const state = { windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
@@ -528,10 +528,25 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
       state.backendStarts++; state.backendOptions = options;
       return { ready: ready.promise, stop: async () => { state.backendStops++; return await stopBackend(); } };
     } };
+    if (name === './runtime-unpack.cjs' && runtimeUnpack) return { runtimeUnpack };
     return require(name);
   }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
+
+test('the Harness unpacking: older trees are cleared with the panel off, and quitting stops it before anything else', async () => {
+  const calls = [];
+  // An installed build (the updater stub makes the harness packaged), Agent panel off by default.
+  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+    stopBackend: async () => { calls.push('backend-stop'); return true; },
+    runtimeUnpack: options => { calls.push('created'); assert.equal(typeof options.localAppData, 'string');
+      return { clean: async () => { calls.push('clean'); }, close: () => { calls.push('close'); },
+        ready: async () => { throw Error('not with the panel off'); }, state: () => ({ harness: { state: 'idle', done: 0, total: 0 } }) }; } });
+  await harness.flush(); harness.ready.resolve({ origin: 'http://127.0.0.1:55123', token: 'synthetic-only-token' }); await harness.flush();
+  assert.deepEqual(calls, ['created', 'clean'], 'panel off: one instance, older trees cleared, nothing prepared');
+  harness.app.quit(); await harness.flush();
+  assert.deepEqual(calls, ['created', 'clean', 'close', 'backend-stop'], 'quit stops the unpacking first');
+});
 
 test('Main uses the packaged brand asset for startup and analysis windows and the macOS dock', async () => {
   const builder = require('../electron-builder.cjs');

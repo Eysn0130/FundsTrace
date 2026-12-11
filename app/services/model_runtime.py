@@ -105,6 +105,18 @@ class _PendingReviewHost:
         pass
 
 
+def _prepare_review(host):
+    """Unpack and check the packaged review tree before the provider (and its time limit) exists.
+
+    The provider may ask for a review at any point of the lease, so every lease prepares. `prepare`
+    never raises: a failure is latched and `available()` then reports the review unavailable. Hosts
+    without it (the pending host, test stand-ins) have nothing to prepare.
+    """
+    prepare = getattr(host, "prepare", None)
+    if prepare is not None:
+        prepare()
+
+
 def _review_host(review):
     """The isolation line's host for this bootstrap, or the pending stand-in."""
     if review is None:
@@ -472,6 +484,7 @@ class ModelRuntime:
                 for role in roles:
                     self._ensure(role)
                 endpoints = _Endpoints(self, token)
+                _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
                 endpoints.deadline = provider.deadline
                 yield provider
@@ -745,6 +758,7 @@ class StubRuntime:
         with self._lock:
             if self._closed:
                 raise Unavailable("runtime_failed")
+            _prepare_review(self._host)
             yield _provider(dict(self._endpoints), self._host)
 
     def facts(self):

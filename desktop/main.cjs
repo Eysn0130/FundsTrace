@@ -49,6 +49,8 @@ let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
 let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon;
+// The Harness tree's unpacking (runtime-unpack.cjs), stopped first on quit so its tar never outlives the app.
+let harnessUnpack;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -70,6 +72,8 @@ else {
     event.preventDefault(); if (quitting) return; quitting = true;
     clearInterval(updateTimer);
     void (async () => {
+      // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
+      try { harnessUnpack?.close?.(); } catch (error) { console.error('[agent-workbench] unpack stop failed:', error?.message); }
       try {
         await preparation?.catch(() => {});
         await agentGateway?.dispose();
@@ -495,7 +499,13 @@ else {
           console.error('[agent-workbench] unavailable:', error?.message);
           await agentGateway?.dispose().catch(() => {});
           agentGateway = null; workbenchStartHost = null; harnessSettings = null; agentWorkbench = false;
+          harnessUnpack?.close?.();
         }
+      }
+      // No tree is prepared this run (panel off or unavailable), but older versions' unpacked trees still go.
+      if (!agentWorkbench) {
+        try { Promise.resolve((harnessUnpack ?? harnessRuntime()).clean?.()).catch(() => {}); }
+        catch (error) { console.error('[agent-workbench] old runtime clean-up failed:', error?.message); }
       }
       if (agentGateway) {
         ipcMain.handle('fundstrace:agent-tools', event => {
@@ -603,10 +613,10 @@ else {
         else if (synthetic && process.env.FT_HARNESS_UNPACK_FIXTURE) unpack = require(path.join(__dirname, 'harness', 'tests', 'unpack-fixture.cjs'));
         // The same Local folder the models use (models.cjs modelDirectory: LocalAppData\FundsTrace\models), so the
         // uninstaller's clean-up of LocalAppData\FundsTrace\r finds it and nothing roams.
-        if (unpack) return unpack.runtimeUnpack({ resourcesPath: process.resourcesPath,
+        if (unpack) return harnessUnpack = unpack.runtimeUnpack({ resourcesPath: process.resourcesPath,
           localAppData: path.dirname(path.dirname(modelDirectory)), notify: () => broadcastRuntimeStateSoon() });
-        const runtimeDir = app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE;
-        return { ready: async () => ({ runtimeDir }), state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
+        return { ready: async () => ({ runtimeDir: app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE }),
+          state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
       }
       // What a window may see: state, progress and a reason code; never a path.
       // Ready only once the Hosts can start on the tree (hostsReady settled), so a failure there still shows its reason.
@@ -622,6 +632,8 @@ else {
       }
       function broadcastRuntimeState() {
         clearTimeout(runtimeStateTimer); runtimeStateTimer = null;
+        // Quitting stops an unpack, which then reports a failure: the closing windows do not show it.
+        if (quitting) return;
         const snapshot = runtimeState();
         for (const win of windows) {
           const contents = shells.get(win)?.contents;

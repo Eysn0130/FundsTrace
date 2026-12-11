@@ -469,3 +469,29 @@ def test_windows_models_start_inside_the_backend_job(lab):
         assert kernel.IsProcessInJob(wintypes.HANDLE(int(popen._handle)), wintypes.HANDLE(mr._JOB),
                                      ctypes.byref(inside))
         assert inside.value
+
+
+def test_every_lease_prepares_the_review_tree_before_its_provider_exists(lab, monkeypatch):
+    calls = []
+
+    class Host(mr._PendingReviewHost):
+        def prepare(self):
+            calls.append("prepare")
+
+    made = mr._provider
+    monkeypatch.setattr(mr, "_provider", lambda endpoints, host: calls.append("provider") or made(endpoints, host))
+    runtime = mr.ModelRuntime(lab.config(), review_host=Host(), owner_check=REAL_OWNER_CHECK or (lambda port, pid: True),
+                              launcher=(STUB_PYTHON,), exclude_from_error_reporting=lambda name: True)
+    lab.runtimes.append(runtime)
+    with runtime.lease(mr.FIRST):
+        assert calls == ["prepare", "provider"]
+    with runtime.lease(mr.FIRST):
+        assert calls == ["prepare", "provider"] * 2
+    # The stub reaches its endpoints only when asked a question.
+    stub = mr.StubRuntime({role: ("127.0.0.1", 9) for role in mr.ROLES}, review_host=Host())
+    with stub.lease(mr.FIRST):
+        assert calls == ["prepare", "provider"] * 3
+    stub.close()
+    # A host without `prepare` (the pending host) has nothing to prepare.
+    with runtime.lease(mr.FIRST):
+        pass

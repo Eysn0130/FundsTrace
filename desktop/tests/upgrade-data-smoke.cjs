@@ -174,19 +174,31 @@ function assertOriginalSnapshot(current, original, allowCoverageAddition = false
   assert.deepEqual(byTradeNumber(comparable), byTradeNumber(original));
 }
 // The re-read starts once the workbench's first screen has been answered (or 60 s after start). Answer those requests
-// and wait, so each verification reads one settled revision instead of racing it.
-const REREAD_SETTLED = new Set(['none', 'current']);
-async function settledRereads(ready, stored) {
-  for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) {
-    await (await fetch(`${ready.origin}${route}`, { redirect: 'manual', headers: { [HEADER]: ready.token },
-      signal: AbortSignal.timeout(120000) })).arrayBuffer();
-  }
-  const deadline = Date.now() + 180000;
+// and wait, so each verification reads one settled revision instead of racing it. One budget bounds every request
+// here and stays well inside the lifecycle script's limit for the whole helper, so a slow re-read fails at this
+// stage's own name instead of the outer timeout.
+const REREAD_SETTLED = new Set(['none', 'current']), REREAD_ACTIVE = new Set(['pending', 'running']);
+async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  // A request the budget cuts off (while connecting or reading its body) is this stage's timeout, under its own name.
+  const read = async (route, body) => {
+    const remaining = deadline - Date.now(); assert.ok(remaining > 0, 'REREAD_SETTLE_TIMEOUT');
+    try {
+      const answer = await fetch(`${ready.origin}${route}`, { redirect: 'manual', headers: { [HEADER]: ready.token },
+        signal: AbortSignal.timeout(remaining) });
+      return { status: answer.status, value: await body(answer) };
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new assert.AssertionError({ message: 'REREAD_SETTLE_TIMEOUT' });
+      throw error;
+    }
+  };
+  for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) await read(route, answer => answer.arrayBuffer());
   for (const caseId of [stored.original.caseId, stored.isolated.caseId]) {
     while (true) {
-      const status = await json(ready, `/api/v1/cases/${caseId}/reread`);
-      if (REREAD_SETTLED.has(status.state)) break;
-      assert.ok(['pending', 'running'].includes(status.state)); assert.ok(Date.now() < deadline); await delay(250);
+      const { status, value } = await read(`/api/v1/cases/${caseId}/reread`, answer => answer.json()); assert.equal(status, 200);
+      if (REREAD_SETTLED.has(value.state)) break;
+      assert.ok(REREAD_ACTIVE.has(value.state), 'REREAD_NOT_SETTLED'); assert.ok(Date.now() + pollMs < deadline, 'REREAD_SETTLE_TIMEOUT');
+      await delay(pollMs);
     }
   }
 }
