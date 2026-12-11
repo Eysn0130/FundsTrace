@@ -39,7 +39,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -277,6 +277,8 @@ function Invoke-Native {
                 # Child output is untrusted: retain only fixed icon schema fields,
                 # never raw stdout/stderr, exception messages or filesystem paths.
                 $script:NativeDiagnostic = Get-SafeIconFailure $Text
+            } elseif ($ErrorText -cmatch '\ARetention check failed at ([a-z-]{1,40})\.\r?\n\z') {
+                $script:NativeDiagnostic = "retention:$($Matches[1])"
             } elseif ($ErrorText -cmatch '\AUpgrade data smoke failed at ([A-Za-z]{1,80}) line ([0-9]{1,5})\.\r?\n\z') {
                 $script:NativeDiagnostic = "upgrade-data:$($Matches[1]):$($Matches[2])"
             }
@@ -1098,6 +1100,11 @@ public static class FundsTraceUpdateWindowState {
     if ((Get-Sha256 $PreferenceFile) -cne $UninstallPreferencesSha256) { throw 'Uninstall changed retained presentation preferences.' }
     $Report.checks.presentationPreferencesRetained = 'passed'
     $Stage = 'syntheticDataRetained'
+    # The data is the user's and must survive the uninstall, but the installed app ran in between: after an upgrade
+    # it re-reads retained originals as a new revision (P5, app/services/upgrade_reread.py), which gives the same rows
+    # new flow ids and remaps tracking and canvas edges to them. So the facts, batches, tracking, canvases, main
+    # accounts, identities and originals are compared through each row's transaction number, not raw ids. A failure
+    # prints only a fixed check label (no data or paths).
     $VerifyCode = @'
 import os
 import hashlib
@@ -1105,19 +1112,25 @@ import json
 import re
 import sys
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 import duckdb
+
+def check(label, condition):
+    if not condition:
+        sys.stderr.write(f"Retention check failed at {label}.\n")
+        sys.exit(1)
+
 source = Path(os.environ["FUND_DATA_DIR"])
 fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert not (source / "license.dat").exists()
+check("no-license", not (source / "license.dat").exists())
 connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
 try:
     names = {row[0] for row in connection.execute("select name from cases").fetchall()}
-    assert {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names
+    check("cases", {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names)
     fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
               "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
               "channel", "self_account", "self_name")
+    facts = [key for key in fields if key not in ("id", "batch_id")]
     def wire(value, key):
         if key in ("id", "case_id", "batch_id"):
             return None if value is None else str(value)
@@ -1126,25 +1139,49 @@ try:
         if key == "trade_time":
             return value.isoformat(sep=" ") if isinstance(value, datetime) else value
         return value or ""
+    def normalized(snapshot, trade_by_id):
+        value = json.loads(json.dumps(snapshot))
+        for edge in value.get("edges", []) if isinstance(value, dict) else []:
+            data = edge.get("data") if isinstance(edge, dict) else None
+            if isinstance(data, dict) and isinstance(data.get("ids"), list):
+                check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
+                data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
+        return value
     for previous in (fixture["original"], fixture["isolated"]):
         cid = int(previous["caseId"])
-        rows = connection.execute("select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()
-        assert [{key: wire(value, key) for key, value in zip(fields, row)} for row in rows] == previous["rows"]
+        rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
+            "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
+        before = {row["trade_no"]: row for row in previous["rows"]}
+        after = {row["trade_no"]: row for row in rows}
+        check("flow-numbers-unique", len(before) == len(previous["rows"]) and len(after) == len(rows))
+        check("flows-retained", sorted(after) == sorted(before))
+        check("flow-facts", all({key: after[trade][key] for key in facts} == {key: before[trade][key] for key in facts} for trade in before))
+        # Same batches: rows that shared one before share one now.
+        batches = {}
+        for trade in before:
+            batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
+        check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
+              and len({next(iter(found)) for found in batches.values()}) == len(batches))
+        new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
+        trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
+        trade_after = {row["id"]: row["trade_no"] for row in rows}
         tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
             "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
-        assert tracked(0) == previous["defaultTrackedIds"]
+        check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
         canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
-        assert [{"id": str(row[0]), "name": row[1], "snapshot": json.loads(row[2]), "trackedIds": tracked(row[0])}
-                for row in canvases] == previous["canvases"]
+        check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
+        for row, item in zip(canvases, previous["canvases"]):
+            check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
+            check("canvas-tracking", tracked(row[0]) == sorted(new_id[flow] for flow in item["trackedIds"]))
         mains = connection.execute("select account,name,source from main_accounts where case_id=? order by marked_at,account", [cid]).fetchall()
-        assert [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"]
+        check("main-accounts", [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"])
         identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
-        assert [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"]
+        check("identities", [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"])
     for entry in fixture["sources"]:
-        assert re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"])
+        check("original-path", re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"]) is not None)
         original = source / entry["relative"]
-        assert not original.is_symlink() and original.resolve().is_relative_to(source.resolve())
-        assert hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"]
+        check("original-kept", original.exists() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
+        check("original-bytes", hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"])
 finally:
     connection.close()
 '@
@@ -1186,6 +1223,10 @@ finally:
             if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
         }
     }
+    # Every step's own failure says what went wrong: the script's fixed messages pass; anything that could carry a
+    # path, data or a system message (a separator, colon or other character outside this set) is left out.
+    $FailureMessage = [string]$_.Exception.Message
+    if ($FailureMessage -cmatch '^[A-Za-z0-9 .,''()+-]{1,160}$') { $Report.failureReason = $FailureMessage }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
         if ($NativeException -is [System.ComponentModel.Win32Exception]) {
@@ -1231,7 +1272,7 @@ finally:
 }
 if ($Failed) {
     $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)" } else { '' }
-    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck)$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
+    [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck): $($Report.failureReason)$(if ($Report.nativeDiagnostic) { " [$($Report.nativeDiagnostic)]" })$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
     exit 1
 }
 if ($PreflightOnly) { Write-Host 'Native installer preflight passed; no installation was attempted.' }
