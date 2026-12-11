@@ -1,0 +1,580 @@
+// FundsTrace host-side icon, matrix-orb working indicator, wording and navigation regression
+// against the staged official DeepSeek Harness runtime (synthetic data only, zero edits to upstream source).
+//
+// Harness upgrade procedure:
+//   1. Pin and stage the candidate upstream version in an isolated candidate (desktop/harness/runtime/stage.py).
+//   2. From ordinary UI entry points, verify the newly added or changed upstream features first.
+//   3. Run this regression alongside workbench.mjs / browser.mjs / preparing.mjs / tabs.mjs to verify:
+//      - Normal path (whale visible on ANY frame = style regression failure):
+//          * five preview toolbar icons & dual states + fullscreen round-trip React unmount safety,
+//          * borderless matrix-dot working orb from the very first visible working frame (dark / light / reduced-motion),
+//          * running wording & live elapsed timer ("循迹思考中，用时 …") without rewriting user draft text,
+//          * session navigation drawer ("本案工作台"), 24x24 icon sprite, running row orb, new/switch session.
+//      - Fault-fallback path (active module block -> whale visible = fallback success):
+//          * blocking matrix-orb.js in BOTH parent panel and conversation frames still allows "本案工作台" to open,
+//            create/switch sessions and send messages, while the reply area cleanly falls back to upstream's animated
+//            and reduced-motion static whales; lifting the block recovers both orbs live; upstream class drift cleans up.
+//
+// Run:
+//   FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> FUNDS_TRACE_PYTHON=<python> node desktop/harness/tests/icons.mjs
+// Optional (for isolated worktrees without local node_modules):
+//   FT_ELECTRON_BINARY=<electron> FT_PLAYWRIGHT_MODULE=<path-to-playwright-core>
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+
+const require = createRequire(import.meta.url);
+const {_electron: electron} = process.env.FT_PLAYWRIGHT_MODULE
+  ? require(process.env.FT_PLAYWRIGHT_MODULE)
+  : await import('playwright-core');
+
+const desktop = fileURLToPath(new URL('../../', import.meta.url));
+const gateDir = await mkdtemp(path.join(tmpdir(), 'fundstrace-icons-gate-'));
+const userData = await mkdtemp(path.join(tmpdir(), 'fundstrace-icons-ud-'));
+const env = {
+  ...process.env,
+  FT_HARNESS_TEST_GATE: gateDir,
+  FUND_DATA_DIR: path.join(userData, 'data'),
+  XDG_CONFIG_HOME: path.join(userData, 'cfg'),
+};
+delete env.ELECTRON_RUN_AS_NODE;
+
+const NAV_SYMBOLS = [
+  'i-fold', 'i-new-chat', 'i-plugins', 'i-tasks', 'i-search', 'i-sort',
+  'i-more', 'i-pin', 'i-pinned', 'i-unpin', 'i-edit', 'i-read',
+  'i-branch', 'i-copy', 'i-archive', 'i-trash', 'i-clock',
+];
+
+async function until(read, description, timeoutMs = 45000, stepMs = 150) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const value = await read();
+    if (value) return value;
+    await delay(stepMs);
+  }
+  throw Error('TIMEOUT: ' + description);
+}
+
+async function waitGate(suffix, timeoutMs = 30000) {
+  return until(async () => {
+    const names = await readdir(gateDir);
+    const hit = names.find(name => name.endsWith(suffix));
+    return hit ? path.join(gateDir, hit) : null;
+  }, `gate file *${suffix}`, timeoutMs, 100);
+}
+
+let app;
+try {
+  app = await electron.launch({
+    args: [desktop, `--user-data-dir=${userData}`, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance'],
+    executablePath: process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop, 'package.json'))('electron'),
+    env,
+    timeout: 60000,
+  });
+
+  const pageErrors = [];
+  const consoleErrors = [];
+  const blockedLog = [];
+  const allowedLog = [];
+  let blockingOrb = false;
+
+  await app.context().route('**/matrix-orb.js*', route => {
+    const info = {frameUrl: route.request().frame()?.url() || '', url: route.request().url()};
+    if (blockingOrb) {
+      blockedLog.push(info);
+      return route.abort();
+    }
+    allowedLog.push(info);
+    return route.continue();
+  });
+
+  const page = await until(
+    () => app.context().pages().find(p => /^http:\/\/127\.0\.0\.1:\d+\/.*case_id=/.test(p.url())),
+    'synthetic canvas did not open',
+    60000,
+  );
+  page.on('pageerror', error => pageErrors.push(String(error?.stack || error)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+
+  await page.waitForFunction(() => typeof window.FundsAgentPanel?.toggle === 'function', null, {timeout: 30000});
+  await page.evaluate(() => {
+    if (document.getElementById('agentPreviewDock')?.hidden) window.FundsAgentPanel.toggle();
+  });
+
+  const waitPanelAndConv = async () => until(async () => {
+    const conv = page.frames().find(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url()) && !f.isDetached());
+    if (!conv) return null;
+    const panel = conv.parentFrame();
+    if (!panel || panel.isDetached()) return null;
+    try {
+      const [convOk, panelOk] = await Promise.all([
+        conv.evaluate(() => Boolean(window.FundsHarnessEmbed && document.querySelector('[data-composer-input]'))),
+        panel.evaluate(() => Boolean(document.getElementById('agentNavigation'))),
+      ]);
+      return convOk && panelOk ? {panel, conv} : null;
+    } catch { return null; }
+  }, 'Agent panel and Harness conversation frame ready', 60000, 200);
+
+  const openDrawer = async panel => {
+    const hidden = await panel.evaluate(() => document.getElementById('agentNavigation')?.hidden);
+    if (hidden) {
+      await panel.evaluate(() => document.getElementById('history')?.click());
+      await delay(250);
+    }
+    assert.equal(await panel.evaluate(() => document.getElementById('agentNavigation')?.hidden), false, '本案工作台 drawer opened');
+  };
+
+  const setTheme = async theme => {
+    await page.evaluate(next => {
+      window.FundsAppearance.save({...window.FundsAppearance.get(), theme: next});
+    }, theme);
+    await delay(220);
+  };
+
+  const {panel, conv} = await waitPanelAndConv();
+
+  // =========================================================================
+  // 1. Normal path: first-frame matrix orb (whale = style regression),
+  //    dark/light/reduced-motion, wording + live timer, draft safety, navigation
+  // =========================================================================
+  await setTheme('dark');
+
+  // Install per-frame rAF + MutationObserver watchdog BEFORE sending.
+  // Any visible upstream whale or blank running icon on ANY frame is a style regression failure.
+  await conv.evaluate(() => {
+    const state = {
+      samples: 0,
+      firstVisibleMs: null,
+      whaleViolations: [],
+      blankViolations: [],
+      runningTexts: [],
+      stop: null,
+    };
+    const t0 = performance.now();
+    const isVisibleEl = el => {
+      if (!el || !el.isConnected) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const sample = source => {
+      const running = document.querySelector('[data-chat-running]');
+      if (!running || running.hasAttribute('data-holding')) return;
+      const rcs = getComputedStyle(running);
+      if (rcs.visibility === 'hidden' || Number(rcs.opacity) === 0) return;
+      const relMs = Math.round(performance.now() - t0);
+      if (state.firstVisibleMs === null) state.firstVisibleMs = relMs;
+      state.samples++;
+      const icon = running.querySelector('[class*="_runningIcon"]');
+      const anim = icon?.querySelector('[class*="_runningWhaleAnimated"]');
+      const still = icon?.querySelector('[class*="_runningWhaleStill"]');
+      const animVisible = isVisibleEl(anim);
+      const stillVisible = isVisibleEl(still);
+      const orbActive = Boolean(icon?.hasAttribute('data-ft-orb-active'));
+      const circles = [...(icon?.querySelectorAll('svg[data-ft-matrix-orb] circle') || [])];
+      const activeDots = circles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15).length;
+      const text = (running.querySelector('[class*="_runningText"]')?.textContent || '').trim();
+      if (text && state.runningTexts[state.runningTexts.length - 1] !== text) state.runningTexts.push(text);
+      if (animVisible || stillVisible) {
+        state.whaleViolations.push({source, relMs, animVisible, stillVisible, orbActive, activeDots});
+      }
+      if (!orbActive || activeDots < 9) {
+        state.blankViolations.push({source, relMs, orbActive, activeDots, totalCircles: circles.length});
+      }
+    };
+    const mo = new MutationObserver(() => sample('mutation'));
+    mo.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-holding', 'data-ft-orb-active']});
+    let rafId = 0;
+    let alive = true;
+    const tick = () => {
+      if (!alive) return;
+      sample('raf');
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    state.stop = () => { alive = false; cancelAnimationFrame(rafId); mo.disconnect(); };
+    window.__ftIconWatch = state;
+  });
+
+  // Draft wording safety: "深度求索中" in user composer must never be rewritten.
+  const composer = conv.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  await composer.click();
+  const guardDraft = '复核原文：深度求索中';
+  await composer.pressSequentially(guardDraft, {delay: 8});
+  await delay(200);
+  assert.equal((await composer.innerText()).trim(), guardDraft, 'plainWording must not rewrite composer draft');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+  await page.keyboard.press('Backspace');
+
+  const msg1 = 'FT164-' + randomBytes(6).toString('hex');
+  await composer.pressSequentially(msg1, {delay: 8});
+  await composer.press('Enter');
+
+  const gate1Open = await waitGate(msg1 + '.stream-open');
+  await until(() => conv.evaluate(() => Boolean(document.querySelector('[data-chat-running]:not([data-holding])'))), 'running status visible', 20000);
+
+  // Dark theme orb + wording + live elapsed timer check
+  const readOrbSnap = () => conv.evaluate(() => {
+    const running = document.querySelector('[data-chat-running]');
+    const icon = running?.querySelector('[class*="_runningIcon"]');
+    const svg = icon?.querySelector('svg[data-ft-matrix-orb]');
+    const circles = [...(svg?.querySelectorAll('circle') || [])];
+    const active = circles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15);
+    const sig = active.map(c => `${c.getAttribute('cx')},${c.getAttribute('cy')},${c.getAttribute('r')},${c.getAttribute('opacity')},${c.getAttribute('fill')}`).join('|');
+    const ics = icon ? getComputedStyle(icon) : null;
+    return {
+      theme: document.documentElement.dataset.ftTheme || '',
+      orbActive: Boolean(icon?.hasAttribute('data-ft-orb-active')),
+      width: ics?.width,
+      height: ics?.height,
+      overflow: ics?.overflow,
+      totalCircles: circles.length,
+      activeDots: active.length,
+      fills: [...new Set(active.map(c => c.getAttribute('fill')))],
+      sig,
+      text: (running?.querySelector('[class*="_runningText"]')?.textContent || '').trim(),
+      srText: (running?.querySelector('[role="status"]')?.textContent || '').trim(),
+    };
+  });
+
+  const darkSnap = await readOrbSnap();
+  assert.equal(darkSnap.orbActive, true, 'dark mode orb active');
+  assert.equal(darkSnap.width, '20px');
+  assert.equal(darkSnap.height, '20px');
+  assert.equal(darkSnap.overflow, 'visible');
+  assert.equal(darkSnap.totalCircles, 36);
+  assert.ok(darkSnap.activeDots >= 9, 'dark mode active dots painted');
+  assert.ok(darkSnap.text.startsWith('循迹思考中'), 'running text uses 循迹思考中: ' + darkSnap.text);
+  assert.equal(darkSnap.text.includes('深度求索中'), false, 'running text never contains 深度求索中');
+  assert.equal(darkSnap.srText, '循迹思考中', 'a11y live region announces 循迹思考中');
+
+  // Verify live timer updates (upstream clamps 0..1999ms to 1秒 before ticking to 2秒)
+  const timerSnap = await until(async () => {
+    const snap = await readOrbSnap();
+    return snap.text !== darkSnap.text && /^循迹思考中，用时\s*\d+/.test(snap.text) ? snap : null;
+  }, 'elapsed timer updated from ' + darkSnap.text, 6000, 200);
+  assert.match(timerSnap.text, /^循迹思考中，用时\s*\d+/, 'elapsed timer shown: ' + timerSnap.text);
+  assert.notEqual(timerSnap.text, darkSnap.text, 'elapsed timer updated');
+
+  // Light theme check
+  await setTheme('light');
+  const lightSnap = await readOrbSnap();
+  assert.equal(lightSnap.theme, 'light', 'light theme propagated to conversation frame');
+  assert.equal(lightSnap.orbActive, true, 'light mode orb active');
+  assert.ok(lightSnap.activeDots >= 9, 'light mode active dots painted');
+  assert.notDeepEqual(lightSnap.fills, darkSnap.fills, 'light mode palette differs from dark mode');
+  await setTheme('dark');
+
+  // Reduced-motion static check + resume animation check
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await delay(150);
+  const rm1 = await readOrbSnap();
+  await delay(280);
+  const rm2 = await readOrbSnap();
+  assert.ok(rm1.activeDots >= 9, 'reduced motion renders painted dots');
+  assert.equal(rm1.sig, rm2.sig, 'reduced motion stays strictly static across consecutive samples');
+
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await delay(260);
+  const anim1 = await readOrbSnap();
+  await delay(260);
+  const anim2 = await readOrbSnap();
+  assert.notEqual(anim1.sig, anim2.sig, 'restoring no-preference resumes orb motion');
+
+  // Session navigation drawer + 24x24 icon sprite + running row orb
+  await openDrawer(panel);
+  const navCheck = await panel.evaluate(async expectedIds => {
+    const label = document.getElementById('history')?.getAttribute('aria-label') || '';
+    const rowOrb = document.querySelector('.nav-working svg[data-ft-matrix-orb]');
+    const rowCircles = rowOrb ? [...rowOrb.querySelectorAll('circle')] : [];
+    const rowActive = rowCircles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15).length;
+    const raw = await (await fetch('/__agent/ui/navigation/art/icons.svg', {cache: 'no-store'})).text();
+    const doc = new DOMParser().parseFromString(raw, 'image/svg+xml');
+    const missing = [];
+    const badViewBox = [];
+    for (const id of expectedIds) {
+      const sym = doc.getElementById(id);
+      if (!sym) missing.push(id);
+      else if (sym.getAttribute('viewBox') !== '0 0 24 24') badViewBox.push(`${id}:${sym.getAttribute('viewBox')}`);
+    }
+    return {
+      label,
+      rowOrbWidth: rowOrb?.getAttribute('width') || null,
+      rowCircles: rowCircles.length,
+      rowActive,
+      missing,
+      badViewBox,
+    };
+  }, NAV_SYMBOLS);
+  assert.equal(navCheck.label, '本案工作台');
+  assert.equal(navCheck.rowOrbWidth, '16');
+  assert.equal(navCheck.rowCircles, 36);
+  assert.ok(navCheck.rowActive >= 9, 'running session row renders active matrix orb');
+  assert.deepEqual(navCheck.missing, [], 'all navigation symbols present');
+  assert.deepEqual(navCheck.badViewBox, [], 'all navigation symbols use 24x24 viewBox');
+
+  // Finish turn 1 cleanly
+  await writeFile(gate1Open + '.release', '', {flag: 'wx'});
+  const gate1Tool = await waitGate(msg1 + '.tool-result');
+  await writeFile(gate1Tool + '.release', '', {flag: 'wx'});
+  await until(() => conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 1 ended', 25000);
+  await delay(200);
+
+  const watchResult = await conv.evaluate(() => {
+    const w = window.__ftIconWatch;
+    w.stop();
+    return {
+      samples: w.samples,
+      firstVisibleMs: w.firstVisibleMs,
+      whaleViolations: w.whaleViolations,
+      blankViolations: w.blankViolations,
+      runningTexts: w.runningTexts,
+      leftoverOrbs: document.querySelectorAll('[data-ft-orb-active], svg[data-ft-matrix-orb]').length,
+    };
+  });
+  assert.ok(watchResult.samples > 0, 'frame watchdog observed running frames');
+  assert.deepEqual(watchResult.whaleViolations, [], 'STYLE REGRESSION: upstream whale appeared on normal path');
+  assert.deepEqual(watchResult.blankViolations, [], 'STYLE REGRESSION: blank/unmounted icon appeared on normal path');
+  assert.equal(watchResult.leftoverOrbs, 0, 'no leftover orb DOM after turn end');
+
+  // =========================================================================
+  // 2. Five preview toolbar icons & dual states + fullscreen React safety
+  // =========================================================================
+  await page.evaluate(() => document.querySelector('#appRail .op-rail').click());
+  await page.waitForSelector('#caseFilesMenu [role=treeitem]', {state: 'attached', timeout: 20000});
+  assert.ok(
+    await page.evaluate(() => {
+      const row = [...document.querySelectorAll('#caseFilesMenu [role=treeitem]')].find(r => r.textContent.trim() === '浏览器');
+      row?.click();
+      return Boolean(row);
+    }),
+    '浏览器 entry exists in 本案文件',
+  );
+  const preview = await until(
+    () => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')),
+    'preview browser frame opened',
+    30000,
+  );
+  await preview.locator('input[aria-label="输入 HTTP(S) 地址"]').first().waitFor({timeout: 45000});
+
+  const readPreviewIcons = () => preview.evaluate(() => {
+    const inspect = sel => {
+      const btn = document.querySelector(sel);
+      if (!btn) return null;
+      const own = [...btn.querySelectorAll(':scope > svg[data-ft-icon]')];
+      const origVisible = [...btn.querySelectorAll('svg:not([data-ft-icon])')].filter(s => getComputedStyle(s).display !== 'none').length;
+      return {
+        ownCount: own.length,
+        iconId: own[0]?.getAttribute('data-ft-icon') || null,
+        href: own[0]?.firstElementChild?.getAttribute('href') || null,
+        origVisible,
+        ariaLabel: btn.getAttribute('aria-label') || '',
+        ariaPressed: btn.getAttribute('aria-pressed'),
+        mode: btn.getAttribute('data-sidebar-right-mode'),
+      };
+    };
+    return {
+      split: inspect('button[data-dockkit-split-button]'),
+      fullscreen: inspect('button[data-sidebar-right-mode]'),
+      back: inspect('[data-sidebar-right-toggle]'),
+      external: inspect('[class*="_toolbar"] form + button, button:has(svg[data-icon="dsw-icon-right-up-outline-regular"])'),
+      shield: inspect('[class*="_toolbar"] button[aria-pressed]'),
+      addressVisible: Boolean(document.querySelector('input[aria-label="输入 HTTP(S) 地址"]')),
+    };
+  });
+
+  const prevInitial = await until(async () => {
+    const snap = await readPreviewIcons();
+    return snap.split?.iconId && snap.fullscreen?.iconId && snap.back?.iconId && snap.external?.iconId && snap.shield?.iconId ? snap : null;
+  }, 'all 5 preview toolbar icons swapped', 15000);
+
+  assert.equal(prevInitial.split.iconId, 'i-split');
+  assert.equal(prevInitial.fullscreen.iconId, 'i-fullscreen');
+  assert.equal(prevInitial.back.iconId, 'i-return-canvas');
+  assert.match(prevInitial.back.ariaLabel, /返回/);
+  assert.equal(prevInitial.external.iconId, 'i-external');
+  assert.equal(prevInitial.shield.iconId, 'i-shield-check');
+  for (const key of ['split', 'fullscreen', 'back', 'external', 'shield']) {
+    assert.equal(prevInitial[key].ownCount, 1, `${key} renders exactly one host icon`);
+    assert.equal(prevInitial[key].origVisible, 0, `${key} hides upstream svg`);
+  }
+
+  // Fullscreen round-trip x2 (regression guard against React removeChild / rightbar.session crash)
+  const fsBtn = preview.locator('button[data-sidebar-right-mode]').first();
+  await fsBtn.click();
+  await until(async () => (await readPreviewIcons()).fullscreen?.iconId === 'i-exit-fullscreen', 'fullscreen entered (i-exit-fullscreen)', 10000);
+  await fsBtn.click();
+  await until(async () => (await readPreviewIcons()).fullscreen?.iconId === 'i-fullscreen', 'fullscreen exited (i-fullscreen)', 10000);
+  await fsBtn.click();
+  await until(async () => (await readPreviewIcons()).fullscreen?.iconId === 'i-exit-fullscreen', 'fullscreen re-entered', 10000);
+  await fsBtn.click();
+  await until(async () => (await readPreviewIcons()).fullscreen?.iconId === 'i-fullscreen', 'fullscreen re-exited', 10000);
+
+  // Shield toggle round-trip (i-shield-check <-> i-shield-off)
+  const shieldBtn = preview.locator('[class*="_toolbar"] button[aria-pressed]').first();
+  await shieldBtn.click();
+  await until(async () => (await readPreviewIcons()).shield?.iconId === 'i-shield-off', 'shield toggled to i-shield-off', 10000);
+  await shieldBtn.click();
+  await until(async () => (await readPreviewIcons()).shield?.iconId === 'i-shield-check', 'shield restored to i-shield-check', 10000);
+
+  const prevAfter = await readPreviewIcons();
+  assert.equal(prevAfter.addressVisible, true, 'preview body remains mounted after fullscreen & shield round-trips');
+
+  // Return to canvas via i-return-canvas button
+  await preview.locator('[data-sidebar-right-toggle]').first().click();
+  await delay(300);
+
+  // =========================================================================
+  // 3. Fault fallback path: dual-frame block -> navigation, new/switch session,
+  //    send message & upstream whale MUST work (whale here = fallback success);
+  //    unblock -> live recovery; upstream class drift -> clean teardown
+  // =========================================================================
+  blockingOrb = true;
+  blockedLog.length = 0;
+  await page.evaluate(() => {
+    const f = [...document.querySelectorAll('#agentPreviewDock iframe')].find(x => !x.hidden);
+    if (!f) throw Error('visible panel iframe missing');
+    f.contentWindow.location.reload();
+  });
+  await delay(600);
+  const blocked = await waitPanelAndConv();
+  await delay(400);
+
+  const blockedParent = blockedLog.some(item => item.frameUrl.includes('/__agent/ui/'));
+  const blockedConv = blockedLog.some(item => /\/__agent\/[0-9a-f-]{36}\//.test(item.frameUrl));
+  assert.ok(blockedParent, 'parent panel matrix-orb.js request was blocked');
+  assert.ok(blockedConv, 'conversation frame matrix-orb.js request was blocked');
+
+  // Navigation still opens, creates a new session, and switches sessions under block
+  await openDrawer(blocked.panel);
+  await blocked.panel.locator('#agentNavigation .nav-new').first().click();
+  await delay(500);
+  await openDrawer(blocked.panel);
+  const threads = blocked.panel.locator('#agentNavigation .nav-thread-pick');
+  const threadCount = await threads.count();
+  assert.ok(threadCount >= 2, `new session created under block (count=${threadCount})`);
+  await threads.nth(1).click();
+  await delay(300);
+  await openDrawer(blocked.panel);
+  await threads.nth(0).click();
+  await delay(300);
+
+  // Send message under block and confirm upstream whale fallback succeeds
+  const blockedComposer = blocked.conv.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  await blockedComposer.click();
+  const msg2 = 'FT164-' + randomBytes(6).toString('hex');
+  await blockedComposer.pressSequentially(msg2, {delay: 8});
+  await blockedComposer.press('Enter');
+  const gate2Open = await waitGate(msg2 + '.stream-open');
+  await until(() => blocked.conv.evaluate(() => Boolean(document.querySelector('[data-chat-running]:not([data-holding])'))), 'blocked turn running', 20000);
+  await openDrawer(blocked.panel);
+  await delay(250);
+
+  const fallbackSnap = await blocked.conv.evaluate(() => {
+    const icon = document.querySelector('[data-chat-running] [class*="_runningIcon"]');
+    const anim = icon?.querySelector('[class*="_runningWhaleAnimated"]');
+    const csAnim = anim ? getComputedStyle(anim) : null;
+    return {
+      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
+      orbCircles: document.querySelectorAll('svg[data-ft-matrix-orb] circle').length,
+      animDisplay: csAnim?.display || null,
+      animMask: csAnim?.maskImage || csAnim?.webkitMaskImage || null,
+    };
+  });
+  assert.equal(fallbackSnap.orbActive, false, 'orb host stays inactive when blocked');
+  assert.equal(fallbackSnap.orbCircles, 0, 'no broken orb circles when blocked');
+  assert.equal(fallbackSnap.animDisplay, 'block', 'FALLBACK SUCCESS: upstream animated whale visible when blocked');
+  assert.ok(fallbackSnap.animMask && fallbackSnap.animMask !== 'none', 'upstream whale mask intact when blocked');
+
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await delay(150);
+  const fallbackStillDisplay = await blocked.conv.evaluate(() => {
+    const still = document.querySelector('[data-chat-running] [class*="_runningWhaleStill"]');
+    return still ? getComputedStyle(still).display : null;
+  });
+  assert.notEqual(fallbackStillDisplay, 'none', 'FALLBACK SUCCESS: upstream static whale visible in reduced motion when blocked');
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await delay(150);
+
+  // Lift block -> live recovery of BOTH orbs
+  blockingOrb = false;
+  const recovered = await until(async () => {
+    const convOk = await blocked.conv.evaluate(() => {
+      const host = document.querySelector('[data-ft-orb-active]');
+      const circles = host ? host.querySelectorAll('svg[data-ft-matrix-orb] circle').length : 0;
+      const anim = host?.querySelector('[class*="_runningWhaleAnimated"]');
+      return host && circles === 36 && anim && getComputedStyle(anim).display === 'none' ? circles : 0;
+    });
+    const panelOk = await blocked.panel.evaluate(() => document.querySelectorAll('.nav-working svg[data-ft-matrix-orb] circle').length);
+    return convOk === 36 && panelOk === 36 ? {convCircles: convOk, panelCircles: panelOk} : null;
+  }, 'both orbs recovered live after unblocking matrix-orb.js', 12000, 200);
+
+  // Simulate upstream class rename on mounted node -> host tears down cleanly
+  const driftTeardown = await blocked.conv.evaluate(async () => {
+    const whale = document.querySelector('[data-ft-orb-active] [class*="_runningWhaleAnimated"]');
+    if (!whale) return null;
+    const origClass = whale.className;
+    whale.className = 'drifted-upstream-class';
+    await new Promise(r => setTimeout(r, 80));
+    const afterDrift = {
+      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
+      orbHosts: document.querySelectorAll('[data-ft-matrix-orb-host]').length,
+    };
+    whale.className = origClass;
+    await new Promise(r => setTimeout(r, 80));
+    const afterRestore = {
+      orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
+      orbHosts: document.querySelectorAll('[data-ft-matrix-orb-host]').length,
+    };
+    return {afterDrift, afterRestore};
+  });
+  assert.deepEqual(driftTeardown?.afterDrift, {orbActive: false, orbHosts: 0}, 'upstream class drift cleanly removes host orb');
+  assert.deepEqual(driftTeardown?.afterRestore, {orbActive: true, orbHosts: 1}, 'matching class re-mounts host orb');
+
+  // Finish turn 2 cleanly
+  await writeFile(gate2Open + '.release', '', {flag: 'wx'});
+  const gate2Tool = await waitGate(msg2 + '.tool-result');
+  await writeFile(gate2Tool + '.release', '', {flag: 'wx'});
+  await until(() => blocked.conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 2 ended', 25000);
+
+  const reactErrors = consoleErrors.filter(line => /removeChild|rightbar\.session|NotFoundError/i.test(line));
+  assert.deepEqual(pageErrors, [], 'zero pageerrors: ' + JSON.stringify(pageErrors));
+  assert.deepEqual(reactErrors, [], 'zero React unmount console errors: ' + JSON.stringify(reactErrors));
+
+  console.log(JSON.stringify({
+    pass: true,
+    normalPath: {
+      samples: watchResult.samples,
+      firstVisibleMs: watchResult.firstVisibleMs,
+      whaleViolations: 0,
+      blankViolations: 0,
+      darkText: darkSnap.text,
+      timerUpdatedText: timerSnap.text,
+      lightThemeApplied: lightSnap.theme === 'light',
+      reducedMotionStatic: true,
+      navSymbolsChecked: NAV_SYMBOLS.length,
+      previewIcons: ['i-split', 'i-fullscreen/i-exit-fullscreen', 'i-return-canvas', 'i-external', 'i-shield-check/i-shield-off'],
+    },
+    fallbackPath: {
+      blockedParent,
+      blockedConv,
+      threadCount,
+      upstreamAnimatedWhaleVisible: fallbackSnap.animDisplay === 'block',
+      upstreamStaticWhaleVisibleInReducedMotion: fallbackStillDisplay !== 'none',
+      liveRecovery: recovered,
+      classDriftTeardown: true,
+    },
+    pageErrors: 0,
+    reactErrors: 0,
+  }));
+} finally {
+  await app?.close().catch(() => {});
+  await rm(gateDir, {recursive: true, force: true});
+  await rm(userData, {recursive: true, force: true});
+}

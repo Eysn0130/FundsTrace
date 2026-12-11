@@ -5,6 +5,11 @@
 // services (sessions, workspaces, model directories, permission presets,
 // theme, locale) to that panel. Messages, Markdown, streaming events, tool,
 // approval, question, subagent and job views stay upstream.
+const PREWARM_ORB = !location.hash.startsWith('#ft-preview=')
+  && location.hash !== '#fundstrace-plugins'
+  && location.hash !== '#fundstrace-schedules'
+  ? import('/__agent/ui/navigation/matrix-orb.js').catch(() => null)
+  : null;
 window.__ModuleLoader__.load({
   id: '@fundstrace/embed',
   factory(require) {
@@ -658,6 +663,7 @@ window.__ModuleLoader__.load({
               try { ctx.theme.setFontFamily(role, typeof font.family === 'string' ? font.family : ''); } catch { /* Keep. */ }
             }
             mirrorAppearance();
+            syncOrb();
             if (tokens) {
               restoreTokens();
               restoreTokens = ctx.theme.overrideTokens('fundstrace', tokens);
@@ -821,7 +827,7 @@ function composerSkin(ctx, getActivity) {
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
-    themeWatch = new MutationObserver(mirrorAppearance);
+    themeWatch = new MutationObserver(() => { mirrorAppearance(); orb.sync(); });
     themeWatch.observe(window.parent.document.documentElement, {attributes: true, attributeFilter: ['style', 'class', 'data-ft-theme', 'data-ft-accent', 'data-ft-translucency']});
   } catch { /* Not inside the FundsTrace panel. */ }
   // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.
@@ -981,9 +987,11 @@ function runningOrb(getActivity) {
   const ensureModule = () => {
     if (disposed || mountFn || loading || Date.now() < retryAt) return;
     loading = true;
-    const spec = attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts;
+    const req = attempts === 0 && PREWARM_ORB
+      ? PREWARM_ORB
+      : import(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts);
     attempts++;
-    import(spec).then(mod => {
+    req.then(mod => {
       loading = false;
       if (disposed) return;
       if (typeof mod?.mountMatrixOrb === 'function') { mountFn = mod.mountMatrixOrb; sync(); }
