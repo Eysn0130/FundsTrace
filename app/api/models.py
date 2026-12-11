@@ -2093,9 +2093,10 @@ class ColumnQuestionState(ContractModel):
     class: `improvable` (a rule, tool or material is missing), `undecidable`
     (the original cannot settle it) or `unfinished` (models unavailable, out
     of time or budget, or not investigated to the end). Cells past the
-    question limit are listed (`question_limit`); cells offered from the
-    user's confirmed memory are not. A question that went stale while queued
-    is `undecided` until the cell asks again."""
+    question limit are listed (`question_limit`) and cannot be asked again in
+    0.2.1; cells offered from the user's confirmed memory are not listed. A
+    question that failed or went stale while queued is `undecided` until the
+    cell asks again; any other undecided cell is the user's own choice."""
     position: str
     member_path: str
     header_row: int

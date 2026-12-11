@@ -63,8 +63,7 @@ QUESTION_LIMIT = "question_limit"
 # The question limit is a budget, and a column decided meanwhile was not asked: unfinished.
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
-registry.register_reasons(import_columns.REASONS - {"heading_not_single_line", "too_many_columns", "no_open_columns"}
-                          | {QUESTION_LIMIT})
+registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
 
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
@@ -518,7 +517,8 @@ def cells(app, case_id, import_id, revision):
             # A staged answer stands even where a later binding ended without one.
             cell["state"] = DECIDED
         elif outcome is not None:
-            # Every other ending, a stale question included, waits for the user's ask at the cell.
+            # Every other ending: a failed or stale question may be asked again at the cell,
+            # a settled one (or one past the limit) is the user's own choice there.
             cell.update(state=UNDECIDED, reason=reason, reason_class=registry.reason_class(reason))
         shown.append(cell)
     return shown

@@ -354,6 +354,7 @@ def test_a_stale_ending_and_a_failure_show_undecided_until_the_cell_asks_again(c
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
+
     def shown():
         return {item["field"]: (item["state"], item["reason"], item["reason_class"])
                 for item in staged(client, case, view).json()["questions"]}
@@ -375,6 +376,9 @@ def test_import_reasons_keep_their_classes():
     assert registry.reason_class("too_many_columns") == "improvable"
     assert registry.reason_class("no_open_columns") == "undecidable"
     assert registry.reason_class(import_queue.QUESTION_LIMIT) == "unfinished"
+    assert registry.reason_class("column_already_decided") == "unfinished"
+    assert import_columns.REASONS <= {"heading_not_single_line", "too_many_columns", "no_open_columns",
+                                      "column_already_decided"}
 
 
 def test_another_case_or_revision_has_no_questions(client, make_case, models):
