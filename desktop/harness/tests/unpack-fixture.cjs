@@ -1,8 +1,15 @@
 'use strict';
 // Synthetic acceptance stand-in for runtime-unpack.cjs: FT_HARNESS_UNPACK_FIXTURE=slow prepares over about 4 s and
-// then hands over the development stage; =fail reports a failure with a reason code.
+// then hands over the development stage; =fail reports a failure with a reason code. =real runs the product's own
+// runtime-unpack.cjs on an archive of the development stage (harness/tests/unpack-joint.mjs builds it): the system
+// tar unpacks it into FT_HARNESS_UNPACK_LOCAL and the reviewed verifier checks every file.
 function runtimeUnpack({ notify }) {
   const mode = process.env.FT_HARNESS_UNPACK_FIXTURE;
+  if (mode === 'real') {
+    return require('../../runtime-unpack.cjs').runtimeUnpack({ notify, resourcesPath: process.env.FT_HARNESS_UNPACK_RESOURCES,
+      localAppData: process.env.FT_HARNESS_UNPACK_LOCAL, tar: process.env.FT_HARNESS_UNPACK_TAR || '/usr/bin/tar',
+      shorten: async folder => folder });
+  }
   const total = 40;
   let state = { state: 'idle', done: 0, total };
   let started = null;

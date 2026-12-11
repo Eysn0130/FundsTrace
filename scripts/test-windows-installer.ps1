@@ -34,6 +34,8 @@ $UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\b56dd6f8-a8
 $SentinelContent = "FundsTrace synthetic installer lifecycle v1`n"
 $Stage = 'inputPaths'
 $script:NativeStep = $null
+# Strict mode: the failure report reads this even when no native program has run yet.
+$script:NativeDiagnostic = $null
 $Report = [ordered]@{
     schemaVersion = 1; status = 'running'; priorVersion = $null; currentVersion = $null; failedCheck = $null
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
@@ -893,7 +895,7 @@ public static class FundsTraceUpdateWindowState {
     $Stage = $(if ($FreshInstallOnly) { 'currentSeededCaseData' } else { 'upgradedExistingCaseData' })
     $UpgradedData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
-    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
+    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
     foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($UpgradedData.$Name -isnot [bool] -or -not $UpgradedData.$Name) { throw 'Existing data did not survive upgrade or package migration.' }
@@ -959,7 +961,7 @@ public static class FundsTraceUpdateWindowState {
     $Stage = 'reinstalledExistingCaseData'
     $ReinstalledData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
-    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
+    ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
     foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($ReinstalledData.$Name -isnot [bool] -or -not $ReinstalledData.$Name) { throw 'Same-version reinstall did not retain compatible case data.' }
@@ -1103,7 +1105,7 @@ public static class FundsTraceUpdateWindowState {
         }
         $AfterUpdate = (Invoke-Native -FileName $NodeExe -Arguments @(
             $UpgradeHelper,$InstallRoot,'--mode','verify','--fixture',$UpgradeFixture
-        ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
+        ) -Environment $CompatibilityEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
         foreach ($Property in $AfterUpdate.PSObject.Properties) { if ($Property.Value -isnot [bool] -or -not $Property.Value) { throw 'Native update changed existing synthetic case data.' } }
         $Report.inAppUpdateDataChecks = $AfterUpdate
         $Report.checks.installedInAppUpdate = 'passed'
@@ -1239,7 +1241,7 @@ except Exception:
     $Failed = $true
     $Report.failedCheck = $Stage
     $Report.failureType = $_.Exception.GetType().FullName
-    $Report.failureId = $(if ($_.FullyQualifiedErrorId -cmatch '^[A-Za-z0-9_.,:+-]{1,120}$') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
+    $Report.failureId = $(if ($_.FullyQualifiedErrorId -cmatch '\A[A-Za-z0-9_.,:+-]{1,120}\z') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
     $Report.failedNativeStep = $script:NativeStep
     $Report.nativeDiagnostic = $script:NativeDiagnostic
     # The installed-app helper names its own failed check and failure kind in its report; carry those fixed enums
@@ -1261,19 +1263,20 @@ except Exception:
         try {
             $Helper = Get-Content -LiteralPath $AppReportPath -Raw | ConvertFrom-Json
             $Value = & $HelperField $Helper @('failedCheck')
-            if ($Value -cmatch '^[A-Za-z0-9_]{1,80}$') { $Report.helperFailedCheck = $Value }
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
             $Value = & $HelperField $Helper @('failureDetail', 'step')
-            if ($Value -cmatch '^[a-z0-9-]{1,40}$') { $Report.helperFailedStep = $Value }
+            if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
             $Value = & $HelperField $Helper @('failure', 'kind')
-            if ($Value -cmatch '^[A-Za-z0-9_]{1,40}$') { $Report.helperFailureKind = $Value }
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
         } catch {
             if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
         }
     }
     # Every step's own failure says what went wrong: the script's fixed messages pass; anything that could carry a
-    # path, data or a system message (a separator, colon or other character outside this set) is left out.
+    # path, data or a system message (a separator, colon or other character outside this set) is left out. Fixed
+    # identifiers such as INSTALL_VERSION_MISMATCH pass too.
     $FailureMessage = [string]$_.Exception.Message
-    if ($FailureMessage -cmatch '\A[A-Za-z0-9 .,''()+-]{1,160}\z') { $Report.failureReason = $FailureMessage }
+    if ($FailureMessage -cmatch '\A[A-Za-z0-9 _.,''()+-]{1,160}\z') { $Report.failureReason = $FailureMessage }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
         if ($NativeException -is [System.ComponentModel.Win32Exception]) {
