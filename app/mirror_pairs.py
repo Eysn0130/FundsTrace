@@ -3852,6 +3852,7 @@ def rule_pairs(case_id, flow_ids):
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
           and p.rule in ('120s','same_day','three_day')""", [case_id, named])
     result = {}
+    from . import event_resolution
     references = event_resolution.declared_references(
         case_id, sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})) if found else {}
     for row in found:

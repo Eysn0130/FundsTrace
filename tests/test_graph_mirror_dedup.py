@@ -8,7 +8,6 @@ derive expectations. Both original records always remain listed and tracked.
 Clocks start at 10:00: a 00:00:00 record without time evidence has date
 precision only and follows the same-day rule instead (test_ledger_mirror_pairs).
 """
-from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -20,37 +19,30 @@ ISO = {"CNY", "USD"}
 
 
 def fold_oracle(rows):
-    """Return the IDs the 120-second and three-day rules fold.
+    """Return the IDs the rules fold (v21: an independent copy, not production code).
 
-    Of the records the 120-second rule leaves, a payer's and a payee's record of
-    one key, of one time basis, within 3 natural days of each other and each the
-    other's only such record, fold too (F35, ruling P2; the later one is folded).
-    Others of one key on opposite own ledgers within 10 days form pending groups
-    that count as recorded until judged (P0-3, maintainer decision 2026-12-02),
-    so they fold nothing here.
+    These synthetic ledgers carry no balance column, so no order or same-day proof holds (W5) and the
+    three-day rule, which needs a closed interval, never folds. Only one declared serial proves a pair: a
+    payer's and a payee's record of one key and one time basis, each the only record of its ledger in that
+    relation writing the serial, at most 120 seconds apart (shown seconds; a fraction is truncated). The
+    later one is folded. Every other record counts as recorded until judged.
     """
-    folded, paired = _rule_folds(rows)
-    # Both ledgers cover every day between the two records, beyond either record's own day (review of b57bdd9).
-    days = {}
+    folded = set()
+    by_serial = {}
     for row in rows:
-        if row["trade_time"] is not None and row.get("self_account"):
-            seen = days.setdefault(row["self_account"], [row["trade_time"].date()] * 2)
-            seen[0], seen[1] = min(seen[0], row["trade_time"].date()), max(seen[1], row["trade_time"].date())
-
-    def covered(one, other):
-        low, high = sorted((one["trade_time"].date(), other["trade_time"].date()))
-        return all(days[row["self_account"]][0] < low and high < days[row["self_account"]][1] for row in (one, other))
-
-    left = [row for row in rows if row["id"] not in paired and row["trade_time"] is not None and _own_side(row)]
-    near = lambda one, other: (_own_side(one) != _own_side(other)
-                               and (one["payer_account"], one["payee_account"], one["amount"], one["currency"])
-                               == (other["payer_account"], other["payee_account"], other["amount"], other["currency"])
-                               and abs((one["trade_time"].date() - other["trade_time"].date()).days) <= 3)
-    for row in left:
-        [other, *more] = [other for other in left if near(row, other)] or [None]
-        if (other is not None and not more and [item for item in left if near(other, item)] == [row]
-                and (row.get("trade_time_utc") is None) == (other.get("trade_time_utc") is None) and covered(row, other)):
-            folded.add(max((row, other), key=lambda item: (item["trade_time"], item["id"]))["id"])
+        side = _own_side(row)
+        serial = (row.get("trade_no") or "").strip()
+        if side is None or row["trade_time"] is None or not serial:
+            continue
+        key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"], serial)
+        by_serial.setdefault(key, {}).setdefault(side, []).append(row)
+    for sides in by_serial.values():
+        if len(sides.get("payer", ())) != 1 or len(sides.get("payee", ())) != 1:
+            continue
+        [payer], [payee] = sides["payer"], sides["payee"]
+        apart = abs(payer["trade_time"].replace(microsecond=0) - payee["trade_time"].replace(microsecond=0))
+        if apart <= timedelta(seconds=120) and (payer.get("trade_time_utc") is None) == (payee.get("trade_time_utc") is None):
+            folded.add(max((payer, payee), key=lambda item: (item["trade_time"], item["id"]))["id"])
     return folded
 
 
@@ -60,31 +52,6 @@ def _own_side(row):
             or row["payer_account"] == row["payee_account"] or row["amount"] is None or row["amount"] <= 0):
         return None
     return "payer" if own == row["payer_account"] else "payee" if own == row["payee_account"] else None
-
-
-def _rule_folds(rows):
-    """The 120-second FIFO alone: (folded IDs, IDs of both members of each pair)."""
-    ordered = sorted((row for row in rows if row["trade_time"] is not None),
-                     key=lambda row: (row["trade_time"], row["id"]))
-    queues, folded, paired = {}, set(), set()
-    for row in ordered:
-        own = row.get("self_account") or ""
-        if (row["currency"] not in ISO or not row["payer_account"] or not row["payee_account"]
-                or row["payer_account"] == row["payee_account"] or own not in (row["payer_account"], row["payee_account"])
-                or row["amount"] is None or row["amount"] <= 0):
-            continue
-        key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
-        stamp = row["trade_time"].replace(microsecond=0)
-        queue = queues.setdefault(key, deque())
-        while queue and stamp - queue[0][0] > timedelta(seconds=120):
-            queue.popleft()
-        if queue and queue[0][1] != own:
-            _, _, kept = queue.popleft()
-            folded.add(row["id"])
-            paired.update((kept, row["id"]))
-        else:
-            queue.append((stamp, own, row["id"]))
-    return folded, paired
 
 
 def rebuild(database, case_id):
@@ -180,7 +147,9 @@ def assert_graph(graph, rows):
     (["SYN-A", "SYN-B"], 1),
     (["SYN-A", "SYN-A"], 2),
     (["SYN-A", "SYN-B", "SYN-A", "SYN-B"], 2),
-    (["SYN-A", "SYN-A", "SYN-B", "SYN-B"], 2),
+    # Consecutive records share a serial (v21): here each serial is written twice by one ledger, which proves
+    # nothing, so all four count.
+    (["SYN-A", "SYN-A", "SYN-B", "SYN-B"], 4),
     (["SYN-A", "SYN-B", "SYN-B", "SYN-A"], 2),
     # Undeclared ledgers were previously paired; approved G01 keeps all of
     # these independent facts because no opposite ledger owner is established.
@@ -190,8 +159,9 @@ def assert_graph(graph, rows):
     (["SYN-A", "SYN-B", "SYN-C"], 2),
 ])
 def test_each_record_can_only_mirror_one_other_record(client, database, make_case, ledgers, expected_count):
-    graph, candidates = seed_graph(client, database, make_case, [{"self_account": ledger} for ledger in ledgers])
-    # The original FIFO heuristic is tested directly; it does not certify these events.
+    graph, candidates = seed_graph(client, database, make_case, [{"self_account": ledger, "trade_no": f"SYN-T{index // 2}"}
+                                                                 for index, ledger in enumerate(ledgers)])
+    # The oracle is tested directly; it does not certify these events.
     assert len(candidates) == expected_count
     assert sum(row["amount"] for row in candidates) == Decimal(expected_count * 100)
 
@@ -215,26 +185,26 @@ def test_unproven_owners_do_not_consume_the_valid_fifo(client, database, make_ca
     # The two established A/B mirrors still pair 0/120 and 110/220.
     # Unknown/third-party rows are independently retained, never FIFO entries.
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": "SYN-A", "second": 0},
-        {"self_account": "", "second": 1},
-        {"self_account": "SYN-C", "second": 2},
-        {"self_account": "SYN-A", "second": 110},
-        {"self_account": None, "second": 119},
-        {"self_account": "SYN-B", "second": 120},
-        {"self_account": "SYN-B", "second": 220},
+        {"self_account": "SYN-A", "second": 0, "trade_no": "SYN-X"},
+        {"self_account": "", "second": 1, "trade_no": "SYN-X"},
+        {"self_account": "SYN-C", "second": 2, "trade_no": "SYN-Y"},
+        {"self_account": "SYN-A", "second": 110, "trade_no": "SYN-Y"},
+        {"self_account": None, "second": 119, "trade_no": "SYN-Y"},
+        {"self_account": "SYN-B", "second": 120, "trade_no": "SYN-X"},
+        {"self_account": "SYN-B", "second": 220, "trade_no": "SYN-Y"},
     ])
     assert len(candidates) == 5
     assert sum(row["amount"] for row in candidates) == Decimal("500.00")
 
 
 def test_pairing_uses_time_then_id_and_oldest_unmatched_record(client, database, make_case):
-    # Import order differs from time order. FIFO pairs 0/120 and 110/220;
+    # Import order differs from time order. The serials pair 0/120 and 110/220;
     # choosing the nearest record would leave the final mirror unpaired.
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": "SYN-B", "second": 220},
-        {"self_account": "SYN-A", "second": 110},
-        {"self_account": "SYN-B", "second": 120},
-        {"self_account": "SYN-A", "second": 0},
+        {"self_account": "SYN-B", "second": 220, "trade_no": "SYN-Y"},
+        {"self_account": "SYN-A", "second": 110, "trade_no": "SYN-Y"},
+        {"self_account": "SYN-B", "second": 120, "trade_no": "SYN-X"},
+        {"self_account": "SYN-A", "second": 0, "trade_no": "SYN-X"},
     ])
     assert len(candidates) == 2
     assert sum(row["amount"] for row in candidates) == Decimal("200.00")
@@ -246,8 +216,10 @@ def test_pairing_uses_time_then_id_and_oldest_unmatched_record(client, database,
 @pytest.mark.parametrize("seconds,rules,counted,pending", [(120, {"120s"}, 1, 0), (120.9, {"120s"}, 1, 0), (121, set(), 2, 1)])
 def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, rules, counted, pending):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": "SYN-A", "second": 0},
-        {"self_account": "SYN-B", "second": seconds},
+        # Off the whole minute: a record shown at hh:mm:00 may have lost its seconds and stand anywhere in
+        # that minute (v21), which would bring a payee 121 seconds later within reach.
+        {"self_account": "SYN-A", "second": 1, "trade_no": "SYN-X"},
+        {"self_account": "SYN-B", "second": 1 + seconds, "trade_no": "SYN-X"},
     ])
     assert len(candidates) == counted
     case_id = database.q_raw("select case_id from flows order by id desc limit 1")[0]["case_id"]
@@ -260,7 +232,7 @@ def test_existing_120_second_boundary_is_preserved(client, database, make_case, 
 @pytest.mark.parametrize("currencies,expected_count", [(["CNY", "USD"], 2), ([None, ""], 2), (["CNY", "CNY"], 1)])
 def test_same_amount_currency_matching_requires_one_iso_currency(client, database, make_case, currencies, expected_count):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": ledger, "currency": currency}
+        {"self_account": ledger, "currency": currency, "trade_no": "SYN-X"}
         for ledger, currency in zip(["SYN-A", "SYN-B"], currencies)
     ])
     assert len(candidates) == expected_count
@@ -268,7 +240,8 @@ def test_same_amount_currency_matching_requires_one_iso_currency(client, databas
 
 def test_equal_timestamps_and_null_times_are_handled_without_losing_records(client, database, make_case):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": ledger, "second": 0} for ledger in ["SYN-A", "SYN-B", "SYN-A", "SYN-B"]
+        {"self_account": ledger, "second": 0, "trade_no": f"SYN-T{index // 2}"}
+        for index, ledger in enumerate(["SYN-A", "SYN-B", "SYN-A", "SYN-B"])
     ] + [{"self_account": ledger, "trade_time": None} for ledger in ["SYN-A", "SYN-B"]])
     assert len(candidates) == 4
     assert sum(row["amount"] for row in candidates) == Decimal("400.00")
@@ -276,10 +249,12 @@ def test_equal_timestamps_and_null_times_are_handled_without_losing_records(clie
 
 def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, database, make_case):
     case_id = make_case("Synthetic incrementally tracked mirrors")
+    # Each transfer's two records carry one serial (v21: with no balance column only a declared serial proves
+    # the pair; by order alone the four records would wait for 2+1).
     ids = [database.q("""
-        insert into flows(case_id, trade_time, payer_account, payee_account, amount, currency, self_account)
-        values (?, ?, 'SYN-A', 'SYN-B', 100.00, 'CNY', ?) returning id
-    """, [case_id, datetime(2026, 1, 1, 10) + timedelta(seconds=second), ledger])[0]["id"]
+        insert into flows(case_id, trade_time, payer_account, payee_account, amount, currency, self_account, trade_no)
+        values (?, ?, 'SYN-A', 'SYN-B', 100.00, 'CNY', ?, ?) returning id
+    """, [case_id, datetime(2026, 1, 1, 10) + timedelta(seconds=second), ledger, f"SYN-SERIAL-{second // 2}"])[0]["id"]
         for second, ledger in enumerate(["SYN-A", "SYN-B", "SYN-A", "SYN-B"])]
     rebuild(database, case_id)
     for index, expected_count in enumerate([1, 1, 2, 2]):
@@ -299,9 +274,9 @@ def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, dat
 
 def test_currencies_and_decimal_cents_remain_separate(client, database, make_case):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": ledger, "currency": currency, "amount": Decimal(amount)}
-        for currency, amount in [("CNY", "9999999999999999.99"), ("CNY", "9999999999999999.99"),
-                                  ("USD", "0.01"), (None, "0.10"), ("", "0.20")]
+        {"self_account": ledger, "currency": currency, "amount": Decimal(amount), "trade_no": f"SYN-{index}"}
+        for index, (currency, amount) in enumerate([("CNY", "9999999999999999.99"), ("CNY", "9999999999999999.99"),
+                                                    ("USD", "0.01"), (None, "0.10"), ("", "0.20")])
         for ledger in ["SYN-A", "SYN-B"]
     ])
     # CNY 2 folds, USD 1 fold; unknown currencies never fold (v0.1.14: 5).
@@ -316,7 +291,7 @@ def test_currencies_and_decimal_cents_remain_separate(client, database, make_cas
 
 def test_different_counterparties_and_reverse_direction_never_pair(client, database, make_case):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"payer_account": source, "payee_account": target, "self_account": ledger}
+        {"payer_account": source, "payee_account": target, "self_account": ledger, "trade_no": f"SYN-{source}-{target}"}
         for source, target in [("SYN-A", "SYN-B"), ("SYN-A", "SYN-C"), ("SYN-B", "SYN-A")]
         for ledger in [source, target]
     ])

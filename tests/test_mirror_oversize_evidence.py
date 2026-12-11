@@ -7,6 +7,14 @@ between records that differ is left to the user. External review of main
 a7a8b6d found a component of 66 records paired against that order. All rows
 are synthetic; expected pairings are the synthetic issuer's truth.
 
+v21 (axioms W2/W3/W5, coordinator 12-11): an order number in a free-text
+summary is no positive evidence, and an order (乙) or same-day (丙) proof
+holds only when every record of the window can meet its order counterpart
+alone. In every block below a payment may meet several receipts, so the
+rules fold nothing: the block waits for the same-pair 2+1 with a dot and
+counts each record (the pairings in the truth are what 2+1 should find).
+The numbers below are v21's; the v20 ones they replace are noted inline.
+
 1. 33 CNY 100.00 payments out of SYN-A's own ledger, one a second from
    10:00:00, each received 60 seconds later in SYN-B's own ledger. Both
    tables declare 记账顺序号 and balances that chain. Every pair names the
@@ -112,26 +120,27 @@ def truth(size):
 def test_a_shared_order_number_is_never_taken_by_a_record_naming_none(client, make_case, order, size):
     # Three payments and three receipts are the same case under 64 records.
     cid = build(client, make_case, *orders_case(order, size))
-    value = track(client, cid, ["SYN-A-P003", "SYN-B-Q003"])
-    assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
-    # The two records without an order number are each other's counterpart.
-    value = track(client, cid, ["SYN-A-P002", "SYN-B-Q002"])
-    assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
-    assert folded_pairs(client, cid) == truth(size)
+    # v20: each pair folded, 1 笔 100.00 with no dot; v21: the order numbers prove nothing and no
+    # record meets its counterpart alone, so the pair counts twice and waits with its dot.
+    for n in (3, 2):
+        value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
+        assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+    assert folded_pairs(client, cid) == set()
     value = track_all(client, cid)
-    assert edges(value) == [(size, f"{100 * size}.00")] and value["mirror_pending"] == []
+    assert edges(value) == [(2 * size, f"{200 * size}.00")] and len(value["mirror_pending"]) == 1
     count, totals, folded = stats(client, cid)
-    assert (count["upper"], totals, folded) == (size, [{"currency": "CNY", "amount": f"{100 * size}.00"}], size)
+    assert (count["upper"], totals, folded) == (2 * size, [{"currency": "CNY", "amount": f"{200 * size}.00"}], 0)
 
 
 @pytest.mark.parametrize("order", ["in-order", "reversed"])
 def test_two_pairs_without_numbers_each_keep_their_counterpart(client, make_case, order):
     # Review of 4ec3ccf, low 3: P002/Q002 and P017/Q017 both name no order.
     cid = build(client, make_case, *orders_case(order, missing=(2, 17)))
+    # v20: every pair folded; v21: the block waits (module docstring).
     for n in (2, 3, 16, 17, 18):
         value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
-        assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
-    assert folded_pairs(client, cid) == truth(33)
+        assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+    assert folded_pairs(client, cid) == set()
 
 
 @pytest.mark.parametrize("size", [31, 34], ids=["62-members", "68-members"])
@@ -150,10 +159,12 @@ def test_date_only_payments_keep_the_receipt_naming_their_order(client, make_cas
     receipts += [("SYN-B-Q999", "2026-01-04 09:30:00", "2.00", "转账", size + 1)]
     cid = build(client, make_case, [(*row[:4], order) for order, row in enumerate(payments, 1)],
                 [(*row[:4], order) for order, row in enumerate(receipts, 1)])
+    # v20: every dated pair folded; v21: date-only payments of one day each may meet every receipt that
+    # day, so the day waits (module docstring).
     for n in (2, 3):
         value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
-        assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
-    assert {pair for pair in folded_pairs(client, cid) if "SYN-A-P000" not in pair and "SYN-A-P999" not in pair} == truth(size)
+        assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+    assert {pair for pair in folded_pairs(client, cid) if "SYN-A-P000" not in pair and "SYN-A-P999" not in pair} == set()
 
 
 def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, database):
@@ -171,7 +182,9 @@ def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, d
     assert edges(track(client, cid, ["SYN-A-P003", "SYN-B-Q003"])) == [(2, "200.00")]
     before = analysis_snapshot.revision(cid)
     mirror_pairs.ensure()
-    assert edges(graph(client, cid)) == [(1, "100.00")] and folded_pairs(client, cid) == truth(33)
+    # The v8 pairs are dropped at startup; v21 folds nothing in this block (module docstring).
+    value = graph(client, cid)
+    assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1 and folded_pairs(client, cid) == set()
     assert analysis_snapshot.revision(cid) != before
     assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v21"
 
@@ -189,12 +202,14 @@ def burst(size, reverse):
 @pytest.mark.parametrize("size", [32, 33], ids=["64-members", "66-members"])
 def test_one_second_bursts_pair_by_posting_order(client, make_case, size, reverse):
     cid = build(client, make_case, *burst(size, reverse))
+    # v20: the k-th payment folded with the k-th receipt; v21: in one second every payment may meet every
+    # receipt, so the block waits (module docstring).
     for n in (1, 2, size):
         value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
-        assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
-    assert folded_pairs(client, cid) == {frozenset((f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}")) for n in range(1, size + 1)}
+        assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+    assert folded_pairs(client, cid) == set()
     value = track_all(client, cid)
-    assert edges(value) == [(size, f"{100 * size}.00")] and value["mirror_pending"] == []
+    assert edges(value) == [(2 * size, f"{200 * size}.00")] and len(value["mirror_pending"]) == 1
 
 
 # 3. Dense blocks with nothing to compare but clocks (review of 4ec3ccf, 中1) --
@@ -224,18 +239,21 @@ def test_one_transfer_a_second_received_a_minute_later_folds_every_pair(client, 
     # listing limit; each payment is booked 60 seconds before its receipt.
     cid = book_case(client, make_case, [(at(n), f"{900000 - 100 * n}.00", f"SYN-A-P{n:04d}") for n in range(size)],
                     [(at(60 + n), f"{1000 + 100 * n}.00", f"SYN-B-Q{n:04d}") for n in range(size)])
+    # v20: all pairs folded; v21: each payment may meet the receipts of two minutes, so the block waits
+    # (module docstring).
     count, totals, folded = stats(client, cid)
-    assert (count["upper"], totals, folded) == (size, [{"currency": "CNY", "amount": f"{100 * size}.00"}], size)
+    assert (count["upper"], totals, folded) == (2 * size, [{"currency": "CNY", "amount": f"{200 * size}.00"}], 0)
     items = flows(client, cid)
     for n in (0, size // 2, size - 1):
         value = track(client, cid, [f"SYN-A-P{n:04d}", f"SYN-B-Q{n:04d}"], items)
-        assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
+        assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
 
 
 @pytest.mark.parametrize("size, ordered, expected", [
-    (32, False, (32, 32, 0)),
-    # One posting place a side, its records alike: any pairing is the same.
-    (501, False, (501, 501, 0)),
+    # v20 folded alike blocks (any pairing is the same); v21: alike rows of one second repeat time, amount,
+    # direction and balance, which closes no chain (W5), and every record meets several: the block waits.
+    (32, False, (64, 0, 1)),
+    (501, False, (1002, 0, 1)),
     # Balances chain on both sides, one record more on the payer's: which
     # payment is left over is a choice between records that differ.
     (501, True, (1001, 0, 1)),
