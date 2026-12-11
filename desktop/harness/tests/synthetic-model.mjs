@@ -54,7 +54,7 @@ export function apply(ctx) {
     async *stream(options) {
       const blocks = options.messages.filter(message => message.role === 'user')
         .flatMap(message => message.content);
-      const input = blocks.findLast(block => block.type === 'text' && /^FT164-[a-f0-9]{12}$/u.test(block.text))?.text;
+      const input = blocks.findLast(block => block.type === 'text' && /^(?:FT164|FT-BASH)-[a-f0-9]{12}$/u.test(block.text))?.text;
       if (options.purpose) {
         yield* textAnswer('Synthetic session title');
         return;
@@ -84,6 +84,18 @@ export function apply(ctx) {
         return;
       }
       assert.ok(input, 'Expected a generated acceptance message');
+      if (input.startsWith('FT-BASH-')) {
+        if (options.messages.some(m => m.role === 'tool' && m.toolCallId === input)) {
+          yield* textAnswer('complete-' + input);
+          return;
+        }
+        const args = JSON.stringify({command: 'echo synthetic-command-output', description: '合成命令输出'});
+        yield {type: 'block-start', index: 0, blockType: 'tool-call'};
+        yield {type: 'tool-call-delta', index: 0, id: input, name: 'bash', argumentsDelta: args};
+        yield {type: 'block-end', index: 0, block: {type: 'tool-call', id: input, name: 'bash', arguments: args}};
+        yield {type: 'finish', reason: {kind: 'tool-calls'}};
+        return;
+      }
       const callId = 'todo-' + input;
       const result = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === callId);
       if (result) {

@@ -37,9 +37,9 @@ test('a failed first seeding is retried on the next start', async t => {
 });
 
 
-test('the Agent panel composition keeps only the embedding rows and the reporting services off', async () => {
+test('the Agent panel composition keeps the stock sidebar, trajectory and reporting rows off', async () => {
   const { disabledRows } = await import(pathToFileURL(path.join(__dirname, '..', 'harness', 'policy', 'policy.mjs')).href);
-  assert.deepEqual([...disabledRows].sort(), ['desktop-product-telemetry', 'plugin-package-inventory-deepseek', 'product-analytics', 'ui-sidebar']);
+  assert.deepEqual([...disabledRows].sort(), ['desktop-product-telemetry', 'plugin-package-inventory-deepseek', 'product-analytics', 'ui-sidebar', 'ui-trajectory']);
 });
 
 test('settings from installed versions before 0.2.1 are carried over once, never over newer ones; old choices stay', async t => {
