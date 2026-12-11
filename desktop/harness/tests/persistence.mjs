@@ -18,8 +18,13 @@ try {
   await Promise.all([settingsRoot, dataDir, bin].map(dir => mkdir(dir, {recursive: true})));
   const trashed = [];
   const trash = async file => { trashed.push(path.basename(file)); await rename(file, path.join(bin, path.basename(file))); };
-  const startHost = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
-    settingsRoot, settingsProfile: () => settings.profile(), caseRoot, dataDir, trash});
+  // As in the installed app: the local model through the data service's relay, on a new port at every start (a stand-in
+  // address only; a Host does not call the model when it starts).
+  let relayPort = 41000, relayModel = 'qwen35-4b';
+  const localModel = async () => ({baseUrl: 'http://127.0.0.1:' + (relayPort++) + '/v1', model: relayModel, apiKey: 'synthetic-relay-key'});
+  const prepare = () => prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
+    settingsRoot, settingsProfile: () => settings.profile(), caseRoot, dataDir, trash, localModel});
+  let startHost = await prepare();
   settings = workbenchSettings({startHost, settingsHome: homeFor(settingsRoot, SETTINGS_IDENTITY), idleMs: 600000});
   await settings.request('read', undefined, () => true);
   await writeFile(path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', '.credentials.yaml'), 'refs:\n  SYNTHETIC_KEY: synthetic-not-a-key\n', {mode: 0o600});
@@ -62,6 +67,22 @@ try {
   await rm(homePatch);
   host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(host.timings.reused, undefined, 'its removal too');
+  // A later start of the app: settings Host gone, everything prepared again, the relay on another port. The check is
+  // reused (the relay's address is not part of it) and the Host gets this start's address.
+  await host.stop();
+  await settings.dispose();
+  startHost = await prepare();
+  settings = workbenchSettings({startHost, settingsHome: homeFor(settingsRoot, SETTINGS_IDENTITY), idleMs: 600000});
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, 1, 'a later start with the relay on a new port reuses the check');
+  const written = await readFile(path.join(home, 'workbench.yml'), 'utf8');
+  assert.ok(written.includes('"baseURL":"http://127.0.0.1:' + (relayPort - 1) + '/v1"') && !written.includes('FT_LOCAL_MODEL_ADDRESS'),
+    'with this start\'s address');
+  // Another model is another composition.
+  await host.stop();
+  relayModel = 'd1-2b';
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, undefined, 'another model is checked again');
   const registry = JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8'));
   assert.equal(registry.dataDir, dataDir);
   assert.equal(registry.homes[name].caseKey, caseKey);

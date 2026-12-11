@@ -41,7 +41,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @()
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -1076,6 +1076,10 @@ public static class FundsTraceUpdateWindowState {
             }
             Read-AgentHostStarts $App.StandardOutput $Output $Start $Watch
             $Report.agentHostStarts = @($AgentHostStarts)
+            # A runner has no local model: a Host start there reuses its composition check more readily than an installed
+            # app whose model relay is on (its address is kept out of the check, but it is still another entry).
+            $WithModel = @($AgentHostStarts | Where-Object { $_.timings.Contains('localModel') -and $_.timings['localModel'] -eq 1 }).Count
+            $Report.agentHostStartsNote = $(if ($AgentHostStarts.Count -gt 0 -and $WithModel -eq 0) { 'No local model on this machine: these starts are optimistic for an installed app with its model.' } else { $null })
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
         }
     }
