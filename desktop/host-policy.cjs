@@ -78,6 +78,16 @@ const LLAMA_SERVER = 'funds-trace-llama-server.exe';
 const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-4b'];
 // Fully qualified: a drive (C:\) or UNC (\\server\share\) root, as the backend's PureWindowsPath.is_absolute() requires.
 const fullyQualified = value => typeof value === 'string' && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/])/.test(value);
+// The background review. The installer ships its tree as one archive (files/, profile/ and the support files) and its
+// Node under the file name excluded from Windows Error Reporting. The backend unpacks the archive into the `r` folder
+// beside the model folder, checks every file before each review and lets the review container read it.
+const REVIEW_NODE = 'fundstrace-review-node.exe';
+const REVIEW_ARCHIVE = 'review-runtime.tar';
+function reviewRuntime(resourcesPath, modelDirectory) {
+  const win = path.win32;
+  return { archive: win.join(resourcesPath, REVIEW_ARCHIVE), unpackRoot: win.join(win.dirname(modelDirectory), 'r'),
+    node: win.join(resourcesPath, 'review-runtime', REVIEW_NODE) };
+}
 function modelRuntimeConfig({ resourcesPath, localModels }) {
   try {
     const { directory, totalMemory, manifestFile } = localModels;
@@ -90,7 +100,7 @@ function modelRuntimeConfig({ resourcesPath, localModels }) {
       const { name, bytes, sha256 } = files.get(role);
       return [role, { path: path.win32.join(directory, name), bytes, sha256 }];
     }));
-    return { server, lowMemory: belowMemoryFloor(totalMemory), weights };
+    return { server, lowMemory: belowMemoryFloor(totalMemory), weights, review: reviewRuntime(resourcesPath, directory) };
   } catch { return undefined; }
 }
 function launchConfig({ packaged, platform = process.platform, arch = process.arch, resourcesPath, repoRoot, python, dataDir, synthetic = false, modelTrial = false, localModels, env = process.env }) {
@@ -147,4 +157,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { LLAMA_SERVER, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };

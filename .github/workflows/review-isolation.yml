@@ -56,7 +56,7 @@ jobs:
           python -m app.services.official_review_runtime "$stage" "$RUNNER_TEMP/review-files" darwin-arm64
           echo "FUNDS_TRACE_REVIEW_FILES=$RUNNER_TEMP/review-files" >> "$GITHUB_ENV"
       - name: Review contract with the real Harness
-        run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
+        run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_archive.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
 
   windows:
     runs-on: windows-2022
@@ -104,7 +104,7 @@ jobs:
           "FUNDS_TRACE_REVIEW_FILES=$subset" >> $env:GITHUB_ENV
           "FUNDS_TRACE_REVIEW_INSTALLATION=$stage" >> $env:GITHUB_ENV
       - name: Review contract inside the Windows container
-        run: python -m pytest tests/test_official_review_runtime.py -q -x -rA --durations=0
+        run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_archive.py -q -x -rA --durations=0
       - name: The same contract as a disposable standard user
         run: |
           ./scripts/test-review-isolation-standard-user.ps1 -Installation $env:FUNDS_TRACE_REVIEW_INSTALLATION -Node $env:FUNDS_TRACE_REVIEW_NODE -ReportDirectory (Join-Path $env:RUNNER_TEMP 'standard-user-review')
