@@ -29,12 +29,26 @@ try {
   const caseKey = '1-2026-12-01 08:00:00', name = caseHomeName(caseKey), home = path.join(caseRoot, name);
   let host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(path.dirname(host.work), home, 'the case home is named for its case incarnation');
+  assert.equal(host.timings.reused, undefined, 'a first start runs the composition check');
   assert.ok(await exists(path.join(home, 'dsh', '.credentials.yaml')), 'a running Host has the keys');
   await writeFile(path.join(host.work, '合成小结.md'), '# synthetic\n');
   await host.stop();
   assert.equal(await exists(path.join(home, 'dsh', '.credentials.yaml')), false, 'a stopped Host leaves no copy of the keys');
   host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(await readFile(path.join(host.work, '合成小结.md'), 'utf8'), '# synthetic\n', 'files persist across starts');
+  assert.equal(host.timings.reused, 1, 'a repeated start with the same inputs reuses the checked composition');
+  assert.equal(host.timings.defaultDump, undefined, 'without running the CLI checks');
+  // A changed settings profile is a new composition: checked again before the Host starts.
+  await host.stop();
+  const profileNote = path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', 'profiles', 'web', 'synthetic-note.txt');
+  await writeFile(profileNote, 'synthetic\n');
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, undefined, 'a changed profile is checked again');
+  assert.ok(host.timings.defaultDump >= 0 && host.timings.mergedDump >= 0);
+  await host.stop();
+  await rm(profileNote);
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, undefined, 'and back again');
   const registry = JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8'));
   assert.equal(registry.dataDir, dataDir);
   assert.equal(registry.homes[name].caseKey, caseKey);
@@ -52,6 +66,7 @@ try {
   const kept = await readdir(path.join(bin, name, 'workspace'));
   assert.deepEqual(kept, ['合成小结.md'], 'with its conversations and files');
   assert.equal(await exists(path.join(bin, name, 'dsh', 'profiles')), false, 'without the rebuilt profile copy');
+  assert.equal(await exists(path.join(bin, name, 'composition-check.json')), false, 'or its composition check');
   assert.deepEqual(JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8')).homes, {});
   console.log('case homes: persist, drop keys on stop, go to the Recycle Bin only when confirmed deleted');
 } finally {
