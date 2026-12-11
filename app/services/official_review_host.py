@@ -179,6 +179,7 @@ class ReviewHost:
         self._archive = None if archive is None else Path(archive)
         self._unpack_root = None if unpack_root is None else Path(unpack_root)
         self._prepare_lock = Lock()
+        self._cleaned = False
         self._failed = None
         self._failures = 0
         self.prepared = None
@@ -206,6 +207,8 @@ class ReviewHost:
             try:
                 runtime.verify_profile(self._profile)
             except ProviderError:
+                # The next `prepare` checks the whole tree again and unpacks it anew if needed.
+                self._cli = None
                 raise ReviewEnded(UNAVAILABLE) from None
             return self._cli
         try:
@@ -232,7 +235,8 @@ class ReviewHost:
         failure latched by `prepare`. The tree itself is unpacked and checked by `prepare`.
         """
         if self._archive is not None:
-            if not self._switched_on() or self._failed is not None or not self._archive.is_file():
+            if (not self._switched_on() or self._failed is not None or runtime.target() not in runtime.RECEIPTS
+                    or not self._archive.is_file()):
                 return UNAVAILABLE
             return None
         try:
@@ -244,9 +248,13 @@ class ReviewHost:
     def prepare(self):
         """Unpack the packaged review tree if needed, check every file of it, and let the container read it.
 
-        Called before each review's provider exists, outside its time limit. A tree that
-        fails its check is removed and unpacked again; two failures in a row are latched,
-        and `available()` then reports the review unavailable. It never raises.
+        Meant to be called before each review's provider exists, outside its time limit, by the
+        one caller that also starts reviews (the model runtime's lease), never beside a running
+        review: a failed check removes the tree. A tree that fails to unpack or check is removed
+        and unpacked again, and the second failure in a row is latched; an unsupported target,
+        a path too long, a full disk, a cancel or a container that cannot be prepared is latched
+        at once. Once latched, `available()` reports the review unavailable until the
+        application starts again. It never raises.
         """
         if self._archive is None or not self._switched_on() or self._failed is not None:
             return
@@ -260,6 +268,11 @@ class ReviewHost:
                 if latch.facts is not None:
                     self.facts = {**latch.facts, "stopped": latch.reason}
                 return
+            except (OSError, ProviderError, ValueError):
+                # Anything the steps below did not foresee still ends here, latched, and never reaches the caller.
+                self._failed, self._cli = "prepare_failed", None
+                self.prepared = {"failed": "prepare_failed"}
+                return
             facts["prepare_seconds"] = round(monotonic() - started, 2)
             self.prepared = facts
 
@@ -272,12 +285,16 @@ class ReviewHost:
         marker = folder.with_name(folder.name + ".ok")
         files, profile = folder / "files", folder / "profile"
         facts = {"unpacked": False}
+        if not self._cleaned:
+            # Trees of earlier releases, once per run of the application; what cannot be removed now waits.
+            _remove_trees(root, keep=(folder.name, marker.name))
+            self._cleaned = True
         while True:
             if self._cancelled:
                 raise _Latch("cancelled")
             fresh = False
             if not (marker.is_file() and folder.is_dir()):
-                _remove_trees(root, keep=None)
+                _remove_trees(root, keep=())
                 try:
                     if len(str(folder)) + 1 + runtime.deepest_entry(self._archive) > runtime.MAX_PATH:
                         raise _Latch("path_too_long")
@@ -297,14 +314,18 @@ class ReviewHost:
             try:
                 cli = runtime.verify(files, self._node, profile)
             except ProviderError:
-                _remove_tree(folder)
-                marker.unlink(missing_ok=True)
                 self._cli = None
+                self._discard(folder, marker)
                 self._count_failure("verify_failed")
                 continue
             facts["verify_seconds"] = round(monotonic() - started, 2)
             if fresh:
-                marker.write_bytes(b"")
+                try:
+                    marker.write_bytes(b"")
+                except OSError:
+                    self._discard(folder, marker)
+                    self._count_failure("unpack_failed")
+                    continue
             break
         if fresh or self._cli is None or self._files != files:
             self._files, self._profile, self._cli = files, profile, None
@@ -319,6 +340,14 @@ class ReviewHost:
         self._cli = cli
         self._failures = 0
         return facts
+
+    @staticmethod
+    def _discard(folder, marker):
+        _remove_tree(folder)
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _count_failure(self, reason):
         self._failures += 1
@@ -482,13 +511,13 @@ def _remove_tree(folder):
 
 
 def _remove_trees(root, keep):
-    """Remove earlier review trees and their markers; what cannot be removed now is left for the next start."""
+    """Remove review trees and their markers but the names in `keep`; what cannot be removed now waits."""
     try:
         entries = list(Path(root).iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name.startswith(runtime.ARCHIVE_FOLDER_PREFIX) and entry.name != keep:
+        if entry.name.startswith(runtime.ARCHIVE_FOLDER_PREFIX) and entry.name not in keep:
             if entry.is_dir() and not entry.is_symlink():
                 _remove_tree(entry)
             else:
@@ -511,10 +540,10 @@ def _end(process):
 def create_review_host(review):
     """The product's review host for the runtime the desktop host hands over.
 
-    `review["runtime"]` is the review subset of the shipped Harness and
-    `review["node"]` its Node. The profile and the two support files sit beside
-    the subset folder, in `profile/` and the folder itself, as they do in this
-    repository's `desktop/review-runtime`.
+    The installed application sends `{"archive", "unpackRoot", "node"}`: the packaged review
+    tree, the folder it is unpacked into by `ReviewHost.prepare`, and the review's Node.
+    `{"runtime", "node"}` names a review subset already staged as a folder (development and
+    tests), with the profile and the two support files beside it, as in `desktop/review-runtime`.
     """
     if "archive" in review:
         # The installed tree: unpacked below `unpackRoot` into `v-<id>` (files/, profile/, support files).
