@@ -5249,8 +5249,13 @@ def _identity_balance_alert(plan, identity_rows):
             proved = 0
             for stream in balance_chain.streams(rows).values():
                 chain = balance_chain.analyse(entry for _, entry in stream)
+                # balance_chain.streams marks a break inside a stream with an
+                # item-less (None) entry where a row of no stream sat between
+                # two of its rows (a blank or text-only line, a row with no
+                # readable currency): it has no record and is never counted.
                 proved += sum(1 for position, (record, _entry) in enumerate(stream)
-                              if record["record_no"] in wanted and chain.proved(position))
+                              if record is not None and record["record_no"] in wanted
+                              and chain.proved(position))
             return (Decimal(proved) / Decimal(len(wanted))).quantize(Decimal("0.0001"))
         grouped_rate, whole_rate = rate(grouped), rate(whole)
         # Only the whole reading closing clearly better than the grouping
