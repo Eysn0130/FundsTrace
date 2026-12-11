@@ -1385,6 +1385,47 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "DecisionEnded": {
+        "additionalProperties": false,
+        "description": "A same-pair group (`group:<group_key>`) or trace step\n(`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended\nwithout an answer: the yellow dot stays, with the program's reason and its class.",
+        "properties": {
+          "domain": {
+            "enum": [
+              "import",
+              "pair",
+              "trace"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "position": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Position",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reason_class": {
+            "enum": [
+              "improvable",
+              "undecidable",
+              "unfinished"
+            ],
+            "title": "Reason Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "position",
+          "reason",
+          "reason_class"
+        ],
+        "title": "DecisionEnded",
+        "type": "object"
+      },
       "DecisionModels": {
         "additionalProperties": false,
         "description": "The local models behind background 2+1 decisions. `reason` explains why\nthey are unavailable; the decisions then stay with rules and the user.",
@@ -1446,9 +1487,32 @@
         "title": "DecisionPosition",
         "type": "object"
       },
+      "DecisionReasonClasses": {
+        "additionalProperties": false,
+        "description": "Every program reason code with its class: improvable (a rule, tool or\nmaterial is missing), undecidable (the original cannot settle it, or has\nno unique answer), unfinished (models unavailable, out of time or budget,\nor not investigated to the end). Fixed for one program version.",
+        "properties": {
+          "classes": {
+            "additionalProperties": {
+              "enum": [
+                "improvable",
+                "undecidable",
+                "unfinished"
+              ],
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "classes"
+        ],
+        "title": "DecisionReasonClasses",
+        "type": "object"
+      },
       "DecisionStatus": {
         "additionalProperties": false,
-        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order.",
+        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order; `ended` the same-pair\ngroups and trace steps whose attempt ended without an answer. A client\nmatches positions to the groups and steps the graph gives now and ignores\nthe rest (a key changes with its members or canvas). Import cells are in\nthe import's column decisions (`questions`).",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -1458,6 +1522,13 @@
           "busy": {
             "title": "Busy",
             "type": "boolean"
+          },
+          "ended": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionEnded"
+            },
+            "title": "Ended",
+            "type": "array"
           },
           "models": {
             "$ref": "#/components/schemas/DecisionModels"
@@ -20642,6 +20713,98 @@
           }
         },
         "summary": "Trace Ledgers",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/decisions/reason-classes": {
+      "get": {
+        "description": "The class of every program reason code, for the yellow dots and red cells to count by.",
+        "operationId": "v1_decision_reason_classes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionReasonClasses"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Decision Reason Classes",
         "tags": [
           "v1"
         ]

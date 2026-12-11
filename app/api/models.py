@@ -1558,14 +1558,38 @@ class DecisionPosition(ContractModel):
     position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
 
 
+ReasonClass = Literal["improvable", "undecidable", "unfinished"]
+
+
+class DecisionEnded(DecisionPosition):
+    """A same-pair group (`group:<group_key>`) or trace step
+    (`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended
+    without an answer: the yellow dot stays, with the program's reason and its class."""
+    reason: str
+    reason_class: ReasonClass
+
+
 class DecisionStatus(ContractModel):
     """Polled while background decisions run. A changed analysis revision means
     the case's graph should be reloaded; `pending` lists the original positions
-    still being decided (queued or running), in order."""
+    still being decided (queued or running), in order; `ended` the same-pair
+    groups and trace steps whose attempt ended without an answer. A client
+    matches positions to the groups and steps the graph gives now and ignores
+    the rest (a key changes with its members or canvas). Import cells are in
+    the import's column decisions (`questions`)."""
     analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
     models: DecisionModels
     busy: bool
     pending: list[DecisionPosition]
+    ended: list[DecisionEnded] = Field(default_factory=list)
+
+
+class DecisionReasonClasses(ContractModel):
+    """Every program reason code with its class: improvable (a rule, tool or
+    material is missing), undecidable (the original cannot settle it, or has
+    no unique answer), unfinished (models unavailable, out of time or budget,
+    or not investigated to the end). Fixed for one program version."""
+    classes: dict[str, ReasonClass]
 
 
 class ImportTrialColumnCheck(ContractModel):

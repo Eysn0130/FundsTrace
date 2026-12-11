@@ -69,3 +69,36 @@ def test_low_memory_is_reported_as_the_reason_models_do_not_answer(client, make_
     monkeypatch.setattr(client.app.state, "model_runtime", Runtime("unavailable", "insufficient_memory"),
                         raising=False)
     assert status(client, make_case()).json()["models"] == {"state": "unavailable", "reason": "insufficient_memory"}
+
+
+def test_a_group_or_step_that_ended_without_an_answer_is_listed_with_its_class(client, make_case):
+    from app.services.decisions import registry
+
+    case = make_case()
+    group, step = registry.pair_position("a" * 32), registry.trace_position(3, 42, "target")
+    registry.record(case, "pair", group, binding_sha256="1" * 64, outcome="undecided", reason="first_disagree")
+    registry.record(case, "trace", step, binding_sha256="2" * 64, outcome="undecided", reason="window_empty")
+    registry.record(case, "trace", registry.trace_position(3, 43, "source"), binding_sha256="3" * 64,
+                    outcome="adopted")
+    # An import cell is reported by its own column decisions, never here.
+    registry.record(case, "import", "rev:0:1:direction", binding_sha256="4" * 64, outcome="undecided",
+                    reason="first_abstained")
+    ended = status(client, case).json()["ended"]
+    assert ended == [
+        {"domain": "pair", "position": group, "reason": "first_disagree", "reason_class": "unfinished"},
+        {"domain": "trace", "position": step, "reason": "window_empty", "reason_class": "undecidable"}]
+    # Asked again and adopted: no longer ended.
+    registry.record(case, "pair", group, binding_sha256="5" * 64, outcome="adopted")
+    assert [item["domain"] for item in status(client, case).json()["ended"]] == ["trace"]
+
+
+def test_every_reason_code_has_one_class(client):
+    from app.services.decisions import registry
+
+    classes = client.get("/api/v1/decisions/reason-classes").raise_for_status().json()["classes"]
+    assert classes["window_empty"] == "undecidable" and classes["mixed_basis"] == "improvable"
+    assert classes["counts_unequal"] == "unfinished" and classes["heading_not_single_line"] == "improvable"
+    assert set(classes.values()) <= set(registry.CLASSES)
+    import pytest
+    with pytest.raises(ValueError):
+        registry.trace_position(1, 2, "sideways")
