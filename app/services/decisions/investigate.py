@@ -1,0 +1,261 @@
+"""The review's stepwise investigation (G1', the product-run tiers).
+
+The product runs the domain's read-only evidence tools between review calls
+that carry no tool: each step is one review call whose answer is held to a
+JSON schema, and names either one tool and its target or an answer. The
+program runs the tool on the original the question is bound to and hands the
+finding (one sentence, a few numbers) to the next step. Two tiers run here:
+
+- fixed steps (`fixed`): each step names the one tool it must use, the model
+  only picks the target, and the last step must answer;
+- limited choice (`limited`): each step offers the domain's tools or an
+  answer, up to a number of looks, and the last step must answer.
+
+The third tier, where the background agent in the official host calls the
+same tools itself, runs through the host's MCP tool list (`as_review_tools`).
+
+An investigation never adopts anything: its answer is a hint for the user's
+confirmation (prefill, never preselected) and its chain of steps is the
+receipt AGENTS asks for. The chain keeps digests, tool names, targets, counts
+and cited positions, never the material, a finding's text or a model reply.
+An import citation names its member path, which may carry a holder's name:
+the chain lives in memory, and anything written to `model_attempts` or a
+shared log must code or digest it first.
+"""
+from collections.abc import Mapping
+from hashlib import sha256
+import json
+import time
+from typing import Any, NamedTuple
+
+from ..desktop_model_trial import ProviderError
+from ..model_runtime import Unavailable
+from . import registry
+from .evidence import Unavailable as EvidenceUnavailable
+
+
+VERSION = "investigate-v1"
+# Codes for an investigation that ends without an answer; all mean the item was
+# not investigated to its end (未查完) unless the tool said the question is stale.
+REASONS = frozenset({"investigation_reply_invalid", "investigation_unserved", "investigation_timeout",
+                     "investigation_tool_failed", "input_over_budget", "stale"})
+registry.register_reasons(REASONS)
+
+
+def _argument_errors():
+    # The domains' own refusal of a target (evidence_trace reuses evidence_pair's).
+    from .evidence_import import ArgumentError as ImportArgument
+    from .evidence_pair import ArgumentError as PairArgument
+
+    return ImportArgument, PairArgument
+
+
+class Step(NamedTuple):
+    # The tools this step may run; empty for a step that must answer.
+    tools: tuple[str, ...]
+    # Whether the model may answer instead of looking (limited choice).
+    may_answer: bool = False
+
+
+def fixed(*tools):
+    """One look per named tool, in order, then an answer."""
+    return tuple(Step((name,)) for name in tools) + (Step(()),)
+
+
+def limited(tools, looks):
+    """Up to `looks` looks, each with any of `tools` or an answer, then an answer."""
+    if type(looks) is not int or looks < 1:
+        raise ValueError("an investigation needs at least one look")
+    return tuple(Step(tuple(tools), may_answer=True) for _ in range(looks)) + (Step(()),)
+
+
+class Investigation(NamedTuple):
+    # The option code answered, or None.
+    answer: str | None
+    # Why there is no answer (a code of REASONS), or None.
+    reason: str | None
+    # One receipt per step, in order.
+    steps: tuple[Mapping[str, Any], ...]
+    # Every original place the findings cited, in order of first citation.
+    cited: tuple
+
+
+def _digest(text):
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _schema(step, schemas, options):
+    """The answer schema of one step, and the tools it really offers (those with a schema for this question)."""
+    offered = tuple(name for name in step.tools if schemas.get(name) is not None)
+    shapes = [{"type": "object", "additionalProperties": False, "required": ["tool", "target"],
+               "properties": {"tool": {"type": "string", "enum": [name]}, "target": schemas[name]}}
+              for name in offered]
+    if not step.tools or step.may_answer:
+        shapes.append({"type": "object", "additionalProperties": False, "required": ["answer"],
+                       "properties": {"answer": {"type": "string", "enum": list(options)}}})
+    return (shapes[0] if len(shapes) == 1 else {"anyOf": shapes}), offered
+
+
+def _fits(value, schema):
+    """`value` meets a closed target schema: an object of the required keys, each an enum member or a bounded integer."""
+    if type(value) is not dict or set(value) != set(schema.get("required", ())):
+        return False
+    for key, rule in schema.get("properties", {}).items():
+        item = value[key]
+        if "enum" in rule:
+            kind = {"integer": int, "string": str}.get(rule.get("type"))
+            if kind is None or type(item) is not kind or item not in rule["enum"]:
+                return False
+        elif rule.get("type") == "integer":
+            if type(item) is not int or item < rule.get("minimum", item):
+                return False
+        else:
+            return False
+    return True
+
+
+def _instruction(step, offered, descriptions, options):
+    if not offered:
+        return "现在作答，只回答一个选项代号：\n" + "\n".join(f"{code}：{label}" for code, label in options.items())
+    lines = ["这一步" + ("可以查一项证据，或者直接作答：" if step.may_answer else "先查一项证据：")]
+    lines += [f"- {name}：{descriptions[name]}" for name in offered]
+    lines.append("查证据就给出 tool 和 target；" + ("证据已足够时给出 answer（选项代号）。" if step.may_answer
+                                                 else "这一步不能作答。"))
+    return "\n".join(lines)
+
+
+def _receipt_numbers(numbers):
+    # Receipts keep counts only: a figure given as text may quote the original.
+    return {key: value for key, value in numbers.items() if type(value) is int}
+
+
+def _cited(finding):
+    return tuple(tuple(place) if isinstance(place, (list, tuple)) else place for place in finding.cited)
+
+
+def investigate(provider, *, prompt, options, tools, schemas, binding, steps, deadline=None, max_chars=None,
+                errors=None):
+    """Run `steps` on one question.
+
+    `prompt` is the round's fixed text (question, first-round material, the
+    first answers' claims and citations), built by the domain; `options` maps
+    option codes to labels; `tools` is the domain's `TOOLS`; `schemas` maps a
+    tool name to its target schema closed to this question (None: not offered
+    here); `binding` is passed to every tool, never chosen by the model.
+    `deadline` is a `time.monotonic()` value checked before each step: a call
+    already asked runs to the provider's own time limit. `max_chars` bounds a
+    step's text.
+    `errors` are the argument errors a tool raises for a target it refuses
+    (by default the evidence modules' own). A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    """
+    if not steps or steps[-1].tools:
+        raise ValueError("an investigation ends with a step that answers")
+    if not all(name in tools for step in steps for name in step.tools):
+        raise ValueError("a step names a tool the domain does not have")
+    errors = _argument_errors() if errors is None else tuple(errors)
+    descriptions = {name: tool.description for name, tool in tools.items()}
+    found, receipts, cited = [], [], []
+
+    def ended(reason, answer=None):
+        return Investigation(answer, reason, tuple(receipts), tuple(dict.fromkeys(cited)))
+
+    for number, step in enumerate(steps, 1):
+        if deadline is not None and time.monotonic() >= deadline:
+            return ended("investigation_timeout")
+        schema, offered = _schema(step, schemas, options)
+        if step.tools and not offered:
+            # None of the step's tools applies to this question: the step is passed, the next one runs.
+            receipts.append({"step": number, "offered": [], "reply": "skipped"})
+            continue
+        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, options)])
+        receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
+                   "prompt_sha256": _digest(text), "prompt_chars": len(text)}
+        receipts.append(receipt)
+        if max_chars is not None and len(text) > max_chars:
+            receipt["reply"] = "not_asked"
+            return ended("input_over_budget")
+        try:
+            reply = provider.review_counterparty(text, {}, None, None, None, answer_schema=schema)
+        except Unavailable:
+            raise
+        except ProviderError:
+            receipt["reply"] = "unserved"
+            if getattr(provider, "last_review_stage", None) == "prompt_over_budget":
+                return ended("input_over_budget")
+            return ended("investigation_unserved")
+        if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
+                and reply["answer"] in options
+                and receipt["may_answer"]):
+            receipt["reply"] = "answer"
+            receipt["answer"] = reply["answer"]
+            return ended(None, reply["answer"])
+        if not (type(reply) is dict and set(reply) == {"tool", "target"} and reply["tool"] in offered
+                and _fits(reply["target"], schemas[reply["tool"]])):
+            receipt["reply"] = "invalid"
+            return ended("investigation_reply_invalid")
+        name, target = reply["tool"], reply["target"]
+        receipt.update(reply="look", tool=name, target=target)
+        try:
+            finding = tools[name].run(binding, target)
+        except EvidenceUnavailable as exc:
+            receipt["tool_failure"] = exc.args[0] if exc.args else "unavailable"
+            return ended("stale" if receipt["tool_failure"] == "stale" else "investigation_tool_failed")
+        except errors:
+            receipt["tool_failure"] = "target_invalid"
+            return ended("investigation_reply_invalid")
+        places = _cited(finding)
+        cited.extend(places)
+        receipt.update(finding_sha256=_digest(finding.text), numbers=_receipt_numbers(finding.numbers),
+                       cited=[list(place) if isinstance(place, tuple) else place for place in places],
+                       truncated=finding.truncated)
+        found.append(f"第{number}步查证 {name} {_json(target)}：{finding.text}")
+    return ended("investigation_reply_invalid")  # unreachable: the last step answers or fails above
+
+
+# --- the third tier: the same tools offered to the agent in the official host ---
+
+class ReviewTool(NamedTuple):
+    """One read-only tool as the host's MCP tool list offers it, bound to one question."""
+    name: str
+    description: str
+    # The target schema closed to this question: the MCP inputSchema.
+    input_schema: Mapping[str, Any]
+    # run(arguments) -> (text, receipt); raises ReviewToolFailure.
+    run: Any
+
+
+class ReviewToolFailure(Exception):
+    """A tool that could not answer; `args[0]` is its code (stale, binding_invalid, target_invalid, ...),
+    `args[1]`, for target_invalid from the domain, its one line on what to send."""
+
+
+def as_review_tools(tools, schemas, binding, *, errors=None):
+    """The domain's tools bound to one question, for the host to offer: the
+    model chooses a tool and its target, never the case or the original.
+    The receipt of a call keeps what the product-run steps keep."""
+    errors = _argument_errors() if errors is None else tuple(errors)
+
+    def bound(name):
+        def run(arguments):
+            if not _fits(arguments, schemas[name]):
+                raise ReviewToolFailure("target_invalid")
+            try:
+                finding = tools[name].run(binding, arguments)
+            except EvidenceUnavailable as exc:
+                raise ReviewToolFailure(exc.args[0] if exc.args else "unavailable") from None
+            except errors as exc:
+                # The domain's one line on what to send names tools, columns and record numbers only.
+                raise ReviewToolFailure("target_invalid", str(exc)) from None
+            places = _cited(finding)
+            return finding.text, {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
+                                  "numbers": _receipt_numbers(finding.numbers),
+                                  "cited": [list(place) if isinstance(place, tuple) else place for place in places],
+                                  "truncated": finding.truncated}
+        return run
+
+    return tuple(ReviewTool(name, tool.description, schemas[name], bound(name))
+                 for name, tool in tools.items() if schemas.get(name) is not None)

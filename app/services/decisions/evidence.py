@@ -2,7 +2,7 @@
 
 Two ways run the same tools: the product runs one between two tool-free
 review calls and hands its finding to the next step (the baseline,
-advisor/2026-12-11-复审Agent分步调查-方案-定稿.md), or the background agent in
+`investigate`), or the background agent in
 the official host calls them itself as read-only MCP tools, the host keeping
 the step limit, retries and time. Each domain's
 tools live in `evidence_import`, `evidence_pair` and `evidence_trace` and are
@@ -19,9 +19,13 @@ from typing import Any, NamedTuple
 class Finding(NamedTuple):
     # One sentence and a few numbers, within the tool's limit (cut and marked otherwise).
     text: str
-    # The figures the program judges by (for example same_rows, differ_rows, first_differ_row).
+    # The figures the program judges by (for example same_rows, differ_rows,
+    # first_differ_row). A figure the tool could not read is left out, never 0.
     numbers: Mapping[str, int | str]
-    # The original places cited: ((member_path, physical_row, column), ...); columns from 1.
+    # The original places cited, by domain: import ((member_path, physical_row,
+    # column), ...), columns from 1; same-pair and trace ((source_id, record_no), ...),
+    # the registered record numbers. Checking a citation against the original
+    # follows its domain's form. Each place is a flat tuple of strings and integers.
     cited: tuple
     truncated: bool
 
