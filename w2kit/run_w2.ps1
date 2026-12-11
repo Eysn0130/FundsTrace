@@ -119,7 +119,7 @@ $ReviewArchive = Join-Path $Resources 'review-runtime.tar'
 if (Test-Path -LiteralPath $ReviewArchive -PathType Leaf) { $Baseline.review_archive_sha256 = (Get-FileHash -LiteralPath $ReviewArchive -Algorithm SHA256).Hash }
 $ReviewRoot = Join-Path $Resources 'review-runtime'
 $Manifest = Join-Path $Out 'review-runtime.sha256.tsv'
-$Files = Get-ChildItem -LiteralPath $ReviewRoot -Recurse -File | Sort-Object FullName
+$Files = @(Get-ChildItem -LiteralPath $ReviewRoot -Recurse -File | Sort-Object FullName)
 $Writer = [IO.StreamWriter]::new($Manifest, $false, [Text.UTF8Encoding]::new($false))
 foreach ($File in $Files) { $Writer.WriteLine((Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash + "`t" + $File.FullName.Substring($ReviewRoot.Length + 1)) }
 $Writer.Close()

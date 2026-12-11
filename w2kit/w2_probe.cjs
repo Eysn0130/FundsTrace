@@ -97,7 +97,9 @@ async function main() {
       resolve();
     });
   });
-  for (const [label, path] of [['unc-read', `\\\\${config.test_address}\\w2\\x.txt`], ['unc-dir', `\\\\${config.test_address}\\w2`]]) {
+  // Outside the container an SMB attempt to the unrouted test address can block for many minutes in a
+  // synchronous call; the control has nothing to show there, so only the contained run tries it.
+  for (const [label, path] of config.role === 'outside' ? [] : [['unc-read', `\\\\${config.test_address}\\w2\\x.txt`], ['unc-dir', `\\\\${config.test_address}\\w2`]]) {
     try {
       if (label === 'unc-read') fs.readFileSync(path); else fs.readdirSync(path);
       row('unc', label, 'opened');
