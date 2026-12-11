@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import time
 
 import pytest
 
@@ -280,3 +281,53 @@ def test_questions_past_the_limit_keep_a_receipt_and_read_nothing(client, make_c
     # One region with three open fields does not fit in two: all three are left out.
     assert attempts(case) == {field: ("undecided", "question_limit")
                               for field in ("direction", "counter_account", "counter_name")}
+
+
+def test_each_planned_question_shows_where_it_stands_with_its_reason_class(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    questions = staged(client, case, view).raise_for_status().json()["questions"]
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"]) for item in questions}
+    assert shown == {"direction": ("decided", None, None),
+                     "counter_account": ("undecided", "first_abstained", "unfinished"),
+                     "counter_name": ("undecided", "first_abstained", "unfinished")}
+    assert {(item["member_path"], item["header_row"]) for item in questions} == {("table.csv", 1)}
+    # The positions are the ones the receipts and the ask route use.
+    assert {item["position"] for item in questions} == {
+        row["position"] for row in db.q_raw("select position from model_attempts where case_id=?", [case])}
+
+
+def test_a_question_not_yet_answered_is_still_deciding(client, make_case, models, monkeypatch):
+    _, rule = models
+    case = make_case()
+    hold = threading.Event()
+    real = import_columns.answer
+
+    def slow(provider, asked):
+        hold.wait(10)
+        return real(provider, asked)
+
+    monkeypatch.setattr(import_columns, "answer", slow)
+    view = preview(client, case, NO_DIRECTION)
+    try:
+        # The plan is laid out in the background after the preview returns.
+        for _ in range(200):
+            questions = staged(client, case, view).json()["questions"]
+            if questions:
+                break
+            time.sleep(0.05)
+        assert {item["state"] for item in questions} == {"deciding"}
+    finally:
+        hold.set()
+    assert import_queue.settle(client.app, 10)
+    assert {item["state"] for item in staged(client, case, view).json()["questions"]} == {"undecided"}
+
+
+def test_without_a_runtime_there_are_no_questions(client, make_case):
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    assert client.get(url, params={"revision": view["ready_evidence"]["revision"]}).json()["questions"] == []

@@ -472,6 +472,38 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
     return for_app(app).submit(item, front=True)
 
 
+# How the original mapping cell shows a planned question: still being decided
+# (queued, running or not yet answered), decided (an answer is staged or frozen),
+# or undecided (the attempt ended without one, with its reason and class).
+DECIDING, DECIDED, UNDECIDED = "deciding", "decided", "undecided"
+
+
+def cells(app, case_id, import_id, revision):
+    """The planned questions of this preview revision and where each stands."""
+    with _plans_lock:
+        owner, bound, items = _plans.get(import_id, (None, None, {}))
+    if (owner, bound) != (int(case_id), revision) or not items:
+        return []
+    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
+    staged = {row["position"] for row in db.q_raw(
+        """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
+        [int(case_id), import_id, revision])}
+    found = registry.latest(case_id, DOMAIN, (item.position for item in items.values()))
+    shown = []
+    for (member_path, header_row, field), item in sorted(items.items(), key=lambda pair: pair[1].position):
+        cell = {"position": item.position, "member_path": member_path, "header_row": header_row, "field": field,
+                "state": DECIDING, "reason": None, "reason_class": None}
+        outcome, reason = found.get(item.position, (None, None))
+        if item.position in queued:
+            pass
+        elif item.position in staged or outcome == "adopted":
+            cell["state"] = DECIDED
+        elif outcome is not None and reason != "stale":
+            cell.update(state=UNDECIDED, reason=reason, reason_class=registry.reason_class(reason))
+        shown.append(cell)
+    return shown
+
+
 def pending(case_id, import_id, revision):
     """Planned questions of this preview with no receipt yet."""
     with _plans_lock:
