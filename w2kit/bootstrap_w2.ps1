@@ -40,10 +40,12 @@ try {
         $Installed = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
         if ($Installed.ExitCode -ne 0) { throw "The candidate installer ended with $($Installed.ExitCode)." }
     }
-    $Entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-        ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -like 'FundsTrace*' } | Select-Object -First 1
-    if (-not $Entry) { throw 'No FundsTrace installation was found for this user.' }
-    $Resources = Join-Path $Entry.InstallLocation 'resources'
+    # The per-user installation records its folder under the installer's own key (as scripts/test-windows-installer.ps1 reads it).
+    $Location = (Get-ItemProperty -LiteralPath 'HKCU:\Software\b56dd6f8-a8a1-5427-b970-3e6cc301a2c0' -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation
+    if (-not $Location) { $Location = Join-Path $env:LOCALAPPDATA 'Programs\FundsTrace' }
+    if (-not (Test-Path -LiteralPath (Join-Path $Location 'FundsTrace.exe'))) { throw 'No FundsTrace installation was found for this user.' }
+    $Entry = [pscustomobject]@{ InstallLocation = $Location }
+    $Resources = Join-Path $Location 'resources'
     if (-not (Test-Path -LiteralPath (Join-Path $Resources 'review-runtime.tar'))) { throw 'The installation carries no review archive.' }
 
     $Out = Join-Path $Work 'out'
