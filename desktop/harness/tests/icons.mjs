@@ -156,12 +156,20 @@ try {
       stop: null,
     };
     const t0 = performance.now();
-    const isVisibleEl = el => {
-      if (!el || !el.isConnected) return false;
-      const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+    const inspectVisibleBox = el => {
+      if (!el || !el.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
+      const ownCs = getComputedStyle(el);
+      let visible = true;
+      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+          visible = false;
+          break;
+        }
+      }
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
+      const width = r.width, height = r.height;
+      return {exists: true, visible: visible && width > 0 && height > 0, width, height, display: ownCs.display};
     };
     const sample = source => {
       const running = document.querySelector('[data-chat-running]');
@@ -174,18 +182,20 @@ try {
       const icon = running.querySelector('[class*="_runningIcon"]');
       const anim = icon?.querySelector('[class*="_runningWhaleAnimated"]');
       const still = icon?.querySelector('[class*="_runningWhaleStill"]');
-      const animVisible = isVisibleEl(anim);
-      const stillVisible = isVisibleEl(still);
+      const animBox = inspectVisibleBox(anim);
+      const stillBox = inspectVisibleBox(still);
       const orbActive = Boolean(icon?.hasAttribute('data-ft-orb-active'));
-      const circles = [...(icon?.querySelectorAll('svg[data-ft-matrix-orb] circle') || [])];
+      const svg = icon?.querySelector('svg[data-ft-matrix-orb]');
+      const svgBox = inspectVisibleBox(svg);
+      const circles = [...(svg?.querySelectorAll('circle') || [])];
       const activeDots = circles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15).length;
       const text = (running.querySelector('[class*="_runningText"]')?.textContent || '').trim();
       if (text && state.runningTexts[state.runningTexts.length - 1] !== text) state.runningTexts.push(text);
-      if (animVisible || stillVisible) {
-        state.whaleViolations.push({source, relMs, animVisible, stillVisible, orbActive, activeDots});
+      if (animBox.visible || stillBox.visible) {
+        state.whaleViolations.push({source, relMs, animVisible: animBox.visible, stillVisible: stillBox.visible, orbActive, activeDots});
       }
-      if (!orbActive || activeDots < 9) {
-        state.blankViolations.push({source, relMs, orbActive, activeDots, totalCircles: circles.length});
+      if (!orbActive || !svgBox.visible || svgBox.width <= 0 || svgBox.height <= 0 || activeDots < 9) {
+        state.blankViolations.push({source, relMs, orbActive, svgBox, activeDots, totalCircles: circles.length});
       }
     };
     const mo = new MutationObserver(() => sample('mutation'));
@@ -221,9 +231,24 @@ try {
 
   // Dark theme orb + wording + live elapsed timer check
   const readOrbSnap = () => conv.evaluate(() => {
+    const inspectVisibleBox = el => {
+      if (!el || !el.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
+      const ownCs = getComputedStyle(el);
+      let visible = true;
+      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+          visible = false;
+          break;
+        }
+      }
+      const r = el.getBoundingClientRect();
+      return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height, display: ownCs.display};
+    };
     const running = document.querySelector('[data-chat-running]');
     const icon = running?.querySelector('[class*="_runningIcon"]');
     const svg = icon?.querySelector('svg[data-ft-matrix-orb]');
+    const svgBox = inspectVisibleBox(svg);
     const circles = [...(svg?.querySelectorAll('circle') || [])];
     const active = circles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15);
     const sig = active.map(c => `${c.getAttribute('cx')},${c.getAttribute('cy')},${c.getAttribute('r')},${c.getAttribute('opacity')},${c.getAttribute('fill')}`).join('|');
@@ -231,6 +256,10 @@ try {
     return {
       theme: document.documentElement.dataset.ftTheme || '',
       orbActive: Boolean(icon?.hasAttribute('data-ft-orb-active')),
+      svgExists: svgBox.exists,
+      svgVisible: svgBox.visible,
+      svgWidth: svgBox.width,
+      svgHeight: svgBox.height,
       width: ics?.width,
       height: ics?.height,
       overflow: ics?.overflow,
@@ -245,6 +274,9 @@ try {
 
   const darkSnap = await readOrbSnap();
   assert.equal(darkSnap.orbActive, true, 'dark mode orb active');
+  assert.equal(darkSnap.svgExists, true, 'dark mode matrix-orb svg exists');
+  assert.equal(darkSnap.svgVisible, true, 'STYLE REGRESSION: dark mode matrix-orb svg is not visible');
+  assert.ok(darkSnap.svgWidth > 0 && darkSnap.svgHeight > 0, 'STYLE REGRESSION: dark mode matrix-orb svg has zero size');
   assert.equal(darkSnap.width, '20px');
   assert.equal(darkSnap.height, '20px');
   assert.equal(darkSnap.overflow, 'visible');
@@ -267,6 +299,9 @@ try {
   const lightSnap = await readOrbSnap();
   assert.equal(lightSnap.theme, 'light', 'light theme propagated to conversation frame');
   assert.equal(lightSnap.orbActive, true, 'light mode orb active');
+  assert.equal(lightSnap.svgExists, true, 'light mode matrix-orb svg exists');
+  assert.equal(lightSnap.svgVisible, true, 'STYLE REGRESSION: light mode matrix-orb svg is not visible');
+  assert.ok(lightSnap.svgWidth > 0 && lightSnap.svgHeight > 0, 'STYLE REGRESSION: light mode matrix-orb svg has zero size');
   assert.ok(lightSnap.activeDots >= 9, 'light mode active dots painted');
   assert.notDeepEqual(lightSnap.fills, darkSnap.fills, 'light mode palette differs from dark mode');
   await setTheme('dark');
@@ -277,6 +312,9 @@ try {
   const rm1 = await readOrbSnap();
   await delay(280);
   const rm2 = await readOrbSnap();
+  assert.equal(rm1.svgExists, true, 'reduced motion matrix-orb svg exists');
+  assert.equal(rm1.svgVisible, true, 'STYLE REGRESSION: reduced motion matrix-orb svg is not visible');
+  assert.ok(rm1.svgWidth > 0 && rm1.svgHeight > 0, 'STYLE REGRESSION: reduced motion matrix-orb svg has zero size');
   assert.ok(rm1.activeDots >= 9, 'reduced motion renders painted dots');
   assert.equal(rm1.sig, rm2.sig, 'reduced motion stays strictly static across consecutive samples');
 
@@ -290,8 +328,22 @@ try {
   // Session navigation drawer + 24x24 icon sprite + running row orb
   await openDrawer(panel);
   const navCheck = await panel.evaluate(async expectedIds => {
+    const inspectVisibleBox = el => {
+      if (!el || !el.isConnected) return {exists: false, visible: false, width: 0, height: 0};
+      let visible = true;
+      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+          visible = false;
+          break;
+        }
+      }
+      const r = el.getBoundingClientRect();
+      return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height};
+    };
     const label = document.getElementById('history')?.getAttribute('aria-label') || '';
     const rowOrb = document.querySelector('.nav-working svg[data-ft-matrix-orb]');
+    const rowBox = inspectVisibleBox(rowOrb);
     const rowCircles = rowOrb ? [...rowOrb.querySelectorAll('circle')] : [];
     const rowActive = rowCircles.filter(c => Number(c.getAttribute('r')) > 0.5 && Number(c.getAttribute('opacity')) > 0.15).length;
     const raw = await (await fetch('/__agent/ui/navigation/art/icons.svg', {cache: 'no-store'})).text();
@@ -306,6 +358,7 @@ try {
     return {
       label,
       rowOrbWidth: rowOrb?.getAttribute('width') || null,
+      rowBox,
       rowCircles: rowCircles.length,
       rowActive,
       missing,
@@ -314,6 +367,9 @@ try {
   }, NAV_SYMBOLS);
   assert.equal(navCheck.label, '本案工作台');
   assert.equal(navCheck.rowOrbWidth, '16');
+  assert.equal(navCheck.rowBox.exists, true, 'running session row matrix-orb svg exists');
+  assert.equal(navCheck.rowBox.visible, true, 'STYLE REGRESSION: running session row matrix-orb svg is not visible');
+  assert.ok(navCheck.rowBox.width > 0 && navCheck.rowBox.height > 0, 'STYLE REGRESSION: running session row matrix-orb svg has zero size');
   assert.equal(navCheck.rowCircles, 36);
   assert.ok(navCheck.rowActive >= 9, 'running session row renders active matrix orb');
   assert.deepEqual(navCheck.missing, [], 'all navigation symbols present');
@@ -477,28 +533,57 @@ try {
   await delay(250);
 
   const fallbackSnap = await blocked.conv.evaluate(() => {
+    const inspectVisibleBox = el => {
+      if (!el || !el.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
+      const ownCs = getComputedStyle(el);
+      let visible = true;
+      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+          visible = false;
+          break;
+        }
+      }
+      const r = el.getBoundingClientRect();
+      return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height, display: ownCs.display};
+    };
     const icon = document.querySelector('[data-chat-running] [class*="_runningIcon"]');
     const anim = icon?.querySelector('[class*="_runningWhaleAnimated"]');
     const csAnim = anim ? getComputedStyle(anim) : null;
     return {
       orbActive: Boolean(document.querySelector('[data-ft-orb-active]')),
       orbCircles: document.querySelectorAll('svg[data-ft-matrix-orb] circle').length,
-      animDisplay: csAnim?.display || null,
+      animBox: inspectVisibleBox(anim),
       animMask: csAnim?.maskImage || csAnim?.webkitMaskImage || null,
     };
   });
   assert.equal(fallbackSnap.orbActive, false, 'orb host stays inactive when blocked');
   assert.equal(fallbackSnap.orbCircles, 0, 'no broken orb circles when blocked');
-  assert.equal(fallbackSnap.animDisplay, 'block', 'FALLBACK SUCCESS: upstream animated whale visible when blocked');
+  assert.equal(fallbackSnap.animBox.exists, true, 'FALLBACK REGRESSION: upstream animated whale node missing when blocked');
+  assert.equal(fallbackSnap.animBox.visible, true, 'FALLBACK REGRESSION: upstream animated whale not visible when blocked');
+  assert.ok(fallbackSnap.animBox.width > 0 && fallbackSnap.animBox.height > 0, 'FALLBACK REGRESSION: upstream animated whale has zero size when blocked');
   assert.ok(fallbackSnap.animMask && fallbackSnap.animMask !== 'none', 'upstream whale mask intact when blocked');
 
   await page.emulateMedia({reducedMotion: 'reduce'});
   await delay(150);
-  const fallbackStillDisplay = await blocked.conv.evaluate(() => {
+  const fallbackStill = await blocked.conv.evaluate(() => {
     const still = document.querySelector('[data-chat-running] [class*="_runningWhaleStill"]');
-    return still ? getComputedStyle(still).display : null;
+    if (!still || !still.isConnected) return {exists: false, visible: false, width: 0, height: 0, display: null};
+    const ownCs = getComputedStyle(still);
+    let visible = true;
+    for (let cur = still; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+        visible = false;
+        break;
+      }
+    }
+    const r = still.getBoundingClientRect();
+    return {exists: true, visible: visible && r.width > 0 && r.height > 0, width: r.width, height: r.height, display: ownCs.display};
   });
-  assert.notEqual(fallbackStillDisplay, 'none', 'FALLBACK SUCCESS: upstream static whale visible in reduced motion when blocked');
+  assert.equal(fallbackStill.exists, true, 'FALLBACK REGRESSION: static whale node missing in reduced motion when blocked');
+  assert.equal(fallbackStill.visible, true, 'FALLBACK REGRESSION: static whale hidden in reduced motion when blocked');
+  assert.ok(fallbackStill.width > 0 && fallbackStill.height > 0, 'FALLBACK REGRESSION: static whale has zero size in reduced motion when blocked');
   await page.emulateMedia({reducedMotion: 'no-preference'});
   await delay(150);
 
@@ -507,11 +592,21 @@ try {
   const recovered = await until(async () => {
     const convOk = await blocked.conv.evaluate(() => {
       const host = document.querySelector('[data-ft-orb-active]');
-      const circles = host ? host.querySelectorAll('svg[data-ft-matrix-orb] circle').length : 0;
-      const anim = host?.querySelector('[class*="_runningWhaleAnimated"]');
-      return host && circles === 36 && anim && getComputedStyle(anim).display === 'none' ? circles : 0;
+      const svg = host?.querySelector('svg[data-ft-matrix-orb]');
+      if (!host || !svg || !svg.isConnected) return 0;
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || getComputedStyle(svg).display === 'none' || getComputedStyle(svg).visibility === 'hidden') return 0;
+      const circles = svg.querySelectorAll('circle').length;
+      const anim = host.querySelector('[class*="_runningWhaleAnimated"]');
+      return circles === 36 && anim && getComputedStyle(anim).display === 'none' ? circles : 0;
     });
-    const panelOk = await blocked.panel.evaluate(() => document.querySelectorAll('.nav-working svg[data-ft-matrix-orb] circle').length);
+    const panelOk = await blocked.panel.evaluate(() => {
+      const svg = document.querySelector('.nav-working svg[data-ft-matrix-orb]');
+      if (!svg || !svg.isConnected) return 0;
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || getComputedStyle(svg).display === 'none' || getComputedStyle(svg).visibility === 'hidden') return 0;
+      return svg.querySelectorAll('circle').length;
+    });
     return convOk === 36 && panelOk === 36 ? {convCircles: convOk, panelCircles: panelOk} : null;
   }, 'both orbs recovered live after unblocking matrix-orb.js', 12000, 200);
 
@@ -555,18 +650,22 @@ try {
       whaleViolations: 0,
       blankViolations: 0,
       darkText: darkSnap.text,
+      darkOrbBox: {width: darkSnap.svgWidth, height: darkSnap.svgHeight},
       timerUpdatedText: timerSnap.text,
       lightThemeApplied: lightSnap.theme === 'light',
+      lightOrbBox: {width: lightSnap.svgWidth, height: lightSnap.svgHeight},
       reducedMotionStatic: true,
+      reducedMotionOrbBox: {width: rm1.svgWidth, height: rm1.svgHeight},
       navSymbolsChecked: NAV_SYMBOLS.length,
+      navRowOrbBox: {width: navCheck.rowBox.width, height: navCheck.rowBox.height},
       previewIcons: ['i-split', 'i-fullscreen/i-exit-fullscreen', 'i-return-canvas', 'i-external', 'i-shield-check/i-shield-off'],
     },
     fallbackPath: {
       blockedParent,
       blockedConv,
       threadCount,
-      upstreamAnimatedWhaleVisible: fallbackSnap.animDisplay === 'block',
-      upstreamStaticWhaleVisibleInReducedMotion: fallbackStillDisplay !== 'none',
+      upstreamAnimatedWhale: {exists: fallbackSnap.animBox.exists, visible: fallbackSnap.animBox.visible, width: fallbackSnap.animBox.width, height: fallbackSnap.animBox.height},
+      upstreamStaticWhaleInReducedMotion: {exists: fallbackStill.exists, visible: fallbackStill.visible, width: fallbackStill.width, height: fallbackStill.height},
       liveRecovery: recovered,
       classDriftTeardown: true,
     },
