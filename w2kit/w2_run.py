@@ -248,7 +248,7 @@ class Setup:
         command = ("@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '"
                    + str(self.node).replace("'", "''") + "' }).Count")
         done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=60)
         try:
             return int(done.stdout.strip())
         except ValueError:
@@ -269,7 +269,7 @@ def phase_facts(s):
     facts = {"python": sys.version.split()[0], "windows": sys.getwindowsversion()._asdict() if hasattr(
         sys.getwindowsversion(), "_asdict") else list(sys.getwindowsversion())[:5]}
     facts["administrator"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
-    groups = subprocess.run(["whoami", "/groups", "/fo", "csv"], capture_output=True, text=True, timeout=30)
+    groups = subprocess.run(["whoami", "/groups", "/fo", "csv"], capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=30)
     (s.out / "whoami-groups.csv").write_text(groups.stdout, encoding="utf-8")
     facts["mandatory_label"] = [line.split(",")[0].strip('"') for line in groups.stdout.splitlines()
                                 if "Mandatory Label" in line or "强制标签" in line]
@@ -370,7 +370,7 @@ def phase_matrix(s):
         before = snapshot()
         done = subprocess.run([str(control / "node.exe"), *s.start(folder)[1:], str(folder / "w2_probe.cjs"),
                                str(folder / "config.json")],
-                              capture_output=True, timeout=180, cwd=folder)
+                              capture_output=True, timeout=900, cwd=folder)
         # curl outside, as the visible-on-the-wire control for pktmon.
         curl = subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "curl.exe"), "--max-time", "3",
                                "--silent", f"http://{TEST_ADDRESS}/w2"], capture_output=True, timeout=30)
@@ -388,7 +388,7 @@ def phase_matrix(s):
         with ClosedGate() as gate:
             try:
                 result = s.run_contained(folder, [*s.start(folder), str(folder / "w2_probe.cjs"),
-                                                  str(folder / "config.json")], 180, gate)
+                                                  str(folder / "config.json")], 900, gate)
                 inside = {"rows": read_rows(result.stdout), "exit": result.returncode, "facts": result.facts}
             except s.isolation.Unavailable as stopped:
                 inside = {"stopped": stopped.reason, "facts": stopped.facts}
@@ -501,7 +501,7 @@ def application_events(since):
                + since + "'} -ErrorAction SilentlyContinue | ForEach-Object { $_.Id.ToString() + '|' + "
                "(($_.Properties | ForEach-Object { [string]$_.Value }) -join ';') }")
     done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=120)
     rows = []
     for line in done.stdout.splitlines():
         lowered = line.lower()

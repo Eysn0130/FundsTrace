@@ -110,7 +110,7 @@ $Display = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion
 $Baseline = [ordered]@{
     caption = $Os.Caption; version = $Os.Version; build = $Os.BuildNumber; ubr = $Display.UBR; display = $Display.DisplayVersion
     enable_lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
-    repo_head = (& git -C $Repo rev-parse HEAD 2>$null)
+    repo_marker = $(if (Test-Path -LiteralPath (Join-Path $Repo 'app')) { 'source subset from the bundle (see bundle receipt)' } else { 'missing' })
     firewall = @(Get-NetFirewallProfile | ForEach-Object { [ordered]@{ name = $_.Name; enabled = [string]$_.Enabled } })
     third_party_security = 'not covered'
 }
