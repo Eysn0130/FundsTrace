@@ -149,4 +149,3 @@ test('the settings Host and the case Host each get their own limit', () => {
   assert.equal(live().at(-1).ms, LIMITS.host);
   assert.notEqual(live().at(-1), settingsTimer);
 });
-
