@@ -138,7 +138,7 @@ def _cited(finding):
 
 
 def investigate(provider, *, prompt, options, tools, schemas, binding, steps, deadline=None, max_chars=None,
-                errors=None, enough=None):
+                errors=None, enough=None, narrow=None):
     """Run `steps` on one question.
 
     `prompt` is the round's fixed text (question, first-round material, the
@@ -157,7 +157,13 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     takes the answer away from the next look (it must look), None leaves the
     step as planned; only the booleans count. The model is never trusted to
     judge on its own whether it has seen enough. When the looks run out the
-    last step answers even after a False: the receipt of that look says so. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    last step answers even after a False: the receipt of that look says so.
+
+    `narrow`, with `enough`, are the option codes the answer is held to unless
+    the program's last reading was True (the abstention and the first answers'
+    choices): where the program could not tell whether the evidence settles
+    the question, the review may side with a first answer or abstain, never
+    bring a new answer. A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
     if not steps or steps[-1].tools:
         raise ValueError("an investigation ends with a step that answers")
@@ -165,8 +171,13 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         raise ValueError("a step names a tool the domain does not have")
     errors = _argument_errors() if errors is None else tuple(errors)
     descriptions = {name: tool.description for name, tool in tools.items()}
+    if narrow is not None:
+        narrow = [code for code in options if code in set(narrow)]
+        if enough is None or not narrow:
+            raise ValueError("narrowing needs the program's reading and at least one option")
     found, receipts, cited = [], [], []
     must_look = False
+    settled = False
 
     def ended(reason, answer=None):
         return Investigation(answer, reason, tuple(receipts), tuple(dict.fromkeys(cited)))
@@ -180,13 +191,16 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             step = step._replace(may_answer=False)
         if deadline is not None and time.monotonic() >= deadline:
             return ended("investigation_timeout")
-        schema, offered = _schema(step, schemas, options)
+        held = options
+        if narrow is not None and not settled:
+            held = {code: options[code] for code in narrow}
+        schema, offered = _schema(step, schemas, held)
         if step.tools and not offered:
             # None of the step's tools applies to this question: the step is passed, the next one runs.
             receipts.append({"step": number, "offered": [], "reply": "skipped"})
             continue
         must_look = False
-        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, options)])
+        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, held)])
         receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
                    "prompt_sha256": _digest(text), "prompt_chars": len(text)}
         receipts.append(receipt)
@@ -202,8 +216,10 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             if getattr(provider, "last_review_stage", None) == "prompt_over_budget":
                 return ended("input_over_budget")
             return ended("investigation_unserved")
+        if held is not options:
+            receipt["narrowed"] = list(held)
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
-                and reply["answer"] in options
+                and reply["answer"] in held
                 and receipt["may_answer"]):
             receipt["reply"] = "answer"
             receipt["answer"] = reply["answer"]
@@ -229,6 +245,7 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
                        truncated=finding.truncated)
         found.append(f"第{number}步查证 {name} {_json(target)}：{finding.text}")
         verdict = None if enough is None else enough(name, target, finding)
+        settled = verdict is True
         if verdict is True:
             receipt["enough"] = True
             steps = [steps[-1]]
