@@ -351,7 +351,7 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {} } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
   const app = new EventEmitter();
   const state = { windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
@@ -528,10 +528,25 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
       state.backendStarts++; state.backendOptions = options;
       return { ready: ready.promise, stop: async () => { state.backendStops++; return await stopBackend(); } };
     } };
+    if (name === './runtime-unpack.cjs' && runtimeUnpack) return { runtimeUnpack };
     return require(name);
   }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
+
+test('the Harness unpacking: older trees are cleared with the panel off, and quitting stops it before anything else', async () => {
+  const calls = [];
+  // An installed build (the updater stub makes the harness packaged), Agent panel off by default.
+  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+    stopBackend: async () => { calls.push('backend-stop'); return true; },
+    runtimeUnpack: options => { calls.push('created'); assert.equal(typeof options.localAppData, 'string');
+      return { clean: async () => { calls.push('clean'); }, close: () => { calls.push('close'); },
+        ready: async () => { throw Error('not with the panel off'); }, state: () => ({ harness: { state: 'idle', done: 0, total: 0 } }) }; } });
+  await harness.flush(); harness.ready.resolve({ origin: 'http://127.0.0.1:55123', token: 'synthetic-only-token' }); await harness.flush();
+  assert.deepEqual(calls, ['created', 'clean'], 'panel off: one instance, older trees cleared, nothing prepared');
+  harness.app.quit(); await harness.flush();
+  assert.deepEqual(calls, ['created', 'clean', 'close', 'backend-stop'], 'quit stops the unpacking first');
+});
 
 test('Main uses the packaged brand asset for startup and analysis windows and the macOS dock', async () => {
   const builder = require('../electron-builder.cjs');
