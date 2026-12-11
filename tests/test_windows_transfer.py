@@ -264,7 +264,8 @@ def test_transfer_accepts_actual_startup_shell_package_and_source_assets(current
     verify_host_report(report, package["version"], package, files.__getitem__)
 
 
-@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json"])
+@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json",
+                                  "runtime-unpack.cjs"])
 @pytest.mark.parametrize("change", ["missing", "changed"])
 def test_transfer_rejects_missing_or_changed_startup_shell_source(current_host, name, change):
     files, original, package, _ = current_host
@@ -282,6 +283,18 @@ def test_startup_shell_host_rejects_unreviewed_extra_files(current_host, name):
     files, original, package, _ = current_host
     report = deepcopy(original)
     report["hostFiles"][name] = hashlib.sha256(b"unreviewed extra").hexdigest()
+    with pytest.raises(AssertionError):
+        verify_host_report(report, package["version"], package, files.__getitem__)
+
+
+@pytest.mark.parametrize("name", ["runtime-unpack.cjs", "runtime-unpack-extra.cjs"])
+def test_runtime_unpack_counts_only_when_main_loads_it(current_host, name):
+    # Only Main's own `unpack = require('./runtime-unpack.cjs')` admits that one module; nothing else rides along.
+    files, original, package, _ = current_host
+    report = deepcopy(original)
+    if name == "runtime-unpack.cjs":
+        files = dict(files, **{"main.cjs": files["main.cjs"].replace(b"require('./runtime-unpack.cjs')", b"require('./other.cjs')")})
+    report["hostFiles"][name] = hashlib.sha256(files.get(name, b"unreviewed extra")).hexdigest()
     with pytest.raises(AssertionError):
         verify_host_report(report, package["version"], package, files.__getitem__)
 
