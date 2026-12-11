@@ -1037,7 +1037,18 @@ public static class FundsTraceUpdateWindowState {
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
         }
     }
-    Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    # Users run with Defender's real-time protection on; GitHub's machines have it off. Where this account may
+    # (an administrator), the first unpack is timed with it on and the setting restored after; the state is printed.
+    $Defender = Get-MpComputerStatus -ErrorAction SilentlyContinue
+    $DefenderWasOff = $null -ne $Defender -and -not $Defender.RealTimeProtectionEnabled
+    if ($DefenderWasOff) { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue }
+    try {
+        $Now = Get-MpComputerStatus -ErrorAction SilentlyContinue
+        Write-Host ("Defender real-time protection during first unpack: {0}" -f $(if ($null -eq $Now) { 'unknown' } else { $Now.RealTimeProtectionEnabled }))
+        Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600
+    } finally {
+        if ($DefenderWasOff) { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue }
+    }
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf)) { throw 'The installed app did not unpack its Harness runtime.' }
     $UnpackMarkerWritten = (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc
     $Report.checks.harnessRuntimeUnpacked = 'passed'
