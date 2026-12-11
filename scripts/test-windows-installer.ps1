@@ -39,7 +39,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -893,7 +893,7 @@ public static class FundsTraceUpdateWindowState {
     $UpgradedData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
     ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
-    foreach ($Name in @('upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
+    foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($UpgradedData.$Name -isnot [bool] -or -not $UpgradedData.$Name) { throw 'Existing data did not survive upgrade or package migration.' }
     }
@@ -959,7 +959,7 @@ public static class FundsTraceUpdateWindowState {
     $ReinstalledData = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', 'verify', '--fixture', $UpgradeFixture
     ) -Environment $CompatibilityEnvironment -TimeoutSeconds 240) | ConvertFrom-Json
-    foreach ($Name in @('upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
+    foreach ($Name in @('upgradedRereadSettled', 'upgradedFactsUnchanged', 'upgradedCanvasAndTracking', 'legacyPackageRoundTrip',
         'upgradedAnalysisPaths', 'upgradedAnalysisCycles', 'upgradedAtomicCanvas', 'upgradedEofReopened', 'upgradedSourceFilesUnchanged')) {
         if ($ReinstalledData.$Name -isnot [bool] -or -not $ReinstalledData.$Name) { throw 'Same-version reinstall did not retain compatible case data.' }
     }
@@ -1120,70 +1120,78 @@ def check(label, condition):
         sys.stderr.write(f"Retention check failed at {label}.\n")
         sys.exit(1)
 
-source = Path(os.environ["FUND_DATA_DIR"])
-fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-check("no-license", not (source / "license.dat").exists())
-connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
+def verify():
+    source = Path(os.environ["FUND_DATA_DIR"])
+    fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    check("no-license", not (source / "license.dat").exists())
+    connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
+    try:
+        names = {row[0] for row in connection.execute("select name from cases").fetchall()}
+        check("cases", {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names)
+        fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
+                  "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
+                  "channel", "self_account", "self_name")
+        facts = [key for key in fields if key not in ("id", "batch_id")]
+        def wire(value, key):
+            if key in ("id", "case_id", "batch_id"):
+                return None if value is None else str(value)
+            if key in ("amount", "balance"):
+                return None if value is None else format(value, ".2f")
+            if key == "trade_time":
+                return value.isoformat(sep=" ") if isinstance(value, datetime) else value
+            return value or ""
+        def normalized(snapshot, trade_by_id):
+            value = json.loads(json.dumps(snapshot))
+            for edge in value.get("edges", []) if isinstance(value, dict) else []:
+                data = edge.get("data") if isinstance(edge, dict) else None
+                if isinstance(data, dict) and isinstance(data.get("ids"), list):
+                    check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
+                    data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
+            return value
+        for previous in (fixture["original"], fixture["isolated"]):
+            cid = int(previous["caseId"])
+            rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
+                "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
+            before = {row["trade_no"]: row for row in previous["rows"]}
+            after = {row["trade_no"]: row for row in rows}
+            check("flow-numbers-unique", len(before) == len(previous["rows"]) and len(after) == len(rows))
+            check("flows-retained", sorted(after) == sorted(before))
+            check("flow-facts", all({key: after[trade][key] for key in facts} == {key: before[trade][key] for key in facts} for trade in before))
+            # Same batches: rows that shared one before share one now.
+            batches = {}
+            for trade in before:
+                batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
+            check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
+                  and len({next(iter(found)) for found in batches.values()}) == len(batches))
+            new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
+            trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
+            trade_after = {row["id"]: row["trade_no"] for row in rows}
+            tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
+                "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
+            check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
+            canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
+            check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
+            for row, item in zip(canvases, previous["canvases"]):
+                check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
+                check("canvas-tracking", tracked(row[0]) == sorted(new_id[flow] for flow in item["trackedIds"]))
+            mains = connection.execute("select account,name,source from main_accounts where case_id=? order by marked_at,account", [cid]).fetchall()
+            check("main-accounts", [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"])
+            identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
+            check("identities", [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"])
+        for entry in fixture["sources"]:
+            check("original-path", re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"]) is not None)
+            original = source / entry["relative"]
+            check("original-kept", original.exists() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
+            check("original-bytes", hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"])
+    finally:
+        connection.close()
+
 try:
-    names = {row[0] for row in connection.execute("select name from cases").fetchall()}
-    check("cases", {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names)
-    fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
-              "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
-              "channel", "self_account", "self_name")
-    facts = [key for key in fields if key not in ("id", "batch_id")]
-    def wire(value, key):
-        if key in ("id", "case_id", "batch_id"):
-            return None if value is None else str(value)
-        if key in ("amount", "balance"):
-            return None if value is None else format(value, ".2f")
-        if key == "trade_time":
-            return value.isoformat(sep=" ") if isinstance(value, datetime) else value
-        return value or ""
-    def normalized(snapshot, trade_by_id):
-        value = json.loads(json.dumps(snapshot))
-        for edge in value.get("edges", []) if isinstance(value, dict) else []:
-            data = edge.get("data") if isinstance(edge, dict) else None
-            if isinstance(data, dict) and isinstance(data.get("ids"), list):
-                check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
-                data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
-        return value
-    for previous in (fixture["original"], fixture["isolated"]):
-        cid = int(previous["caseId"])
-        rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
-            "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
-        before = {row["trade_no"]: row for row in previous["rows"]}
-        after = {row["trade_no"]: row for row in rows}
-        check("flow-numbers-unique", len(before) == len(previous["rows"]) and len(after) == len(rows))
-        check("flows-retained", sorted(after) == sorted(before))
-        check("flow-facts", all({key: after[trade][key] for key in facts} == {key: before[trade][key] for key in facts} for trade in before))
-        # Same batches: rows that shared one before share one now.
-        batches = {}
-        for trade in before:
-            batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
-        check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
-              and len({next(iter(found)) for found in batches.values()}) == len(batches))
-        new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
-        trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
-        trade_after = {row["id"]: row["trade_no"] for row in rows}
-        tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
-        check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
-        canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
-        check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
-        for row, item in zip(canvases, previous["canvases"]):
-            check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
-            check("canvas-tracking", tracked(row[0]) == sorted(new_id[flow] for flow in item["trackedIds"]))
-        mains = connection.execute("select account,name,source from main_accounts where case_id=? order by marked_at,account", [cid]).fetchall()
-        check("main-accounts", [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"])
-        identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
-        check("identities", [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"])
-    for entry in fixture["sources"]:
-        check("original-path", re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"]) is not None)
-        original = source / entry["relative"]
-        check("original-kept", original.exists() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
-        check("original-bytes", hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"])
-finally:
-    connection.close()
+    verify()
+except Exception:
+    # An unexpected shape (a missing key, an unreadable database) still names a fixed label, never the exception.
+    sys.stderr.write("Retention check failed at unexpected-error.\n")
+    sys.exit(1)
 '@
     [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $VerifyCode, (Join-Path $UpgradeFixture 'snapshot.json')) -Environment $PythonEnvironment -TimeoutSeconds 60)
     $Report.checks.syntheticDataRetained = 'passed'
@@ -1226,7 +1234,7 @@ finally:
     # Every step's own failure says what went wrong: the script's fixed messages pass; anything that could carry a
     # path, data or a system message (a separator, colon or other character outside this set) is left out.
     $FailureMessage = [string]$_.Exception.Message
-    if ($FailureMessage -cmatch '^[A-Za-z0-9 .,''()+-]{1,160}$') { $Report.failureReason = $FailureMessage }
+    if ($FailureMessage -cmatch '\A[A-Za-z0-9 .,''()+-]{1,160}\z') { $Report.failureReason = $FailureMessage }
     $NativeException = $_.Exception
     while ($null -ne $NativeException) {
         if ($NativeException -is [System.ComponentModel.Win32Exception]) {
