@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -45,9 +45,10 @@ async function availablePort() {
 // caseRoot (the installed app): case and tools homes persist there, owned through registry.mjs, and homes of deleted
 // cases go to the Recycle Bin (trash) after dataDir is confirmed. Without it (development) they live under
 // temporaryRoot for the run.
-// What the composition check depends on: the reviewed runtime, Node, FundsTrace's policy code, the command, the plug-ins
-// and model route, and the profile the Host starts from (every file of dsh/profiles/web by name and digest).
-// Credentials are not part of it.
+// What the composition check depends on: the reviewed runtime, Node, FundsTrace's policy code and this module (which
+// writes the patch), the command, the plug-ins and model route, upstream's home layer (dsh/cordis.patch.yml, applied
+// before the profile) and the profile the Host starts from (every file of dsh/profiles/web by name and digest, a link
+// by its target). Credentials are not part of it.
 async function compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture,model}) {
   const hash=createHash('sha256');
   hash.update(JSON.stringify({version:1,manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture,model}));
@@ -57,9 +58,12 @@ async function compositionKey({manifestSha256,policyDigest,node,args,role,home,e
       const relative=prefix+item.name, full=path.join(folder,item.name);
       if (item.isDirectory()) { hash.update('d:'+relative+'\0'); await walk(full,relative+'/'); }
       else if (item.isFile()) hash.update('f:'+relative+'\0'+createHash('sha256').update(await readFile(full)).digest('hex')+'\0');
+      else if (item.isSymbolicLink()) hash.update('l:'+relative+'\0'+await readlink(full)+'\0');
       else hash.update('o:'+relative+'\0');
     }
   };
+  const homePatch=await readFile(path.join(home,'dsh','cordis.patch.yml')).catch(error=>{ if(error?.code==='ENOENT') return null; throw error; });
+  hash.update('home:'+(homePatch===null?'absent':createHash('sha256').update(homePatch).digest('hex'))+'\0');
   await walk(path.join(home,'dsh','profiles','web'),'');
   return hash.digest('hex');
 }
@@ -73,6 +77,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // FundsTrace's own policy code (a new version of it invalidates every reused composition check).
   const policyHash=createHash('sha256'), policyRoot=path.join(adapterRoot,'policy');
   for (const name of (await readdir(policyRoot)).sort()) if (name.endsWith('.mjs')) policyHash.update(name+'\0').update(await readFile(path.join(policyRoot,name)));
+  policyHash.update('host.mjs\0').update(await readFile(fileURLToPath(import.meta.url)));
   const policyDigest=policyHash.digest('hex');
   const {stdout}=await run(node,['--version']);
   if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');

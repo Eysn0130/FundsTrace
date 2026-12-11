@@ -37,6 +37,8 @@
           detail: '当前对话可继续使用；重新打开应用会自动修复。', dedupeKey: 'agent-runtime-recheck'});
       }
     });
+    // Main sends only changes: a window that opens (or reloads) after the tree became ready learns it here.
+    window.FundsRuntimeState.get().then(state => { if (state?.state === 'ready') wasReady = true; }, () => {});
   }
   function harnessFor(caseId) {
     // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at

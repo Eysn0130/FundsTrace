@@ -49,6 +49,19 @@ try {
   await rm(profileNote);
   host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(host.timings.reused, undefined, 'and back again');
+  // Upstream's home layer (DSH_HOME/cordis.patch.yml, kept in the case home) is part of the composition too.
+  await host.stop();
+  const homePatch = path.join(home, 'dsh', 'cordis.patch.yml');
+  await writeFile(homePatch, '[]\n');
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, undefined, 'a changed home layer is checked again');
+  await host.stop();
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, 1, 'and reused while it stays the same');
+  await host.stop();
+  await rm(homePatch);
+  host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
+  assert.equal(host.timings.reused, undefined, 'its removal too');
   const registry = JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8'));
   assert.equal(registry.dataDir, dataDir);
   assert.equal(registry.homes[name].caseKey, caseKey);

@@ -11,7 +11,7 @@ import { _electron as electron } from 'playwright-core';
 
 const desktop = fileURLToPath(new URL('../../', import.meta.url));
 const env = {...process.env, FT_HARNESS_UNPACK_FIXTURE: 'recheck-fail', FT_HARNESS_UNPACK_FIXTURE_TICK: '100',
-  FT_HARNESS_UNPACK_FIXTURE_RECHECK_MS: '15000'};
+  FT_HARNESS_UNPACK_FIXTURE_RECHECK_MS: '30000'};
 delete env.ELECTRON_RUN_AS_NODE;
 const TITLE = 'Agent 组件校验未通过';
 let app;
@@ -28,6 +28,11 @@ try {
   const notices = () => page.evaluate(title => [...document.querySelectorAll('body *')]
     .filter(node => node.childElementCount === 0 && node.textContent.trim() === title).length, TITLE);
   assert.equal(await notices(), 0, 'nothing is said while the tree is fine');
+  // The page reloads after the tree became ready (Main sends only changes): it still learns that it was ready.
+  await page.reload();
+  for (let i = 0; i < 240 && !liveFrame(); i++) await delay(250);
+  assert.ok(liveFrame(), 'the conversation is back after the reload');
+  assert.equal((await page.evaluate(() => window.FundsRuntimeState.get())).state, 'ready', 'still ready after the reload');
 
   // The background check fails: said once, the conversation stays.
   let state;

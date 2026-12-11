@@ -1033,17 +1033,19 @@ public static class FundsTraceUpdateWindowState {
     # Host is ready. Only those fixed lines are kept, and of them only named whole numbers; reading them never fails
     # a step (a line not seen just leaves the evidence empty).
     $AgentHostStarts = [Collections.Generic.List[object]]::new()
+    # The pipe is drained to its end whatever a line holds (a full pipe would stall the app): only reading itself
+    # stopping (end of output, a fault) ends it, and a line that does not parse is skipped.
     function Read-AgentHostStarts($Reader, $State, [string]$Start, $Watch) {
-        try {
-            while ($null -ne $State.Pending -and $State.Pending.IsCompleted) {
-                if ($State.Pending.IsFaulted -or $State.Pending.IsCanceled) { $State.Pending = $null; return }
-                $Line = $State.Pending.Result
-                if ($null -eq $Line) { $State.Pending = $null; return }
-                $State.Pending = $Reader.ReadLineAsync()
-                if ($Line -cnotmatch '\A\[agent-workbench\] (case|settings|tools) Host started (\{[^{}]{1,600}\})\r?\z') { continue }
-                $Role = $Matches[1]; $Values = $Matches[2] | ConvertFrom-Json
+        while ($null -ne $State.Pending -and $State.Pending.IsCompleted) {
+            if ($State.Pending.IsFaulted -or $State.Pending.IsCanceled) { $State.Pending = $null; return }
+            $Line = $State.Pending.Result
+            if ($null -eq $Line) { $State.Pending = $null; return }
+            try { $State.Pending = $Reader.ReadLineAsync() } catch { $State.Pending = $null }
+            if ($Line -cnotmatch '\A\[agent-workbench\] (case|settings|tools) Host started (\{[^{}]{1,600}\})\r?\z') { continue }
+            $Role = $Matches[1]; $Json = $Matches[2]
+            try {
                 $Timings = [ordered]@{}
-                foreach ($Property in $Values.PSObject.Properties) {
+                foreach ($Property in ($Json | ConvertFrom-Json).PSObject.Properties) {
                     $Value = $Property.Value
                     if ($Property.Name -cmatch '\A[A-Za-z]{1,40}\z' -and ($Value -is [int] -or $Value -is [long]) -and $Value -ge 0 -and $Value -le 3600000) {
                         $Timings[$Property.Name] = [long]$Value
@@ -1052,8 +1054,8 @@ public static class FundsTraceUpdateWindowState {
                 if ($AgentHostStarts.Count -lt 16) {
                     $AgentHostStarts.Add([ordered]@{ start = $Start; role = $Role; seenAfterSeconds = [math]::Round($Watch.Elapsed.TotalSeconds, 1); timings = $Timings })
                 }
-            }
-        } catch { $State.Pending = $null }
+            } catch { }
+        }
     }
     function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds, [string]$Start) {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
