@@ -40,7 +40,7 @@ const clamp = value => Math.max(0, Math.min(1, value));
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
 function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  let scale = null, step = 'unpack', fraction = 0, n, reason = null, finished = false, at = 0, timer = null, lastCount = '', hostReady = false, dataDone = false;
+  let scale = null, step = 'unpack', fraction = 0, n, reason = null, finished = false, at = 0, timer = null, lastCount = '', hostReady = false, dataDone = false, settingsDone = false;
   let resolveDone;
   const done = new Promise(resolve => { resolveDone = resolve; });
   const hostSeen = new Set(), sessionSeen = new Set();
@@ -84,7 +84,13 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
       if (scale === null && (state.state === 'preparing' || state.state === 'ready')) scale = state.state === 'preparing' && total > 0 && done < total ? 'first' : 'normal';
       // Ready: the tree's part is done; the settings Host (first install) or the case Host comes next, by their events.
       // Nothing is timed until the Host can start (Main says so): a slow data service is not the Agent's delay.
-      if (state.state === 'ready') { clearTimer(timer); timer = null; if (step === 'unpack' || step === 'check') { fraction = 1; n = scale === 'first' ? 99 : undefined; show(); } return; }
+      // Once the data line is done the Host can start at once, so its limit runs from here.
+      if (state.state === 'ready') {
+        clearTimer(timer); timer = null;
+        if (step === 'unpack' || step === 'check') { fraction = 1; n = scale === 'first' ? 99 : undefined; show(); }
+        if (dataDone && !hostReady) arm('host');
+        return;
+      }
       if (state.state !== 'preparing') return;
       const key = [done, total, checked, checkTotal].join();
       // A full check without counts can take minutes on a slow machine: its own wider limit, the module's own failure first.
@@ -98,10 +104,10 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
     // First install: the settings Host writes the defaults before a case Host can start.
     settings(event) {
       if (event === 'start' && enter('settings')) { arm('settings'); fraction = 0; show(); }
-      else if (event === 'ready' && step === 'settings' && !reason) { fraction = 1; show(); }
+      else if (event === 'ready' && step === 'settings' && !reason) { settingsDone = true; fraction = 1; show(); }
     },
     // Main starts the Hosts (the data service is up): from now the Host's limit runs.
-    hostStarting() { if (!finished && !reason && !hostReady && step !== 'settings') arm('host'); },
+    hostStarting() { if (!finished && !reason && !hostReady && (step !== 'settings' || settingsDone)) arm('host'); },
     // The data line is done: the Session can come now, and something must be timed whatever has or has not been heard.
     dataLineDone() {
       if (finished || reason) return;

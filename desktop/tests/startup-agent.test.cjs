@@ -129,3 +129,24 @@ test('a data line done with nothing heard from the Agent still has a limit, so e
   assert.deepEqual(await agent.done, { ok: false, reason: 'timeout' });
 });
 
+test('a data line done before the runtime is ready: the Host limit starts when the runtime is ready', () => {
+  const { agent, live } = tracker();
+  agent.runtime({ state: 'preparing', done: 1, total: 10 });
+  agent.dataLineDone();
+  agent.runtime({ state: 'ready', done: 10, total: 10 });
+  assert.equal(live().at(-1).ms, LIMITS.host);
+});
+
+test('the settings Host and the case Host each get their own limit', () => {
+  const { agent, live } = tracker();
+  agent.runtime({ state: 'ready', done: 1, total: 1 });
+  agent.settings('start');
+  const settingsTimer = live().at(-1);
+  assert.equal(settingsTimer.ms, LIMITS.settings);
+  agent.settings('ready');
+  agent.hostStarting();
+  assert.equal(settingsTimer.cleared, true);
+  assert.equal(live().at(-1).ms, LIMITS.host);
+  assert.notEqual(live().at(-1), settingsTimer);
+});
+
