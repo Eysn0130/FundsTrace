@@ -422,13 +422,17 @@ window.__ModuleLoader__.load({
             return ok;
           },
           // Text written in the panel before this conversation was there goes into its draft (after any text in it).
+          // bound() waits for the Session's binding (opening one is asynchronous upstream); prefill() then writes at
+          // once through upstream's own entry, so the caller can read its text in the same step.
+          async bound(id) {
+            for (let i = 0; i < 200; i++) { if (binding(id)) return true; await wait(50); }
+            return false;
+          },
           prefill(id, text) {
             const b = binding(id);
             if (!b || typeof text !== 'string' || !text.trim()) return false;
-            const input = ctx.conversation.input.for(b.ctx);
-            if (typeof input.requestDraftInitialization !== 'function') return false;
-            const applied = input.requestDraftInitialization({prompt: text, whenDraftExists: 'append'}) === 'applied';
-            if (applied) input.focus?.();
+            const applied = ctx.conversation.input.requestDraftInitialization(b, {prompt: text, whenDraftExists: 'append'}) === 'applied';
+            if (applied) ctx.conversation.input.for(b.ctx).focus?.();
             return applied;
           },
           async stop(id) {

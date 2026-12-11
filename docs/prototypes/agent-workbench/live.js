@@ -126,7 +126,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     opening.catch(() => {});
     try {
       await dock().runtimeReady?.(state => {
-        note.textContent = state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
+        // Everything in place (done === total): the tree is being checked or the Harness started, which is starting.
+        note.textContent = state.total && state.done >= state.total ? 'Agent 正在启动…'
+          : state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
         if (!note.isConnected) host.append(note);
       });
     } catch (error) {
@@ -142,7 +144,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     const path = await opening;
     frame.src = path;
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Harness 会话未能启动')), 30000);
+      // A first start on a slow, scanned machine can take long to load the conversation page.
+      const timer = setTimeout(() => reject(Error('Harness 会话未能启动')), 120000);
       const check = () => {
         const found = frame.contentWindow?.FundsHarnessEmbed;
         if (found) { clearTimeout(timer); resolve(found); return true; }
@@ -166,7 +169,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     queueMicrotask(() => onReady?.());
     return embed;
   })();
-  ready.catch(() => { avatar.state('lost', true); invalidate(); });
+  let failed = false;
+  ready.catch(() => { failed = true; avatar.state('lost', true); invalidate(); });
   // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
   // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
   window.FundsLivePreviewSession = async () => {
@@ -257,13 +261,19 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         invalidate();
       }
     },
-    // Text the panel kept while the conversation was starting goes into this conversation's own input.
-    async prefill(session, text) {
+    // Text the panel kept while the conversation was starting goes into this conversation's own input. Everything
+    // that waits comes first; then read() gives the text as it is now, it is written, and done() clears it, in one step.
+    async prefill(session, read, done) {
       await ready;
       const id = await sessionFor(session);
       if (session === active) embed.open(id);
-      return embed.prefill(id, text);
+      if (!await embed.bound(id)) return false;
+      const text = read();
+      if (!text.trim() || !embed.prefill(id, text)) return false;
+      done(text);
+      return true;
     },
+    failed() { return failed; },
     async rename(session, title) {
       await ready;
       // A blank panel session takes its title when Harness creates it.

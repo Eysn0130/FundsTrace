@@ -69,6 +69,18 @@ try {
   assert.ok(carried.includes(DRAFT), 'the draft moved into the conversation input: ' + carried);
   assert.equal(await panel().evaluate(() => document.querySelector('#draft').value), '', 'and left the panel input');
   assert.equal(await panel().evaluate(() => document.querySelector('#commandState')?.hidden), true, 'the note about it is gone');
+  // A Session opened again (as the panel reuses an earlier blank one) is bound asynchronously upstream: the text waits
+  // for the binding and lands in that Session's input.
+  const chat = page.frames().find(frame => /\/__agent\/[0-9a-f-]{36}\/$/.test(frame.url()));
+  const again = await chat.evaluate(async () => {
+    const embed = window.FundsHarnessEmbed, workspace = await embed.workspace();
+    const target = await embed.start(workspace);
+    await embed.start(workspace);
+    embed.open(target);
+    const bound = await embed.bound(target);
+    return {bound, written: bound && embed.prefill(target, '再次打开后放入的合成文字')};
+  });
+  assert.deepEqual({bound: again.bound, written: again.written}, {bound: true, written: true}, 'text reaches a Session opened again: ' + JSON.stringify(again));
   console.log('first use: progress shown (' + notes.size + ' steps), starting said, the draft kept and carried, then the conversation started');
 } finally {
   await app?.close().catch(() => {});
