@@ -968,7 +968,7 @@ def reread_case(case_id):
                 _set(case_id, staging_dir=str(staging))
         # The write keeps the case's new and withdrawn rows in one transaction: it runs under
         # the memory headroom (db.memory_headroom), reset whichever way it ends.
-        with db.memory_headroom(), _rolled_back_cleanly(), db.import_transaction():
+        with db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(), db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
@@ -1414,7 +1414,7 @@ def _summary_text(summary):
 def revert(case_id):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
-    with db.memory_headroom(), _rolled_back_cleanly(), db.import_transaction():
+    with db.memory_headroom("upgrade_reread_revert"), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

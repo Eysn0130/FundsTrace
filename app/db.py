@@ -95,10 +95,10 @@ class TransactionRollbackError(RuntimeError):
 
 _MEMORY_UNITS = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
                  'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
-# The engine's default buffer budget as first read in this process (bytes), None until then,
-# and the interactive budget the first connection set ("1.0 GiB", or a lower one kept).
+# The engine's default buffer budget as first read in this process (bytes), None until then.
 _engine_memory = None
-_interactive_memory = None
+# How deeply memory_headroom is entered (changed only under _lock).
+_headroom_depth = 0
 # A long write (an upgrade re-read) may use a quarter of physical memory, at
 # most 4 GiB: 16 GB machines get 4 GiB, 8 GB ones 2 GiB, beside the 2+1 model
 # and Python, which live outside DuckDB's budget.
@@ -128,40 +128,52 @@ def headroom_bytes(current):
 
 
 @contextmanager
-def memory_headroom():
-    """Raise DuckDB's buffer budget for one long write and put it back afterwards.
+def memory_headroom(reason: str):
+    """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
     transaction; under the interactive 1 GiB budget its queries run at the
     limit (review of the RR investigation, 2026-12-11). The budget is global
     to the instance, so it is set and reset as ``import_transaction`` sets its
     optimizer policy: under the write lock and read admission, outside any SQL
-    transaction (also after a transaction a query aborted). A failed reset is
-    recorded and never changes the write's outcome.
+    transaction (inside one this raises; also after a transaction a query
+    aborted). Only ``memory_limit`` changes. Nested, the inner context changes
+    nothing. A failed reset is recorded with ``reason`` and never changes the
+    write's outcome: the budget then stays raised until the process restarts.
     """
     _require_writable()
     with _lock:
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("memory headroom is set outside a transaction")
         c = con()
+        global _headroom_depth
+        if _headroom_depth:
+            # The outer context owns the budget.
+            _headroom_depth += 1
+            try:
+                with _read_admission:
+                    yield memory_bytes(c.execute("select current_setting('memory_limit')").fetchone()[0])
+            finally:
+                _headroom_depth -= 1
+            return
         with _read_admission:
-            current = c.execute("select current_setting('memory_limit')").fetchone()[0]
-            # The budget to come back to: the interactive one this process set,
-            # also after an earlier reset failed and left a raised budget behind.
-            base = _interactive_memory or current
-            target = headroom_bytes(memory_bytes(base))
-            if target != memory_bytes(current):
+            previous = c.execute("select current_setting('memory_limit')").fetchone()[0]
+            target = headroom_bytes(memory_bytes(previous))
+            raised = target != memory_bytes(previous)
+            if raised:
                 c.execute(f"set memory_limit='{target // 1024**2}MiB'")
+        _headroom_depth = 1
         try:
             yield target
         finally:
-            if target != memory_bytes(base) or memory_bytes(current) != memory_bytes(base):
+            _headroom_depth = 0
+            if raised:
                 try:
                     with _read_admission:
-                        c.execute("set memory_limit=?", [base])
+                        c.execute("set memory_limit=?", [previous])
                 except Exception as error:  # noqa: BLE001 - the write's outcome stands
                     from . import diagnostics
-                    diagnostics.record("memory_headroom_reset_failed", error=error)
+                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
 
 
 @contextmanager
@@ -911,7 +923,7 @@ def _migrate_source_operations(c):
 
 
 def con():
-    global _con, _ckpt_started, _read_ready, _engine_memory, _interactive_memory
+    global _con, _ckpt_started, _read_ready, _engine_memory
     _require_writable()
     with _lock:
         if _con is None:
@@ -933,7 +945,6 @@ def con():
                 # which are outside DuckDB's buffer-manager budget.
                 if engine >= 1024**3:
                     candidate.execute("set memory_limit='1GiB'")
-                _interactive_memory = candidate.execute("select current_setting('memory_limit')").fetchone()[0]
                 candidate.execute("begin transaction")
                 for stmt in SCHEMA.strip().split(";"):
                     if stmt.strip():

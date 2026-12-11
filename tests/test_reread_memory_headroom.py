@@ -191,7 +191,7 @@ def test_the_first_connection_records_the_engine_default(database, monkeypatch):
         db._con = None
         monkeypatch.setattr(db, "_engine_memory", None)
         db.con()
-    assert db._engine_memory == default and db._interactive_memory == _limit() == "1.0 GiB"
+    assert db._engine_memory == default and _limit() == "1.0 GiB"
 
 
 def test_a_failed_reset_is_recorded_and_never_fails_the_write(database, monkeypatch, machine):
@@ -204,12 +204,42 @@ def test_a_failed_reset_is_recorded_and_never_fails_the_write(database, monkeypa
             return real.execute(sql, *args)
     seen = len(_events())
     monkeypatch.setattr(db, "con", lambda: Refusing())
-    with db.memory_headroom() as budget:
+    with db.memory_headroom("synthetic") as budget:
         assert budget == 4 * GiB
     monkeypatch.setattr(db, "con", lambda: real)
-    assert [event["event"] for event in _events()[seen:]] == ["memory_headroom_reset_failed"]
-    # The budget stays raised until the next re-read, revert or restart puts it back.
+    assert [(event["event"], event.get("code")) for event in _events()[seen:]] == [
+        ("memory_headroom_reset_failed", "synthetic")]
+    # The budget stays raised until the process restarts; a later context changes nothing.
     assert _limit() == "4.0 GiB"
-    with db.memory_headroom() as budget:
-        assert budget == 4 * GiB and _limit() == "4.0 GiB"
+    with db.memory_headroom("synthetic") as budget:
+        assert budget == 4 * GiB
+    assert _limit() == "4.0 GiB"
+    real.execute("set memory_limit='1GiB'")
+
+
+def test_a_nested_headroom_changes_nothing_and_only_memory_limit_moves(database, machine):
+    settings = "select current_setting('temp_directory') t, current_setting('threads') n, current_setting('preserve_insertion_order') p"
+    before = db.q_raw(settings)
+    with db.memory_headroom("outer") as outer:
+        assert outer == 4 * GiB and _limit() == "4.0 GiB"
+        with db.memory_headroom("inner") as inner:
+            assert inner == 4 * GiB and _limit() == "4.0 GiB"
+        assert _limit() == "4.0 GiB"
+        assert db.q_raw(settings) == before
+    assert _limit() == "1.0 GiB" and db.q_raw(settings) == before
+
+
+def test_a_headroom_inside_a_transaction_is_refused(database, machine):
+    with db.transaction():
+        with pytest.raises(RuntimeError):
+            with db.memory_headroom("synthetic"):
+                pass
     assert _limit() == "1.0 GiB"
+
+
+def test_the_budget_comes_back_to_the_value_before_entry(database, machine):
+    db.con().execute("set memory_limit='1536MiB'")
+    with db.memory_headroom("synthetic"):
+        assert _limit() == "4.0 GiB"
+    assert _limit() == "1.5 GiB"
+    db.con().execute("set memory_limit='1GiB'")
