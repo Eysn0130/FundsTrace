@@ -36,7 +36,8 @@ def test_window_outflows_list_the_outflows_in_order_and_count_the_arrivals_betwe
     assert day.text == ('"SYN-B"于2026-01-01 10:00:00收100.00CNY（来自"SYN-A"），当天本账本同币种流出2笔（其中与收入同额1笔），'
                         '其间另有收入0笔：2026-01-01 10:00:00 出30.00CNY（同一时刻） 去向"SYN-C"；'
                         '2026-01-01（仅日期） 出100.00CNY（仅日期，先后不定） 去向"SYN-C"。')
-    assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1, "order_unknown": 1,
+    assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1,
+                             "arrivals_order_unknown": 0, "order_unknown": 1,
                              "other_basis": 0, "same_instant": 1, "listed": 3}
     assert three.cited == (("S", 1), ("S", 2), ("S", 3), ("S", 5))
     assert window_outflows(_LEDGER, "7days").numbers["outflows"] == 4
@@ -100,3 +101,25 @@ def test_rows_under_the_other_time_basis_are_listed_and_never_ordered_against_th
         plain.text
     assert "（时间基准不同，先后不可比）" in plain.text
     assert (offset.numbers["outflows"], offset.numbers["other_basis"]) == (2, 2), offset.text
+
+
+def test_arrivals_of_unknown_order_are_counted_apart():
+    found = window_outflows(Ledger(_IN, (_IN, _row("7", "in", datetime(2026, 1, 1), "9.00", day_only=True),
+                                         _row("8", "in", datetime(2026, 1, 1, 11), "8.00"))), "day")
+
+    assert "其间另有收入2笔（其中1笔与到账先后不定或不可比）" in found.text, found.text
+    assert (found.numbers["other_arrivals"], found.numbers["arrivals_order_unknown"]) == (2, 1)
+
+
+def test_rows_of_two_offsets_share_the_window_by_utc_day():
+    def zoned(id, way, utc, wall, amount):
+        return _row(id, way, utc, amount)._replace(utc=True, wall=wall)
+
+    # 23:30 at +08:00 is 15:30 UTC the same day; 00:30 next day at +09:00 is 15:30 UTC too, and later.
+    arrival = zoned("1", "in", datetime(2026, 1, 1, 15, 30), datetime(2026, 1, 1, 23, 30), "100.00")
+    later = zoned("2", "out", datetime(2026, 1, 1, 15, 40), datetime(2026, 1, 2, 0, 40), "100.00")
+    next_day = zoned("3", "out", datetime(2026, 1, 2, 1, 0), datetime(2026, 1, 2, 9, 0), "1.00")
+
+    found = window_outflows(Ledger(arrival, (arrival, later, next_day)), "day")
+
+    assert (found.numbers["outflows"], found.numbers["equal_amount"]) == (1, 1), found.text

@@ -109,7 +109,7 @@ def test_bare_digit_numbers_of_one_length_are_not_paired_and_each_number_pairs_o
     found = compare_numbers(group, 1, 2)
 
     assert found.numbers == {"shared": 0, "same_shape_differ": 1, "only_record": 2, "only_other": 1,
-                             "serial": "两条都没有可比的流水号"}
+                             "shared_datelike": 0, "serial": "两条都没有可比的流水号"}
 
 
 def test_a_long_group_is_cut_whole_records_and_marked():
@@ -231,3 +231,52 @@ def test_ties_are_named_only_within_one_ledger_and_several_accounts_of_a_side_ar
     assert '付方账本"SYN-A"、"SYN-Z"2笔' in found.text and "按原件位置" not in found.text, found.text
     tied = group_list(Group((_rec("1", "payer", _T), _rec("2", "payee", _T), _rec("3", "payer", _T))))
     assert "#3付方账本 2026-01-01 10:00:00 出100.00CNY（与#1同刻，按原件位置排在后）" in tied.text, tied.text
+
+
+@pytest.mark.parametrize("text", ["2026-01-01T10", "20260101T100000", "2026-01", "202601", "01-01-2026",
+                                  "31.12.2025"])
+def test_more_date_forms_are_no_numbers(text):
+    group = Group((_rec("1", "payer", _T, summary=text), _rec("2", "payee", _T, summary="X")))
+
+    assert compare_numbers(group, 1, 2).numbers["only_record"] == 0
+
+
+def test_a_shared_bare_date_like_string_is_shown_apart_not_dropped():
+    group = Group((_rec("1", "payer", _T, summary="转账 20260101000123"), _rec("2", "payee", _T,
+                                                                          summary="20260101000123 收款 2026-01-01")))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert (found.numbers["shared"], found.numbers["shared_datelike"]) == (0, 1), found.text
+    assert '形似日期的相同数字串1个（可能是日期，也可能是以日期开头的号码）："20260101000123"' in found.text
+    assert "2026-01-01" not in found.text
+
+
+def test_repeated_character_summary_tokens_are_no_numbers():
+    group = Group((_rec("1", "payer", _T, summary="单号 000000"), _rec("2", "payee", _T, summary="000000")))
+
+    assert compare_numbers(group, 1, 2).numbers["shared"] == 0
+
+
+def test_mixed_bases_are_flagged_and_other_basis_rows_show_their_written_time():
+    zoned = _rec("2", "payee", datetime(2026, 1, 1, 2), source=("S2", 2))._replace(
+        utc=True, wall=datetime(2026, 1, 1, 10))
+    group = Group((_rec("1", "payer", _T), zoned), {0: (), 1: ()}, {0: (zoned,), 1: ()})
+
+    assert "编号不代表两种之间的先后" in group_list(group).text
+    assert "（原件写2026-01-01 10:00:00）" in same_time(group, 1).text
+    assert "编号不代表" not in group_list(_GROUP).text
+
+
+def test_a_case_deleted_between_checks_is_stale(monkeypatch):
+    from fastapi import HTTPException
+
+    def gone(_case_id):
+        raise HTTPException(404, "案件不存在")
+
+    monkeypatch.setattr(db, "q_raw", lambda *_args: [(1,)])
+    monkeypatch.setattr(analysis_snapshot, "revision", gone)
+    with pytest.raises(evidence.Unavailable) as raised:
+        evidence_pair._revision(1)
+
+    assert raised.value.args == ("stale",)
