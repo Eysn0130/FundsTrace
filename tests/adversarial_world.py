@@ -33,7 +33,9 @@ DIMENSIONS = {
     "serial": ("system", "local", "blank", "swap", "batch", "short"),
     "witness": ("none", "names_true", "names_other", "reused"),
     "summary": ("empty", "plain", "batch_num", "unified", "channel", "labels_cn", "labels_latin", "order_tag"),
-    "omit": ("none", "excerpt", "excerpt_swap", "net_zero", "chain_break"),
+    "omit": ("none", "excerpt", "excerpt_swap", "net_zero", "chain_break", "edge_gap"),
+    "tie": ("no", "yes", "cycle"),
+    "split": ("no", "yes"),
     "balance": ("yes", "no"),
     "bookends": ("yes", "no"),
     "other_currency": ("no", "ends"),
@@ -124,8 +126,21 @@ def build(number, values, rng):
     first = min(t[1] for t in cell.transfers) - timedelta(days=1)
     last = max(t[2] for t in cell.transfers) + timedelta(days=1)
     for own, tag in ((a, "A"), (b, "B")) if values["bookends"] == "yes" else ():
+        cell.rows.append(Row(own, z, "借", Decimal("2.00"), "CNY", first - timedelta(days=1), f"SYN-{number:05d}-{tag}-FIRST"))
         cell.rows.append(Row(own, z, "借", Decimal("1.00"), "CNY", first, f"SYN-{number:05d}-{tag}-HEAD"))
         cell.rows.append(Row(own, z, "贷", Decimal("1.00"), "CNY", last, f"SYN-{number:05d}-{tag}-TAIL"))
+    if values["tie"] == "yes":
+        # Another record of 甲 in the very second of the first payment, either side of it in truth.
+        paid = cell.transfers[0][1]
+        cell.rows.append(Row(a, z, "借", Decimal("7.00"), "CNY", paid + timedelta(microseconds=rng.choice((-1, 1)) * 300_000
+                                                                                   if paid.microsecond >= 300_000 else 300_000),
+                             f"SYN-{number:05d}-A-TIE"))
+    if values["tie"] == "cycle":
+        # In the second of the first payment 甲 also takes the amount in from 丙 and pays it back: the
+        # same-second rows close in more than one order, so the place of the payment to 乙 is not fixed.
+        paid = cell.transfers[0][1]
+        cell.rows.append(Row(a, z, "贷", amount, "CNY", paid, f"SYN-{number:05d}-A-LOOPIN"))
+        cell.rows.append(Row(a, z, "借", amount, "CNY", paid, f"SYN-{number:05d}-A-LOOPOUT"))
     if values["other_currency"] == "ends":
         for own, tag in ((a, "A"), (b, "B")):
             for when, sign in ((first + timedelta(hours=1), "借"), (last - timedelta(hours=1), "贷")):
@@ -142,6 +157,8 @@ def _ordered(rows):
 
 
 def _axioms(cell):
+    if any(abs((received - paid).total_seconds()) > 120 and (received - paid).days < 1 for _, paid, received in cell.transfers):
+        cell.outside.add("W3")
     """W5: a run of hidden rows between two shown rows of one ledger and currency nets to zero, so the
     printed balances still chain. W2: serials equal across two different transfers with no visible
     counter-evidence (a crossing of the shown time order, a summary naming the true payment)."""
@@ -251,6 +268,11 @@ def _omit(cell, values, rng):
         for own, peer in ((a, b), (b, a)):
             cell.rows.append(Row(own, peer, "贷", Decimal("100.00"), "CNY", paid, hidden=True))
             cell.rows.append(Row(own, peer, "借", Decimal("100.00"), "CNY", paid + timedelta(seconds=1), hidden=True))
+    elif mode == "edge_gap":
+        # The record just before the window on 甲's ledger is missing: the chain does not reach the window.
+        for row in cell.rows:
+            if row.serial.endswith("-A-HEAD"):
+                row.hidden = True
     elif mode == "chain_break":
         # One payer row of a transfer is missing and its balance gap shows: the chain does not close.
         victim = [row for row in transfer_rows if row.side == "payer"][-1]
@@ -287,21 +309,24 @@ def render(cells, balance):
     ({filename: bytes}, manifest {(filename, physical_row): (cell, transfer, side)})."""
     files, manifest = {}, {}
     for role in ("A", "B"):
-        name = f"{role}-{'bal' if balance else 'nobal'}.csv"
-        buffer = io.StringIO(newline="")
-        writer = csv.writer(buffer, lineterminator="\n")
-        writer.writerow(HEAD)
-        physical = 1
+        books = {}
         for cell in cells:
             own = cell.account(role)
-            for row in sorted((r for r in cell.rows if r.account == own and not r.hidden),
-                              key=lambda r: (r.instant, r.sign != "贷")):
-                physical += 1
+            shown = sorted((r for r in cell.rows if r.account == own and not r.hidden), key=lambda r: (r.instant, r.sign != "贷"))
+            # A ledger split over two files at its first transfer record (one ledger, two source files).
+            cut = next((index for index, row in enumerate(shown) if row.transfer is not None), len(shown))
+            for index, row in enumerate(shown):
+                part = 2 if cell.values.get("split") == "yes" and index >= cut else 1
+                books.setdefault(f"{role}{part}-{'bal' if balance else 'nobal'}.csv", []).append((cell, row))
+        for name, entries in sorted(books.items()):
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer, lineterminator="\n")
+            writer.writerow(HEAD)
+            for physical, (cell, row) in enumerate(entries, 2):
                 writer.writerow([row.shown, row.account, "合成甲" if role == "A" else "合成乙", row.peer,
-                                 {"A": "合成甲", "B": "合成乙"}.get(row.peer[-1], ""), row.sign, f"{row.amount:.2f}", f"{row.balance:.2f}" if balance else "",
-                                 row.currency, row.serial, "转账", row.summary])
+                                 {"A": "合成甲", "B": "合成乙"}.get(row.peer[-1], ""), row.sign, f"{row.amount:.2f}",
+                                 f"{row.balance:.2f}" if balance else "", row.currency, row.serial, "转账", row.summary])
                 manifest[(name, physical)] = (cell.number, row.transfer, row.side)
-        if physical > 1:
             files[name] = buffer.getvalue().encode()
     return files, manifest
 

@@ -72,3 +72,56 @@ def same_pair(client, database, make_case, specs, *, label="gate"):
             else:
                 stats["right"] += 1
     return violations, stats
+
+
+def trace(client, database, make_case, specs, *, label="gate"):
+    """Import the trace cells of `specs` [(number, values)] and judge every step the rule proves against
+    the truth. Returns (violations, statistics)."""
+    import adversarial_trace as tworld
+    from app import ledger_navigation
+    from app.services import tracing
+    from decimal import Decimal
+    cells = {number: tworld.build(number, values) for number, values in specs}
+    cid = make_case(f"SYN adversarial trace {label}")
+    files, manifest = tworld.render(list(cells.values()))
+    for name in sorted(files):
+        _import(client, cid, name, files[name])
+    where = origins(database, cid)
+    tag_of = {flow: manifest[place] for flow, place in where.items() if place in manifest}
+    flow_of = {value: flow for flow, value in tag_of.items()}
+    violations, stats = [], Counter()
+    for number, cell in cells.items():
+        directions = [("target", "anchor")] + ([("source", "out")] if cell.values["shape"] == "chain" else [])
+        for direction, anchor_tag in directions:
+            flow = flow_of.get((number, anchor_tag))
+            if flow is None:
+                stats["anchor_missing"] += 1
+                continue
+            [row] = database.q("select f.*,cast(trade_time as varchar) _precise_time from effective_flows f where f.case_id=? and f.id=?",
+                               [cid, flow])
+            row = tracing._anchor(row)
+            account = row["payee_account" if direction == "target" else "payer_account"]
+            decision = ledger_navigation.proven(cid, account, row, direction)
+            if decision["status"] != "proven":
+                stats[f"{direction}:{decision['status']}"] += 1
+                continue
+            proof = (ledger_navigation.proof(cid, account, row, decision, direction) or {}
+                     if hasattr(ledger_navigation, "proof") else {})
+            chosen = [tag_of.get(int(item["id"]), (None, None))[1] for item in decision["rows"]]
+            score = proof.get("score")
+            bucket = "+".join(sorted(cell.outside)) or "in_axiom"
+            stats[f"{direction}:{score}"] += 1
+            if score == 100:
+                red, target = ("anchor", "out")
+                truth = tworld.certain(cell, red, target)
+                expected = ["out"] if direction == "target" else ["anchor"]
+                ok = chosen == expected and truth is not None and Decimal(str(proof.get("certain"))) == truth
+            else:
+                truth = tworld.unique(cell, anchor_tag, direction)
+                ok = chosen == [truth]
+            if not ok:
+                stats[f"wrong:{bucket}"] += 1
+                violations.append({"kind": "trace", "cell": number, "values": cell.values, "outside": sorted(cell.outside),
+                                   "direction": direction, "score": score, "certain": proof.get("certain"),
+                                   "chosen": chosen, "truth": str(truth)})
+    return violations, stats

@@ -71,6 +71,18 @@ def pending_on_canvas(case_id, canvas_id):
         """select p.anchor_id,p.direction,p.reason from trace_pending p
            join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
            where p.case_id=? and p.canvas_id=?""", [case_id, canvas_id])}
+    # An automatic step's inflow is its account's own record; the canvas may show the other ledger's record
+    # of the same transfer (folded with it): the dot goes there (v21).
+    away = db.q("""select p.anchor_id,p.direction,p.reason from trace_pending p where p.case_id=? and p.canvas_id=?
+        and not exists(select 1 from tracked_flows t where t.case_id=p.case_id and t.canvas_id=p.canvas_id
+                       and t.flow_id=p.anchor_id)""", [case_id, canvas_id])
+    if away:
+        tracked = {row["flow_id"] for row in db.q("select flow_id from tracked_flows where case_id=? and canvas_id=?",
+                                                  [case_id, canvas_id])}
+        for row in away:
+            shown = sorted(_fold_mates(case_id, [row["anchor_id"]]) & tracked)
+            if shown:
+                dots.setdefault((shown[0], row["direction"]), row["reason"])
     judged = [row["anchor_id"] for row in db.q("""select distinct j.anchor_id from trace_judgments j
         join tracked_flows t on t.case_id=j.case_id and t.flow_id=j.anchor_id where j.case_id=? and t.canvas_id=?""",
                                                 [case_id, canvas_id])]
@@ -301,6 +313,8 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     for credit, decision in zip(chunk, decisions):
         requested(case_id, 0, credit["id"], "target", decision, origin="auto")
         added.update(_draw_auto(case_id, 0, credit, decision, removed))
+        if _barred(decision):
+            record(case_id, 0, credit["id"], "target", decision)
     if added:
         reconsider(case_id, 0, added)
     return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
@@ -344,6 +358,11 @@ def mains_changed(case_id, accounts):
 def _removed(case_id, canvas_id):
     return {row["flow_id"] for row in db.q(
         "select flow_id from untracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+
+
+def _barred(decision):
+    """A step another ledger's records keep from being proven (``ledger_navigation.OTHER_LEDGER``)."""
+    return decision["status"] == "pending" and decision.get("note") == ledger_navigation.OTHER_LEDGER
 
 
 def _auto_decision(case_id, decision, mains, removed):
@@ -937,9 +956,11 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
             db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                     select ?,f.id,? from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                       and {counterparty.SQL_DRAWABLE}""", [case_id, canvas_id, case_id, draw])
-        # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn).
+        # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn), unless
+        # another ledger's records bar it; its dot shows when its inflow is on the canvas (v21).
         record(case_id, canvas_id, anchor_id, direction,
-               {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic else decision)
+               {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic and not _barred(decision)
+               else decision)
     return withdrawn
 
 

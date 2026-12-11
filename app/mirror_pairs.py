@@ -275,8 +275,15 @@ def _clock(row):
     return row["trade_time_utc"] if row["trade_time_utc"] is not None else row["trade_time"]
 
 
+class _Dated(set):
+    """The date-only records of a set (a plain set of IDs), with ``minute``: the records whose source
+    cell writes no seconds, read as the whole minute (P0-M v21, external review 4, M7)."""
+    minute = frozenset()
+
+
 def _precision(case_id, rows):
-    """Date-only records among midnight candidates, judged like trace review."""
+    """Date-only records among midnight candidates, judged like trace review; with ``minute``, the records
+    of a whole minute (seconds 0 and no seconds written in the source cell)."""
     days = defaultdict(set)
     for row in rows:
         if row["trade_time"] is not None:
@@ -290,31 +297,20 @@ def _precision(case_id, rows):
         day = row["trade_time"].date()
         return any(_shift(day, DAY * delta) in days.get(key, ()) for delta in range(-PENDING_DAYS.days, PENDING_DAYS.days + 1))
 
-    midnight = [row["id"] for row in rows if row["trade_time"] is not None
-                and row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
+    timed = [row for row in rows if row["trade_time"] is not None]
+    midnight = [row["id"] for row in timed
+                if row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
                 and row["trade_time"].microsecond == 0 and opposite_near(row)]
-    if not midnight:
-        return set()
-    evidence = {row["flow_id"]: row for row in db.q_raw("""
-        select fs.flow_id,
-            json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
-            json_extract_string(r.details_json,'$.sheet') sheet
-        from flow_sources fs
-        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-        qualify row_number() over (partition by fs.flow_id order by
-            (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
-        [case_id, midnight])}
-    dated, candidates = set(), set(midnight)
-    for row in rows:
-        if row["id"] in candidates:
+    whole = [row["id"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
+             and (row["trade_time"].hour or row["trade_time"].minute)]
+    evidence = time_precision.evidence(case_id, {*midnight, *whole})
+    dated = _Dated()
+    for row in timed:
+        if row["id"] in midnight:
             kind, _ = time_precision.of(row["trade_time"], evidence.get(row["id"]) or {})
             if kind in {"date", "date_or_midnight"}:
                 dated.add(row["id"])
+    dated.minute = frozenset(flow_id for flow_id in whole if not time_precision.writes_seconds(evidence.get(flow_id) or {}))
     return dated
 
 
@@ -1477,10 +1473,15 @@ _BARE_AHEAD, _BARE_BEHIND = timedelta(hours=14), timedelta(hours=12)
 GATE = "coded"
 
 
+_SCRIPTS = ("LATIN", "GREEK", "CYRILLIC")
+
+
 def _coded(text):
-    """Whether a cell holds any numeral (Unicode numeric property), or under GATE "coded" a Latin letter."""
-    return any(unicodedata.numeric(char, None) is not None or GATE == "coded" and unicodedata.normalize("NFKC", char).isascii()
-               and unicodedata.normalize("NFKC", char).isalnum() for char in text)
+    """Whether a cell holds any numeral (Unicode numeric property), or under GATE "coded" a letter of the
+    Latin, Greek or Cyrillic scripts, accented or full-width ones included (v21, M9)."""
+    return any(unicodedata.numeric(char, None) is not None or GATE == "coded" and char.isalpha()
+               and unicodedata.name(char, "").startswith(_SCRIPTS)
+               or GATE == "coded" and unicodedata.name(char, "").startswith(("FULLWIDTH LATIN",)) for char in text)
 
 
 def _cells(payer, payee):
@@ -1529,15 +1530,20 @@ def _clamped(stamp, delta):
         return datetime.max if delta > timedelta(0) else datetime.min
 
 
+_SECOND = timedelta(microseconds=999_999)
+_MINUTE = timedelta(seconds=59, microseconds=999_999)
+
+
 def _reach(row, dated):
-    if row["basis"] == "utc":
-        stamp = row["trade_time_utc"].replace(microsecond=0)
-        return stamp, stamp
-    if row["id"] in dated:
+    """The instants the record's source cell allows: its whole day, minute or second as written (shown
+    times are cut, not rounded), or the very instant of a cell with fractions of a second (v21, M7)."""
+    if row["id"] in dated and row["basis"] != "utc":
         day = row["trade_time"].date()
-        return datetime.combine(day, time.min), datetime.combine(day, time(23, 59, 59))
-    stamp = row["trade_time"].replace(microsecond=0)
-    return stamp, stamp
+        return datetime.combine(day, time.min), datetime.combine(day, time(23, 59, 59, 999_999))
+    stamp = row["trade_time_utc"] if row["basis"] == "utc" else row["trade_time"]
+    if stamp.microsecond:
+        return stamp, stamp
+    return stamp, _clamped(stamp, _MINUTE if row["id"] in getattr(dated, "minute", ()) else _SECOND)
 
 
 def _may_meet(row, other, dated):
@@ -1566,16 +1572,28 @@ def _crossing(pairs):
 
 
 def _linked(payers, payees, dated):
-    """A _Union joining every payer and payee that may meet (_may_meet), in one sweep over the records'
-    reaches (O(n log n), not one test per pair). A record of an unqualified clock is widened by the zone
-    span only when the relation also holds records of the other basis (a mixed group waits whole anyway)."""
+    """A _Union joining every payer and payee that may meet (_may_meet), in sweeps over the records'
+    reaches (O(n log n), not one test per pair). Records of one basis meet as written; a payer and a payee of
+    two bases meet in a second sweep with the unqualified one widened by the zone span (v21, S1: a record
+    of the other basis far away no longer widens the rest)."""
     union = _Union([row["id"] for row in (*payers, *payees)])
-    mixed = len({row["basis"] for row in (*payers, *payees)}) > 1
+    bases = {row["basis"] for row in (*payers, *payees)}
+    for basis in bases:
+        _sweep(union, [row for row in payers if row["basis"] == basis], [row for row in payees if row["basis"] == basis],
+               dated, False)
+    if len(bases) > 1:
+        for basis in bases:
+            _sweep(union, [row for row in payers if row["basis"] == basis],
+                   [row for row in payees if row["basis"] != basis], dated, True)
+    return union
+
+
+def _sweep(union, payers, payees, dated, widen):
     spans = []
     for side, group in enumerate((payers, payees)):
         for row in group:
             low, high = _reach(row, dated)
-            if mixed and row["basis"] == "unqualified":
+            if widen and row["basis"] == "unqualified":
                 low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
             # Two records may meet when [low, high + TOLERANCE] of each overlap.
             spans.append((low, _clamped(high, TOLERANCE), side, row["id"]))
@@ -1589,7 +1607,6 @@ def _linked(payers, payees, dated):
         # stands for them all against any later start.
         active[1 - side][:] = [max(other)] if other else []
         active[side][:] = [entry for entry in active[side] if entry[0] >= low] + [(end, flow_id)]
-    return union
 
 
 def _world(case_id):
@@ -1600,7 +1617,9 @@ def _world(case_id):
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
-                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+                exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                        and m.status='conflict') in_conflict
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
@@ -1608,7 +1627,7 @@ def _world(case_id):
               and f.self_account in (f.payer_account,f.payee_account)
               and coalesce(f.trade_time_utc,f.trade_time) is not null
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and m.status in ('confirmed','conflict'))
+                              and m.status='confirmed')
         ), keys as (
             select payer_account,payee_account,amount,currency from base
             group by all having count(distinct self_account)>1
@@ -1617,16 +1636,19 @@ def _world(case_id):
     return [row for row in rows if row["id"] not in paired]
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None):
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
     why no proof held, for measuring the dots a reason costs. With ``census`` (a list), each folded pair
     adds (proof kind, payer, payee, group size, whether only the order counterpart may meet), for measuring
-    what each proof carries (diagnostic, 2026-12-11)."""
+    what each proof carries (diagnostic, 2026-12-11). With ``withheld`` (a set), the class of every record a
+    window group leaves waiting is added: the three-day rule does not take it up (v21, M6)."""
     def wait(reason, rows):
         if reasons is not None:
             reasons.append((reason, sorted(row["id"] for row in rows)))
+        if withheld is not None:
+            withheld.update(row["cls"] for row in rows)
     classes = classes or _Classes(case_id)
     reversals, _ = _reversals(case_id)
     key = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
@@ -1639,11 +1661,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     positions = _posting_positions(case_id, rows)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
-    coverage = _coverage(case_id, {row["self_account"] for row in rows})
     by_key = defaultdict(list)
     for row in rows:
         by_key[key(row)].append(row)
-    result = []
+    result, found, unclosed = [], [], []
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
@@ -1655,8 +1676,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             parts[union.find(row["id"])][0].append(row)
         for row in payees:
             parts[union.find(row["id"])][1].append(row)
-        # What names one transfer on both sides: the same serial, declared reference or whole coded cell,
-        # written by exactly one record of each ledger on this relation.
+        # What names one transfer on both sides (W2): the same serial or declared reference, written by
+        # exactly one record of each ledger on this whole relation. A summary never names one (v21, M3).
         names = defaultdict(lambda: ([], []))
         for side, group in enumerate((payers, payees)):
             for row in group:
@@ -1665,9 +1686,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 for scope, values in (references.get(row["id"]) or {}).items():
                     for value in values:
                         names["reference", scope, value][side].append(row["id"])
-                cell = (row.get("summary") or "").strip()
-                if any(unicodedata.numeric(char, None) is not None for char in cell):
-                    names["cell", cell][side].append(row["id"])
         # A name several records of a side write is unclear: it may name any of them. Written by every
         # record of a window group, though, it tells none of them apart and says nothing there.
         twins, unclear = defaultdict(set), []
@@ -1688,6 +1706,18 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             ours, theirs = references.get(payer["id"]) or {}, references.get(payee["id"]) or {}
             return any(ours[scope] != theirs[scope] for scope in ours.keys() & theirs.keys())
 
+        cells_by_side = defaultdict(set)
+        for row in members:
+            if (cell := (row.get("summary") or "").strip()) and _coded(cell):
+                cells_by_side[row["self_account"], cell].add(row["id"])
+
+        def points_elsewhere(row, partner):
+            """A coded whole summary another record of the other ledger writes alike, while its partner writes
+            otherwise: the summary points at that other record (v21, P14, M6)."""
+            cell = (row.get("summary") or "").strip()
+            return (bool(cell) and cell != (partner.get("summary") or "").strip()
+                    and bool(cells_by_side.get((partner["self_account"], cell), set()) - {partner["id"]}))
+
         def names_another(row, partner):
             """The summary writes the serial of another record of the other ledger than its partner."""
             text = row.get("summary") or ""
@@ -1703,7 +1733,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if len(left) != len(right):
                 wait("counts_unequal", every)
                 continue
-            for reason, hit in (("reversal", lambda row: row["id"] in reversals),
+            for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
+                                ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
@@ -1728,6 +1759,14 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if not all(_silent(payer, payee) for payer, payee in chosen):
                 wait("text_gate", every)
                 continue
+            # A summary naming another record of the other ledger speaks against the pair the numbers
+            # chose, as against any other (v21, M4).
+            if any(names_another(payer, payee) or names_another(payee, payer) for payer, payee in chosen):
+                wait("names_another", every)
+                continue
+            if any(points_elsewhere(payer, payee) or points_elsewhere(payee, payer) for payer, payee in chosen):
+                wait("text_points_elsewhere", every)
+                continue
             if not all(_may_meet(payer, payee, dated) for payer, payee in chosen):
                 wait("number_out_of_time", every)
                 continue
@@ -1750,7 +1789,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
                 ties = Counter((row["self_account"], order(row)) for row in rest)
-                if any(abs(_stamp(payer) - _stamp(payee)) > TOLERANCE for payer, payee in presumed):
+                if not all(_may_meet(payer, payee, dated) for payer, payee in presumed):
                     presumed, why = [], "order_apart"
                 elif any(ties[row["self_account"], order(row)] > 1 and _coded((row.get("summary") or "")) for row in rest):
                     presumed, why = [], "order_tied"
@@ -1758,10 +1797,15 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 why = "dated_several"
             elif _day(left[0]) != _day(right[0]):
                 why = "dated_other_day"
-            elif any(_day(left[0]) in coverage.get(account, ()) for account in (left[0]["payer_account"], left[0]["payee_account"])):
-                why = "coverage_boundary"
             else:
                 presumed = [(left[0], right[0])]
+            # With no number, order alone proves a pairing only when each record may meet nothing but its
+            # counterpart (W3) and both ledgers close around it by their balances (W5; v21, ruling of
+            # 2026-12-11): a missing record would otherwise pair the two excerpts' leftovers (M1, M2).
+            if presumed and any(_may_meet(payer, other, dated) or _may_meet(other_payer, payee, dated)
+                                for index, (payer, payee) in enumerate(presumed)
+                                for other_index, (other_payer, other) in enumerate(presumed) if other_index != index):
+                presumed, why = [], "order_open"
             if presumed and any(contradict(payer, payee) for payer, payee in presumed):
                 presumed, why = [], "number_conflict"
             if presumed and not all(_silent(payer, payee) for payer, payee in presumed):
@@ -1788,12 +1832,25 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                     alone = all(not _may_meet(payer, other, dated) for other_index, (_, other) in enumerate(presumed)
                                 if other_index != index)
                     census.append((order_kind, payer, payee, len(presumed), alone))
-            chosen += presumed
-            for payer, payee in chosen:
-                if payer["id"] in dated or payee["id"] in dated:
-                    result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
-                else:
-                    result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
+            if presumed:
+                # Closure is read for every group at once below.
+                unclosed.append((chosen, presumed, rest))
+                continue
+            found.extend(chosen)
+    if unclosed:
+        closed = {(payer["id"], payee["id"]) for payer, payee in
+                  _closed_between(case_id, [pair for _, presumed, _ in unclosed for pair in presumed], dated)}
+        for chosen, presumed, rest in unclosed:
+            if all((payer["id"], payee["id"]) in closed for payer, payee in presumed):
+                found.extend(chosen + presumed)
+            else:
+                wait("ledger_unclosed", rest)
+                found.extend(chosen)
+    for payer, payee in found:
+        if payer["id"] in dated or payee["id"] in dated:
+            result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
+        else:
+            result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
 
 
@@ -1881,8 +1938,8 @@ def unclosed_census(case_id, pairs, dated):
     from . import balance_chain
     tally = Counter()
     spans = [(row, _span_of(pair, dated)) for pair in pairs for row in pair]
-    closed = balance_chain.closed_spans(case_id, [(row["self_account"], row["currency"], low, high)
-                                                  for row, (low, high) in spans])
+    closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], low, high)
+                                                    for row, (low, high) in spans])
     reasons = [["closed", "closed"] for _ in pairs]
     for index, ((row, (low, high)), ok) in enumerate(zip(spans, closed)):
         side = "payer" if index % 2 == 0 else "payee"
@@ -2204,8 +2261,9 @@ def _three_day(buckets, rules, boundary, spans=None):
 
 def _closed_between(case_id, pairs, dated):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
-    the later one plus it (a date-only record: its whole day), by balance_chain.closed_spans in one read
-    (P0-M, ruling 2026-12-10). A ledger with no balance chain there is not closed: the pair then waits."""
+    the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
+    its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
+    W5, closed in time order). A ledger with no balance chain there is not closed: the pair then waits."""
     from . import balance_chain
     spans = []
     for pair in pairs:
@@ -2214,7 +2272,7 @@ def _closed_between(case_id, pairs, dated):
         high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
                    else row["trade_time"] + TOLERANCE for row in pair)
         spans.extend((row["self_account"], row["currency"], low, high) for row in pair)
-    closed = balance_chain.closed_spans(case_id, spans) if spans else []
+    closed = balance_chain.closed_by_time(case_id, spans) if spans else []
     return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
 
@@ -2661,11 +2719,14 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     through one record on each of its relations; ``used`` and ``apart`` name
     kept records."""
     classes = classes or _Classes(case_id)
-    rows = [row for row in classes.distinct(_pending_candidates(case_id, set()), _pending_key) if row["cls"] not in used]
+    # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
+    every = classes.distinct(_pending_candidates(case_id, set()), _pending_key)
+    rows = [row for row in every if row["cls"] not in used]
     apart = classes.expand(apart)
     if not rows:
         return [], []
-    dated = dated_hint | _precision(case_id, rows)
+    dated = _precision(case_id, rows)
+    dated |= dated_hint
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
@@ -2701,9 +2762,33 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # an order number, or the other bank's serial); otherwise it waits with a dot.
     # One number names one transfer only when each side writes it once on this relation.
     written = Counter((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                       row["self_account"] == row["payer_account"], kind, value)
-                      for row in rows for kind, value in (("serial", _plain_serial(row)),
-                                                          ("cell", (row.get("summary") or "").strip())) if value)
+                       row["self_account"] == row["payer_account"], "serial", value)
+                      for row in every if (value := _plain_serial(row)))
+    serials_of = defaultdict(set)
+    for row in every:
+        if (value := _plain_serial(row)):
+            serials_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                       row["self_account"] == row["payer_account"]].add((value, row["id"]))
+
+    cells_of = defaultdict(set)
+    for row in every:
+        if (cell := (row.get("summary") or "").strip()) and _coded(cell):
+            cells_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                     row["self_account"] == row["payer_account"], cell].add(row["id"])
+
+    def points_elsewhere(row, partner):
+        """A coded whole summary another record of the other ledger writes alike (v21, P14)."""
+        cell = (row.get("summary") or "").strip()
+        return (bool(cell) and cell != (partner.get("summary") or "").strip() and bool(
+            cells_of.get((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                          row["self_account"] != row["payer_account"], cell), set()) - {partner["id"]}))
+
+    def names_another(row, partner):
+        """The summary writes the serial of another record of the other ledger on this relation (v21, M4)."""
+        text = row.get("summary") or ""
+        other = serials_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+                           row["self_account"] != row["payer_account"]]
+        return bool(text) and any(flow_id != partner["id"] and value in text for value, flow_id in other)
 
     def once(row, kind, value):
         return written[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
@@ -2715,12 +2800,13 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
             return False
         if _numbers_contradict(references, payer["id"], payee["id"]):
             return False
+        if (names_another(payer, payee) or names_another(payee, payer)
+                or points_elsewhere(payer, payee) or points_elsewhere(payee, payer)):
+            return False
         serial = _plain_serial(payer)
         return (serial is not None and serial == _plain_serial(payee) and once(payer, "serial", serial)
                 and once(payee, "serial", serial)
-                or _shares(references, payer["id"], payee["id"])
-                or ours == theirs and any(unicodedata.numeric(char, None) is not None for char in ours)
-                and once(payer, "cell", ours) and once(payee, "cell", theirs))
+                or _shares(references, payer["id"], payee["id"]))
     pairs = [(payer, payee) for payer, payee in pairs if named(payer, payee)]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
@@ -3271,7 +3357,7 @@ def rebuild(case_id):
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     withheld = set()
-    found = proved(case_id, frozenset(held), frozenset(apart), classes)
+    found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld)
     serials = _Serials(case_id)
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld)

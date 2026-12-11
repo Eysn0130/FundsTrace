@@ -122,6 +122,7 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
 import hashlib
+from itertools import permutations
 import json
 import re
 import threading
@@ -724,3 +725,105 @@ def closed_spans(case_id, spans):
 def closed_span(case_id, account, currency, start, end):
     """closed_spans for one interval."""
     return closed_spans(case_id, [(account, currency, start, end)])[0]
+
+
+# The most records of one undecided time a chain by time weighs in every order.
+TIE_ORDERS = 6
+
+
+def closed_by_time(case_id, spans):
+    """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
+    currency chains by its balances, record by record, in the order of the records' own times, from the
+    nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
+    in time order). Records of several source files make one ledger. Records whose written times do not
+    order them (one second, one minute or one day as written) may stand in any order, and the chain holds
+    when some order closes it (each balance the previous one moved by the amount; the record's balance
+    before is then its own balance less its movement, whatever the order). Not closed: no record on a side,
+    a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
+    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or any gap."""
+    from bisect import bisect_left, bisect_right
+    from . import time_precision
+    by_ledger = {}
+    for account, currency, start, end in spans:
+        low, high = by_ledger.get((account, currency), (start, end))
+        by_ledger[account, currency] = (min(low, start), max(high, end))
+    from . import db
+    # Every record of the ledgers concerned, read at once (a few ledgers in a case, each read whole).
+    read = defaultdict(list)
+    accounts = sorted({account for account, _ in by_ledger})
+    for row in db.q_raw("""select id,payer_account,payee_account,self_account,amount,balance,trade_time,currency
+            from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
+            and trade_time is not null""", [case_id, accounts]):
+        if (row["self_account"], row["currency"]) in by_ledger:
+            read[row["self_account"], row["currency"]].append(row)
+    timelines, slices = {}, []
+    for key in by_ledger:
+        if read.get(key):
+            ordered = sorted(read[key], key=lambda row: (row["trade_time"], int(row["id"])))
+            timelines[key] = ([row["trade_time"] for row in ordered], ordered)
+    for account, currency, start, end in spans:
+        if (account, currency) not in timelines:
+            slices.append(None)
+            continue
+        clocks, ordered = timelines[account, currency]
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if first == 0 or last == len(clocks):
+            slices.append(None)
+            continue
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        slices.append(ordered[before:beyond])
+    stamps = {int(row["id"]): row["trade_time"] for rows in slices if rows for row in rows}
+    days = {int(key) for key in time_precision.day_only(case_id, stamps)}
+    minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
+
+    def reach(row):
+        stamp, flow_id = row["trade_time"], int(row["id"])
+        if flow_id in days:
+            return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
+        if stamp.microsecond:
+            return stamp, stamp
+        return stamp, stamp.replace(second=59, microsecond=999_999) if flow_id in minutes else stamp.replace(microsecond=999_999)
+    return [rows is not None and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS) for rows in slices]
+
+
+def _chains_by_time(rows, reach, limit):
+    if any(row["balance"] is None for row in rows):
+        return False
+    paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
+    seen = set()
+    for row in rows:
+        key = (row["trade_time"], row["amount"], paying(row), row["balance"])
+        if key in seen:
+            return False
+        seen.add(key)
+    # Records whose reaches overlap one another form one group of undecided order.
+    groups, latest = [], None
+    for row, (low, high) in zip(rows, reach):
+        if groups and latest is not None and low <= latest:
+            groups[-1].append(row)
+            latest = max(latest, high)
+        else:
+            groups.append([row])
+            latest = high
+    if any(len(group) > limit for group in groups):
+        return False
+    signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
+    # The balances the chain may stand at after each group (None: before the first record).
+    states = {None}
+    for group in groups:
+        reached = set()
+        for order in permutations(group):
+            for state in states:
+                balance, ok = state, True
+                for row in order:
+                    if balance is not None and Decimal(row["balance"]) - Decimal(balance) != signed(row):
+                        ok = False
+                        break
+                    balance = row["balance"]
+                if ok:
+                    reached.add(balance)
+        if not reached:
+            return False
+        states = reached
+    return True
