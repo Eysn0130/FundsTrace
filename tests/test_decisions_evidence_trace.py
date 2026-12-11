@@ -126,15 +126,18 @@ def test_one_offset_ledger_counts_the_day_its_original_writes():
 
 
 def test_rows_of_another_offset_are_moved_to_the_arrival_offset():
-    # Arrival at -01:00 writes 01-01 23:30 (UTC 01-02 00:30): seven days run to 01-07. A +01:00 row writing
-    # 01-08 00:30 is 01-07 22:30 at the arrival's offset, inside; one writing 01-08 02:00 is 01-07 23:59+, outside.
+    # Arrival at -01:00 writes 01-01 23:30 (UTC 01-02 00:30): seven days run to 01-07. +01:00 rows writing
+    # 01-08 00:30 and 01-08 01:59 are 01-07 22:30 and 23:59 at the arrival's offset, inside; one writing
+    # 01-08 02:30 is 01-08 00:30 there, outside.
     arrival = _zoned("1", "in", datetime(2026, 1, 2, 0, 30), datetime(2026, 1, 1, 23, 30), "100.00")
     late = _zoned("2", "out", datetime(2026, 1, 7, 23, 30), datetime(2026, 1, 8, 0, 30), "100.00")
+    edge = _zoned("4", "out", datetime(2026, 1, 8, 0, 59), datetime(2026, 1, 8, 1, 59), "2.00")
     past = _zoned("3", "out", datetime(2026, 1, 8, 1, 30), datetime(2026, 1, 8, 2, 30), "1.00")
 
-    found = window_outflows(Ledger(arrival, (arrival, late, past)), "7days")
+    found = window_outflows(Ledger(arrival, (arrival, late, edge, past)), "7days")
 
-    assert (found.numbers["outflows"], found.numbers["equal_amount"]) == (1, 1), found.text
+    assert (found.numbers["outflows"], found.numbers["equal_amount"]) == (2, 1), found.text
+    assert "（原件写2026-01-01 23:30:00）" in found.text
 
 
 def test_the_read_reaches_rows_another_offset_writes_a_day_past_the_window(client, make_case):

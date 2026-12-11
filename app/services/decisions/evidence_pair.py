@@ -225,9 +225,13 @@ def _is_date(token):
     return False
 
 
+_COMPACT = re.compile(r"[0-9]{8}(?:[-.][0-9]+)+")
+
+
 def _bare(token):
-    """Digits only (a T may join a date and its time): a date-like number that may as well be a serial."""
-    return token.replace("T", "").isdigit()
+    """A date-like number that may as well be a serial: digits only (a T may join a date and its time), or a
+    compact eight-digit date followed by - or . and digits (an order number of the date and a count)."""
+    return token.replace("T", "").isdigit() or bool(_COMPACT.fullmatch(token))
 
 
 def _usable(serial):
@@ -238,8 +242,9 @@ def _usable(serial):
 def _tokens(record, ends, amounts):
     """The numbers a record writes: its serial when it is usable and long enough, and each long usable token of its
     summary that is no date or time, no amount and no endpoint account (compared without separators). Dates
-    written as bare digits in the summary are returned apart: such a string may be a serial starting with a date."""
-    found, dated = {}, set()
+    written as bare digits in the summary are returned apart: such a string may be a serial starting with a date.
+    Every other date-like summary token is returned too, marked not listable, to meet the other side's serial."""
+    found, dated = {}, {}
     serial = _fold(record.trade_no)
     if _usable(serial) and len(serial) >= _MIN_TOKEN:
         found[serial] = "流水号"
@@ -248,8 +253,8 @@ def _tokens(record, ends, amounts):
                 and not _MONEY.fullmatch(token) and token not in amounts and token.translate(_JOINS) not in ends):
             if not _is_date(token):
                 found.setdefault(token, "摘要")
-            elif _bare(token):
-                dated.add(token)
+            else:
+                dated[token] = dated.get(token, False) or _bare(token)
     return found, dated
 
 
@@ -272,7 +277,9 @@ def compare_numbers(group, record, other):
     (ours, our_dates), (theirs, their_dates) = _tokens(left, ends, amounts), _tokens(right, ends, amounts)
     shared = sorted(set(ours) & set(theirs))
     # A date-like string both write, read as a date on at least one side (a serial may start with a date).
-    dated = sorted(((set(ours) | our_dates) & (set(theirs) | their_dates)) - set(shared))
+    # Listed when either side reads it as a serial or a dated number; two plain dates alike are no news.
+    dated = sorted(token for token in ((set(ours) | set(our_dates)) & (set(theirs) | set(their_dates))) - set(shared)
+                   if token in ours or token in theirs or our_dates.get(token) or their_dates.get(token))
     kinds = {token: f"{ours.get(token, '摘要')}／{theirs.get(token, '摘要')}" for token in dated}
     ours = {token: kind for token, kind in ours.items() if token not in dated}
     theirs = {token: kind for token, kind in theirs.items() if token not in dated}

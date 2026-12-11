@@ -1,5 +1,6 @@
 """Read-only evidence tools of the same-pair review steps on synthetic records (2+1)."""
 from datetime import datetime
+import json
 
 import pytest
 
@@ -234,7 +235,7 @@ def test_ties_are_named_only_within_one_ledger_and_several_accounts_of_a_side_ar
 
 
 @pytest.mark.parametrize("text", ["2026-01-01T10", "20260101T100000", "2026-01", "202601", "01-01-2026",
-                                  "31.12.2025", "12-31-2026", "20260101-103000", "2026.01.01.10"])
+                                  "31.12.2025", "12-31-2026", "2026-01-01-10", "2026.01.01.10"])
 def test_more_date_forms_are_no_numbers(text):
     group = Group((_rec("1", "payer", _T, summary=text), _rec("2", "payee", _T, summary="X")))
 
@@ -282,11 +283,20 @@ def test_a_case_deleted_between_checks_is_stale(monkeypatch):
     assert raised.value.args == ("stale",)
 
 
-def test_a_serial_the_other_side_writes_in_its_summary_is_never_one_side_only():
-    group = Group((_rec("1", "payer", _T, trade_no="20260101000123"),
-                   _rec("2", "payee", _T, summary="收款 20260101000123")))
+@pytest.mark.parametrize("serial", ["20260101000123", "20260101-103000", "2026.01.15", "2026-01-01T10"])
+def test_a_serial_the_other_side_writes_in_its_summary_is_never_one_side_only(serial):
+    group = Group((_rec("1", "payer", _T, trade_no=serial), _rec("2", "payee", _T, summary="收款 " + serial)))
 
     found = compare_numbers(group, 1, 2)
 
     assert (found.numbers["shared_datelike"], found.numbers["only_record"], found.numbers["only_other"]) == (1, 0, 0)
-    assert '"20260101000123"（流水号／摘要）' in found.text, found.text
+    assert f"{json.dumps(serial)}（流水号／摘要）" in found.text, found.text
+
+
+@pytest.mark.parametrize("number", ["20260101-103000", "20260101.0042"])
+def test_a_dated_order_number_both_summaries_write_is_listed(number):
+    group = Group((_rec("1", "payer", _T, summary=number), _rec("2", "payee", _T, summary="单号" + number)))
+
+    found = compare_numbers(group, 1, 2)
+
+    assert found.numbers["shared_datelike"] == 1 and f"{json.dumps(number)}（摘要／摘要）" in found.text, found.text

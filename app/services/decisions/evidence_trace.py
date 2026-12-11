@@ -15,7 +15,8 @@ from datetime import timedelta
 from typing import Mapping, NamedTuple
 
 from .evidence import Finding, Tool, Unavailable
-from .evidence_pair import ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _when
+from .evidence_pair import (ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _when,
+                            _written)
 
 VERSION = "evidence-trace-v1"
 LIST = 1_500
@@ -74,7 +75,7 @@ def window_outflows(ledger, window):
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
     unordered = sum(1 for _row, where in arrivals if where != "after")
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
-    head = (f"{_show(arrival.account)}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
+    head = (f"{_show(arrival.account)}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
             + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
             + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
