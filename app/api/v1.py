@@ -582,14 +582,16 @@ def review_assistance(case_id: CaseId, body: ReviewAssistanceRequest, response: 
 
 @router.get("/cases/{case_id}/imports/{import_id}/column-decisions", response_model=ColumnUseDecisions,
             operation_id="v1_column_use_decisions")
-def column_use_decisions(case_id: CaseId, import_id: ImportId, response: Response,
+def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request, response: Response,
                          revision: Annotated[str, Query(min_length=1, max_length=64)]):
-    """Background 2+1 column answers staged for this preview revision, awaiting proof or the user's confirmation."""
+    """Background 2+1 column answers staged for this preview revision, awaiting proof or the user's
+    confirmation, and where each planned question stands."""
     from app.services.decisions import import_queue
 
     response.headers["Cache-Control"] = "no-store"
     return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision),
-            "pending": import_queue.pending(case_id, import_id, revision)}
+            "pending": import_queue.pending(case_id, import_id, revision),
+            "questions": import_queue.cells(request.app, case_id, import_id, revision)}
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
