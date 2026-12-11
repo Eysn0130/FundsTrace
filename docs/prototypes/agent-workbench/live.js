@@ -60,8 +60,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     const live = id && state?.current === id ? state.state : null;
     const listed = id ? state?.sessions.find(item => item.id === id) : null;
     const running = Boolean(live ? live.running : listed?.running);
+    const activity = running ? (live?.activity || listed?.activity || {state: 'thinking', density: 3}) : null;
     const error = live?.error || null;
-    return {epoch, turn: session.turns || 0, running, available: Boolean(embed) && !running,
+    return {epoch, turn: session.turns || 0, running, activity, available: Boolean(embed) && !running,
       phase: !embed ? 'lost' : running ? 'stream' : error ? 'failed' : session.finished ? 'done' : 'ready',
       queued: [], ending: null, version: ++session.rowVersion};
   }

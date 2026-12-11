@@ -44,7 +44,7 @@
 .cf-row:is(:hover,:focus-within,:focus-visible) .cf-pin-toggle {opacity:1}
 .cf-pin-toggle:hover:not([aria-disabled=true]) {background:color-mix(in srgb,var(--text-primary) 8%,transparent);color:var(--text-primary)}
 .cf-more {flex:none;width:22px;height:22px;margin:-3px -4px -3px 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;opacity:0;display:grid;place-items:center}
-.cf-more::before {content:"···";font-size:14px;line-height:1;letter-spacing:-1px;transform:translateY(-3px)}
+.cf-more svg {width:14px;height:14px}
 .cf-row:is(:hover,:focus-visible) .cf-more {opacity:1}
 .cf-more:hover {background:color-mix(in srgb,var(--text-primary) 8%,transparent);color:var(--text-primary)}
 .cf-rename {flex:1;min-width:0;height:24px;margin:-2px 0;padding:0 6px;border:1px solid var(--focus-ring);border-radius:6px;background:var(--surface);color:var(--text-primary);font:inherit}

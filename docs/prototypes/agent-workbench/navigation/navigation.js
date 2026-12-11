@@ -3,6 +3,37 @@ import {seedMessages} from '../dsh/seed-copy.js';
 import {extraChatNames} from './session-seeds.js';
 import {installLayout} from './layout.js';
 
+let mountMatrixOrb=null,orbLoading=null,orbRetryAt=0,orbAttempts=0,orbRetryTimer=0;
+function ensureMatrixOrb(onLoaded){
+  if(mountMatrixOrb)return;
+  if(orbLoading){if(onLoaded)orbLoading.then(ok=>{if(ok)onLoaded()});return}
+  const now=Date.now();
+  if(now<orbRetryAt){
+    if(onLoaded&&!orbRetryTimer){
+      orbRetryTimer=setTimeout(()=>{orbRetryTimer=0;ensureMatrixOrb(onLoaded)},orbRetryAt-now+50);
+    }
+    return;
+  }
+  const spec=orbAttempts===0?'./matrix-orb.js':'./matrix-orb.js?retry='+orbAttempts;
+  orbAttempts++;
+  const sources=[import(spec)];
+  if(window.parent.agentPreviewDock?.harness)sources.push(import('/__agent/loader.js'));
+  orbLoading=Promise.any(sources.map(async source=>{
+    const mod=await source;
+    if(typeof mod.mountMatrixOrb!=='function')throw Error('Missing point matrix renderer');
+    return mod;
+  })).then(mod=>{
+    orbLoading=null;
+    mountMatrixOrb=mod.mountMatrixOrb;onLoaded?.();return true;
+  },()=>{
+    orbLoading=null;orbRetryAt=Date.now()+1500;
+    if(onLoaded&&!orbRetryTimer){
+      orbRetryTimer=setTimeout(()=>{orbRetryTimer=0;ensureMatrixOrb(onLoaded)},1550);
+    }
+    return false;
+  });
+}
+
 const destinations={plugins:['layers','插件'],tasks:['calendar','自动化']};
 function el(tag,cls,text){
   const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;
@@ -41,11 +72,14 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     order[1].pinned=true;order[3].unread=true;
   }
   order.forEach((s,i)=>s.touched??=Date.now()-i*60000);
-  let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null;
+  let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null,rowOrbs=[];
+  function clearOrbs(){if(orbRetryTimer){clearTimeout(orbRetryTimer);orbRetryTimer=0}for(const o of rowOrbs)o.destroy();rowOrbs=[]}
   const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
   function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
-  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close()});
+  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close();clearOrbs()});
+  window.addEventListener('pagehide',clearOrbs);
+  ensureMatrixOrb(()=>{if(layout.open)refreshBody()});
   const collapse=button('收起会话侧栏','fold',()=>layout.close(true),'nav-icon-btn nav-collapse',false);
   collapse.setAttribute('aria-controls',drawer.id);
   function open(focus=false){
@@ -198,6 +232,24 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   function row(s){
     const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
     const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
+    if(layout.open&&!s.archived&&s.botRow?.running){
+      const work=el('span','nav-working');
+      const act=s.botRow.activity||{state:'thinking',density:3};
+      work.setAttribute('aria-hidden','true');
+      pick.setAttribute('aria-description',act.label||'循迹思考中');
+      work.dataset.activity=act.state;
+      work.style.setProperty('--ft-orb-pitch',(100/Math.min(4,act.density))+'%');
+      pick.prepend(work);
+      if(mountMatrixOrb){
+        try{
+          const ctrl=mountMatrixOrb(work,{size:16,maxDensity:4,state:act.state||'thinking',density:act.density||3});
+          if(work.querySelector('svg[data-ft-matrix-orb]'))rowOrbs.push(ctrl);
+          else ctrl?.destroy?.();
+        }catch{}
+      }else{
+        ensureMatrixOrb(()=>{if(layout.open)refreshBody()});
+      }
+    }
     if(s===current())pick.setAttribute('aria-current','true');if(s.unread)pick.prepend(el('i','nav-unread'));
     const more=button(s.name+'的操作','dots',e=>rowMenu(s,e.currentTarget),'nav-ellipsis',false);more.setAttribute('aria-haspopup','true');
     r.oncontextmenu=e=>{e.preventDefault();rowMenu(s,more)};
@@ -263,7 +315,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     for(const s of sessions.values())if(!order.includes(s)){s.touched??=Date.now();order.unshift(s)}
     for(let i=order.length-1;i>=0;i--)if(sessions.get(order[i].id)!==order[i])order.splice(i,1);
   }
-  function refreshBody(){adopt();body.replaceChildren();threads()}
+  function refreshBody(){clearOrbs();adopt();body.replaceChildren();threads()}
   function render(){
     const focused=drawer.contains(document.activeElement)?keyOf(document.activeElement):null;
     const newButton=button('新建会话','new-chat',newThread,'nav-new');
