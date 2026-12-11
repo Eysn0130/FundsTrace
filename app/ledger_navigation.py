@@ -512,6 +512,11 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount."""
     zoned = anchor.get("trade_time_utc") is not None
     clock = transaction_time.sql_clock("f")
+
+    def margins(low, high):
+        start = None if low is None else (low.date() - timedelta(days=2)).isoformat() if low.year > 1 else None
+        end = None if high is None else (high.date() + timedelta(days=2)).isoformat() if high.year < 9999 else None
+        return [start, start, end, end]
     rows = db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
             or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
         joined as (
@@ -523,9 +528,12 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from effective_flows f
         where f.case_id=? and coalesce(f.self_account,'')<>''
         and f.self_account<>? and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
-        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}""",
+        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
+        -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
+        and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
+             and (? is null or cast({clock} as date)<=cast(? as date))))""",
         [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
-         anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else [])])
+         anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
     if any(row["stamp"] is None for row in rows):
         return True
     dated = _dated(case_id, [{"id": row["id"], "trade_time": row["stamp"], "trade_time_utc": row["trade_time_utc"]}

@@ -54,7 +54,7 @@ from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
 import hashlib
-from itertools import accumulate, combinations
+from itertools import accumulate
 import json
 import re
 import unicodedata
@@ -1550,6 +1550,47 @@ def _may_meet(row, other, dated):
     return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
 
 
+def _crossing(pairs):
+    """Whether two pairs ((payer low, high), (payee low, high)) cross the two ledgers' time order: one
+    payer certainly before the other while its payee is certainly after the other's (O(n log n))."""
+    by_end = sorted(pairs, key=lambda pair: pair[0][1])
+    latest, taken = None, 0
+    for (low, _), (_, payee_high) in sorted(pairs, key=lambda pair: pair[0][0]):
+        while taken < len(by_end) and by_end[taken][0][1] < low:
+            latest = max(latest, by_end[taken][1][0]) if latest is not None else by_end[taken][1][0]
+            taken += 1
+        if latest is not None and latest > payee_high:
+            return True
+    return False
+
+
+def _linked(payers, payees, dated):
+    """A _Union joining every payer and payee that may meet (_may_meet), in one sweep over the records'
+    reaches (O(n log n), not one test per pair). A record of an unqualified clock is widened by the zone
+    span only when the relation also holds records of the other basis (a mixed group waits whole anyway)."""
+    union = _Union([row["id"] for row in (*payers, *payees)])
+    mixed = len({row["basis"] for row in (*payers, *payees)}) > 1
+    spans = []
+    for side, group in enumerate((payers, payees)):
+        for row in group:
+            low, high = _reach(row, dated)
+            if mixed and row["basis"] == "unqualified":
+                low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
+            # Two records may meet when [low, high + TOLERANCE] of each overlap.
+            spans.append((low, _clamped(high, TOLERANCE), side, row["id"]))
+    spans.sort(key=lambda span: (span[0], span[2], span[3]))
+    active = ([], [])  # per side: (end, id) of records whose reach may still meet a later start
+    for low, end, side, flow_id in spans:
+        other = [entry for entry in active[1 - side] if entry[0] >= low]
+        for _, peer in other:
+            union.union(flow_id, peer)
+        # The opposite records met here are now one component with this one: the one reaching furthest
+        # stands for them all against any later start.
+        active[1 - side][:] = [max(other)] if other else []
+        active[side][:] = [entry for entry in active[side] if entry[0] >= low] + [(end, flow_id)]
+    return union
+
+
 def _world(case_id):
     """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
     _, paired = _reversals(case_id)
@@ -1605,11 +1646,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
         if not payers or not payees:
             continue
-        union = _Union([row["id"] for row in members])
-        for payer in payers:
-            for payee in payees:
-                if _may_meet(payer, payee, dated):
-                    union.union(payer["id"], payee["id"])
+        union = _linked(payers, payees, dated)
         parts = defaultdict(lambda: ([], []))
         for row in payers:
             parts[union.find(row["id"])][0].append(row)
@@ -1638,6 +1675,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             elif left and right:
                 unclear.append({*left, *right})
         serial_of = {row["id"]: _plain_serial(row) for row in members}
+        serials_by_side = defaultdict(list)
+        for row in members:
+            if serial_of[row["id"]]:
+                serials_by_side[row["self_account"]].append((serial_of[row["id"]], row["id"]))
 
         def contradict(payer, payee):
             """Both declare a reference of one scope and the references differ: two documents of one issuer."""
@@ -1647,8 +1688,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         def names_another(row, partner):
             """The summary writes the serial of another record of the other ledger than its partner."""
             text = row.get("summary") or ""
-            return any(serial and other["id"] != partner["id"] and other["self_account"] != row["self_account"]
-                       and serial in text for other in members for serial in [serial_of[other["id"]]])
+            return bool(text) and any(flow_id != partner["id"] and serial in text
+                                      for account, written in serials_by_side.items() if account != row["self_account"]
+                                      for serial, flow_id in written)
 
         for left, right in parts.values():
             every = [*left, *right]
@@ -1691,9 +1733,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             reach = {row["id"]: _reach(row, dated) for row in every}
 
             def crossing(found):
-                return any(reach[a["id"]][1] < reach[c["id"]][0] and reach[b["id"]][0] > reach[d["id"]][1]
-                           or reach[c["id"]][1] < reach[a["id"]][0] and reach[d["id"]][0] > reach[b["id"]][1]
-                           for (a, b), (c, d) in combinations(found, 2))
+                return _crossing([(reach[payer["id"]], reach[payee["id"]]) for payer, payee in found])
             if crossing(chosen):
                 wait("number_against_order", every)
                 continue
