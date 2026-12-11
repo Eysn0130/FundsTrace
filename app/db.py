@@ -95,8 +95,10 @@ class TransactionRollbackError(RuntimeError):
 
 _MEMORY_UNITS = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
                  'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
-# The engine's default buffer budget as first read in this process (bytes), None until then.
+# The engine's default buffer budget as first read in this process (bytes), None until then,
+# and the interactive budget the first connection set ("1.0 GiB", or a lower one kept).
 _engine_memory = None
+_interactive_memory = None
 # A long write (an upgrade re-read) may use a quarter of physical memory, at
 # most 4 GiB: 16 GB machines get 4 GiB, 8 GB ones 2 GiB, beside the 2+1 model
 # and Python, which live outside DuckDB's budget.
@@ -111,8 +113,11 @@ def memory_bytes(text):
 
 
 def headroom_bytes(current):
-    """The buffer budget a long write runs under: never below ``current`` (bytes)."""
-    if not _engine_memory:
+    """The buffer budget a long write runs under: never below ``current`` (bytes).
+
+    A budget set below the interactive 1 GiB (by an operator, say) is kept: it is not raised.
+    """
+    if not _engine_memory or current < 1024**3:
         return current
     physical = decimal.Decimal(_engine_memory) / decimal.Decimal("0.8")
     # The engine prints its default truncated ("12.7 GiB" on 16 GiB): the share is
@@ -140,18 +145,20 @@ def memory_headroom():
             raise RuntimeError("memory headroom is set outside a transaction")
         c = con()
         with _read_admission:
-            previous = c.execute("select current_setting('memory_limit')").fetchone()[0]
-            target = headroom_bytes(memory_bytes(previous))
-            raised = target > memory_bytes(previous)
-            if raised:
+            current = c.execute("select current_setting('memory_limit')").fetchone()[0]
+            # The budget to come back to: the interactive one this process set,
+            # also after an earlier reset failed and left a raised budget behind.
+            base = _interactive_memory or current
+            target = headroom_bytes(memory_bytes(base))
+            if target != memory_bytes(current):
                 c.execute(f"set memory_limit='{target // 1024**2}MiB'")
         try:
             yield target
         finally:
-            if raised:
+            if target != memory_bytes(base) or memory_bytes(current) != memory_bytes(base):
                 try:
                     with _read_admission:
-                        c.execute("set memory_limit=?", [previous])
+                        c.execute("set memory_limit=?", [base])
                 except Exception as error:  # noqa: BLE001 - the write's outcome stands
                     from . import diagnostics
                     diagnostics.record("memory_headroom_reset_failed", error=error)
@@ -904,7 +911,7 @@ def _migrate_source_operations(c):
 
 
 def con():
-    global _con, _ckpt_started, _read_ready
+    global _con, _ckpt_started, _read_ready, _engine_memory, _interactive_memory
     _require_writable()
     with _lock:
         if _con is None:
@@ -915,7 +922,6 @@ def con():
                 # preserve lower engine settings instead of raising them.
                 if int(candidate.execute("select current_setting('threads')").fetchone()[0]) > 4:
                     candidate.execute("set threads=4")
-                global _engine_memory
                 engine = memory_bytes(candidate.execute("select current_setting('memory_limit')").fetchone()[0])
                 if _engine_memory is None:
                     # The engine's own default (80% of physical memory), read
@@ -927,6 +933,7 @@ def con():
                 # which are outside DuckDB's buffer-manager budget.
                 if engine >= 1024**3:
                     candidate.execute("set memory_limit='1GiB'")
+                _interactive_memory = candidate.execute("select current_setting('memory_limit')").fetchone()[0]
                 candidate.execute("begin transaction")
                 for stmt in SCHEMA.strip().split(";"):
                     if stmt.strip():

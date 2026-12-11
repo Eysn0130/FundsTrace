@@ -170,3 +170,46 @@ def test_a_revert_failing_in_an_aborted_transaction_reports_its_own_error(
     assert _kept(cid) == before and status(client, cid)["state"] == "current"
     assert _limit() == "1.0 GiB" and not _temporary()
     assert not [event for event in _events()[seen_events:] if event.get("code") == "upgrade_reread_cleanup_failed"]
+
+
+@pytest.mark.parametrize("engine,current,expected", [
+    ("12.7 GiB", 1 * GiB, 4 * GiB),   # a 16 GiB machine, as the engine prints its default (truncated)
+    ("6.3 GiB", 1 * GiB, 2 * GiB),    # an 8 GiB machine
+    ("12.7 GiB", 512 * 1024**2, 512 * 1024**2),  # a budget set below 1 GiB is kept
+    ("12.7 GiB", 6 * GiB, 6 * GiB),   # never below the current budget
+])
+def test_the_headroom_reads_the_engine_default_as_printed(monkeypatch, engine, current, expected):
+    monkeypatch.setattr(db, "_engine_memory", db.memory_bytes(engine))
+    assert db.headroom_bytes(current) == expected
+
+
+def test_the_first_connection_records_the_engine_default(database, monkeypatch):
+    import duckdb
+    default = db.memory_bytes(duckdb.connect().execute("select current_setting('memory_limit')").fetchone()[0])
+    with db._lock:
+        db._con.close()
+        db._con = None
+        monkeypatch.setattr(db, "_engine_memory", None)
+        db.con()
+    assert db._engine_memory == default and db._interactive_memory == _limit() == "1.0 GiB"
+
+
+def test_a_failed_reset_is_recorded_and_never_fails_the_write(database, monkeypatch, machine):
+    real = db.con()
+
+    class Refusing:
+        def execute(self, sql, *args):
+            if sql == "set memory_limit=?":
+                raise RuntimeError("synthetic reset failure")
+            return real.execute(sql, *args)
+    seen = len(_events())
+    monkeypatch.setattr(db, "con", lambda: Refusing())
+    with db.memory_headroom() as budget:
+        assert budget == 4 * GiB
+    monkeypatch.setattr(db, "con", lambda: real)
+    assert [event["event"] for event in _events()[seen:]] == ["memory_headroom_reset_failed"]
+    # The budget stays raised until the next re-read, revert or restart puts it back.
+    assert _limit() == "4.0 GiB"
+    with db.memory_headroom() as budget:
+        assert budget == 4 * GiB and _limit() == "4.0 GiB"
+    assert _limit() == "1.0 GiB"

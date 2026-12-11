@@ -1282,8 +1282,7 @@ def _pending_candidates(case_id, used):
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
     # reading every flow whole held about 1 GiB). Both reads see one transaction.
-    reader = getattr(db._read_state, "connection", None)
-    with nullcontext() if reader is not None else db.transaction():
+    with nullcontext() if db.in_read_snapshot() else db.transaction():
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
                     raw_payer_account,raw_payee_account,payer_name,payee_name
