@@ -574,7 +574,7 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
 
 def _keeps_ledger(case_id, account):
     """Whether the case holds records of the account's own ledger (its own column names it)."""
-    return bool(db.q_raw("select 1 from effective_flows where case_id=? and self_account=? limit 1", [case_id, account]))
+    return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
 
 
 def _untimed(case_id, account, currency, amount=None):

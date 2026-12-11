@@ -63,7 +63,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v20"
+POLICY = "ledger-mirror-pairs-v21"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -3852,9 +3852,15 @@ def rule_pairs(case_id, flow_ids):
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
           and p.rule in ('120s','same_day','three_day')""", [case_id, named])
     result = {}
+    references = event_resolution.declared_references(
+        case_id, sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})) if found else {}
     for row in found:
         same_serial = _serial(row["trade_no"]) is not None and _serial(row["trade_no"]) == _serial(row["peer_trade_no"])
-        basis = RULE_NAMES[row["rule"]] + ("，流水号相同" if same_serial else "")
+        ours, theirs = references.get(row["flow_id"]) or {}, references.get(row["peer_id"]) or {}
+        same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
+        # v21: a window fold is proved by one declared number, or else by order with both ledgers closed (W5).
+        basis = RULE_NAMES[row["rule"]] + ("，流水号相同" if same_serial else "，参考号相同" if same_reference
+                                           else "，依 W5 按时刻序闭合" if row["rule"] in ("120s", "same_day") else "")
         result[int(row["flow_id"])] = {"peer_id": str(row["peer_id"]), "rule": row["rule"], "same_serial": same_serial,
                                        "statement": f"已按{basis}认定为同一笔，可改答为两笔"}
     return result

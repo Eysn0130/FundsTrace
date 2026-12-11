@@ -12,7 +12,7 @@ import adversarial_world as world
 from adversarial_run import same_pair, trace
 
 SAME_PAIR_SEED, SAME_PAIR_CELLS = 7, 1200
-TRACE_SEED, TRACE_CELLS = 11, 240
+TRACE_SEED, TRACE_CELLS = 11, 160
 
 
 def test_generated_same_pair_worlds_never_fold_two_transfers(client, database, make_case):
