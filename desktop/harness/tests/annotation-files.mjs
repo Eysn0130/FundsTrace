@@ -123,6 +123,13 @@ await frame.getByRole('button',{name:'写注释'}).click({timeout:7000});
 const selectedImage = detail.getByRole('img',{name:'选区预览'});
 await selectedImage.waitFor({timeout:6000});
 assert.ok(await selectedImage.evaluate(async img=>{await img.decode();return img.naturalWidth > 0 && img.naturalHeight > 0;}));
+const controlsVisible = await detail.evaluate(async card => {
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const footer=card.querySelector('.ft-note-actions').getBoundingClientRect();
+  const bounds=card.getBoundingClientRect();
+  return footer.bottom<=bounds.bottom && footer.top>=bounds.top;
+});
+assert.ok(controlsVisible,'the selected region preview must leave both comment actions visible');
 await detail.getByRole('button',{name:'附上选区图'}).click();
 await detail.getByRole('button',{name:'移除选区图'}).click({timeout:6000});
 await detail.getByRole('button',{name:'附上选区图'}).click();

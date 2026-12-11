@@ -71,7 +71,8 @@
 }
 .ft-note-actions { justify-content: end; gap: 6px; }
 .ft-note-image { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.ft-note-crop { max-width: 48%; max-height: 84px; object-fit: contain; border-radius: 5px; border: 1px solid var(--ft-border); }
+/* Reserve the slot before decoding, so the last comment's controls stay in view. */
+.ft-note-crop { width: min(48%,150px); height: 76px; object-fit: contain; border-radius: 5px; border: 1px solid var(--ft-border); }
 .ft-note-image .ft-note-action { color: var(--ft-accent-link); }
 .ft-annotation-detail .ft-note-action { font-size: var(--ft-font-size-meta); padding: 5px 12px; }
 .ft-annotation-detail .ft-note-actions button:last-child { color: var(--ft-action-on); background: var(--ft-action-fill); }
