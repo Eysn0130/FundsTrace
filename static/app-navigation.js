@@ -140,11 +140,39 @@
   let homeRefresh;
   // Optional host pages (the desktop Agent workbench's 成果) register their own element and hooks.
   const extraPages = new Map();
+  // During the first document load keep the last painted surface in place.
+  // Navigation, case binding and requests still belong to the new page.
+  const surfaceOf = name => name === 'home' ? graphPage : name === 'analysis' ? analysisFrame
+    : name === 'cases' || name === 'accounts' ? frame : extraPages.get(name)?.element;
+  let handoff;
+  function finishHandoff(previous = handoff) {
+    if (!previous || previous !== handoff) return;
+    clearTimeout(previous.timer);
+    previous.from.classList.toggle('page-outgoing', false);
+    previous.to.classList.toggle('page-incoming', false);
+    if (previous.from !== graphPage) previous.from.inert = previous.wasInert;
+    handoff = null;
+  }
+  function prepareSurface(next) {
+    const to = surfaceOf(next);
+    if (handoff?.to === to) return;
+    const from = handoff?.from || surfaceOf(page);
+    finishHandoff();
+    if (!from || from === to || !state.caseId || !state.cases.length ||
+        !((to === frame && !loaded) || (to === analysisFrame && !analysisLoaded))) return;
+    const pending = handoff = {from, to, wasInert:from.inert};
+    from.inert = true;
+    from.classList.toggle('page-outgoing', true);
+    to.classList.toggle('page-incoming', true);
+    // Expose a failed document too if its bridge never starts.
+    pending.timer = setTimeout(() => finishHandoff(pending), 1500);
+  }
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
     if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
+    prepareSurface(next);
     page = next;
     applyFeedbackModal();
     graphPage.classList.toggle('page-inactive',page !== 'home'); graphPage.inert = page !== 'home';
@@ -194,7 +222,7 @@
     },
   });
   const syncFeedback = () => feedbackObserver?.sync();
-  window.addEventListener('funds:feedback-binding', () => { pendingImportOpen = null; layoutFeedback = null; feedbackModals.workspace = feedbackModals.analysis = false; applyFeedbackModal(); syncFeedback(); });
+  window.addEventListener('funds:feedback-binding', () => { finishHandoff(); pendingImportOpen = null; layoutFeedback = null; feedbackModals.workspace = feedbackModals.analysis = false; applyFeedbackModal(); syncFeedback(); });
   window.addEventListener('funds:feedback-ready', () => { window.FundsFeedback?.bind(caseContext()); syncFeedback(); });
   window.addEventListener('funds:import-state', syncFeedback);
   window.addEventListener('funds:operation-state', syncOperationFeedback);
@@ -238,7 +266,13 @@
         if (feedbackInstances[key] && feedbackInstances[key] !== message.instanceId) detachFeedbackInstance(key);
         feedbackInstances[key] = message.instanceId;
       }
-      if(fromAnalysis) analysisLoaded=true; else loaded=true; sync(); flushImportOpen(); return;
+      if(fromAnalysis) analysisLoaded=true; else loaded=true;
+      sync(); flushImportOpen();
+      const pending = handoff;
+      if (pending && pending.to.contentWindow === event.source) {
+        requestAnimationFrame(() => requestAnimationFrame(() => finishHandoff(pending)));
+      }
+      return;
     }
     if (message.type!=='request' || typeof message.requestId!=='string' || message.requestId.length>160 || handled.has(message.requestId)) return;
     const owner = {};

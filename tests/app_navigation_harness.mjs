@@ -55,7 +55,7 @@ function harness() {
     querySelectorAll: selector => selector === '[data-nav-page]' ? nav : [],
   };
   const location = { origin, href: origin + '/' };
-  const sandbox = { state, document, location, URL, requestAnimationFrame: callback => callback(),
+  const sandbox = { state, document, location, URL, setTimeout, clearTimeout, requestAnimationFrame: callback => callback(),
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     history: { replaceState(_state, _unused, url) { location.href = String(url); } },
     window: { addEventListener(type, callback) { const list = callbacks.get(type) || []; list.push(callback); callbacks.set(type, list); },
@@ -188,6 +188,37 @@ test('home/cases navigation preserves the iframe and graph while refreshing retu
   assert.equal(h.frame, frame); assert.equal(h.graph, graph); assert.equal(h.srcWrites(), 1);
   assert.equal(h.calls.capture, 2); assert.equal(h.calls.refresh, 1);
   assert.equal(h.nav[1].getAttribute('aria-current'), 'page');
+});
+
+test('only the first requested frame may replace the inert previous page', async () => {
+  const h = harness(), show = h.navigation.show;
+  show('cases');
+  assert.ok(h.graph.inert && h.graph.classList.contains('page-outgoing'));
+  assert.ok(h.frame.classList.contains('page-incoming'));
+  show('analysis');
+  await h.ready();
+  assert.ok(h.analysis.classList.contains('page-incoming'), 'late workspace handshake');
+  assert.ok(h.graph.classList.contains('page-outgoing'));
+  await h.ready('analysis-document-1', h.analysis);
+  assert.ok(!h.analysis.classList.contains('page-incoming'));
+  assert.ok(h.graph.inert && !h.graph.classList.contains('page-outgoing'));
+  show('accounts');
+  assert.ok(!h.frame.classList.contains('page-incoming'), 'warm navigation');
+  show('home');
+  assert.equal(h.graph.inert, false);
+});
+
+test('case changes and rapid returns release the old surface while a frame loads', async () => {
+  const h = harness();
+  h.navigation.show('cases');
+  await h.ready();
+  h.navigation.show('analysis');
+  assert.ok(h.frame.inert && h.frame.classList.contains('page-outgoing'));
+  await h.emit('funds:feedback-binding');
+  assert.ok(!h.frame.inert && !h.frame.classList.contains('page-outgoing'));
+  h.navigation.show('home');
+  await h.ready('analysis-document-1',h.analysis);
+  assert.ok(!h.graph.inert && h.analysis.hidden);
 });
 
 test('only explicit supported case actions reach the existing action UI', async () => {
