@@ -294,14 +294,16 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         if (copy instanceof Uint8Array && copy.byteLength<=8*1024*1024) {
           for (const view of document.querySelectorAll('[data-ft-byte-body]')) {
             const bytes=previewBytes.get(view);
-            if (!bytes || bytes.length!==copy.length) continue;
+            const file=view.closest(FILE);
+            if (!file || fileSource(file)?.title.split('.').pop().toLowerCase()!==message.format ||
+                !bytes || bytes.length!==copy.length) continue;
             let i=0;
             while (i<bytes.length && bytes[i]===copy[i]) i++;
             if (i!==bytes.length) continue;
             worker.addEventListener('message',event=>{
               const sheets=event.data?.value?.sheets;
               if (event.isTrusted && event.data?.ok===true && Array.isArray(sheets) &&
-                  view.isConnected && previewBytes.get(view)===bytes) displayedSheets.set(bytes,new WeakRef(sheets));
+                  view.isConnected && previewBytes.get(view)===bytes) displayedSheets.set(view,{bytes,sheets});
             },{once:true,signal});
           }
         }
@@ -618,7 +620,8 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       if (text) source.excerpt=text;
     }
     if (loc.type==='sheet' && !singleCell) {
-      const excerpt=sheetExcerpt(displayedSheets.get(bytes)?.deref(),loc);
+      const display=displayedSheets.get(selected.root.querySelector('[data-ft-byte-body]'));
+      const excerpt=display && display.bytes===bytes && sheetExcerpt(display.sheets,loc);
       if (!excerpt) { unavailable();return; }
       if (excerpt.tooLarge) { unavailable('选区内容超过 4000 字，请缩小选区。');return; }
       source.excerpt=excerpt.text;

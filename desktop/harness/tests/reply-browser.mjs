@@ -183,7 +183,9 @@ try {
   releaseArticle();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('page') === 'outputs');
   const left = await until(() => page.frames().find(f => f.url().includes('#ft-preview=') && f.url().includes('browser')), 'file-area browser missing');
-  const address = left.locator('input[aria-label="输入 HTTP(S) 地址"]').first();
+  // Background web tabs remain mounted. Only the foreground address belongs
+  // to the selected tab, and there must be exactly one in this single pane.
+  const address = left.locator('input[aria-label="输入 HTTP(S) 地址"]:visible');
   await address.waitFor({state:'attached', timeout:45000});
   const actual = await until(() => left.childFrames().find(f => f.url() === article), 'left browser never loaded reply URL');
   assert.match(await actual.locator('body').innerText(), /Local synthetic article/);
@@ -238,7 +240,10 @@ try {
   await chat.locator('a').filter({hasText:'不允许嵌入'}).first().click();
   await until(() => visits.includes('/no-embed'), 'second reply link did not open');
   await page.waitForFunction(() => new URL(location.href).searchParams.get('page') === 'outputs');
+  assert.equal(await address.count(),1);
   assert.equal(await address.inputValue(), new URL('/no-embed',article).href);
+  assert.equal(await left.locator('[data-dockkit-host][hidden] input[aria-label="输入 HTTP(S) 地址"]').inputValue(), article);
+  assert.equal(visits.filter(url=>url==='/article').length,1,'switching links must preserve the previous document');
   assert.ok(await existingBrowser.evaluate(doc => doc === document), 'another reply link must reuse the browser document');
   assert.equal(visits.filter(url => url === '/no-embed').length, 1);
   assert.equal((await layout()).changes, 6, 'a non-embeddable page cannot bounce the conversation');

@@ -219,10 +219,10 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     const deadline = performance.now() + 120000;
     while (frame.isConnected && performance.now() < deadline) {
       const main = frame.contentDocument?.querySelector('[data-conversation-variant=main]');
-      if (main?.dataset.conversationSession === active?.harnessId) {
-        const control = main.querySelector('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
+      if (main && main.dataset.conversationSession === active?.harnessId) {
+        const controls = main.querySelectorAll('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
           '[data-composer-seat] :is([data-approval-key],[data-question-key]) :is(button,input,textarea):enabled');
-        if (control?.checkVisibility() && !control.closest('[inert]')) {
+        if ([...controls].some(control => control.checkVisibility({visibilityProperty:true}) && !control.closest('[inert]'))) {
           dock().startupReport?.('input-ready');
           return;
         }

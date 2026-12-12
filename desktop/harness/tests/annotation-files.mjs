@@ -33,6 +33,10 @@ for row in [['编号','值'],['0012','0.3330'],['0013',123]]: sheet.append(row)
 for col,(v,fmt) in enumerate([(0.375,'0.0%'), (42,'000000'), (987654,'"仅显示标签"'), (45292,'yyyy-mm-dd')],1):
     cell = sheet.cell(4,col,v)
     cell.number_format = fmt
+sheet.cell(4,5,'不应引用的隐藏列')
+sheet.column_dimensions['E'].hidden=True
+sheet.cell(5,2,'不应引用的隐藏行')
+sheet.row_dimensions[5].hidden=True
 book.save(dest/'grid.xlsx')
 data=bytearray(b'%PDF-1.4\\n')
 offsets=[0]
@@ -133,7 +137,7 @@ await frame.getByRole('button',{name:'写注释'}).click();await note('选中这
 const rowSource=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);assert.match(rowSource.excerpt,/A2 = 0012/);assert.doesNotMatch(rowSource.excerpt,/B3 =/);
 const colBox=await excel.locator('.fortune-col-header').boundingBox();await page.mouse.click(r.x+125,colBox.y+5);
 await frame.getByRole('button',{name:'引用到对话'}).click();await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===5);
-const colSource=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);assert.match(colSource.excerpt,/B3 = 123/);assert.doesNotMatch(colSource.excerpt,/A2 =/);
+const colSource=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);assert.match(colSource.excerpt,/B3 = 123/);assert.doesNotMatch(colSource.excerpt,/A2 =|不应引用的隐藏行/);
 // Compare formatted values from the actual grid's screen-reader representation
 // to a quote of that same row, including its literal display mask.
 const row4=await excel.locator('.fortune-row-header').boundingBox();
@@ -141,7 +145,7 @@ await page.mouse.click(row4.x+10,r.y+77);
 await frame.getByRole('button',{name:'引用到对话'}).click();
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===6);
 const formatted=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);
-assert.match(formatted.excerpt,/37\.5%/);assert.match(formatted.excerpt,/000042/);assert.match(formatted.excerpt,/仅显示标签/);assert.match(formatted.excerpt,/2024-01-01/);assert.doesNotMatch(formatted.excerpt,/987654/);
+assert.match(formatted.excerpt,/37\.5%/);assert.match(formatted.excerpt,/000042/);assert.match(formatted.excerpt,/仅显示标签/);assert.match(formatted.excerpt,/2024-01-01/);assert.doesNotMatch(formatted.excerpt,/987654|不应引用的隐藏列|不要引用/);
 for (const [index,expected] of ['37.5%','000042','仅显示标签','2024-01-01'].entries()) {
  await page.mouse.click(r.x+index*73+15,r.y+77);
  const shown=await excel.locator('#sr-selection').textContent();

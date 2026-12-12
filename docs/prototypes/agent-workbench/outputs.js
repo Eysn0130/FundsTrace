@@ -517,6 +517,11 @@
   // Mounting a preview client can announce a newer blank session. The file
   // strip still belongs to its current case session, not that new timestamp.
   let fileSession = null;
+  async function currentListing() {
+    const stamp = generation;
+    if (!loaded) await refresh();
+    return !!caseId && stamp === generation && String(caseContext().caseId || '') === caseId;
+  }
   function sessionFor(id) {
     const src = id && meta.src[id]?.sessionId;
     if (src && sessions.some(s => s.id === src)) return src;
@@ -529,7 +534,7 @@
   }
   async function openFile(id, {from = 'canvas', focus = null, mode = 'content'} = {}) {
     finishOpening();
-    if (!loaded) await refresh();
+    if (!loaded && !await currentListing()) return;
     view = {id, from, mode: mode === 'diff' && meta.diff[id] ? 'diff' : 'content'};
     enter(focus);
     delete meta.unread[id]; saveMeta(); paintDot();
@@ -790,8 +795,13 @@
         if (view?.id && !/\.canvas$/i.test(view.id) && before !== undefined && fileById(view.id)?.mtime !== before && !running()) reloadFrame();
         paintDot();
         if (menu.matches(':popover-open')) draw();
-      } catch { if (want === caseId) loaded = true; }
-      finally { refreshing = null; if (dirty) { dirty = false; refresh(); } }
+      } catch { if (stamp === generation) loaded = true; }
+      finally {
+        if (stamp === generation) {
+          refreshing = null;
+          if (dirty) { dirty = false; refresh(); }
+        }
+      }
     })();
     return refreshing;
   }
@@ -805,7 +815,7 @@
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
     finishOpening();
-    generation++; caseId = next; files = []; loaded = false; sessions = []; fileSession = null;
+    generation++; refreshing = null; dirty = false; caseId = next; files = []; loaded = false; sessions = []; fileSession = null;
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
     pendingLocate = null;
     annotationPages.delete(caseFrame);
@@ -862,7 +872,7 @@
       return;
     }
     sync();
-    if (!loaded) await refresh();
+    if (!loaded && !await currentListing()) return;
     const address = String(target.address);
     const review = /^dsh-resource:\/\/changes-review\/session\/([^/]+)\/(\d+)\/(\d+)/.exec(address);
     let id = null, mode = 'content';
