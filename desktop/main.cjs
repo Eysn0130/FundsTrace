@@ -273,6 +273,10 @@ else {
         host.contents.focus();
         Menu.buildFromTemplate(menuTemplate(win)).popup({ window: win, x: 8, y: TITLEBAR_HEIGHT });
       }
+      // Optional work never blocks entry. Only the first window gets the
+      // existing 16 GB tier. No model, browser or terminal is opened by it.
+      const prewarm = !models.belowMemoryFloor(os.totalmem());
+      const startupTime = phase => console.info('[startup]', JSON.stringify({phase, sinceLaunchMs:Math.round(process.uptime()*1000)}));
       function createWindow(remember = false, { chromeVisible = true } = {}) {
         const owner = [...windows][0];
         const savedBounds = remember ? savedWindow?.bounds : null;
@@ -281,7 +285,8 @@ else {
         const initialBounds = windowBounds(display.workArea, savedBounds);
         const host = createWindowShell({
           windowOptions: { title: modelTrial ? '循迹 FundsTrace · 隔离试用' : '循迹 FundsTrace', backgroundColor: '#10171f', icon: appIcon, ...initialBounds, show: false },
-          webPreferences: { ...(agentWorkbench ? { additionalArguments: ['--fundstrace-agent-preview'] } : {}), preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
+          webPreferences: { additionalArguments: [...(agentWorkbench ? ['--fundstrace-agent-preview'] : []),
+            ...(remember && prewarm ? ['--fundstrace-startup-prewarm'] : [])], preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
           onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(), chromeVisible,
         });
         const { win, contents } = host;
@@ -536,6 +541,7 @@ else {
       if (!backend || quitting || primary.isDestroyed()) return;
       ({ origin, token } = await backend.ready);
       if (quitting || primary.isDestroyed()) return;
+      startupTime('backend-ready');
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {
@@ -629,11 +635,12 @@ else {
               agentStart?.settings('ready');
               agentStart?.hostStarting();
             }
+            if (!prewarm || quitting || primary.isDestroyed()) return;
             const listed = await fetch(backendOrigin + '/api/cases', {headers:{[HEADER]:token}, redirect:'error', signal:AbortSignal.timeout(30000)});
             if (!listed.ok) throw Error('Case unavailable');
             const cases = await listed.json(), saved = preferences.getItem('fund_case');
             const chosen = (/^[1-9][0-9]*$/.test(saved || '') && cases.some(c => String(c.id) === saved)) ? saved : cases[0] && String(cases[0].id);
-            if (chosen && !quitting) await gateway.prewarm(chosen);
+            if (chosen && !quitting && !primary.isDestroyed()) await gateway.prewarm(chosen);
           })().catch(error => {
             // Starting ahead is only a head start: the first window's panel opens the case itself.
             console.warn('[agent-workbench] Host not started ahead:', error?.message);
@@ -879,10 +886,32 @@ else {
             if (frame && /^\/__agent\/[0-9a-f-]{36}\/$/.test(new URL(frame.url).pathname) && pageAllowed(frame.url, origin)) agentStart.session('page-loaded');
           } catch { /* Not a conversation page. */ }
         });
-        ipcMain.on('funds-trace:startup-agent', (event, name, reason) => {
-          if (event.sender !== primaryContents || event.senderFrame !== primaryContents.mainFrame || !pageAllowed(primaryContents.getURL(), origin)) return;
-          if (name === 'failed') agentStart.fail(typeof reason === 'string' ? reason : 'session_failed');
-          else if (name === 'session-bound' || name === 'input-ready') agentStart.session(name);
+        let awaitingFiles = false;
+        ipcMain.handle('funds-trace:startup-agent', (event, name, reason) => {
+          if (quitting || primary.isDestroyed() || event.sender !== primaryContents
+              || !updates.allowed(event, origin, owned)) return false;
+          if (name === 'failed') {
+            agentStart.fail(typeof reason === 'string' ? reason : 'session_failed');
+            return false;
+          }
+          if (awaitingFiles && (name === 'files-ready' || name === 'files-failed')) {
+            awaitingFiles = false;
+            startupTime(name);
+            return false;
+          }
+          if ((name !== 'session-bound' && name !== 'input-ready') || !agentStart.session(name)) return false;
+          startupTime(name);
+          if (!prewarm || !agentGateway || runtimeState().state !== 'ready') return false;
+          if (name === 'session-bound') {
+            // The regular tools request adopts this exact opening. No tools page is loaded.
+            void agentGateway.openTools(primaryContents.id).then(
+              () => startupTime('tools-ready'), () => startupTime('tools-failed'));
+            return false;
+          }
+          // The accepted input event already released the startup page.
+          // Only this first report may prepare the bound case's empty document.
+          awaitingFiles = true;
+          return true;
         });
       }
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
@@ -902,6 +931,7 @@ else {
       if (quitting || primary.isDestroyed()) return;
       // The data line is done: the startup page now shows the Agent's step and waits for the conversation to take input,
       // or shows why it cannot (two seconds) and enters anyway.
+      startupTime('workbench-ready');
       dataLineDone = true;
       if (agentStart) {
         agentStart.dataLineDone();
@@ -919,6 +949,7 @@ else {
       // A Host started ahead that no window took within ten seconds goes.
       setTimeout(() => agentGateway?.releaseWarm?.(), 10_000).unref?.();
       if (!finishedStartup || quitting || primary.isDestroyed()) return;
+      startupTime('entered');
       shells.get(primary)?.setChromeVisible(true);
       menuReady = true;
       if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(primary)));

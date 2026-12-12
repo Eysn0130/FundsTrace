@@ -109,3 +109,49 @@ test('switching to another case revokes the old binding at once, even if the new
     await api.close();
   }
 });
+
+test('tools startup and demand share one opening, and navigation revokes every waiter', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const starts = [], stopped = [], ready = Promise.withResolvers();
+  const startHost = async ({ role, identity, signal }) => {
+    assert.equal(role, 'tools');
+    const index = starts.push({ identity, signal });
+    if (index === 1) await ready.promise;
+    return { port: 1, peer: 'synthetic', stop: async () => { stopped.push(index); } };
+  };
+  const gateway = await createGateway({ backendOrigin: 'http://127.0.0.1:1', bootstrap: 't', startHost });
+  try {
+    const first = gateway.openTools(7), wait = gateway.openTools(7);
+    const old = Promise.allSettled([first, wait]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(starts.length, 1);
+    gateway.closeAll(7);
+    assert.equal(starts[0].signal.aborted, true);
+    const reopened = gateway.openTools(7);
+    ready.resolve();
+    assert.deepEqual((await old).map(item => item.status), ['rejected', 'rejected']);
+    const fresh = await reopened;
+    assert.equal(await gateway.openTools(7), fresh);
+    gateway.close(7);
+    assert.equal(await gateway.openTools(7), fresh, 'a case switch keeps the same tools workspace');
+    assert.deepEqual(starts.map(item => item.identity), ['tools-0', 'tools-0']);
+    assert.deepEqual(stopped, [1]);
+  } finally { ready.resolve(); await gateway.dispose(); }
+  assert.deepEqual(stopped, [1, 2]);
+});
+
+test('a pending tools restart is cancelled when the window is forgotten during shutdown', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const stopped = Promise.withResolvers();
+  let starts = 0;
+  const startHost = async () => { starts++; return { port: 1, peer: 't', stop: () => stopped.promise }; };
+  const gateway = await createGateway({ backendOrigin: 'http://127.0.0.1:1', bootstrap: 't', startHost });
+  await gateway.openTools(1);
+  gateway.closeAll(1);
+  const pending = assert.rejects(gateway.openTools(1));
+  gateway.forget(1);
+  const done = gateway.dispose();
+  stopped.resolve();
+  await Promise.all([done, pending]);
+  assert.equal(starts, 1, 'no orphan Host is started after its last reference has gone');
+});
