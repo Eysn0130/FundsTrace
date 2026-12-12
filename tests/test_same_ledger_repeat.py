@@ -1157,7 +1157,7 @@ def test_a_minute_can_land_between_two_payments_beyond_its_immediate_neighbour(c
 
 
 @pytest.mark.parametrize("terminal", [False, True])
-@pytest.mark.parametrize("clock", ["10:00", "10:00:20", None])
+@pytest.mark.parametrize("clock", ["10:00", "10:00:20", "10:00:20+00:00", "10:00:20+08:00", None])
 def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(client, make_case, clock, terminal):
     # Two debits are both compatible with a running balance of 900: the
     # credit may have been booked between them, restoring the balance to 1000.
@@ -1174,12 +1174,15 @@ def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(cli
     assert {record["disposition"] for record in _records(cid, view["import_id"]).values()} == {"imported"}
 
 
-@pytest.mark.parametrize("scope", ["account", "currency", "later"])
+@pytest.mark.parametrize("scope", ["account", "currency", "later", "other_clock_account", "other_clock_currency"])
 def test_a_disjoint_payment_does_not_block_an_opening_reprint(client, make_case, scope):
     cid = make_case("SYN D3 separate ledger or time")
     debit = _row("10:00:20", "借", "100.00", "900.00")
     witness = _row("10:00:30", "贷", "50.00", "950.00", "SYN-B")
     other = _row("10:00:40" if scope == "later" else "10:00", "贷", "100.00", "1050.00", "SYN-C")
+    if scope.startswith("other_clock_"):
+        other[0] = "2026-03-04 10:00:20+08:00"
+        scope = scope.removeprefix("other_clock_")
     if scope == "account":
         other[1] = "SYN-OTHER"
     if scope == "currency":
@@ -1189,3 +1192,18 @@ def test_a_disjoint_payment_does_not_block_an_opening_reprint(client, make_case,
     assert _records(cid, view["import_id"])[3]["disposition"] == "duplicate"
     expected = [("CNY", "100.00"), ("CNY", "50.00"), ("USD" if scope == "currency" else "CNY", "100.00")]
     assert sorted((row["currency"], row["amount"]) for row in _flows(client, cid)) == sorted(expected)
+
+
+@pytest.mark.parametrize("clock,fold", [
+    ("10:00:20", False),         # Unqualified wall time cannot be ordered against an instant.
+    ("02:00:20+00:00", False),   # Different text, same instant.
+    ("10:00:20+00:00", True),    # Same wall time, explicit offsets place it eight hours later.
+])
+def test_edge_witnesses_never_guess_a_missing_offset(client, make_case, clock, fold):
+    cid = make_case("SYN D3 source clocks")
+    debit = _row("10:00:20+08:00", "借", "100.00", "900.00")
+    after = _row("10:00:30+08:00", "贷", "50.00", "950.00", "SYN-B")
+    other = _row(clock, "贷", "100.00", "1050.00" if fold else "1000.00", "SYN-C")
+    _, receipt = _upload(client, cid, "SYN-zone.csv", _file(debit, debit, after, other))
+    assert (receipt["ok"], receipt["rows_dup"]) == ((3, 1) if fold else (4, 0))
+    assert _paid(client, cid) == ((3, "250.00", []) if fold else (4, "350.00", []))
