@@ -36,7 +36,8 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot }) {
+// onHostPhase (optional): each case Host's start phases, for the startup page.
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot, onHostPhase }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -49,6 +50,20 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // not cancel the others), stops when its last binding is released, and a later open waits for that stop. If the
   // Host exits on its own, every binding on it is dropped and the next open starts a new one.
   const hosts = new Map();
+  // A Host started ahead of any window (prewarm): held by one reference until the first open of any case.
+  let warm = null, warming = false, opened = false, letGo = false;
+  // Once let go (an open took over, Main's deadline, quitting), a Host still being started ahead is let go as it arrives.
+  function releaseWarm() { letGo = true; const entry = warm; warm = null; if (entry) releaseHost(entry); }
+  const casePhase = name => { try { onHostPhase?.(name); } catch { /* The startup page only listens. */ } };
+  async function caseKeyOf(caseId, signal) {
+    if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
+    const response=await fetch(backendOrigin+'/api/cases',{headers:{[desktopHeader]:bootstrap},redirect:'error',signal});
+    if (!response.ok) throw Error('Case unavailable');
+    const cases=await response.json();
+    const selected=cases.find(c=>String(c.id)===caseId);
+    if (!selected || !selected.created_at) throw Error('Case unavailable');
+    return {cases, caseKey: caseId+'-'+selected.created_at};
+  }
   async function acquireHost(key, start) {
     for (;;) {
       const entry = hosts.get(key);
@@ -265,7 +280,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
         if (view.opening!==binding) throw Error('Superseded');
         // The new reference is taken before the old one goes: reopening the same case keeps its Host.
-        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal}));
+        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        // The first open takes over from a Host started ahead (the same case shares it; another case lets it go).
+        if (!opened) { opened = true; releaseWarm(); }
         binding.host=await binding.entry.opening;
         // A Host that exited as it started is not handed out.
         if (binding.entry.stopping) throw Error('Case conversation ended');
@@ -280,6 +297,23 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         throw error;
       }
     },
+    // Startup: the case the first window will open, started before it asks (only a case that exists; clean-up as an
+    // open does). Nothing binds to it; an open shares it.
+    async prewarm(caseId) {
+      if (warm || warming || opened || letGo) return false;
+      warming = true;
+      try {
+        const {cases, caseKey}=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
+        await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
+        if (opened) return false;
+        const entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId:String(caseId),caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        warm = entry;
+        if (opened || letGo) releaseWarm();
+        await entry.opening;
+        return true;
+      } finally { warming = false; }
+    },
+    releaseWarm,
     // The tools binding: one Host per tools slot (the lowest free among open windows), on a workspace of no case,
     // reused until the window navigates away.
     async openTools(id) {
@@ -307,6 +341,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     closeAll(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');},
     forget(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
     async dispose() {
+      releaseWarm();
       for(const v of owners.values()){abandon(v);closeBinding(v);closeBinding(v,'tools');}
       for(const entry of hosts.values()) retireHost(entry);
       owners.clear();keys.clear();
