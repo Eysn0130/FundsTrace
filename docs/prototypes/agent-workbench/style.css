@@ -231,7 +231,13 @@ html[data-ft-theme=light],html[data-ft-theme=light] :is(.workspace,.panel,#trans
 html[data-ft-theme=light] header::before {
  background:linear-gradient(to bottom,var(--surface-raised) 0%,color-mix(in srgb,var(--surface-raised) 90%,transparent) 66%,transparent);
 }
-html[data-ft-theme=light] button:hover { color:var(--text-primary); }
+html[data-ft-theme=light] :where(button:hover) { color:var(--text-primary); }
+html[data-ft-theme=light] :is(.popover,#usageDetail,#scopePicker,.composer-menu) {
+ background:var(--surface-raised);box-shadow:var(--menu-shadow)
+}
+html[data-ft-theme=light] #exportDialog::backdrop {background:var(--overlay-scrim)}
+html[data-ft-theme=light] :is(select,option) {color:var(--text-primary);background:var(--surface-input)}
+html[data-ft-theme=light] #reopen {color:var(--text-primary);background:var(--surface-control);border-color:var(--border);box-shadow:var(--menu-shadow)}
 
 #modelMenu{min-width:min(246px,calc(100vw - 16px));max-width:calc(100vw - 16px)}
 #modelMenu button{width:100%;display:flex;justify-content:space-between;gap:14px;text-align:start}

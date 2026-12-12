@@ -101,3 +101,22 @@
 
 .nav-menu .nav-danger,.nav-menu .nav-danger:hover{color:var(--state-danger)}
 .nav-menu .nav-danger{border-top:1px solid var(--nav-line);border-start-start-radius:0;border-start-end-radius:0}
+
+/* The light transcript and raised surfaces are both white. Use the application
+   rail for the session column and reserve the accent for the actual selection. */
+html[data-ft-theme=light] .workspace[data-nav-design] {
+  --nav-line:var(--border);
+  --nav-quiet:var(--muted);
+  --nav-current:color-mix(in srgb,var(--accent) 13%,var(--surface-rail));
+}
+html[data-ft-theme=light] .nav-drawer { background:var(--surface-rail); }
+html[data-ft-theme=light] [data-nav-mode=docked]>.nav-drawer { box-shadow:inset -1px 0 var(--border); }
+html[data-ft-theme=light] [data-nav-mode=floating]>.nav-drawer { box-shadow:var(--menu-shadow); }
+html[data-ft-theme=light] .nav-thread:is(:hover,:focus-within) { background:var(--surface-control-hover); }
+html[data-ft-theme=light] .nav-thread[data-active=true] { background:var(--nav-current); }
+html[data-ft-theme=light] .nav-thread .nav-thread-pick:hover { background:transparent; }
+html[data-ft-theme=light] .nav-thread[data-active=true] .nav-thread-pick { color:var(--accent-link); }
+html[data-ft-theme=light] :is(.nav-dialog,.nav-menu) { background:var(--surface-raised); }
+html[data-ft-theme=light] .nav-dialog::backdrop { background:var(--overlay-scrim); }
+html[data-ft-theme=light] .nav-dialog .nav-primary:hover { background:var(--action-hover);color:var(--action-on) }
+html[data-ft-theme=light] .nav-menu .nav-danger:hover { color:var(--state-danger);background:var(--state-danger-surface); }

@@ -630,7 +630,8 @@ window.__ModuleLoader__.load({
               document.documentElement.toggleAttribute('data-ft-dark', t !== 'light');
               probe.hidden = true; doc.body.append(probe);
               const tokens = {};
-              for (const [token, name] of Object.entries(mapping)) {
+              const palette = t === 'light' ? {...mapping, ...lightRoles} : mapping;
+              for (const [token, name] of Object.entries(palette)) {
                 probe.style.color = 'var(--' + name + ')';
                 const value = window.parent.getComputedStyle(probe).color;
                 if (value) tokens[token] = {light: value, dark: value};
@@ -798,6 +799,14 @@ function fundstraceLocale(ctx) {
 // Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.
 const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
+// Map only semantic UI colors, leaving source documents and plugin artwork intact.
+const lightRoles = {
+  '--dsw-alias-label-primary': 'text-primary', '--dsw-alias-label-secondary': 'muted',
+  '--dsw-alias-label-tertiary': 'muted', '--dsw-alias-link': 'accent-link',
+  '--dsw-alias-button-primary-fill': 'action-fill', '--dsw-alias-button-primary-hover': 'action-hover',
+  '--dsw-alias-label-primary-foreground': 'action-on', '--dsw-specific-bubble': 'selection-surface',
+  '--dsw-alias-interactive-bg-hover': 'selection-surface', '--dsw-focus-ring-color': 'focus-ring',
+};
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
   'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease',
@@ -824,6 +833,8 @@ function composerSkin(ctx, getActivity) {
   const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > :not(.ft-note-seat:empty)),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
   style.textContent = [
+    'html[data-ft-embed=""][data-ft-theme=light] body{' +
+      Object.entries(lightRoles).map(([token,name])=>token+':var(--ft-'+name+')').join(';') + '}',
     // The maintainer dropped upstream's usage row (turns/steps/speed, tokens/cache, context ring) under the capsule
     // on 2026-12-09, so every phase keeps image 1's 12px gap below the capsule.
     'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:12px!important}',
@@ -1378,12 +1389,28 @@ function mountManagement(ctx, mode) {
   fundstraceLocale(ctx);
   const tell = type => window.parent.postMessage({type: 'fundstrace-settings:' + type}, parentOrigin);
   const send = (type, payload = {}) => window.parent.postMessage({type: 'fundstrace-schedule:' + type, ...payload}, parentOrigin);
-  function theme(event) {
-    if (event.origin !== parentOrigin || event.source !== window.parent || event.data?.type !== 'fundstrace:surface-theme') return;
-    if (event.data.theme === 'dark' || event.data.theme === 'light') ctx.theme.setTheme(event.data.theme);
+  // In the plugin view the outer dock creates the iframe on behalf of the
+  // feature document. Read that same-origin owner directly, just as in preview.
+  const owner = window.parent;
+  let restoreColors;
+  function theme() {
+    const doc = owner.document;
+    const light = doc.documentElement.dataset.ftTheme === 'light';
+    ctx.theme.setTheme(light ? 'light' : 'dark');
+    restoreColors?.();
+    restoreColors = null;
+    if (!light) return;
+    const style = owner.getComputedStyle(doc.documentElement);
+    const tokens = {};
+    for (const [token,name] of Object.entries(lightRoles)) {
+      const value = style.getPropertyValue('--'+name).trim();
+      if (value && CSS.supports('color',value)) tokens[token]={light:value,dark:value};
+    }
+    restoreColors = ctx.theme.overrideTokens('fundstrace-management',tokens);
   }
-  window.addEventListener('message', theme);
-  ctx.effect(() => () => window.removeEventListener('message', theme), 'fundstrace: manager theme');
+  theme();
+  owner.addEventListener('funds-appearance-change', theme);
+  ctx.effect(() => () => { owner.removeEventListener('funds-appearance-change',theme); restoreColors?.(); }, 'fundstrace: manager theme');
   const shell = document.createElement('style');
   // Only the selected global panel shows; overlays and confirmations stay operable.
   shell.textContent = [
