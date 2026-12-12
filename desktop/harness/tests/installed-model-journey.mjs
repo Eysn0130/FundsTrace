@@ -1,5 +1,5 @@
 // Disposable GitHub Windows runner, verified NSIS install. No live profiles or model inference.
-import { chromium } from 'playwright-core';
+
 import { spawn } from 'node:child_process';
 import { promises as fs, createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -18,7 +18,26 @@ const root=path.join(process.env.LOCALAPPDATA,'FundsTrace','models');
 const files=JSON.parse(await fs.readFile('desktop/model-manifest.json','utf8')).files;
 const first=files[0], local=path.join(root,first.name);
 const nativeDialog=fileURLToPath(new URL('choose-verified-model.ps1',import.meta.url));
-let stage='launch', child, browser, page, state;
+let stage='launch', child, socket, page, state, sequence=0;
+const calls=new Map();
+async function send(method,params={},sessionId) {
+  const id=++sequence;
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{calls.delete(id);reject(Error('command'));},30000).unref();
+    calls.set(id,msg=>{clearTimeout(timer);calls.delete(id);if(msg.error)reject(Error('command'));else resolve(msg.result);});
+    socket.send(JSON.stringify({id,method,params,sessionId}));
+  });
+}
+async function evaluate(expression) {
+  const result=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},page);
+  if(result.exceptionDetails)throw Error('app evaluation');
+  return result.result.value;
+}
+async function click(selector) {
+  const pos=await until(()=>evaluate('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');if(!el||el.disabled||!el.getClientRects().length)return null; const r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()'),20000);
+  for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...pos,button:'left',clickCount:1},page);
+}
+
 const phase=label=>{ stage=label; console.log('FTQA',stage); };
 async function until(read,limit=180000) {
   const end=Date.now()+limit;
@@ -41,34 +60,41 @@ async function start() {
     tail=(tail+chunk).slice(-4096);
     url=tail.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+)\s/)?.[1];
   });
-  browser=await chromium.connectOverCDP(await until(()=>url,60000));
+  socket=new WebSocket(await until(()=>url,60000));
+  await once(socket,'open');
+  socket.addEventListener('message',e=>{const msg=JSON.parse(String(e.data));if(msg.id)calls.get(msg.id)?.(msg);});
   phase('workbench');
-  page=await until(()=>browser.contexts().flatMap(ctx=>ctx.pages()).find(p=>/^http:\/\/127\.0\.0\.1:\d+\/(?:\?|$)/.test(p.url())));
+  let previous='';
+  const target=await until(async()=>{
+    const {targetInfos:lines}=await send('Target.getTargets');
+    const summary=lines.map(({type,url})=>type+'-'+url.split(':')[0]).sort().join(',');
+    if(summary!==previous){console.log('FTQA renderers',summary);previous=summary;}
+    return lines.find(t=>{
+      if(t.type!=='page'||!t.url.startsWith('http://127.0.0.1:'))return false;
+      return new URL(t.url).pathname==='/';
+    });
+  });
+  page=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
   phase('waiting for model controls');
-  await page.waitForFunction(()=>!!window.fundsWorkbenchReady && !!window.FundsDesktopModels,null,{timeout:240000});
+  await until(()=>evaluate("document.readyState==='complete' && !!document.querySelector('#graphContainer') && !!window.FundsDesktopModels"));
   await until(async()=>!['verifying','unavailable'].includes((await snapshot()).phase));
 }
 async function snapshot(){
-  state=await page.evaluate(()=>window.FundsDesktopModels.state());
+  state=await evaluate('window.FundsDesktopModels.state()');
   return state;
 }
 async function panel(){
-  const menu=page.locator('#fundsModelPanel');
-  if (!await menu.isVisible()) await page.locator('funds-desktop-models .funds-model-button').click();
-  await menu.waitFor({state:'visible'});
-  return menu;
+  if(!await evaluate("document.querySelector('#fundsModelPanel').matches(':popover-open')")) await click('funds-desktop-models .funds-model-button');
+  await until(()=>evaluate("document.querySelector('#fundsModelPanel').matches(':popover-open')"),15000);
 }
 async function action(name){
-  const menu=await panel();
-  await menu.locator('button[data-action="'+name+'"]').click({timeout:15000});
+  await panel();
+  await click('#fundsModelPanel button[data-action="'+name+'"]');
 }
 async function stop(){
   if(!child || child.exitCode!==null)return;
   const shutdown=once(child,'exit');
-  if(browser){
-    const cdp=await browser.newBrowserCDPSession();
-    await cdp.send('Browser.close').catch(()=>{});
-  }
+  if(socket?.readyState===WebSocket.OPEN)send('Browser.close').catch(()=>{});
   await Promise.race([shutdown,delay(20000,0,{ref:false})]);
   if(child.exitCode===null){
     const close=spawn('pwsh',['-NoProfile','-NonInteractive','-Command','(Get-Process -Id '+child.pid+').CloseMainWindow()'],{stdio:'ignore'});
@@ -76,8 +102,7 @@ async function stop(){
     await Promise.race([shutdown,delay(30000,0,{ref:false})]);
   }
   assert.equal(child.exitCode,0);
-  await browser?.close().catch(()=>{});
-  browser=null;
+  socket?.close();socket=null;
 }
 async function verify(file) {
   const p=path.join(root,file.name);
@@ -95,14 +120,14 @@ try {
   await start();
   if(os.totalmem()<14*2**30){
     assert.equal(state.phase,'unsupported');
-    assert.equal(await (await panel()).locator('button:visible').count(),0);
+    await panel();
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('#fundsModelPanel button')).filter(el=>el.getClientRects().length).length"),0);
     phase('low-memory warning only');
     throw Error('low-memory');
   }
   phase('entry shown');
-  const menu=await panel();
-  const auto=menu.locator('[role=switch]');
-  if(await auto.isChecked())await auto.uncheck();
+  await panel();
+  if(state.auto)await click('#fundsModelPanel [role=switch]');
   await until(async()=>!(await snapshot()).auto);
   if(['idle','paused','error'].includes(state.phase)) await action('start');
   phase('downloading signed-off public weights');
@@ -132,7 +157,7 @@ try {
     if(cur.percent>=percent+10){percent=cur.percent; console.log('FTQA progress',percent);}
     return cur.phase==='ready';
   },2400000);
-  await page.locator('funds-desktop-models').waitFor({state:'hidden'});
+  await until(()=>evaluate("document.querySelector('funds-desktop-models').hidden"));
   for(const file of files)await verify(file);
   phase('three hashes match and entry hidden');
   await stop();
@@ -141,16 +166,16 @@ try {
   phase('reopen with first weight absent');
   await start();
   assert.equal(state.ready,2);assert.equal(state.auto,false);
-  const restored=await panel();
+  await panel();
   phase('native picker');
   const picker=spawn('pwsh',['-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:'ignore'});
   const chosen=once(picker,'exit');
-  await restored.locator('.funds-model-actions button:not(.primary)').click({timeout:30000});
+  await click('#fundsModelPanel .funds-model-actions button:not(.primary)');
   assert.equal((await chosen)[0],0);
   await until(async()=>(await snapshot()).phase==='ready');
   assert.equal(state.importCode,'IMPORTED');
   assert.equal(state.ready,3);
-  await page.locator('funds-desktop-models').waitFor({state:'hidden'});
+  await until(()=>evaluate("document.querySelector('funds-desktop-models').hidden"));
   await verify(first);
   phase('offline import passed and entry hidden');
   await stop();
@@ -159,4 +184,5 @@ try {
   console.log('FTQA failed',stage,state?.phase,state?.percent,state?.errorCode,state?.importCode);
   process.exitCode=1;
   await stop().catch(()=>{ if(child?.exitCode===null)child.kill(); });
+  socket?.close();
 }

@@ -199,7 +199,5 @@ jobs:
           $setup = Start-Process -FilePath $file -ArgumentList "/S /D=$root" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
           Write-Host "Installed verified candidate $head"
-      - name: Install the locked test driver
-        run: npm ci --prefix desktop/harness/tests --ignore-scripts --no-audit --no-fund
       - name: Check the installed model controls with public model files
         run: node desktop/harness/tests/installed-model-journey.mjs
