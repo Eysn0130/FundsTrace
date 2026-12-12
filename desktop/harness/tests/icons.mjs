@@ -27,7 +27,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {verifyWorkIconInventory, verifyWorkVariants} from './work-icons.mjs';
+import {verifyWorkIconInventory} from '../runtime/verify-work-icons.mjs';
+import {verifyWorkVariants} from './work-icons.mjs';
 
 await verifyWorkIconInventory(process.env.FT_HARNESS_STAGE);
 

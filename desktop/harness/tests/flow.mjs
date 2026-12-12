@@ -131,6 +131,14 @@ export async function verifyNoTrajectory(frame) {
   await verifyWorkRow(disclosure, 'command');
   if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   await card.getByText('synthetic-command-output', {exact: true}).waitFor({state: 'visible'});
+  const leftEdges = await card.evaluate(node => {
+    const group = node.closest('[data-step-process]');
+    const row = node.querySelector('[data-disclosure-row]');
+    const terminal = node.querySelector('[data-terminal]');
+    return [group, row, terminal].map(el => el.getBoundingClientRect().left);
+  });
+  assert.ok(Math.max(...leftEdges) - Math.min(...leftEdges) <= 1, 'group, work row and output align at the same edge');
+  await card.locator('[data-terminal-banner] [data-ft-work="done"] use[href="#ft-work-check"]').waitFor({state:'visible'});
   await card.hover();
   assert.equal(await card.getByRole('button', {name: /^(查看|Inspect)$/u}).count(), 0, 'command output offers a trajectory jump');
   assert.equal(await frame.evaluate(() => window.__DSH_BOOT__.entries.some(e => e.id === '@deepseek-ai/dsh-client-ui-trajectory')), false);

@@ -177,6 +177,16 @@ const workSymbols = `
     <use href="#ft-work-frame"/>
     <g transform="translate(10 10) scale(0.78) translate(-8 -8)" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="var(--ft-scaled-pen,1.8)"><path d="M8 1.75V6M5.75 3.75 8 6l2.25-2.25M8 14.25V10M5.75 12.25 8 10l2.25 2.25M2.25 8h11.5"/></g>
   </symbol>
+  <symbol id="ft-work-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="5.75" y="5.75" width="8" height="8" rx="1.75"/>
+    <path d="M10.25 3.5A1.75 1.75 0 0 0 8.5 2.25H4A1.75 1.75 0 0 0 2.25 4v4.5A1.75 1.75 0 0 0 3.5 10.25"/>
+  </symbol>
+  <symbol id="ft-work-wrap" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 3.25h12M2 7.25h9.5a2.25 2.25 0 0 1 0 4.5H8M10 9.75l-2 2 2 2M2 11.75h2.5"/>
+  </symbol>
+  <symbol id="ft-work-nowrap" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 3.25h12M2 8h12m-2.25-2.25L14 8l-2.25 2.25M2 12.75h6.5"/>
+  </symbol>
 </defs>`;
 
 // Prefer semantic attributes. Harness reuses one Browse glyph for three
@@ -234,6 +244,7 @@ const glyphs = new Map(Object.entries({
   'paper-plane': 'send', warning: 'warning', 'wifi-off': 'wifi-off', wifi: 'wifi',
   'chevron-down': 'chev-down', 'chevron-up': 'chev-up', 'chevron-right': 'chev-right',
   check: 'check', inspect: 'inspect', 'right-up': 'right-up',
+  copy: 'copy', 'wrap-fill': 'wrap', 'nowrap-fill': 'nowrap',
 }));
 
 function upstreamGlyph(svg) {
@@ -261,6 +272,11 @@ const accessory = [
   '[data-turn-trigger] > button > span:first-child > svg[data-icon]',
   '[data-generation-continuation] > span:first-child > svg[data-icon]',
   '[data-compaction-icon] > svg[data-icon]',
+  '[data-chat-flow-kind="inherited-history"] [role="separator"] svg[data-icon]',
+  '[data-changed-files] > button[aria-expanded] > svg[data-icon]',
+  '[data-presented-files-row] + button[aria-expanded] > svg[data-icon]',
+  '[data-tool] [data-code-block-banner] button > svg[data-icon]',
+  '[data-tool] [data-web] a > svg:first-child',
   '[data-inspect-scope] button > svg[data-icon*="-inspect-"]',
   '[data-tool] button > svg[data-icon*="-inspect-"]',
   '[data-tool="ask_user_question"] button:not([aria-expanded]) > svg[data-icon*="-question-"]',
@@ -271,7 +287,8 @@ const accessory = [
   '.timeline-tool-update header svg[data-icon]',
   '.timeline-tool-update header strong > svg:first-child',
 ].join(', ');
-const workTargets = workRow + ', ' + accessory;
+const terminalState = '[data-terminal-banner] span[data-state]';
+const workTargets = [workRow, accessory, terminalState].join(', ');
 const workNS = 'http://www.w3.org/2000/svg';
 
 function setMark(host, role, name) {
@@ -280,10 +297,10 @@ function setMark(host, role, name) {
     svg = document.createElementNS(workNS, 'svg');
     svg.dataset.ftWork = role;
     svg.setAttribute('aria-hidden', 'true');
-    svg.append(document.createElementNS(workNS, 'use'));
     host.append(svg);
   }
   const href = '#ft-work-' + name;
+  if (!svg.firstElementChild) svg.append(document.createElementNS(workNS, 'use'));
   if (svg.firstElementChild.getAttribute('href') !== href) svg.firstElementChild.setAttribute('href', href);
   if (svg.dataset.ftGlyph !== name) svg.dataset.ftGlyph = name;
   return svg;
@@ -305,6 +322,8 @@ function paintRow(row) {
   if (row.hasAttribute('data-process-activity')) name = workIcon({activity: row.dataset.processActivity});
   else if (card.dataset.variant === 'think') name = 'think';
   else if (card.dataset.sample === 'bash') name = 'command';
+  else if (card.hasAttribute('data-team-command')) name = 'users';
+  else if (card.closest('[data-chat-flow-kind="compaction"], [data-chat-flow-kind="manual-compaction"]')) name = 'compress';
   else if (owner.classList.contains('timeline-tool-update')) name = 'timeline';
   else if (seat.querySelector('[data-context-recall-icon]')) name = 'session';
   else name = workIcon({
@@ -334,6 +353,7 @@ function paintRow(row) {
 function paintAccessory(svg) {
   let name = glyphs.get(upstreamGlyph(svg));
   if (svg.parentElement.matches('[data-compaction-icon="context"]')) name = 'compress';
+  if (svg.matches('[data-web] a > svg:first-child')) name = 'globe';
   if (svg.matches('.timeline-tool-update header strong > svg:first-child')) name = 'timeline';
   if (!name) return;
   let use = svg.querySelector(':scope > [data-ft-work="control"]');
@@ -349,20 +369,23 @@ function paintAccessory(svg) {
 const workStyle = `
 [data-conversation-region="chat"] {
   --ft-work-size: calc(16px + var(--dsh-content-font-delta, 0px));
-  --ft-work-hot: #1f5a3e;
-  --ft-work-trace: #8db39c;
-  --ft-work-roll: #edf1ea;
-}
-html[data-ft-theme="dark"] [data-conversation-region="chat"] {
-  --ft-work-hot: #bfe7cc;
-  --ft-work-trace: #3e6b53;
-  --ft-work-roll: #232825;
+  --ft-work-hot: color-mix(in srgb, var(--ft-accent-link, currentColor) 28%, var(--dsw-alias-label-secondary, currentColor));
+  --ft-work-roll: color-mix(in srgb, var(--ft-accent-link, currentColor) 5%, transparent);
 }
 [data-ft-work-row] > :first-child > :not([data-ft-work]),
 svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !important; }
+[data-terminal-banner] [data-state="done"]:has(> [data-ft-work="done"])::after { content: none; }
+[data-terminal-banner] svg[data-ft-work="done"] {
+  position: absolute;
+  inset: -1px;
+  width: 12px;
+  height: 12px;
+  color: var(--ft-work-hot);
+  pointer-events: none;
+}
 [data-ft-work-row] {
   box-sizing: border-box;
-  padding-inline: 3px !important;
+  padding-inline: 2px !important;
   border-radius: 5px;
 }
 [data-ft-work-row] > :first-child {
@@ -393,11 +416,19 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
   cursor: pointer;
 }
 [data-tool] summary > svg:has(> [data-ft-work="control"]) { order: 1; }
-[data-ft-work-row][data-ft-expand]:is(:hover,:focus-visible,:has(> :first-child:focus-visible),[data-ft-expand="true"]) {
+/* Only the pointed or keyboard-focused row gets a wash. An open row
+   keeps its arrow and quiet tint without leaving a block of selected rows. */
+[data-conversation-region="chat"] :is(
+  [data-ft-work-row], [data-turn-trigger] > button, [data-compaction-seq]:enabled,
+  [data-turn-process]:enabled, [data-subcalls-omitted],
+  button:has(> svg > [data-ft-work="control"]), summary:has(> svg > [data-ft-work="control"])
+):is(:hover,:focus-visible,:has(> button[aria-expanded]:focus-visible)) {
   background-color: var(--ft-work-roll);
-  --ft-frame-opacity: .85;
+  --ft-frame-opacity: .74;
 }
-[data-ft-work-row][data-ft-expand]:is(:hover,:focus-visible,:has(> :first-child:focus-visible),[data-ft-expand="true"]) svg[data-ft-work] {
+[data-ft-work-row]:is(:hover,:focus-visible,:has(:focus-visible),[data-ft-expand="true"]) svg[data-ft-work],
+[data-subcalls-omitted]:is(:hover,:focus-visible) svg[data-ft-work],
+:is(button,summary,a):is(:hover,:focus-visible,[aria-expanded="true"]) svg:has(> [data-ft-work="control"]) {
   color: var(--ft-work-hot);
   opacity: 1;
 }
@@ -425,44 +456,28 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
 [data-turn-trigger] > button > time { order: 1; }
 [data-turn-trigger] > button > svg { opacity: 0; margin-inline-start: -7px; }
 [data-turn-trigger] > button:is(:hover,:focus-visible,[aria-expanded="true"]) > svg { opacity: 1; }
-[data-turn-trigger] > button[aria-expanded="true"] + div {
-  margin-inline-start: calc(15.5px + var(--ft-work-size) / 2);
-  border-inline-start: 1px solid var(--ft-work-trace);
-  padding-inline-start: calc(9.5px + var(--ft-work-size) / 2);
+/* Align the outer edge of the detail with its own header. Keep internal
+   card padding, code gutters and diff columns intact. */
+[data-turn-trigger] > button[aria-expanded="true"] + div { padding-inline-start: 16px; }
+[data-chat-call-id] > div:has(> [data-subcalls]),
+[data-program-call] > div > [data-disclosure-header] + div {
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+  border-inline-start: 0;
 }
-[data-conversation-region="chat"] [data-compaction-seq]:enabled:is(:hover,:focus-visible),
-[data-turn-trigger] > button:is(:hover,:focus-visible,[aria-expanded="true"]) {
-  background-color: var(--ft-work-roll);
-  --ft-frame-opacity: .85;
+[data-disclosure-header]:has(> [data-ft-expand="true"]) + :is(div,pre),
+[data-disclosure-header]:has(> [data-ft-expand="true"]) + div > div,
+[data-disclosure-header]:has(> [data-ft-expand="true"]) + div > div > .md-code-block {
+  margin-inline: 0;
+  max-width: 100%;
 }
-[data-compaction-seq]:enabled:is(:hover,:focus-visible) svg,
-[data-turn-trigger] > button:is(:hover,:focus-visible,[aria-expanded="true"]) svg { color: var(--ft-work-hot); }
-[data-step-process]:has(> div > [data-ft-expand="true"]) > [data-step-process-body] {
-  margin-inline-start: calc(2.5px + var(--ft-work-size) / 2);
-  border-inline-start: 1px solid var(--ft-work-trace);
-  padding-inline-start: calc(2.5px + var(--ft-work-size) / 2);
-}
-div:has(> [data-disclosure-header] > [data-ft-expand="true"]) {
-  position: relative;
-}
-[data-disclosure-header]:has(> [data-ft-expand="true"]) ~ * {
-  box-sizing: border-box;
-  margin-inline-start: max(22px, calc(9px + var(--ft-work-size))) !important;
-  max-width: calc(100% - 9px - var(--ft-work-size));
-}
-div:has(> [data-disclosure-header] > [data-ft-expand="true"])::before {
-  content: "";
-  position: absolute;
-  inset: calc(var(--ft-work-size) + 10px) auto 3px calc(2.5px + var(--ft-work-size) / 2);
-  width: 1px;
-  background: var(--ft-work-trace);
-  pointer-events: none;
-}
+[data-variant="think"] [data-disclosure-header] + div,
+[data-retry-row] [data-disclosure-header] + div { padding-inline-start: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  svg[data-ft-work] { transition: color 100ms ease, opacity 100ms ease; }
+  :is(svg[data-ft-work], svg:has(> [data-ft-work="control"])) { transition: color 100ms ease, opacity 100ms ease; }
 }
 @media (forced-colors: active) {
-  html[data-ft-theme] [data-conversation-region="chat"] { --ft-work-hot: CanvasText; --ft-work-trace: CanvasText; }
+  html[data-ft-theme] [data-conversation-region="chat"] { --ft-work-hot: CanvasText; --ft-work-roll: transparent; }
 }
 `;
 
@@ -479,7 +494,10 @@ export function mountWorkIcons() {
   function paint(target) {
     if (!target.isConnected || !target.closest('[data-conversation-region="chat"]')) return;
     if (target.matches(workRow)) paintRow(target);
-    else paintAccessory(target);
+    else if (target.matches(terminalState)) {
+      if (target.dataset.state === 'done') setMark(target, 'done', 'check');
+      else target.querySelector(':scope > [data-ft-work="done"]')?.remove();
+    } else paintAccessory(target);
   }
   function collect(root, targets) {
     if (root.nodeType !== 1 || root.hasAttribute('data-ft-work')) return;
@@ -491,7 +509,8 @@ export function mountWorkIcons() {
     for (const record of records) {
       const row = record.target.closest(workRow);
       if (row) targets.add(row);
-      if (record.target.matches(accessory)) targets.add(record.target);
+      if (record.target.matches(accessory) || record.target.matches(terminalState)) targets.add(record.target);
+      if (record.attributeName === 'data-state') continue;
       if (record.type === 'attributes') collect(record.target, targets);
       else for (const node of record.addedNodes) collect(node, targets);
     }
@@ -499,7 +518,7 @@ export function mountWorkIcons() {
   });
   observer.observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['data-process-activity', 'data-tool', 'data-program-call', 'data-icon', 'aria-expanded'],
+    attributeFilter: ['data-process-activity', 'data-tool', 'data-program-call', 'data-icon', 'aria-expanded', 'data-state'],
   });
   document.querySelectorAll(workTargets).forEach(paint);
   return () => {

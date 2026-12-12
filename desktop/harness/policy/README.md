@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 上游自带侧栏 `ui-sidebar` | 关，由 FundsTrace 的面板（embed）替代 | 嵌入集成 |
 | 会话轨迹 `ui-trajectory` | 关闭官方插件；工具调用和模型重试的「查看」入口随视图注销，历史轨迹视图偏好回落到聊天 | 在原会话展开过程和阅读输出（维护者 2026-12-11） |
-| 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，使用单色细框、标题后箭头和展开引导线。原控件继续处理键盘、点击和内容 | 悬停和展开时保留动作身份 |
+| 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，动作图形采用细框，悬停轻染当前主题色，箭头跟随标题。展开明细与工作行左边缘对齐，层级由行距和内容区分。原控件继续处理键盘、点击和内容 | 悬停和展开时保留动作身份 |
 | `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
 | 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
 | 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |
@@ -36,7 +36,7 @@
 
 ## 读回与检查
 
-升级前台 Harness 时，在隔离的候选运行树上运行 `node desktop/harness/tests/icons.mjs` 和 `node desktop/harness/tests/workbench.mjs`（环境见 icons.mjs 文件头）。对照新增或变更的过程摘要、组合调用、触发来源、工具专用行和原生控件，先从普通入口核实其行为，再在 work-icons.js 补充语义映射、图形和相应回归。多个动作用同一上游图形时优先按活动或工具名区分。新工作行未识别时先显示循迹线通用工具图形。核对深浅色、悬停、键盘展开、重开以及独立资源阻断后的显示，完成后再更新 [桌面回归中的锁文件摘要](../../tests/agent-work-icons.test.cjs)。宿主保留图形源，升级包只提供上游运行树。
+升级前台 Harness 时，在隔离的候选运行树上运行 `node desktop/harness/tests/icons.mjs` 和 `node desktop/harness/tests/workbench.mjs`（环境见 icons.mjs 文件头）。对照新增或变更的过程摘要、组合调用、触发来源、工具专用行和原生控件，先从普通入口核实其行为，再在 work-icons.js 补充语义映射、图形和相应回归。多个动作用同一上游图形时优先按活动或工具名区分。新工作行未识别时先显示循迹线通用工具图形。工作明细中的代码工具栏使用同笔画的复制、换行、取消换行三枚补充图形，已复制和命令成功共用 D 稿对勾。核对深浅色、悬停、键盘展开、重开以及独立资源阻断后的显示，完成后再更新 [桌面回归中的锁文件摘要](../../tests/agent-work-icons.test.cjs)。宿主保留图形源。打包检查会核对[运行树中的工作行与图形清单](../runtime/verify-work-icons.mjs)，并将组装后的 SVG 模块、会话入口和网关逐个与本版源码比对。缺件、旧文件或未核对的清单变化会让检查失败。
 
 - 读回（`readback.mjs`，Host 启动后执行）：上报服务和上游侧栏未挂载；聊天、设置、工作区和浏览器标签都在；本机模型提供商在；权限菜单四项、默认候选三项。
 - 升级复核轨迹时，保持官方运行树、锁文件和通知完整。检查 `sessionToolResults` 服务和 `ui-trajectory` 客户端均未挂载；用合成命令走查工具输出仍可展开、旧轨迹偏好重开后仍能在聊天继续。开发者工具的其他选项保留。

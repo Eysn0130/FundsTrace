@@ -74,6 +74,9 @@ module.exports = {
     }
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
+    const { verifyWorkIconInventory, verifyWorkIconFiles } = await import('./harness/runtime/verify-work-icons.mjs');
+    await verifyWorkIconInventory(harnessStage);
+    await verifyWorkIconFiles(path.join(resources, 'harness-adapter'));
     if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,

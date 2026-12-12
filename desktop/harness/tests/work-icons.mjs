@@ -1,55 +1,4 @@
-// Verify the pinned upstream source inventory and the actual Electron disclosure
-// controls separately. New categories must have a deliberate FundsTrace mapping.
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import path from 'node:path';
-import {toolIcons, workIcon} from '../../../docs/prototypes/agent-workbench/navigation/work-icons.js';
-
-export async function verifyWorkIconInventory(stage) {
-  const upstream = path.join(stage, 'node_modules', '@deepseek-ai');
-  const load = name => readFile(path.join(upstream, name), 'utf8');
-  const [group, program, trigger, disclosure] = await Promise.all([
-    load('dsh-client-ui-chat/src/client/chat/ChatGroupSeat.tsx'),
-    load('dsh-client-ui-tool/src/client/tool/components/ProgramCallRow.tsx'),
-    load('dsh-client-ui-chat/src/client/chat/TurnTriggerNodeView.tsx'),
-    load('dsh-client-ui-primitives/src/client/DisclosureRow.tsx'),
-  ]);
-  // Read only source files in the reviewed inventory. Registrations are spread
-  // across the main tool package and independent client extensions.
-  const manifest = JSON.parse(await readFile(path.join(stage, 'manifest.json'), 'utf8'));
-  const clients = Object.keys(manifest.files).filter(file =>
-    /^node_modules\/@deepseek-ai\/[^/]+\/src\/client\/.*\.tsx?$/.test(file));
-  const registered = [];
-  for (const file of clients) {
-    const source = await readFile(path.join(stage, file), 'utf8');
-    for (const match of source.matchAll(/name:\s*['"]tool\.call\.toolview['"],\s*key:\s*['"]([^'"]+)/g)) {
-      registered.push(match[1]);
-    }
-  }
-  assert.deepEqual(registered.sort(), Object.values(toolIcons).flat().sort(),
-    'Review dedicated tool views added or removed in the candidate Harness');
-  const keys = (source, constant) => {
-    const body = source.split('const ' + constant + ':')[1]?.split('= {')[1]?.split('\n}')[0];
-    assert.ok(body, 'Review upstream ' + constant + ' declaration');
-    return [...body.matchAll(/^\s*(\w+):/gm)].map(match => match[1]).sort();
-  };
-  const activities = keys(group, 'PROCESS_ICONS');
-  assert.deepEqual(activities, [
-    'thinking', 'read', 'readImage', 'search', 'edit', 'write', 'commands', 'code',
-    'webSearch', 'webFetch', 'subagents', 'plan', 'questions', 'tools', 'context',
-  ].sort(), 'Review new/removed step activities and update D symbols');
-  assert.equal(new Set(activities.map(activity => workIcon({activity}))).size, activities.length);
-  assert.deepEqual(keys(program, 'ACTIVITY_ICONS'), [
-    'read', 'search', 'edit', 'commands', 'web', 'agents', 'plan', 'questions', 'tasks',
-    'sessions', 'computer', 'browser', 'messages', 'skills', 'deliverables', 'plugins', 'workflows',
-  ].sort(), 'Review program-call activities');
-  assert.deepEqual(keys(trigger, 'TRIGGER_ICONS'), [
-    'continue', 'request', 'goal', 'agent', 'team', 'subagent', 'github', 'webhook', 'schedule', 'job', 'plugin',
-  ].sort(), 'Review turn triggers');
-  for (const marker of ['data-disclosure-header', 'data-disclosure-row', 'aria-expanded']) {
-    assert.ok(disclosure.includes(marker), 'Review upstream disclosure markup: ' + marker);
-  }
-}
 
 export async function verifyWorkRow(row, name) {
   const action = row.locator('svg[data-ft-work="action"]');
@@ -77,6 +26,41 @@ export async function verifyWorkRow(row, name) {
   assert.equal(await arrow.locator('use').getAttribute('href'), '#ft-work-chev-up');
   await assertAction();
   assert.ok(await arrow.evaluate(svg => svg.previousElementSibling?.textContent.trim().length > 0));
+  const page = row.page();
+  const original = await page.evaluate(() => window.FundsAppearance.get());
+  try {
+    for (const theme of ['dark', 'light']) {
+      const colors = new Set();
+      for (const accent of ['blue', 'teal', 'violet', 'amber', 'rose']) {
+        const link = await page.evaluate(value => {
+          window.FundsAppearance.save({...window.FundsAppearance.get(), ...value});
+          const probe = document.createElement('span');
+          probe.style.color = 'var(--accent-link)';
+          document.body.append(probe);
+          const result = getComputedStyle(probe).color;
+          probe.remove();
+          return result;
+        }, {theme, accent});
+        const tint = await action.evaluate(async (svg, link) => {
+          const probe = document.createElement('span');
+          probe.style.color = 'color-mix(in srgb, ' + link + ' 28%, var(--dsw-alias-label-secondary))';
+          svg.parentElement.parentElement.parentElement.append(probe);
+          try {
+            const deadline = performance.now() + 2500;
+            while (performance.now() < deadline) {
+              if (getComputedStyle(svg).color === getComputedStyle(probe).color) return getComputedStyle(svg).color;
+              await new Promise(requestAnimationFrame);
+            }
+            throw Error('The work icon did not follow the active accent');
+          } finally { probe.remove(); }
+        }, link);
+        colors.add(tint);
+      }
+      assert.equal(colors.size, 5, 'each theme follows all five live accents');
+    }
+  } finally {
+    await page.evaluate(value => window.FundsAppearance.save(value), original);
+  }
   await row.press('Space');
   assert.equal(await row.getAttribute('aria-expanded'), 'false');
   await assertAction();
@@ -95,6 +79,7 @@ export async function verifyWorkVariants(frame) {
         [data-ft-fixture] button:focus-visible [data-compaction-icon=context] {opacity:0}
         [data-ft-fixture] button:not(:focus-visible) [data-compaction-icon=open] {opacity:0}
         [data-ft-fixture] svg {width:14px;height:14px}
+        :where([data-ft-fixture]) div:has(> [data-subcalls]) {margin-left:22px;padding-left:8px;border-left:1px solid}
       </style>
       <section data-ft-fixture>
         <button data-compaction-seq="1"><span aria-hidden="true">
@@ -109,6 +94,14 @@ export async function verifyWorkVariants(frame) {
           <button aria-expanded="false"><svg data-icon="dsw-icon-question-outline-regular"></svg></button>
           <span><span><span>提问</span><button>查看问题</button></span></span>
         </div></div></div></div>
+        <div data-tool="read">
+          <div data-code-block-banner><button><svg data-icon="dsw-icon-wrap-fill-regular"><use href="#dsw-icon-wrap-fill-regular"/></svg></button>
+            <button><svg data-icon="dsw-icon-copy-outline-regular"><use href="#dsw-icon-copy-outline-regular"/></svg></button></div>
+          <div data-web="search"><a><svg viewBox="0 0 16 16"><path d="M1 1H15"/></svg></a></div>
+        </div>
+        <div data-changed-files><button aria-expanded="false"><svg data-icon="dsw-icon-chevron-down-outline-regular"></svg></button></div>
+        <div data-presented-files-row></div><button aria-expanded="true"><svg data-icon="dsw-icon-chevron-up-outline-regular"></svg></button>
+        <div data-chat-call-id="synthetic"><div><div data-subcalls></div></div></div>
         <button data-process-activity="readImage" aria-expanded="false"><span></span><span><span><span>读取</span></span></span></button>
       </section>`;
     const seat = root.querySelector('[data-disclosure-row] button');
@@ -141,15 +134,37 @@ export async function verifyWorkVariants(frame) {
     });
     assert.deepEqual(facts, {
       checkpoint:'#ft-work-compress', visible:'1', right:'#ft-work-chev-right', afterTitle:true,
-      beforeTime:true, trace:'1px', glyph:'image', width:18, pen:'1.52',
+      beforeTime:true, trace:'0px', glyph:'image', width:18, pen:'1.52',
     });
+    const controls = () => area.locator('[data-ft-work="control"]').evaluateAll(nodes =>
+      nodes.map(use => use.getAttribute('href')).sort());
+    const expected = ['compress', 'chev-right', 'clock', 'chev-down', 'wrap', 'copy', 'globe', 'chev-down', 'chev-up'];
+    assert.deepEqual(await controls(), expected.map(name => '#ft-work-' + name).sort());
+    const banner = area.locator('[data-code-block-banner]');
+    await banner.locator('button').first().hover();
+    assert.equal(await banner.locator('svg > use:not([data-ft-work])').first().isVisible(), false);
+    await banner.evaluate(node => {
+      const [wrap, copy] = node.querySelectorAll('svg');
+      wrap.dataset.icon = 'dsw-icon-nowrap-fill-regular';
+      copy.dataset.icon = 'dsw-icon-check-outline-regular';
+      wrap.firstElementChild.setAttribute('href', '#' + wrap.dataset.icon);
+      copy.firstElementChild.setAttribute('href', '#' + copy.dataset.icon);
+    });
+    assert.deepEqual(await banner.locator('use[data-ft-work]').evaluateAll(nodes =>
+      nodes.map(use => use.getAttribute('href'))), ['#ft-work-nowrap', '#ft-work-check']);
     const question = area.locator('[data-disclosure-row]');
     const seat = question.locator('button[aria-expanded]');
     await question.getByText('查看问题').click();
     assert.equal(await seat.getAttribute('aria-expanded'), 'false');
     await question.locator('[data-ft-work="arrow"]').click({timeout:3000});
     assert.equal(await seat.getAttribute('aria-expanded'), 'true');
+    assert.equal(await area.locator('[data-subcalls]').evaluate(node =>
+      node.getBoundingClientRect().left - node.closest('[data-chat-call-id]').getBoundingClientRect().left), 0);
     const group = area.locator('[data-process-activity]');
+    await group.evaluate(row => row.removeAttribute('aria-expanded'));
+    await group.hover();
+    assert.equal(await group.locator('[data-ft-work="arrow"]').count(), 0);
+    assert.equal(await group.evaluate(row => getComputedStyle(row).getPropertyValue('--ft-frame-opacity').trim()), '.74');
     await group.evaluate(row => {
       row.dataset.processActivity = 'future-category';
       row.firstElementChild.innerHTML = '<svg data-icon="dsw-icon-new-regular"></svg>';
