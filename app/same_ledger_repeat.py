@@ -5,8 +5,8 @@ Reading ``same-ledger-repeat-v1`` (coordinator ruling of 2026-12-10, "I7
 a file), one own account and currency, the rows of one booking moment are a
 *time group*. Rows of a group that are equal in every mapped fact (time,
 amount, direction and both endpoints, currency, names, banks, summary,
-channel, balance, transaction number, own account and name) and whose issued
-numbers agree are one *cluster*; ruling D3 may already have made some of them
+channel, balance, transaction number, own account and name) and in every original
+cell (including notes and unnamed cells) are one *cluster*; ruling D3 may already have made some of them
 one posting, so a cluster counts postings, not rows. A cluster of k >= 2
 postings is a repeat of one posting when the balance proves it:
 
@@ -55,11 +55,12 @@ POLICY = f"same-ledger-repeat-v{VERSION}"
 # only when the reading left out at least one row of it.
 RECEIPT_KEY = "same_ledger_repeat"
 REPREVIEW = "same_ledger_repeat_repreview"
-REPREVIEW_MESSAGE = ("同账本同刻重复行的读法已更新：同一本方账本同一时刻内容相同、余额净变动只够一行的重复行现在按一行计。"
+REPREVIEW_MESSAGE = ("同账本同刻重复行的读法已更新：同一本方账本同一时刻的行须逐格相同，并有余额证据才能按重复打印计。"
                      "旧预览中的行现在处置不同。请按同一原件重新预览后确认。")
 LABEL = "同账本同刻重复行读法"
 # Plan entry: {position of a row left out: [position of the kept row, proof]}.
 PLAN_KEY = "_same_ledger_repeats"
+DEFERRED = "_same_ledger_balance_deferred"
 # Session entry: the ``[left-out position, kept position]`` pairs a preview
 # showed; a confirmation that reads others is refused (``REPREVIEW``).
 SESSION_KEY = "_same_ledger_repeat_rows"

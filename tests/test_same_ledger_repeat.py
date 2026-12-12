@@ -4,8 +4,7 @@ One own ledger (one file, one own account and currency), one booking moment,
 rows equal in every mapped fact whose net balance movement covers one row
 only: the balance proves them one posting, written once (the others as
 duplicates of its flow, kept and traceable). Every row here is synthetic
-(SYN-), one own account; each repeated row differs from its twin only in a
-cell no heading names, which ruling D3 alone reads as two payments.
+(SYN-). Only original rows equal cell for cell may be folded on balance evidence.
 """
 from decimal import Decimal
 import json
@@ -37,7 +36,7 @@ OPENING = _row("09:00:00", "贷", "1000.00", "1000.00", "SYN-X", "U1")
 CLOSING = _row("11:00:00", "借", "50.00", "1050.00", "SYN-Z", "U9")
 # Rows 3 and 4 repeat one posting: 1000 + 100 + 100 is not 1100, 1000 + 100 is.
 TWICE = _file(OPENING, _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2"),
-              _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U3"), CLOSING)
+              _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2"), CLOSING)
 
 
 def _put(client, case_id, carrier, name, blob):
@@ -99,9 +98,38 @@ def test_two_rows_the_balance_proves_one_posting_are_written_once_in_every_carri
     assert _paid(client, restored) == (3, "1150.00", [])
 
 
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+@pytest.mark.parametrize("heading,left,right", [
+    ("", "SYN-A", "SYN-B"), ("Unnamed: 10", "SYN-A", "SYN-B"),
+    ("柜员代码", "SYN-A", "SYN-B"), ("客户备注", "甲", "乙"),
+    ("备注", "转账", "转账 "), ("", "SYN-A", " SYN-A"),
+    ("", "", "SYN-B"), ("摘要", "甲", "乙"), ("序号", "1", "2"),
+])
+def test_one_differing_original_cell_vetoes_a_balance_fold(client, make_case, carrier, heading, left, right):
+    case_id = make_case(f"Synthetic I7 literal {carrier} {heading}")
+    first = _row("10:00:00", "贷", "100.00", "1100.00", unnamed=left)
+    other = [*first[:-1], right]
+    data = _file(OPENING, first, other, CLOSING, head=[*HEAD[:-1], heading])
+    view, receipt = _put(client, case_id, carrier, "SYN-L.csv", data)
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, case_id) == (4, "1250.00", [])
+    assert repeat.RECEIPT_KEY not in receipt.get("readings", {})
+    records = _records(case_id, view["import_id"])
+    assert [records[n]["disposition"] for n in (3, 4)] == ["imported", "imported"]
+    assert _effective(case_id) == 4
+
+
+def test_a_literal_amount_difference_vetoes_a_balance_fold(client, make_case):
+    case_id = make_case("Synthetic I7 literal amount")
+    rows = [_row("10:00:00", "贷", amount, "1100.00") for amount in ("100", "100.00")]
+    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(OPENING, *rows, CLOSING))
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, case_id) == (4, "1250.00", [])
+
+
 def test_three_rows_of_one_posting_keep_one(client, make_case):
     case_id = make_case("Synthetic I7 three rows")
-    rows = [_row("10:00:00", "贷", "100.00", "1100.00", unnamed=f"U{n}") for n in (2, 3, 4)]
+    rows = [_row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2") for _ in range(3)]
     view, receipt = _upload(client, case_id, "SYN-L.csv", _file(OPENING, *rows, CLOSING))
     assert (receipt["ok"], receipt["rows_dup"]) == (3, 2)
     assert _paid(client, case_id) == (3, "1150.00", [])
@@ -170,7 +198,7 @@ def test_another_payment_at_the_moment_still_closes_by_one_repeat(client, make_c
     case_id = make_case("Synthetic I7 mixed moment")
     _, receipt = _upload(client, case_id, "SYN-L.csv", _file(
         OPENING, _row("10:00:00", "贷", "100.00", "1150.00", unnamed="U2"),
-        _row("10:00:00", "贷", "100.00", "1150.00", unnamed="U3"),
+        _row("10:00:00", "贷", "100.00", "1150.00", unnamed="U2"),
         _row("10:00:00", "贷", "50.00", "1150.00", "SYN-W", "U4"),
         _row("11:00:00", "借", "50.00", "1100.00", "SYN-Z", "U9")))
     assert (receipt["ok"], receipt["rows_dup"]) == (4, 1)
@@ -258,14 +286,12 @@ def _logged(clock, side, amount, balance, counterparty="SYN-Y", log="", voucher=
     return [*_row(clock, side, amount, balance, counterparty)[:-1], log, voucher, ""]
 
 
-# Coordinator measurement of 2026-12-10: the rows D3 left apart were equal in
-# every mapped fact, the balance included; a bank log printing one posting
-# twice gives each print its own log number (日志号, 传票号), which D3 reads as
-# two issued numbers. Only a 流水 number that differs keeps them apart here.
+# An issuer's log or voucher number may name an independent posting. A
+# balance cannot establish that either column is only a print counter.
 @pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
 @pytest.mark.parametrize("cells", [("SYN-LOG-1", "SYN-LOG-2", "", ""), ("", "", "SYN-V-1", "SYN-V-2")],
                          ids=["log-number", "voucher-number"])
-def test_prints_differing_only_in_log_numbers_are_one_posting_when_the_balance_proves_it(client, make_case, carrier, cells):
+def test_prints_differing_only_in_log_numbers_stay_apart(client, make_case, carrier, cells):
     first_log, second_log, first_voucher, second_voucher = cells
     blob = _file(_logged("09:00:00", "贷", "1000.00", "1000.00", "SYN-X", "SYN-LOG-0"),
                  _logged("10:00:00", "贷", "100.00", "1100.00", log=first_log, voucher=first_voucher),
@@ -273,8 +299,8 @@ def test_prints_differing_only_in_log_numbers_are_one_posting_when_the_balance_p
                  _logged("11:00:00", "借", "50.00", "1050.00", "SYN-Z", "SYN-LOG-9"), head=LOG_HEAD)
     case_id = make_case(f"Synthetic I7 log numbers {carrier}")
     _, receipt = _put(client, case_id, carrier, "SYN-L.csv", blob)
-    assert (receipt["ok"], receipt["rows_dup"]) == (3, 1)
-    assert _paid(client, case_id) == (3, "1150.00", [])
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, case_id) == (4, "1250.00", [])
     # The balance moved for both: two payments, as D3 reads them.
     other = make_case(f"Synthetic I7 log numbers moved {carrier}")
     _, receipt = _put(client, other, carrier, "SYN-L.csv", _file(
@@ -391,10 +417,10 @@ def test_an_upgrade_reread_writes_the_repeats_of_a_source_imported_before_the_re
     assert json.loads(source["readings_json"])[repeat.RECEIPT_KEY] == repeat.POLICY
 
 
-# Coordinator review of 3b76c034 (blocker): a whole export W proving one
-# posting printed twice, an excerpt E holding one print, a superset S adding a
-# later row. Any order, any carrier, one upload or several: one result, and an
-# excerpt after the whole adds nothing.
+# Coordinator review of 3b76c034: a whole export W containing a
+# pair of distinct log numbers, an excerpt E holding one print, a superset
+# S adding a later row. Distinct logs stay apart, and each excerpt replays
+# its own posting, regardless of order or carrier.
 W_ROWS = [_logged("09:00:00", "贷", "1000.00", "1000.00", "SYN-X", "SYN-LOG-0"),
           _logged("10:00:00", "贷", "100.00", "1100.00", log="SYN-LOG-1"),
           _logged("10:00:00", "贷", "100.00", "1100.00", log="SYN-LOG-2"),
@@ -403,8 +429,8 @@ EXPORTS = {"W": _file(*W_ROWS, head=LOG_HEAD),
            "E1": _file(W_ROWS[1], head=LOG_HEAD),
            "E2": _file(W_ROWS[2], head=LOG_HEAD),
            "S": _file(*W_ROWS, _logged("12:00:00", "借", "5.00", "1045.00", "SYN-Q", "SYN-LOG-10"), head=LOG_HEAD)}
-EXPECTED = {frozenset({"W", "E1"}): (3, "1150.00"), frozenset({"W", "E2"}): (3, "1150.00"),
-            frozenset({"W", "E1", "S"}): (4, "1155.00"), frozenset({"S", "E2"}): (4, "1155.00")}
+EXPECTED = {frozenset({"W", "E1"}): (4, "1250.00"), frozenset({"W", "E2"}): (4, "1250.00"),
+            frozenset({"W", "E1", "S"}): (5, "1255.00"), frozenset({"S", "E2"}): (5, "1255.00")}
 
 
 @pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
@@ -424,9 +450,7 @@ def test_an_excerpt_whole_or_superset_aligns_with_the_repeat_in_any_order(client
 def test_exports_holding_both_prints_never_write_more_than_the_former_reading(client, make_case, monkeypatch,
                                                                               carrier, together):
     """Review of 01cc5d6f, M1: E2, W, E1, S in one upload, or one upload each in that order. Each
-    excerpt holds one print; W proves the two one posting. The result may depend on the order (an
-    excerpt registered before W keeps its print a payment of its own when W is read against it), but
-    it never writes more payments or money than the reading's absence (D3 alone) does."""
+    excerpt holds one print; neither print may consume the other one, in any order."""
     from app.services import import_posting_overlap
     members = [(f"SYN-{name}.csv", EXPORTS[name]) for name in ("E2", "W", "E1", "S")]
     results, reading = [], import_posting_overlap._same_ledger_repeats
@@ -443,34 +467,42 @@ def test_exports_holding_both_prints_never_write_more_than_the_former_reading(cl
     (without_count, without_total), (count, total) = results
     assert (without_count, without_total) == (5, "1255.00")
     assert count <= without_count and Decimal(total) <= Decimal(without_total)
-    # One upload reads W's proof; one upload each registers E2 first, which W is then read against,
-    # so W's other print stays a payment of its own: as D3 alone, never more.
-    assert (count, total) == ((4, "1155.00") if together else (5, "1255.00"))
+    assert (count, total) == (5, "1255.00")
+
+
+IDENTICAL = [W_ROWS[0], _logged("10:00:00", "贷", "100.00", "1100.00"),
+             _logged("10:00:00", "贷", "100.00", "1100.00"), W_ROWS[3]]
 
 
 def test_a_row_of_another_own_account_between_the_groups_breaks_the_proof(client, make_case):
     other = [*_logged("09:30:00", "贷", "7.00", "7.00", "SYN-X", "SYN-LOG-5")]
     other[1] = "SYN-OWN-2"
     case_id = make_case("Synthetic I7 other ledger")
-    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(W_ROWS[0], other, *W_ROWS[1:], head=LOG_HEAD))
+    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(IDENTICAL[0], other, *IDENTICAL[1:], head=LOG_HEAD))
     assert (receipt["ok"], receipt["rows_dup"]) == (5, 0)
 
 
-def test_a_breakpoint_after_the_group_leaves_it_unproved(client, make_case):
-    broken = [*W_ROWS[3]]
+@pytest.mark.parametrize("rows,booked,disposition", [(W_ROWS, 3, "imported"), (IDENTICAL, 2, "unresolved")],
+                         ids=["distinct-logs", "terminal-copies"])
+def test_a_breakpoint_after_the_group_leaves_it_unproved(client, make_case, rows, booked, disposition):
+    broken = [*rows[3]]
     broken[4] = "not an amount"
     case_id = make_case("Synthetic I7 break after")
-    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*W_ROWS[:3], broken, head=LOG_HEAD))
-    assert (receipt["ok"], receipt["rows_dup"]) == (3, 0)
+    view, receipt = _upload(client, case_id, "SYN-L.csv", _file(*rows[:3], broken, head=LOG_HEAD))
+    assert (receipt["ok"], receipt["rows_dup"]) == (booked, 0)
+    record = _records(case_id, view["import_id"])[4]
+    assert record["disposition"] == disposition
+    if disposition == "unresolved":
+        assert "缺少后续余额" in json.loads(record["details_json"])["reason"]
 
 
 def test_an_available_balance_or_a_date_only_moment_proves_nothing(client, make_case):
     head = [*LOG_HEAD]
     head[5] = "可用余额"
     case_id = make_case("Synthetic I7 available balance")
-    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*W_ROWS, head=head))
+    _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*IDENTICAL, head=head))
     assert receipt["rows_dup"] == 0
-    midnight = [[f"2026-03-0{day} 00:00:00", *row[1:]] for day, row in zip((3, 4, 4, 5), W_ROWS)]
+    midnight = [[f"2026-03-0{day} 00:00:00", *row[1:]] for day, row in zip((3, 4, 4, 5), IDENTICAL)]
     case_id = make_case("Synthetic I7 dates")
     _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*midnight, head=LOG_HEAD))
     assert receipt["rows_dup"] == 0
@@ -528,7 +560,7 @@ def _classes(case_id):
 @pytest.mark.parametrize("seed", range(12))
 def test_the_reading_only_merges_postings_it_proved_repeats_of(client, make_case, monkeypatch, seed):
     """Random differential: exports of one ledger (whole, excerpts, a superset; some postings printed
-    twice under two log numbers, the balance moving once) in a random order and carrier, read with and
+    twice with or without log numbers, the balance moving once) in a random order and carrier, read with and
     without the reading. With it, the rows sharing a flow are those without it, but for classes merged
     at a row it wrote as a repeat."""
     import random
@@ -542,7 +574,7 @@ def test_the_reading_only_merges_postings_it_proved_repeats_of(client, make_case
         for _ in range(2 if rng.random() < .4 else 1):
             log += 1
             prints.append(_logged(f"10:{minute:02d}:00", side, format(amount, ".2f"), format(balance, ".2f"),
-                                  log=f"SYN-LOG-{log}"))
+                                  log=f"SYN-LOG-{log}" if seed % 2 else ""))
     exports = [("SYN-WHOLE.csv", prints)]
     for index in range(rng.randint(1, 3)):
         start = rng.randrange(len(prints))
@@ -653,11 +685,11 @@ def _own(number, clock, side, amount, balance, counterparty="SYN-Y", unnamed="")
 SHARED = [_own("SYN-OWN-1", "09:00:00", "贷", "1000.00", "1000.00", "SYN-X", "U1"),
           _own("SYN-OWN-1", "10:00:00", "贷", "100.00", "1100.00", unnamed="U2"),
           _own("SYN-CARD-1", "10:00:00", "借", "100.00", "1000.00", "SYN-W", "U3"),
-          _own("SYN-OWN-1", "10:00:00", "贷", "100.00", "1100.00", unnamed="U4"),
+          _own("SYN-OWN-1", "10:00:00", "贷", "100.00", "1100.00", unnamed="U2"),
           _own("SYN-OWN-1", "11:00:00", "借", "50.00", "1050.00", "SYN-Z", "U5"),
           _own("SYN-CARD-1", "12:00:00", "贷", "5.00", "1055.00", "SYN-V", "U6"),
           _own("SYN-CARD-1", "13:00:00", "贷", "10.00", "1065.00", "SYN-Q", "U7"),
-          _own("SYN-CARD-1", "13:00:00", "贷", "10.00", "1065.00", "SYN-Q", "U8"),
+          _own("SYN-CARD-1", "13:00:00", "贷", "10.00", "1065.00", "SYN-Q", "U7"),
           _own("SYN-CARD-1", "14:00:00", "借", "5.00", "1060.00", "SYN-V", "U9")]
 
 
@@ -673,9 +705,7 @@ def test_a_booked_row_of_another_candidate_ledger_breaks_the_proof(client, make_
             if repeat.DETAIL_FIELD in json.loads(row["details_json"])] == [9]
 
 
-# Review of 01cc5d6f, H2: of the issued numbers besides the serial, only a log
-# or voucher number may differ between two prints (by heading); every other
-# issuer's number differing keeps them two payments, whatever the balance says.
+# Issued numbers are original cells too, including log and voucher numbers.
 @pytest.mark.parametrize("heading", ["交易号", "唯一标识", "唯一编号", "支付编号", "参考号", "指令号", "退款单号", "业务单号",
                                      "凭证号", "订单号"])
 def test_any_other_issued_number_that_differs_is_another_posting(client, make_case, heading):
@@ -690,17 +720,18 @@ def test_any_other_issued_number_that_differs_is_another_posting(client, make_ca
 
 
 @pytest.mark.parametrize("heading", ["日志号", "柜员日志号", "传票号"])
-def test_a_log_or_voucher_number_alone_may_differ(client, make_case, heading):
+def test_a_log_or_voucher_number_that_differs_vetoes_a_repeat(client, make_case, heading):
     head = [*HEAD[:-1], heading, "交易号", ""]
     case_id = make_case(f"Synthetic I7 print number {heading}")
     rows = [_row("09:00:00", "贷", "1000.00", "1000.00", "SYN-X", serial="SYN-N0"),
             _row("10:00:00", "贷", "100.00", "1100.00", serial="SYN-N1"),
             _row("10:00:00", "贷", "100.00", "1100.00", serial="SYN-N2"),
             _row("11:00:00", "借", "50.00", "1050.00", "SYN-Z", serial="SYN-N3")]
-    # The same 交易号 on both prints, the log number differs: one posting.
+    # The same 交易号 on both prints cannot erase a differing log number.
     same = [[*row[:-1], f"SYN-T{index if index != 2 else 1}", row[-1]] for index, row in enumerate(rows)]
     _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*same, head=head))
-    assert (receipt["ok"], receipt["rows_dup"]) == (3, 1)
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, case_id) == (4, "1250.00", [])
     # The 交易号 differs as well: two.
     other = make_case(f"Synthetic I7 print number differs {heading}")
     apart = [[*row[:-1], f"SYN-T{index}", row[-1]] for index, row in enumerate(rows)]
@@ -788,8 +819,8 @@ def test_two_own_numbers_sharing_a_balance_never_fold_across_each_other(client, 
         side = rng.choice(["贷", "借"])
         balance += amount if side == "贷" else -amount
         true_count, true_total = true_count + 1, true_total + amount
+        unnamed += 1
         for _ in range(2 if rng.random() < .5 else 1):
-            unnamed += 1
             rows.append(_own(number, clock, side, format(amount, ".2f"), format(balance, ".2f"), unnamed=f"U{unnamed}"))
         if rng.random() < .4:
             # A posting of the other number at the same moment, between or after the prints.
@@ -814,7 +845,7 @@ def test_a_reversal_pair_written_as_no_transaction_breaks_the_proof(client, make
         OPENING, _row("09:30:00", "借", "10.00", "990.00", "SYN-W", "U5"),
         _row("09:40:00", "", "-10.00", "1000.00", "SYN-W", "U6", summary="冲正"),
         _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2"),
-        _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U3"), CLOSING))
+        _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2"), CLOSING))
     records = _records(case_id, view["import_id"])
     assert {(number, row["disposition"]) for number, row in records.items() if number in (3, 4)} == {
         (3, "non_transaction"), (4, "non_transaction")}
@@ -837,13 +868,13 @@ def test_breakpoints_reach_only_ledgers_holding_rows(client, make_case, monkeypa
         number = f"SYN-OWN-{index}"
         rows += [_own(number, "09:00:00", "贷", "1000.00", "1000.00", "SYN-X", f"U{index}a"),
                  _own(number, "10:00:00", "贷", "100.00", "1100.00", unnamed=f"U{index}b"),
-                 _own(number, "10:00:00", "贷", "100.00", "1100.00", unnamed=f"U{index}c"),
+                 _own(number, "10:00:00", "贷", "100.00", "1100.00", unnamed=f"U{index}b"),
                  _own(number, "11:00:00", "借", "50.00", "1050.00", "SYN-Z", f"U{index}d")]
     case_id = make_case("Synthetic I7 many ledgers")
     _, receipt = _upload(client, case_id, "SYN-L.csv", _file(*rows))
     assert (receipt["ok"], receipt["rows_dup"]) == (90, 30)
     # Preview and commit each read the member once: at most one breakpoint per ledger block each.
-    assert sum(fed) <= 2 * 30
+    assert 0 < sum(fed) <= 2 * 30
 
 
 def test_the_kept_row_keeps_the_apart_note_a_differing_number_still_makes_true(client, make_case):
@@ -855,8 +886,8 @@ def test_the_kept_row_keeps_the_apart_note_a_differing_number_still_makes_true(c
     def row(clock, side, amount, balance, counterparty="SYN-Y", log="", serial=""):
         return [*_logged(clock, side, amount, balance, counterparty, log)[:-1], serial, ""]
     rows = [row("09:00:00", "贷", "1000.00", "1000.00", "SYN-X", "SYN-LOG-0", "SYN-F0"),
-            row("10:00:00", "贷", "100.00", "1100.00", log="SYN-LOG-1", serial="SYN-F1"),
-            row("10:00:00", "贷", "100.00", "1100.00", log="SYN-LOG-2", serial="SYN-F1"),
+            row("10:00:00", "贷", "100.00", "1100.00", log="", serial=""),
+            row("10:00:00", "贷", "100.00", "1100.00", log="", serial=""),
             row("11:00:00", "借", "50.00", "1050.00", "SYN-Z", "SYN-LOG-9", "SYN-F3")]
     case_id = make_case("Synthetic I7 note")
     view, receipt = _upload(client, case_id, "SYN-L.csv", _file(*rows, head=head))
@@ -879,17 +910,96 @@ def test_an_upgrade_reread_reports_the_net_decrease_of_each_connected_set(client
     reading = import_posting_overlap._same_ledger_repeats
     monkeypatch.setattr(import_posting_overlap, "_same_ledger_repeats", lambda *args, **options: None)
     case_id = make_case("Synthetic I7 reread net")
-    _upload(client, case_id, "SYN-W.csv", EXPORTS["W"])
-    _upload(client, case_id, "SYN-T.csv", _file(*W_ROWS[1:3], head=LOG_HEAD))
+    _upload(client, case_id, "SYN-W.csv", TWICE)
+    pair = _row("10:00:00", "贷", "100.00", "1100.00", unnamed="U2")
+    _upload(client, case_id, "SYN-T.csv", _file(pair, pair))
     before = _paid(client, case_id)[:2]
     monkeypatch.setattr(import_posting_overlap, "_same_ledger_repeats", reading)
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
     upgrade_reread.run_pending()
     state = client.get(f"/api/v1/cases/{case_id}/reread").json()
     after = _paid(client, case_id)[:2]
-    assert after[0] <= before[0]
+    assert before == (4, "1250.00")
+    assert after == (4, "1250.00")
     removed = state["summary"]["removed"] if state.get("summary") else 0
     assert removed == before[0] - after[0], (before, after, state.get("summary"))
-    if removed:
-        assert state["summary"]["by_currency"][0]["removed_amount"] == format(
-            Decimal(before[1]) - Decimal(after[1]), ".2f")
+    assert removed == 0
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+def test_a_complete_running_balance_counts_two_identical_debits(client, make_case, carrier):
+    debit = _row("10:00:00", "借", "100.00", "900.00")
+    credit = _row("10:00:00", "贷", "100.00", "1000.00", "SYN-W")
+    end = _row("11:00:00", "借", "50.00", "850.00", "SYN-Z")
+    case_id = make_case(f"Synthetic I7 full running balance {carrier}")
+    blob = _file(OPENING, debit, credit, debit, end)
+    view, receipt = _put(client, case_id, carrier, "SYN-L.csv", blob)
+    assert (receipt["ok"], receipt["rows_dup"]) == (5, 0)
+    assert _paid(client, case_id) == (5, "1350.00", [])
+    assert _effective(case_id) == 5
+    _, again = _put(client, case_id, carrier, "SYN-L.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 5)
+    assert _paid(client, case_id) == (5, "1350.00", [])
+
+
+def test_a_ready_whose_equal_balance_would_now_split_must_be_previewed_again(client, make_case):
+    case_id = make_case("Synthetic I7 former equal balance")
+    posted = _row("10:00:00", "贷", "100.00", "1200.00")
+    end = _row("11:00:00", "借", "50.00", "1150.00", "SYN-Z")
+    view = _send(client, case_id, "SYN-L.csv", _file(OPENING, posted, posted, end))
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    readings = json.loads(stored["request_json"])["_readings"]
+    readings.pop(repeat.RECEIPT_KEY)
+    _saved_readings(view, readings)
+    job = _committed(client, case_id, view)
+    assert (job["stage"], job["error_code"]) == ("error", repeat.REPREVIEW), job
+    assert _flows(client, case_id) == []
+
+
+def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(client, make_case, monkeypatch):
+    from app.services import import_posting_overlap, upgrade_reread
+    from test_cross_source_support import cold_reopen
+    case_id = make_case("Synthetic I7 split former fold")
+    posted = _row("10:00:00", "贷", "100.00", "1200.00")
+    end = _row("11:00:00", "借", "50.00", "1150.00", "SYN-Z")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_balance_proves_one_posting", lambda *args: True)
+        view, receipt = _upload(client, case_id, "SYN-L.csv", _file(OPENING, posted, posted, end))
+    assert (receipt["ok"], receipt["rows_dup"]) == (3, 1)
+    from test_table_currency_region_lifecycle import receipt as saved_receipt
+    prior = _records(case_id, view["import_id"])
+    assert prior[4]["disposition"] == "duplicate"
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread.run_pending()
+    state = client.get(f"/api/v1/cases/{case_id}/reread").json()
+    assert state["state"] == "current", state
+    assert (state["summary"]["added"], state["summary"]["by_currency"][0]["added_amount"]) == (1, "100.00")
+    assert saved_receipt(client, case_id, view["import_id"]) == receipt
+    # The old registration is inactive while its replacement is current.
+    assert {record["disposition"] for record in _records(case_id, view["import_id"]).values()} == {"removed"}
+    cold_reopen(db)
+    assert _effective(case_id) == 4
+    assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00", "1000.00", "50.00"]
+    reverted = client.post(f"/api/v1/cases/{case_id}/reread/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert _paid(client, case_id) == (3, "1150.00", [])
+    assert _records(case_id, view["import_id"]) == prior
+
+
+@pytest.mark.parametrize("carrier", ["zip", "directory"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_repeat_in_one_member_never_erases_another_members_distinct_rows(client, make_case, carrier, reverse):
+    case_id = make_case(f"Synthetic I7 crossed source {carrier}")
+    first = _row("10:00:00", "贷", "100.00", "1100.00", unnamed="SYN-A")
+    second = [*first[:-1], "SYN-B"]
+    head = [*HEAD[:-1], "柜员代码"]
+    members = [("SYN-W.csv", _file(OPENING, first, first, CLOSING, head=head)),
+               ("SYN-T.csv", _file(first, second, head=head))]
+    if reverse:
+        members.reverse()
+    if carrier == "zip":
+        _upload(client, case_id, "SYN-ALL.zip", _zip(members))
+    else:
+        accepted(client, case_id, members, scope_bank=None)
+    assert _paid(client, case_id) == (4, "1250.00", [])
+    assert _effective(case_id) == 4

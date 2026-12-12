@@ -65,7 +65,7 @@ from .cases import ServiceError
 #      generation are read again here.
 #   7  the same-ledger repeat reading same-ledger-repeat-v1 (I7, ruling of
 #      2026-12-10): rows of one own ledger at one moment, equal in every
-#      mapped fact, whose net balance movement covers one posting only (one
+#      original cell and mapped fact, whose balance covers one posting only (one
 #      closing solution), are written as duplicates of the kept row. Recorded
 #      only where it wrote such a row; sources imported before this
 #      generation are read again here.
@@ -528,15 +528,10 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
-    # Counted flows of equal facts the re-read now writes as one (the same-ledger
-    # repeat reading, I7): every original row still names a flow of its facts, so
-    # none is unmatched above, yet the flows its rows used before may be fewer
-    # now. Rows link a flow before to a flow after of equal facts; over each
-    # connected set of such flows the net decrease (flows before less flows
-    # after, never below 0) is counted as removed, with its amount (review of
-    # 01cc5d6f, M4: rows moving between flows of a set that keeps its count
-    # remove nothing). A pair whose two flows link nowhere else is its own set
-    # of one each and is left out of the query.
+    # A re-read can fold repeated prints or separate genuine movements a
+    # former balance shortcut merged (I7). Each row still has a flow of the
+    # same facts, so none is unmatched above. Count the net change over each
+    # connected set of before/after flows. One-to-one pairs need no adjustment.
     pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
                 cast(cast(b.amount as decimal(38,2)) as varchar) amount
             from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
@@ -562,15 +557,13 @@ def _diff():
                                                                 "amount": Decimal(pair["amount"])})
         entry["b"].add(pair["bid"])
         entry["a"].add(pair["aid"])
-    totals = {}
+    adjustments = []
     for entry in components.values():
-        # Equal facts throughout a set: one currency and one amount.
-        if (n := len(entry["b"]) - len(entry["a"])) > 0:
-            found = totals.setdefault(entry["currency"], {"currency": entry["currency"], "n": 0, "total": Decimal("0.00")})
-            found["n"] += n
-            found["total"] += n * entry["amount"]
-    merged = [totals[currency] for currency in sorted(totals)]
-    counts["removed"] += sum(row["n"] for row in merged)
+        delta = len(entry["a"]) - len(entry["b"])
+        if delta:
+            kind = "added" if delta > 0 else "removed"
+            counts[kind] += abs(delta)
+            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
@@ -586,11 +579,11 @@ def _diff():
         entry[row["kind"]] += row["n"]
         if row["kind"] in ("added", "removed"):
             entry[f"{row['kind']}_amount"] += Decimal(row["total"])
-    for row in merged:
-        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
-                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry["removed"] += row["n"]
-        entry["removed_amount"] += row["total"]
+    for currency, kind, count, amount in adjustments:
+        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
+                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry[kind] += count
+        entry[f"{kind}_amount"] += amount
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)

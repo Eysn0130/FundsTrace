@@ -501,7 +501,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         (citations[first], ref, reference[1].strip()))
                         found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                             and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                            and not counts[reference[1].strip(),None]), ref, *citation, recognized
+                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1])
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         if raising:
             raise
@@ -1007,38 +1007,87 @@ def _reference_token(numbers):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def _balance_proves_one_posting(plan, rows, first, second):
-    """Whether the running balance proves row ``second`` a reprint of row ``first`` (ruling D3).
+def _repeat_cells(original):
+    """Original cells before joining, trimming or replacing formulas by cached results.
 
-    The adapter to the shared balance chain (F16): the only place an import
-    reads a balance as proof that two fact-equal rows of one file are one
-    posting pair by pair, reached through one call (``held_rows``' ``reprint``);
-    a moment's group of an own ledger is read afterwards by the same-ledger
-    repeat reading (I7, ``_same_ledger_repeats``) for rows this kept apart. ``first``
-    and ``second`` (``first < second``) are plan positions of two such rows of
-    one member; ``plan["records"]`` holds every physical record of the upload
-    (member path, physical row, disposition) and ``rows`` the accepted rows by
-    plan position, everything the chain needs to build the member's ledger
-    stream: one own account and currency in physical order, with each data row
-    that did not become a transaction as a breakpoint.
+    Do not prove equality from two missing values or unreadable formula texts.
+    The header row is local to one member, so two layouts never share the proof.
+    """
+    if not original or original[2] is None or len(original) < 12:
+        return None
+    cells = original[11]
+    if any(isinstance(cell, table._XlsxError) or isinstance(cell, table._WorkbookValue)
+           and (cell.invalid_type or cell.formula) for cell in cells):
+        return None
+    return original[0], cells
 
-    The chain (``app.balance_chain`` API v2, ft-t3 6b34b92) is not merged into
-    this branch, so this body is the stand-in: the rows state one balance
-    after a movement (the balance is one of their equal facts), which a second
-    posting would have moved. With the chain the rule is (T3 semantics, review
-    of df74368, M1): one posting only when the chain breaks between the two
-    rows (the link into ``second`` closes in neither direction) and, with
-    ``second`` dropped from the stream, the movement of the row after
-    ``first`` is proved (it closes from ``first``) and lies in ``first``'s
-    segment (one own account and currency, no breakpoint between). A reprint
-    at the end of the stream (no row after ``first``) proves nothing: the
-    rows are held for review, never folded. Two rows whose movements both
-    close are two postings, and so is a row of no own account (no stream).
-    Only this body changes then. A differing or possibly differing issued
-    number is decided before and outweighs it.
+
+def _balance_proves_one_posting(plan, rows, first, second, actual):
+    """D3: leave an own ledger's balance decision to I7, except for a proved opening reprint.
+
+    A ledger's first two identical rows have no prior balance for I7. D3 still
+    recognises them when the next movement closes from the first after the
+    second is removed (balance_chain API v2). No shortcut across a breakpoint.
+    The separate two-endpoint format without an own ledger keeps its D3 rule.
     """
     item = rows[first]
-    return item.get("balance") not in (None, "") and bool(Decimal(item["amount"]))
+    if item.get("balance") in (None, "") or not Decimal(item["amount"]):
+        return False
+    if not item.get("self_account"):
+        return True
+    if second != first + 1:
+        return False
+    records = plan["records"]
+    member = records[first - 1]["member_path"]
+
+    def original(pos):
+        record = records[pos - 1]
+        return actual.get((record["member_path"], record["source_row"]))
+
+    cells = _repeat_cells(original(first))
+    if (cells is None or cells != _repeat_cells(original(second))
+            or records[second - 1]["member_path"] != member):
+        return False
+    opening = records[first - 1]["source_row"] == cells[0] + 1
+    following = rows.get(second + 1)
+    terminal = (not following or records[second]["member_path"] != member
+                or following.get("self_account") != item["self_account"]
+                or following.get("currency") != item.get("currency"))
+    if not (opening or terminal):
+        return False  # I7 must check the complete moment, in either booking order.
+    headings = [column.get("column") for column in plan.get("mapping_evidence", ())
+                if column.get("member_path") == member and column.get("field") == "balance"]
+    if not headings or not all(map(balance_chain.eligible_heading, headings)):
+        return False
+
+    def entry(pos):
+        if pos not in rows or records[pos - 1]["member_path"] != member:
+            return None
+        row, details = rows[pos], records[pos - 1].get("details") or {}
+        when, change = same_ledger_repeat.moment(row), same_ledger_repeat.movement(row)
+        if (row.get("self_account") != item["self_account"] or row.get("currency") != item.get("currency")
+                or when is None or when[1] or change is None or balance_chain.reversal_break(details)
+                or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK):
+            return None
+        return balance_chain.Entry(same_ledger_repeat.decimal(row.get("balance")), (change,), (*when[0], False))
+
+    kept, repeat = entry(first), entry(second)
+    if not kept or repeat != kept:
+        return False
+    if terminal:
+        # A single movement into a repeated closing balance, or the ledger
+        # ending immediately at another ledger, has no subsequent witness.
+        # Hold the second row. An isolated excerpt with no neighbours and
+        # a balance moved by both postings still read as separate (D3).
+        previous = entry(first - 1)
+        if ((previous and previous.clock[0] == kept.clock[0] and previous.clock[1] < kept.clock[1]
+             and balance_chain.analyse([previous, kept]).movement[1] is not None)
+                or (opening and following and records[second]["member_path"] == member)):
+            return None
+        return False
+    after = entry(second + 1)
+    return bool(after and kept.clock[0] == after.clock[0] and kept.clock[1] < after.clock[1]
+                and balance_chain.analyse([kept, after]).movement[1] is not None)
 
 
 def _trade_heading(item, original, mapped):
@@ -1739,20 +1788,6 @@ def _former_note(plan, pos, row, kind):
         details["reason"] = (details.get("reason", "") + " " + note).strip()
 
 
-# The issued numbers two prints of one posting may state differently (I7,
-# advisor review of 01cc5d6f, H2): a log or voucher number a bank gives each
-# print (日志号, 柜员日志号, 传票号 ...), read by heading. Every other issued
-# number (流水号, 交易号, 唯一标识, 唯一编号, 支付编号, 参考号, 指令号, 退款单号,
-# 业务单号, 凭证号, 订单号 ...) must agree, as the mapped transaction number does.
-_PRINT_NUMBER = re.compile(r"(?:日志号|传票号)$")
-
-
-def _repeat_numbers(numbers):
-    """The issued numbers of ``issued_readings`` two prints of one posting must agree on (I7)."""
-    return {key: reading for key, reading in numbers.items()
-            if not _PRINT_NUMBER.search(key.partition(_ROLE_MARK)[0])}
-
-
 # What D3 wrote on rows of one file it kept apart ("按各自原行分别登记"); a row
 # written as a repeat, or kept for all its fact-equal rows, no longer says so.
 _APART_NOTE = re.compile(r"同表另有规范字段相同的原行[^。]*按各自原行分别登记[^。]*。")
@@ -1773,21 +1808,15 @@ def _forget_same_ledger_repeats(plan):
             details["reason"] = details["reason"].replace(text, "").strip()
 
 
-def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, roles, *, evidence, container):
+def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, *, evidence, container):
     """Write rows the balance proves repeats of one posting of their own ledger as its duplicates (I7).
 
     Runs after ruling D3 has decided this upload's postings (aliases and links
     on the plan) and before the rows of a repeated member follow their first
     copy. A candidate is a row of a fact-equal group of this upload (every
     mapped fact, the balance included), in one member, under one own account,
-    readable, whose issued numbers agree with the group's first such row: the
-    mapped transaction number (a fact of the group) and every unmapped issued
-    number but a log or voucher number (``_repeat_numbers``). A differing or
-    possibly differing number is never a repeat (ruling "流水号若两行都有且不同则不算";
-    advisor review of 01cc5d6f, H2: 交易号, 唯一标识, 参考号 ... too). Only
-    日志号 and 传票号 may differ, as a bank's log of one posting printed twice
-    gives each print its own; D3 keeps such rows apart, the balance decides
-    here (coordinator measurement of 2026-12-10). D3 may already
+    readable and identical in every original cell. This includes columns
+    without a heading, notes, log and voucher numbers. D3 may already
     have made some of them one posting. ``same_ledger_repeat.repeats`` decides
     over each own ledger stream; a row it leaves out follows its kept row as a
     copy does, so every writer and carrier links it to the kept row's flow.
@@ -1813,38 +1842,15 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, role
     # (``same_ledger_repeat.moment``, ``movement``, ``decimal``); anything else
     # raising here is a defect, never a silent "nothing folded" (review of
     # 01cc5d6f, M2).
-    found, content, peers = _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, roles, posting)
+    found, content, peers = _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, posting)
     if not found:
         return
-    # Rows of this upload written as the very posting a left-out row was (the
-    # same token, record or registered flow; e.g. another member's print of
-    # it, or a copy) follow the kept row too (the B1/multiset alignment
-    # shares one posting between members).
-    folded = {}
-    for pos, (anchor, _proof) in found.items():
-        folded.setdefault(posting(pos), anchor)
-    kept_postings = {posting(anchor) for anchor, _ in found.values()}
-    followers = {}
-    # The rows an alias names as its posting's leader carry no alias of their own.
-    leaders = {alias[3] for alias in keys.values() if len(alias) > 3 and isinstance(alias[3], int)}
-    for pos in set(keys) | leaders | set(existing) | set(linked):
-        if pos in found or pos not in by_position or pos in held:
-            continue
-        if (identity := posting(pos)) in folded and identity not in kept_postings:
-            followers[pos] = folded[identity]
+    # A shared slot is only the multiset alignment between exports. A
+    # different member using the slot may report two genuine postings. Only
+    # rewrite proved rows of this member. Byte-identical copies follow below
+    # in held_rows, after the proofs of all members have been applied.
     plan[same_ledger_repeat.PLAN_KEY] = {pos: [anchor, proof] for pos, (anchor, proof) in sorted(found.items())}
     former = plan.get("_former_fold_rows")
-    for pos, anchor in sorted(followers.items()):
-        first = by_position[anchor]
-        plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(anchor) or (
-            first.get("_source_posting_record_key", first.get("_record_key")), first.get("_occurrence_key"),
-            first.get("_occurrence_scope"), anchor)
-        if (fid := existing.get(anchor)) is not None:
-            plan.setdefault("_card_existing_postings", {})[pos] = fid
-        else:
-            plan.get("_card_existing_postings", {}).pop(pos, None)
-        if former and pos in former:
-            plan["_former_fold_rows"] = former = [item for item in former if item != pos]
     for anchor in {anchor for anchor, _ in found.values()}:
         # The kept row stands for every fact-equal row of its table only when
         # each of them is now its repeat: D3's "kept apart" note no longer
@@ -1874,7 +1880,7 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, role
             details["reason"] = ((details.get("reason") or "") + " " + text).strip()
 
 
-def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, roles, posting):
+def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, posting):
     """``(found, content, peers)`` for ``_same_ledger_repeats``; reads only.
 
     ``found``: {left-out position: (kept position, proof)}; ``content``:
@@ -1902,18 +1908,14 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
             if pos in held or pos in copies or not item.get("self_account"):
                 continue
             original = actual.get((record["member_path"], record["source_row"]))
-            named = (_named_cells(original, frozenset().union(*roles.get((record["member_path"], original[0]), {}).values()))
-                     if original else None)
-            if named is None:
-                continue  # Unreadable: its numbers are unknown.
-            clusters[record["member_path"], item.get("self_account"), item.get("currency") or "",
-                     importer._posting_key(item, default_currency="CNY"), item.get("self_name") or ""].append(
-                (pos, _repeat_numbers(_issued_numbers(named[0]))))
-        for key, found in clusters.items():
-            first = found[0][1]
-            agreeing = [pos for pos, numbers in found if vector_relation(first, numbers) == "same"]
-            if len(agreeing) > 1:
-                for pos in agreeing:
+            cells = _repeat_cells(original)
+            if cells is None:
+                continue
+            clusters[record["member_path"], item["self_account"], item.get("currency") or "",
+                     importer._posting_key(item, default_currency="CNY"), item.get("self_name") or "", cells].append(pos)
+        for key, positions in clusters.items():
+            if len(positions) > 1:
+                for pos in positions:
                     content[pos] = key
                     peers[pos] = frozenset(tables[key[0]])
                 ledgers.add(key[:3])
@@ -2004,6 +2006,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     plan.pop("_former_fold_rows",None)
     plan.pop(FRESH_HOLD,None)
     _forget_same_ledger_repeats(plan)
+    plan.pop(same_ledger_repeat.DEFERRED, None)
     if not rows or not session or session["suffix"] not in SUFFIXES:
         if commit and session and session["suffix"] in SUFFIXES:
             # No comparable row to read: the commit read every member it has
@@ -2223,9 +2226,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             return ""
         return table.archive_workbook_path(member) or member
 
+    terminal_repeats = set()
+
     def reprint(first, second):
         """The one call of the balance proof (D3): row ``second`` a reprint of row ``first``."""
-        return _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second))
+        proved = _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second), actual)
+        if proved is None:
+            terminal_repeats.add(max(first, second))
+        if not proved and by_position[first].get("balance") not in (None, "") and by_position[first].get("self_account"):
+            # A pre-I7 preview folded equal balances here even when the ledger
+            # actually moved twice. Its confirmation must not silently split them.
+            plan[same_ledger_repeat.DEFERRED] = True
+        return proved
 
     def settled(relation, pos, peer_pos):
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
@@ -3318,9 +3330,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
+    for pos in terminal_repeats - held:
+        held.add(pos)
+        plan.setdefault("_card_conflict_notes", {})[pos] = (
+            "本行与前行逐格相同，账簿在此中断，缺少后续余额来核实是否为重复打印，本行待核。")
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
-    _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, roles,
+    _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual,
                          evidence=evidence, container=container)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):

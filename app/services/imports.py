@@ -3152,15 +3152,15 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
 def _refuse_same_ledger_repeats(request, plan, import_id):
     """409 when a ready prepared before the same-ledger repeat reading (I7) now has rows it writes as repeats.
 
-    The reading decides while binding, so it is compared there: without it no
-    row is a repeat, so the readings differ exactly when it found one. A ready
+    The reading decides while binding. A former preview may also have
+    folded equal balances that the own ledger now keeps apart. A ready
     prepared under it records the repeats its preview showed
     (``same_ledger_repeat.SESSION_KEY``); a confirmation that now reads other
     repeats, or none, or some where the preview showed none, is refused the
     same way (review of 01cc5d6f, M2).
     """
     if _session_reading(request, same_ledger_repeat.RECEIPT_KEY) != same_ledger_repeat.VERSION:
-        if plan and plan.get(same_ledger_repeat.PLAN_KEY):
+        if plan and (plan.get(same_ledger_repeat.PLAN_KEY) or plan.get(same_ledger_repeat.DEFERRED)):
             _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
         return
     if (plan is not None and same_ledger_repeat.SESSION_KEY in request
