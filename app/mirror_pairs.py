@@ -4,6 +4,10 @@ A pair is a display and statistics fold, never an event confirmation. Both
 original records stay untouched; withdrawing either source dissolves the pair
 on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 
+The numbered rules below describe the historical matcher. Current rebuilds use
+proved (v21); v22 also compares exact reciprocal directory account claims via
+mirror_relations, without changing the records' own ledger keys.
+
 1. Same payer, payee, positive amount, ISO currency and time basis; one record
    from each endpoint's own ledger (self_account is exactly that endpoint).
    Records within one ledger never pair. Each record pairs at most once.
@@ -54,16 +58,17 @@ from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from functools import cached_property
 import hashlib
 from itertools import accumulate
 import json
 import re
 import unicodedata
 
-from . import db, time_precision
+from . import db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v21"
+POLICY = "ledger-mirror-pairs-v22"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -239,14 +244,15 @@ def _candidates(case_id):
     return [row for row in _rule_candidates(case_id) if row["id"] not in reversals and row["id"] not in paired]
 
 
-def _rule_candidates(case_id):
+def _rule_candidates(case_id, books=None):
+    source, params = mirror_relations.comparison_source(books)
     return db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-            from effective_flows f
+            from {source} f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
               and f.payer_account<>f.payee_account
@@ -260,7 +266,7 @@ def _rule_candidates(case_id):
             select payer_account,payee_account,amount,currency,basis from base
             group by all having count(distinct self_account)>1
         ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency,basis)
-        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [case_id])
+        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [*params, case_id])
 
 
 def _shift(value, delta):
@@ -1609,9 +1615,10 @@ def _sweep(union, payers, payees, dated, widen):
         active[side][:] = [entry for entry in active[side] if entry[0] >= low] + [(end, flow_id)]
 
 
-def _world(case_id):
+def _world(case_id, books):
     """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
     _, paired = _reversals(case_id)
+    source, params = mirror_relations.comparison_source(books)
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
@@ -1620,7 +1627,7 @@ def _world(case_id):
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
                 exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                         and m.status='conflict') in_conflict
-            from effective_flows f
+            from {source} f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
               and f.payer_account<>f.payee_account
@@ -1632,7 +1639,7 @@ def _world(case_id):
             select payer_account,payee_account,amount,currency from base
             group by all having count(distinct self_account)>1
         ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency)
-        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [case_id])
+        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [*params, case_id])
     return [row for row in rows if row["id"] not in paired]
 
 
@@ -1652,7 +1659,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     classes = classes or _Classes(case_id)
     reversals, _ = _reversals(case_id)
     key = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
-    rows = [row for row in classes.distinct(_world(case_id), key) if row["cls"] not in held]
+    rows = [row for row in classes.distinct(_world(case_id, classes.books), key) if row["cls"] not in held]
     if not rows:
         return []
     dated = _precision(case_id, rows)
@@ -1992,7 +1999,7 @@ def _keeping(found, classes):
     return result
 
 
-def _pending_candidates(case_id, used):
+def _pending_candidates(case_id, used, books):
     """Opposite own-ledger records of one key left unfolded by the rules.
 
     A record whose counterparty has no own ledger in the case (a card number,
@@ -2007,6 +2014,7 @@ def _pending_candidates(case_id, used):
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
     records each opposite record may answer), for one group with no pairing."""
+    source, params = mirror_relations.comparison_source(books)
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -2015,7 +2023,7 @@ def _pending_candidates(case_id, used):
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
                 exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                        and m.status='conflict') event_conflict
-            from effective_flows f
+            from {source} f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
               and f.payer_account<>f.payee_account
@@ -2078,7 +2086,7 @@ def _pending_candidates(case_id, used):
         from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
             and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
           or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
-        order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id, case_id])
+        order by b.trade_time,b.id""", [*params, case_id, case_id, case_id, case_id, case_id])
     # Both records of a proven reversal pair are no candidates; any other marked record waits for
     # judgment and never folds by rule (_reversals).
     reversals, paired = _reversals(case_id)
@@ -2720,7 +2728,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     kept records."""
     classes = classes or _Classes(case_id)
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
-    every = classes.distinct(_pending_candidates(case_id, set()), _pending_key)
+    every = classes.distinct(_pending_candidates(case_id, set(), classes.books), _pending_key)
     rows = [row for row in every if row["cls"] not in used]
     apart = classes.expand(apart)
     if not rows:
@@ -2975,6 +2983,7 @@ def _present(case_id, flow_ids):
         return {}
     return {row["id"]: row for row in db.q_raw(f"""
         select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+            f.raw_payer_account,f.raw_payee_account,
             f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
             case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             coalesce(f.amount>0 and f.currency in {_CURRENCIES_SQL}
@@ -3027,6 +3036,10 @@ class _Classes:
             self.members[kept].update((flow_id, kept))
         self.order = {}
         self.stable(set(self.kept) | set(self.kept.values()))
+
+    @cached_property
+    def books(self):
+        return mirror_relations.reciprocal_books(self.case_id)
 
     def stable(self, flow_ids):
         """``same_side_pairs.stable_keys`` of these records (and of any read before), each read once."""
@@ -3146,8 +3159,13 @@ def _applies(pair, fact, rows, decisions, classes=None):
             if any(row is None or row["confirmed"] or not row["shaped"] for row in members):
                 continue
             left, right = members
-            if any(left[key] != right[key] for key in ("payer_account", "payee_account", "amount", "currency")):
+            if left["amount"] != right["amount"] or left["currency"] != right["currency"]:
                 continue
+            if (left["payer_account"], left["payee_account"]) != (right["payer_account"], right["payee_account"]):
+                written = left["raw_payer_account"], left["raw_payee_account"]
+                if (classes is None or written != (right["raw_payer_account"], right["raw_payee_account"])
+                        or written not in classes.books):
+                    continue
             if all(side == ("payer" if row["self_account"] == row["payer_account"] else "payee")
                    for side, row in zip(sides, members)):
                 return members
@@ -3358,7 +3376,7 @@ def rebuild(case_id):
                    for two in group["pairs"]]
     withheld = set()
     found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld)
-    serials = _Serials(case_id)
+    serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld)
     _note_serials(case_id, groups, serials)
@@ -3948,6 +3966,10 @@ def fact_groups(case_id, flow_ids):
                         len(target) < 2 or mapped.get(target, (None,))[0] != relation
                         or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
                     group["facts"]["dormant"] = SAME_SIDE_DORMANT
+                elif (relation == "same" and not any(row["confirmed"] for row in members)
+                      and all(members[0][key] == members[1][key] for key in ("raw_payer_account", "raw_payee_account"))
+                      and _applies(pair, facts[pair], rows, decisions, classes) is None):
+                    group["facts"]["dormant"] = "两侧账号已无法唯一对应，原同笔认定暂不生效，两条记录分别计数"
                 result.append(group)
     return result
 
