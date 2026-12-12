@@ -142,16 +142,20 @@ async function checkFrozenBackend() {
       const r=await fetch(${JSON.stringify(preview.url)});
       if(!r.ok)return {http:r.status};
       const v=await r.json();
-      return {http:r.status,pending:v.pending,count:v.questions.length,
+      return {http:r.status,pending:v.pending,count:new Set(v.questions.map(q=>q.position)).size,
+        deciding:v.questions.some(q=>q.state==='deciding'),
         reasons:v.questions.map(q=>q.reason),
         confirmOnly:v.decisions.every(d=>d.admission==='confirm_required')};
     })()`);
     assert.equal(row.http,200);
-    return row.pending===0 && row;
+    // The preview precedes publication of its background plan. As in
+    // import-workflow.mjs, zero missing replies is meaningful only once
+    // every announced cell exists and has reached its terminal state.
+    return row.count===preview.count && row.pending===0 && !row.deciding && row;
   },280000);
   assert.equal(result.count,3);
+  console.log('FTQA preview outcomes',JSON.stringify(result.reasons),'confirmation required',result.confirmOnly);
   assert.equal(result.confirmOnly,true);
-  console.log('FTQA preview outcomes',JSON.stringify(result.reasons));
   assert(result.reasons.every(reason=>!reason || !/timeout|interrupted|(?:model|decision)_error|runtime_failed|not_enabled|unserved/.test(reason)));
   assert.equal(await stats(),true);
   phase('verify frozen backend CPU servers and loaded libraries');
