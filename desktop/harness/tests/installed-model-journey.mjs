@@ -203,10 +203,16 @@ try {
   await fs.rename(local,offline);
   phase('reopen with first weight absent');
   await start();
+  phase('wait for the installed workbench to scan the two remaining weights');
+  await until(async()=>{
+    const cur=await snapshot();
+    assert.notEqual(cur.phase,'downloading');
+    return cur.phase==='paused' && cur.ready===2;
+  },90000);
   assert.equal(state.ready,2);assert.equal(state.auto,false);
   await panel();
   phase('native picker');
-  const picker=spawn('pwsh',['-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:'ignore'});
+  const picker=spawn('powershell.exe',['-STA','-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:['ignore','inherit','inherit']});
   const chosen=once(picker,'exit');
   await click('#fundsModelPanel .funds-model-actions button:not(.primary)');
   const picked=(await chosen)[0];console.log('FTQA owned file picker exit',picked);assert.equal(picked,0);
