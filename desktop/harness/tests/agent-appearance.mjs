@@ -99,9 +99,29 @@ try {
   await panel.locator('[data-nav-mode=floating] #agentNavigation').waitFor();
   palette=await colors('light','blue');
   assert.equal(await color(drawer),palette['surface-rail']);
+  // Sample the host, plugin toolbar and nested content together. Waiting for
+  // eventually matching tokens would miss a single white frame on a dark page.
+  await page.evaluate(() => {
+    const stats = window.pluginPaint = {dark:0, light:0, mismatch:0, loading:0};
+    const sample = () => {
+      const host = document.querySelector('#agentDesignPage:not([hidden])')?.contentDocument;
+      const frame = host?.querySelector('.fta-agent-settings-frame');
+      if (frame?.checkVisibility({visibilityProperty:true})) {
+        const theme = document.documentElement.dataset.ftTheme;
+        const doc = frame.contentDocument;
+        stats[theme]++;
+        if (host.documentElement.dataset.ftTheme !== theme || doc.documentElement.style.colorScheme !== theme ||
+            doc.body.hasAttribute('data-ds-dark-theme') !== (theme === 'dark')) stats.mismatch++;
+        if (!doc.querySelector('[data-plugin-panel][aria-busy=false]') || doc.querySelector('[data-plugin-loading]')) stats.loading++;
+      }
+      stats.frame = requestAnimationFrame(sample);
+    };
+    sample();
+  });
   await drawer.getByRole('button',{name:'插件',exact:true}).click();
   const manager=await until(()=>page.frames().find(f=>f.url().includes('#fundstrace-plugins')),'plugins');
   await manager.locator('body').waitFor({state:'attached'});
+  await page.frameLocator('#agentDesignPage').locator('.fta-agent-settings-frame').waitFor({state:'visible'});
   for (const accent of ['blue','violet']) {
     const next=await colors('light',accent);
     await until(async()=>await token(manager,'alias-button-primary-fill')===next['action-fill'],'plugin '+accent);
@@ -109,6 +129,17 @@ try {
     await colors('dark',accent);
     await until(async()=>await token(manager,'alias-button-primary-fill')!==next['action-fill'],'restore dark');
   }
+  const paint = await page.evaluate(async () => {
+    for (const theme of ['light','dark','light','dark']) {
+      window.FundsAppearance.apply({...window.FundsAppearance.get(),theme});
+      await new Promise(requestAnimationFrame);
+    }
+    cancelAnimationFrame(window.pluginPaint.frame);
+    return window.pluginPaint;
+  });
+  assert.ok(paint.light && paint.dark);
+  assert.equal(paint.mismatch,0,'plugin theme lagged the visible workbench');
+  assert.equal(paint.loading,0,'plugin shell was revealed before the list was ready');
   assert.deepEqual(errors,[]);
   console.log('Appearance passed: both navigation layouts, 5 accents, chat, rename, plugin and return to dark.');
 } finally {

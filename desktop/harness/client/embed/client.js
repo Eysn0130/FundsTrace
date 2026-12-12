@@ -1502,8 +1502,30 @@ function mountManagement(ctx, mode) {
         event.stopImmediatePropagation();
       };
       document.addEventListener('click', guard, true);
-      tell('ready');
-      child.effect(() => () => tell('unavailable'));
+      // Opening the route can precede both the theme presenter and the
+      // plugin inventory. Include the empty and error states, not the skeleton.
+      let paint;
+      const ready = () => {
+        paint = null;
+        const panel = document.querySelector('[data-plugin-panel]');
+        if (!panel || panel.getAttribute('aria-busy') !== 'false' || panel.querySelector('[data-plugin-loading]')) return;
+        const scheme = owner.document.documentElement.dataset.ftTheme;
+        if (scheme && document.documentElement.style.colorScheme !== scheme) return;
+        watch.disconnect();
+        tell('ready');
+      };
+      // The first committed panel can still be idle before the list starts its read.
+      const check = () => { paint ??= requestAnimationFrame(ready); };
+      const watch = new MutationObserver(check);
+      watch.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-busy']});
+      watch.observe(document.documentElement, {attributes:true, attributeFilter:['style']});
+      check();
+      child.effect(() => () => {
+        watch.disconnect();
+        if (paint != null) cancelAnimationFrame(paint);
+        document.removeEventListener('click', guard, true);
+        tell('unavailable');
+      });
     });
     return;
   }
