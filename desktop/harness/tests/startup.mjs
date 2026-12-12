@@ -35,7 +35,12 @@ try {
   const page = businessPage();
   const chat = page.frames().find(frame => /\/__agent\/[0-9a-f-]{36}\/$/.test(frame.url()));
   assert.ok(chat, 'the conversation page is there at entry');
-  assert.ok(await chat.locator('[data-conversation-variant=main] [data-composer-input]').first().isVisible(), 'and its input shows at entry');
+  const input=chat.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  assert.ok(await input.isVisible(), 'and its input shows at entry');
+  assert.ok(await input.isEditable(), 'the input is already editable at entry');
+  await input.click();
+  await page.keyboard.insertText('启动后立即输入');
+  assert.equal(await input.innerText(),'启动后立即输入');
   const notes = await page.evaluate(() => [...document.querySelectorAll('#agentPreviewDock iframe')].map(f => f.contentDocument?.querySelector('.harness-preparing')?.textContent || '').join(''));
   assert.equal(notes, '', 'no preparing note in the panel at entry');
   // The text followed the real steps of a first start.

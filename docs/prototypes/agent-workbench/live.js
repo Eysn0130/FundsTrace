@@ -204,11 +204,21 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     const id = await sessionFor(active);
     if (!await embed.bound(id)) return;
     dock().startupReport?.('session-bound');
-    if (!document.documentElement.hasAttribute('data-upstream-composer')) await new Promise(resolve => {
-      const watch = new MutationObserver(() => { if (document.documentElement.hasAttribute('data-upstream-composer')) { watch.disconnect(); resolve(); } });
-      watch.observe(document.documentElement, {attributes: true, attributeFilter: ['data-upstream-composer']});
-    });
-    dock().startupReport?.('input-ready');
+    // A layout inset may already exist while the editor is inert. Check the
+    // actual control in the bound Session, including a pending user decision.
+    const deadline = performance.now() + 120000;
+    while (frame.isConnected && performance.now() < deadline) {
+      const main = frame.contentDocument?.querySelector('[data-conversation-variant=main]');
+      if (main?.dataset.conversationSession === active?.harnessId) {
+        const control = main.querySelector('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
+          '[data-composer-seat] :is([data-approval-key],[data-question-key]) :is(button,input,textarea):enabled');
+        if (control?.checkVisibility() && !control.closest('[inert]')) {
+          dock().startupReport?.('input-ready');
+          return;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
   }).catch(() => {});
   // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
   // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.

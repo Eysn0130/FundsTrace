@@ -62,7 +62,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const cases=await response.json();
     const selected=cases.find(c=>String(c.id)===caseId);
     if (!selected || !selected.created_at) throw Error('Case unavailable');
-    return {cases, caseKey: caseId+'-'+selected.created_at};
+    return caseId+'-'+selected.created_at;
   }
   async function acquireHost(key, start) {
     for (;;) {
@@ -301,15 +301,13 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         throw error;
       }
     },
-    // Startup: the case the first window will open, started before it asks (only a case that exists; clean-up as an
-    // open does). Nothing binds to it; an open shares it.
+    // Prewarming is speculative. Only a formal open can initiate case-home cleanup.
     async prewarm(caseId) {
       if (warm || warming || opened || letGo) return false;
       warming = true;
       try {
-        const {cases, caseKey}=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
-        await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
-        if (opened) return false;
+        const caseKey=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
+        if (opened || letGo) return false;
         const entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId:String(caseId),caseKey,identity:caseKey,signal,onPhase:casePhase}));
         warm = entry;
         if (opened || letGo) releaseWarm();
