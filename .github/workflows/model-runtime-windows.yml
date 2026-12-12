@@ -184,13 +184,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
-          $head = gh api repos/$env:GITHUB_REPOSITORY/actions/runs/48997127788 --jq '.head_sha'
-          if ($head -ne 'edd322dc98c6c75025c24af82a798d30a0b4f931') { throw 'Unexpected candidate' }
+          $head = gh api repos/$env:GITHUB_REPOSITORY/actions/runs/49011145111 --jq '.head_sha'
+          if ($head -ne '2d4c3f2dc2ce56424e962560b47da0f0714b5418') { throw 'Unexpected candidate' }
           $dir = Join-Path $env:RUNNER_TEMP 'tested-installer'
-          gh run download 48997127788 -n fundstrace-windows-x64-candidate-48997127788 -D $dir
+          gh run download 49011145111 -n fundstrace-windows-x64-candidate-49011145111 -D $dir
           if ($LASTEXITCODE) { throw 'Download failed' }
           $file = Join-Path $dir 'electron/FundsTrace-0.2.1-windows-x64-unsigned.exe'
-          if ((Get-FileHash -LiteralPath $file).Hash -ne '8a2e4cfdb9b98d7c44a5193c6d02fa5f08ac6e0d1658c8fa3a4c6830cefea4ef') { throw 'Unexpected bytes' }
+          if ((Get-FileHash -LiteralPath $file).Hash -ne '8f79bad63b41517d5c08647bd1ab95ac6ff8fd4dcc521d2de744510aaedd3a89') { throw 'Unexpected bytes' }
           $root = Join-Path $env:RUNNER_TEMP 'FTModelTest'
           foreach ($folder in @($root, (Join-Path $env:APPDATA 'FundsTrace'), (Join-Path $env:LOCALAPPDATA 'FundsTrace'))) {
             if (Test-Path -LiteralPath $folder) { throw 'Profile is not empty' }
