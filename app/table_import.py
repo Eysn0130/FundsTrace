@@ -38,8 +38,10 @@ from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
 from . import long_number_reading
+from . import unit_statement_reading
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
+from . import same_ledger_repeat
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -1269,6 +1271,17 @@ def _money_cell(value):
     return bool(_MONEY_TEXT.match(text))
 
 
+def _account_currency_row(headings, row):
+    """An account block's value row, even if 开户日期 and 余额 look like a transaction.
+
+    Keep it only under the block's own currency heading. A foreign name
+    in an ordinary transaction's summary does not describe the sheet.
+    """
+    names = [_norm(_simplified(_text(cell))) for cell in headings]
+    return bool(_BLOCK_LABELS.intersection(names) and any(
+        _currency_heading(name) and _text(value) for name, value in zip(names, row or ())))
+
+
 def _note_row(row):
     """A copy of a non-transaction row kept for the currency-note reading.
 
@@ -1459,7 +1472,9 @@ _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
-                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD})
+                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
+                            # The proof of a row written as a same-ledger repeat (I7).
+                            same_ledger_repeat.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -4540,6 +4555,7 @@ def source_readings(plan):
         # A registered description's balance meaning was read by this extractor.
         readings[trial_trace_decision.MEANING_READING] = meaning
     readings.update(long_number_reading.readings_of(plan))
+    readings.update(unit_statement_reading.readings_of(plan))
     readings.update(identity_complement.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
@@ -4551,6 +4567,9 @@ def source_readings(plan):
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
+    if plan.get(same_ledger_repeat.PLAN_KEY):
+        # Recorded only where the reading wrote a row as a same-ledger repeat (I7).
+        readings[same_ledger_repeat.RECEIPT_KEY] = same_ledger_repeat.POLICY
     return readings
 
 
@@ -9148,7 +9167,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -9158,8 +9177,9 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
-          long_number_reading.recording() as long_numbers):
+          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
+        unit_read = unit_statement_reading.active()
     if isinstance(plan, dict):
         # A table selected into a profile that keeps its own reading (a
         # dedicated family, F74) was decoded by this reading but its rows were
@@ -9170,6 +9190,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
             plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
+        plan[unit_statement_reading.PLAN_FLAG] = unit_read
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
     return plan
@@ -10839,6 +10860,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
                 sheet_transactions.add(index)
+            elif (index - 1 in kept_notes and interpreted
+                  and not any("index" in item for item in row_candidates.get("currency", ()))
+                  and _account_currency_row(kept_notes[index - 1], row)):
+                # The strict note reader needs the value beneath the account
+                # block's currency label, even where the ledger columns align.
+                kept_notes[index] = list(row)
             elif ((any(_time(_value(row, item)) for item in row_candidates.get("trade_time", ()))
                    and any(_money_cell(_value(row, item)) for field in ("amount", "income_amt", "expense_amt")
                            for item in row_candidates.get(field, ()) if "index" in item))

@@ -880,22 +880,17 @@ def _ordinal_row(number, counter, direction, balance):
     return [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction, "100.00", balance, MOMENT, "CNY"]
 
 
-def test_rows_of_one_table_numbered_apart_under_one_balance_are_one_payment(client, make_case):
-    """Only the ordinal differs and the running balance is equal, as where two pages of one export overlap.
-
-    Ruling D3 (2026-12-04): the same balance after a movement proves a repeated print
-    (``_balance_proves_one_posting``, the stand-in for the balance chain): one payment, the later row
-    its duplicate (formerly both rows held, adding nothing).
-    """
+def test_an_intervening_credit_restoring_the_balance_does_not_erase_the_second_debit(client, make_case):
+    """The same second: 1000 - 100 + 100 - 100 = 900. Both debits moved the balance."""
     case_id = make_case()
     view = _send(client, case_id, "pages.csv", _table([ORDINAL_BOOK_HEAD, _ordinal_row("1", "SYN-P-B", "借", "900.00"),
                                                        _ordinal_row("2", "SYN-P-C", "贷", "1000.00"),
                                                        _ordinal_row("3", "SYN-P-B", "借", "900.00")], "csv"))
     result = _commit(client, case_id, view)
-    assert (result["ok"], result["rows_dup"]) == (2, 1)
+    assert (result["ok"], result["rows_dup"]) == (3, 0)
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["imported", "imported", "duplicate"]
-    assert sorted(item["payee_account"] for item in _flows(client, case_id)) == ["SYN-P-A", "SYN-P-B"]
+    assert [record["disposition"] for record in records] == ["imported", "imported", "imported"]
+    assert sorted(item["payee_account"] for item in _flows(client, case_id)) == ["SYN-P-A", "SYN-P-B", "SYN-P-B"]
 
 
 def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(client, make_case):

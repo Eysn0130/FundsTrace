@@ -63,13 +63,23 @@ from .cases import ServiceError
 #      uniform bank query-feedback families included. Recorded only where a
 #      header has a column it reads otherwise; sources imported before this
 #      generation are read again here.
-REREAD_GENERATION = 6
+#   7  the same-ledger repeat reading same-ledger-repeat-v1 (I7, ruling of
+#      2026-12-10): rows of one own ledger at one moment, equal in every
+#      original cell and mapped fact, whose balance covers one posting only (one
+#      closing solution), are written as duplicates of the kept row. Recorded
+#      only where it wrote such a row; sources imported before this
+#      generation are read again here.
+#   8  unit-statement-reading-v1 (R1): distinguish narrative remarks from
+#      claims of monetary scale and scope in tables and archive members.
+#   9  currency interpretation 7: preserve the currency value of an account
+#      block aligned with a ledger's time and amount columns.
+REREAD_GENERATION = 9
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {6: "1cf7c3c1b464b48b8698ff2b0ae6a268"}
+READINGS_PINNED = {9: "6f7e8f2ea366c4cdf7b1adf6ef2d9680"}
 
 
 def readings_digest():
@@ -97,7 +107,7 @@ def current_readings(parser_version, *, amount_sign=None):
     is read again, whatever generation its import used.
 
     It states the tests the write makes (table_import.source_readings): the
-    structure reading for its profiles; the cell reading for every table and
+    structure reading for its profiles; the cell and unit-statement readings for every table and
     archive parse (table_import.parse and table_archive's parse set it); the
     duplicate reading for the profiles importer.reading_profiles names, whose
     commit always captures number members (held_rows, NUMBER_MEMBERS in the
@@ -107,6 +117,7 @@ def current_readings(parser_version, *, amount_sign=None):
     overrides, as the readings digest does).
     """
     from app import importer, table_amount_sign, table_archive, table_import, table_structure_reading
+    from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
     if parser_version in table_import.READING_PROFILES:
@@ -114,6 +125,7 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in importer.reading_profiles("posting_identity"):
         readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
+        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING
@@ -128,7 +140,7 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import identity_complement, long_number_reading, table_import, table_structure_reading
+    from app import identity_complement, long_number_reading, same_ledger_repeat, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
@@ -136,6 +148,7 @@ def _data_readings():
             trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
             long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
             identity_complement.RECEIPT_KEY: lambda value: value == identity_complement.POLICY,
+            same_ledger_repeat.RECEIPT_KEY: lambda value: value == same_ledger_repeat.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
@@ -145,7 +158,8 @@ def read_otherwise(recorded, parser_version):
     Every reading the profile records (``current_readings``) must be recorded
     at its current version; a reading recorded only when the rows needed it
     (``_data_readings``: balance, balance meaning, long numbers, the
-    same-class identity reading, the table decoding of a family table) must name the version this program writes.
+    same-class identity reading, same-ledger repeats, the table decoding of a family
+    table) must name the version this program writes.
     Anything else recorded is a reading this program no longer records.
     """
     if recorded is None:
@@ -415,6 +429,16 @@ def _capture(name, case_id, side):
         select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
+@contextlib.contextmanager
+def _rolled_back_cleanly():
+    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
+    try:
+        yield
+    except BaseException:
+        _after_rollback()
+        raise
+
+
 def _drop_temp():
     for name in _TEMP:
         db.con().execute(f"drop table if exists {name}")
@@ -520,6 +544,42 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
+    # A re-read can fold repeated prints or separate genuine movements a
+    # former balance shortcut merged (I7). Each row still has a flow of the
+    # same facts, so none is unmatched above. Count the net change over each
+    # connected set of before/after flows. One-to-one pairs need no adjustment.
+    pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
+                cast(cast(b.amount as decimal(38,2)) as varchar) amount
+            from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
+              and b.fact_digest is not distinct from a.fact_digest),
+            bd as (select bid from pairs group by bid having count(*) > 1),
+            ad as (select aid from pairs group by aid having count(*) > 1)
+        select * from pairs where bid in (select bid from bd) or aid in (select aid from ad)""")
+    parent = {}
+
+    def find(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for pair in pairs:
+        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
+        if left != right:
+            parent[left] = right
+    components = {}
+    for pair in pairs:
+        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
+                                                                "amount": Decimal(pair["amount"])})
+        entry["b"].add(pair["bid"])
+        entry["a"].add(pair["aid"])
+    adjustments = []
+    for entry in components.values():
+        delta = len(entry["a"]) - len(entry["b"])
+        if delta:
+            kind = "added" if delta > 0 else "removed"
+            counts[kind] += abs(delta)
+            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
@@ -535,6 +595,11 @@ def _diff():
         entry[row["kind"]] += row["n"]
         if row["kind"] in ("added", "removed"):
             entry[f"{row['kind']}_amount"] += Decimal(row["total"])
+    for currency, kind, count, amount in adjustments:
+        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
+                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry[kind] += count
+        entry[f"{kind}_amount"] += amount
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
