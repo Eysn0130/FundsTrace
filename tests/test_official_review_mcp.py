@@ -1454,3 +1454,8 @@ def test_named_failure_outlives_the_deadline():
 
 def test_unfinished_review_before_the_deadline_stays_unavailable():
     assert _late_review([asks("P1")], late=False, offers=ONE_PAGE) == (None, "review_unavailable")
+
+
+def test_even_a_valid_final_answer_must_arrive_before_the_deadline():
+    assert _late_review([says(ANSWER)], late=False) == (ANSWER, "terminal_matched")
+    assert _late_review([says(ANSWER)], late=True) == (None, "review_interrupted")

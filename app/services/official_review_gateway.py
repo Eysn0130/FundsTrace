@@ -617,6 +617,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
                                        client_key=secret, page_choices=session.pages, before_request=fresh,
                                        deadline=self.deadline)
+                # A well-formed final answer may still arrive too late. Check
+                # when the host returns, before our own HTTP teardown adds time.
+                if monotonic() >= self.deadline:
+                    if session.terminal_failure is None:
+                        ended = "review_interrupted"
+                    raise models.ProviderError("model deadline reached")
             except models.ProviderError as exc:
                 # The host names why a review did not run to its end, unless the gate
                 # already recorded the first failure.
