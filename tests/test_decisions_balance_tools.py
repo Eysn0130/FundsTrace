@@ -160,3 +160,69 @@ def test_minute_ties_preserve_precision_and_interval_citations_are_bounded(clien
         "select id from effective_flows where case_id=? and balance in (201,202)", [cid])]
     listed = evidence_pair.TOOLS["group_list"].run(_bind(cid, minute), {})
     assert "同一分钟，先后不定" in listed.text and "10:01:00" not in listed.text
+
+
+@pytest.mark.parametrize("carrier", ["plain", "directory"])
+def test_bound_interval_and_the_mirror_rule_share_external_evidence(client, make_case, carrier):
+    from test_ledger_mirror_pairs import counted
+    from test_w5_external_proof import directory_contrast
+
+    cid = make_case("SYN W5 tool and product " + carrier)
+    directory_contrast(client, cid, carrier, paid="10:00", first="10:02:50", last="10:02:51")
+    assert counted(client, cid) == (9, [{"currency": "CNY", "amount": "454.00"}], 1)
+    tool = evidence_pair.TOOLS["interval_closure"]
+    for amount, closed in ((100, 0), (50, 2)):
+        ids = [str(item["id"]) for item in db.q_raw("""select id from effective_flows
+            where case_id=? and raw_payer_account='SYN-A-0001' and raw_payee_account='SYN-B-0002' and amount=?
+            order by trade_time""", [cid, amount])]
+        assert len(ids) == 2
+        result = tool.run(_bind(cid, ids), {"record": 1, "other": 2})
+        assert result.numbers["closed_ledgers"] == closed
+        if amount == 100:
+            assert "09:58:00" in result.text and "10:02:59.999999" in result.text
+
+
+def test_directory_closure_rejects_a_name_conflict_even_with_matching_numbers(client, make_case):
+    from test_mirror_directory_carrier import PAY, RECEIVE, _book, _folder
+
+    cid = make_case("SYN unverified directory link")
+    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE.replace("甲", "丙") + ",,"))
+    ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=?", [cid])]
+    assert len(ids) == 2
+    with pytest.raises(evidence_pair.ArgumentError, match="相互对应"):
+        evidence_pair.TOOLS["interval_closure"].run(_bind(cid, ids), {"record": 1, "other": 2})
+
+
+def test_w5_translates_the_same_window_back_to_each_ledgers_own_offset(client, make_case):
+    from test_ledger_mirror_pairs import counted
+
+    cid = make_case("SYN W5 on two zoned clocks")
+    for own, peer, sign, before, after, clock, offset in (
+            (A, B, "借", 1000, 900, "10", "+08:00"), (B, A, "贷", 100, 200, "02", "+00:00")):
+        register(client, cid, book(f"{own}.csv", [
+            row(f"{DAY}T{clock}:09:05{offset}", own, Z, "贷", 1, before),
+            row(f"{DAY}T{clock}:15:10{offset}", own, peer, sign, 100, after),
+            row(f"{DAY}T{clock}:22:10{offset}", own, Z, "贷", 1, after + 1)]))
+    assert counted(client, cid) == (5, [{"currency": "CNY", "amount": "104.00"}], 1)
+    ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? and amount=100", [cid])]
+    result = evidence_pair.TOOLS["interval_closure"].run(_bind(cid, ids), {"record": 2, "other": 1})
+    assert result.numbers["closed_ledgers"] == 2
+    assert "02:13:10" in result.text and "02:17:10.999999" in result.text and "UTC" in result.text
+
+
+@pytest.mark.parametrize("other,expected", [(False, 2), (True, 1)])
+def test_closure_reserves_only_the_identified_cross_day_counterpart(client, make_case, other, expected):
+    from test_ledger_mirror_pairs import counted
+    from test_mirror_second_review import gap_books
+
+    cid = make_case("SYN named three-day witness")
+    for member in gap_books("", "", "SYN-SHARED", "SYN-SHARED"):
+        register(client, cid, member)
+    ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? and amount=100", [cid])]
+    if other:
+        register(client, cid, book("third.csv", [row("2041-01-03 12:00:00", "SYN-C-0003", A, "借", 7, 500)]))
+    # The shared serial accounts for the 100.00 booking on the next day only.
+    assert counted(client, cid) == ((7, [{"currency": "CNY", "amount": "211.00"}], 0) if other
+                                    else (5, [{"currency": "CNY", "amount": "104.00"}], 1))
+    result = evidence_pair.TOOLS["interval_closure"].run(_bind(cid, ids), {"record": 1, "other": 2})
+    assert result.numbers["closed_ledgers"] == expected

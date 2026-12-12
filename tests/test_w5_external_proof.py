@@ -87,3 +87,88 @@ def test_other_book_competes_at_its_written_precision(client, make_case, clock, 
     # The proof window opens at 09:58:10. Only a second ending before it is certainly outside.
     register(client, cid, book("d.csv", [row(clock, D, A, "借", 7, 500)]))
     assert state(client, cid) == ((7, "211.00", 1) if missing else (6, "111.00", 0))
+
+
+def directory_contrast(client, cid, carrier, *, paid="10:00:00", received="10:00:30",
+                       first="10:00:12", last="10:00:13", currency="CNY"):
+    """A and B record 100 and 50. D records B→D→A, absent from both own ledgers."""
+    from test_mirror_directory_carrier import HEAD as heading, PAYER, PAYEE, _folder
+
+    a = (PAYER[0], PAYER[1].replace(b"10:00:00", paid.encode()))
+    b = (PAYEE[0], PAYEE[1].replace(b"10:00:30", received.encode()))
+    d = ("third.csv", (heading.rstrip() + ",交易币种\n"
+         f"2026-01-02 {first},SYN-D-0004,丁,SYN-B-0002,乙,贷,100.00,600.00,{currency}\n"
+         f"2026-01-02 {last},SYN-D-0004,丁,SYN-A-0001,甲,借,100.00,500.00,{currency}\n").encode())
+    if carrier == "directory":
+        _folder(client, cid, a, b, d)
+    else:
+        register(client, cid, a)
+        register(client, cid, b)
+        if carrier == "mixed":
+            _folder(client, cid, d)
+        else:
+            register(client, cid, d)
+
+
+@pytest.mark.parametrize("carrier", ["plain", "directory", "mixed"])
+def test_third_ledger_can_contest_one_end_without_being_a_mirror_candidate(client, make_case, carrier):
+    from app import mirror_pairs
+    from test_ledger_mirror_pairs import counted, listing
+
+    cid = make_case("SYN reciprocal directory books " + carrier)
+    directory_contrast(client, cid, carrier)
+    # Four opening/closing rows, four 100.00 observations, and a proven pair of 50.00.
+    assert state(client, cid) == (9, "454.00", 1)
+    assert counted(client, cid) == (9, [{"currency": "CNY", "amount": "454.00"}], 1)
+    assert mirror_pairs.unproven_reasons(cid)["ledger_unclosed"] == 1
+    items = listing(client, cid)["items"]
+    assert sorted(row["mirror_role"] for row in items if row["amount"] == "50.00") == ["folded", "kept"]
+    assert [row["mirror_role"] for row in items if row["amount"] == "100.00"] == [None] * 4
+
+
+@pytest.mark.parametrize("paid,received,first,last,expected", [
+    ("10:00:01", "10:00:30", "10:02:50", "10:02:51", (8, "354.00", 0)),
+    ("10:00:59", "10:00:30", "10:02:50", "10:02:51", (9, "454.00", 1)),
+    ("10:00", "10:00:30", "10:02:50", "10:02:51", (9, "454.00", 1)),
+    ("10:00:30", "10:00", "10:02:50", "10:02:51", (9, "454.00", 1)),
+    ("10:00", "10:00:30", "09:57:58", "09:57:59", (8, "354.00", 0)),
+    ("10:00", "10:00:30", "09:58:00", "09:58:01", (9, "454.00", 1)),
+    ("10:00", "10:00:30", "10:03:00", "10:03:01", (8, "354.00", 0)),
+])
+def test_entire_written_time_of_both_records_bounds_the_w5_window(client, make_case, paid, received, first, last, expected):
+    cid = make_case("SYN full precision of W5 envelope")
+    directory_contrast(client, cid, "plain", paid=paid, received=received, first=first, last=last)
+    assert state(client, cid) == expected
+
+
+def test_directory_competition_stays_in_its_own_currency_and_case(client, make_case):
+    from test_ledger_mirror_pairs import counted
+    foreign = make_case("SYN another case with the same account texts")
+    directory_contrast(client, foreign, "directory")
+    cid = make_case("SYN USD does not contest CNY")
+    directory_contrast(client, cid, "directory", currency="USD")
+    assert counted(client, cid) == (8, [{"currency": "CNY", "amount": "154.00"},
+                                       {"currency": "USD", "amount": "200.00"}], 2)
+    assert counted(client, foreign) == (9, [{"currency": "CNY", "amount": "454.00"}], 1)
+
+
+@pytest.mark.parametrize("receipts", [1, 2])
+def test_directory_external_receipts_need_distinct_compatible_own_movements(client, make_case, receipts):
+    from test_ledger_mirror_pairs import counted, hundred
+    from test_mirror_directory_carrier import _folder
+
+    cid = make_case("SYN matched directory movements")
+    a = [row("09:40:30", A, Z, "贷", 1, 1000), row("10:00:10", A, B, "借", 100, 900),
+         row("10:00:20", A, D, "借", 5, 895), row("10:10:30", A, Z, "贷", 1, 896)]
+    b = [row("09:40:30", B, Z, "贷", 1, 100), row("10:00:11", B, A, "贷", 100, 200),
+         row("10:10:30", B, Z, "贷", 1, 201)]
+    d = [row("10:00:26", D, A, "贷", 5, 505), row("10:00:27", D, A, "贷", 5, 510)]
+    _folder(client, cid, book("a.csv", a), book("b.csv", b), book("d.csv", d[:receipts]))
+    # D has no bookends, so each of its rows still counts. Only the first can
+    # correspond to A's single 5.00 payment in the proof of the A→B transfer.
+    if receipts == 1:
+        assert hundred(client, cid) == ["folded", "kept"]
+        assert counted(client, cid) == (7, [{"currency": "CNY", "amount": "114.00"}], 1)
+    else:
+        assert hundred(client, cid) == ["", ""]
+        assert counted(client, cid) == (9, [{"currency": "CNY", "amount": "219.00"}], 0)

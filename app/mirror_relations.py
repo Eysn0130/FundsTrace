@@ -25,8 +25,15 @@ def _plain_accounts(case_id):
 
 
 def reciprocal_books(case_id):
-    """{(written payer, written payee): (payer's own ledger, payee's own ledger)}.
+    """Only two-sided, reciprocal claims may supply a candidate relation."""
+    return ledger_claims(case_id)[0]
 
+
+def ledger_claims(case_id):
+    """Return reciprocal relations and the individual account claims for W5.
+
+    A third book need only name one end to expose a missing movement. Its
+    single claim may contest closure but never creates a mirror candidate.
     A directory may give one full account a different unscoped entity in
     each member. Restrict comparison to exact, reciprocal account columns,
     one own ledger and one name per number across the case. A card reading,
@@ -34,7 +41,7 @@ def reciprocal_books(case_id):
     """
     if not db.q_raw("""select 1 from resolved_endpoints where case_id=? and state='unscoped'
                        and reason='explicit_account' limit 1""", [case_id]):
-        return {}
+        return {}, {}
 
     rows = db.q_raw("""with lines as (
         select f.id,f.payer_account,f.payee_account,f.self_account,
@@ -48,7 +55,7 @@ def reciprocal_books(case_id):
             and count(distinct (payer_account,payee_account))>1
             and bool_and(self_account=case when own_number=p then payer_account else payee_account end)
     ), numbers as (
-        select p as raw from candidates union select q from candidates
+        select distinct own_number raw from lines where coalesce(own_number,'')<>''
     ), mentions as (
         select id,typed,p raw,payer_account node,trim(payer_name) stated,payer_bank bank,'payer' side from lines
         union all select id,typed,q,payee_account,trim(payee_name),payee_bank,'payee' from lines
@@ -71,23 +78,21 @@ def reciprocal_books(case_id):
                         and e.state in ('unscoped','resolved') and e.card_state='missing'
                       else m.node=m.raw and plain.flow_id is not null end,false))
     )
-    select c.p,c.q,a.ledger payer,b.ledger payee,a.stated payer_name,b.stated payee_name,
-           a.bank payer_bank,b.bank payee_bank
-    from candidates c join books a on a.raw=c.p join books b on b.raw=c.q
-    where a.ledger<>b.ledger and (a.unscoped or b.unscoped)""", [case_id, case_id, _plain_accounts(case_id), case_id])
+    select b.*,list(c.q) filter(where c.q is not null) peers
+    from books b left join candidates c on c.p=b.raw group by all""",
+        [case_id, case_id, _plain_accounts(case_id), case_id])
     if not rows:
-        return {}
+        return {}, {}
 
     # Declarations without transactions also count against uniqueness.
-    names = {row[key]: row[side + "_name"] for row in rows for key, side in (("p", "payer"), ("q", "payee"))}
+    names = {row["raw"]: row["stated"] for row in rows}
     blocked = set()
     for number, name in names.items():
         key = account_keys.spelling_key(number)
         if (not key or not counterparty.given(number) or not counterparty.given(name, name=True)
                 or account_keys.partial_number(number) or re.fullmatch(r"[0-9]*[Xx]{2,}[0-9]*", key)):
             blocked.add(number)
-    banks = {row[key]: row[side + "_bank"] for row in rows for key, side in (("p", "payer"), ("q", "payee"))
-             if row[side + "_bank"]}
+    banks = {row["raw"]: row["bank"] for row in rows if row["bank"]}
     for entity in db.q_raw("""select account_number,kind,bank,json_extract_string(details_json,'$.status') status,
             json_extract_string(details_json,'$.names[*]') stated from resolution_entities
             where case_id=? and account_number in (select unnest(?::varchar[]))""", [case_id, sorted(names)]):
@@ -96,8 +101,16 @@ def reciprocal_books(case_id):
                 or any(name.strip() != names[number] for name in entity["stated"])
                 or bank and banks.setdefault(number, bank) != bank):
             blocked.add(number)
-    return {(row["p"], row["q"]): (row["payer"], row["payee"]) for row in rows
-            if row["p"] not in blocked and row["q"] not in blocked}
+    eligible = {row["raw"]: row for row in rows if row["raw"] not in blocked}
+    accounts = {number: row["ledger"] for number, row in eligible.items() if row["unscoped"]}
+    pairs = {(p, q): (row["ledger"], eligible[q]["ledger"])
+             for p, row in eligible.items() for q in row["peers"] or ()
+             if q in eligible and (p in accounts or q in accounts) and row["ledger"] != eligible[q]["ledger"]}
+    # Both coordinates of a reciprocal pair are needed to compare movements
+    # even when only one endpoint had an unscoped declaration.
+    for (payer, payee), (left, right) in pairs.items():
+        accounts[payer], accounts[payee] = left, right
+    return pairs, accounts
 
 
 def comparison_source(books):
