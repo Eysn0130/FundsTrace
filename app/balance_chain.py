@@ -735,45 +735,33 @@ def closed_by_time(case_id, spans):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
-    in time order). Records of several source files make one ledger. Records whose written times do not
-    order them (one second, one minute or one day as written) may stand in any order, and the chain holds
-    when some order closes it (each balance the previous one moved by the amount; the record's balance
-    before is then its own balance less its movement, whatever the order). Not closed: no record on a side,
+    in time order). Records of several source files make one ledger. Overlapping time intervals leave
+    some orders open, but a chain must close in an order possible for every written interval: each
+    balance is the previous one moved by the amount. Not closed: no record on a side,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
-    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or any gap."""
+    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
+    one another ledger exposes despite the balances closing."""
     from bisect import bisect_left, bisect_right
-    from . import time_precision
-    by_ledger = {}
-    for account, currency, start, end in spans:
-        low, high = by_ledger.get((account, currency), (start, end))
-        by_ledger[account, currency] = (min(low, start), max(high, end))
-    from . import db
-    # Every record of the ledgers concerned, read at once (a few ledgers in a case, each read whole).
-    read = defaultdict(list)
+    from . import db, time_precision
+    by_ledger = {(account, currency) for account, currency, _, _ in spans}
+    # A third ledger may show a missing movement even when no row of the own ledger names it.
+    # Read both in one batch, independently of any folds left over from the previous rebuild.
+    books = defaultdict(list)
     accounts = sorted({account for account, _ in by_ledger})
-    for row in db.q_raw("""select id,payer_account,payee_account,self_account,amount,balance,trade_time,currency
-            from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
-            and trade_time is not null""", [case_id, accounts]):
-        if (row["self_account"], row["currency"]) in by_ledger:
-            read[row["self_account"], row["currency"]].append(row)
-    timelines, slices = {}, []
-    for key in by_ledger:
-        if read.get(key):
-            ordered = sorted(read[key], key=lambda row: (row["trade_time"], int(row["id"])))
-            timelines[key] = ([row["trade_time"] for row in ordered], ordered)
-    for account, currency, start, end in spans:
-        if (account, currency) not in timelines:
-            slices.append(None)
-            continue
-        clocks, ordered = timelines[account, currency]
-        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if first == 0 or last == len(clocks):
-            slices.append(None)
-            continue
-        before = bisect_left(clocks, clocks[first - 1])
-        beyond = bisect_right(clocks, clocks[last])
-        slices.append(ordered[before:beyond])
-    stamps = {int(row["id"]): row["trade_time"] for rows in slices if rows for row in rows}
+    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
+            select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency
+            from effective_flows where case_id=? and trade_time is not null and
+            (self_account in (select account from wanted) or payer_account in (select account from wanted)
+             or payee_account in (select account from wanted))""", [accounts, case_id]):
+        own, currency = row["self_account"], row["currency"]
+        if (own, currency) in by_ledger:
+            books[(own, currency), "own"].append(row)
+        if row["payer_account"] != row["payee_account"]:
+            for account in (row["payer_account"], row["payee_account"]):
+                if account != own and (account, currency) in by_ledger:
+                    basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
+                    books[(account, currency), basis].append(row)
+    stamps = {int(row["id"]): row["trade_time"] for rows in books.values() for row in rows}
     days = {int(key) for key in time_precision.day_only(case_id, stamps)}
     minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
 
@@ -784,7 +772,93 @@ def closed_by_time(case_id, spans):
         if stamp.microsecond:
             return stamp, stamp
         return stamp, stamp.replace(second=59, microsecond=999_999) if flow_id in minutes else stamp.replace(microsecond=999_999)
-    return [rows is not None and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS) for rows in slices]
+
+    # Within one precision both ends of the intervals are in the same order. Index each
+    # separately so a single date-only record never forces every search to scan a whole day.
+    timelines, intervals = {}, defaultdict(lambda: defaultdict(list))
+    for (key, basis), records in books.items():
+        if basis == "own":
+            records.sort(key=lambda row: (row["trade_time"], int(row["id"])))
+            timelines[key] = ([row["trade_time"] for row in records], records)
+        for row in records:
+            low, high = reach(row)
+            stamp = row["trade_time_utc"] if basis == "utc" else low
+            movement = row["payer_account"], row["payee_account"], row["amount"]
+            intervals[key, basis][high - low].append((stamp, movement))
+        if basis != "own":
+            for entries in intervals[key, basis].values():
+                entries.sort(key=lambda entry: entry[0])
+
+    answers = []
+    for account, currency, start, end in spans:
+        key = account, currency
+        clocks, ordered = timelines.get(key, ([], []))
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if first == 0 or last == len(clocks):
+            answers.append(False)
+            continue
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        rows = ordered[before:beyond]
+        answers.append(_chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+                       and not _missing_movements(key, start, end, rows, intervals))
+    return answers
+
+
+def _missing_movements(key, start, end, rows, intervals):
+    """Other books recording a movement in the proof window need a possible booking here.
+    The window already includes W3's tolerance. Its two neighbours test the balance links only:
+    a later gap beyond this window may affect a subsequent trace but not this pair."""
+    from bisect import bisect_left, bisect_right
+    from datetime import timedelta
+    from .mirror_pairs import TOLERANCE, _BARE_AHEAD, _BARE_BEHIND, _clamped
+
+    def overlapping(basis, lower, upper):
+        for width, entries in intervals.get((key, basis), {}).items():
+            first = bisect_left(entries, _clamped(lower, -width), key=lambda entry: entry[0])
+            last = bisect_right(entries, upper, key=lambda entry: entry[0])
+            for stamp, movement in entries[first:last]:
+                yield stamp, stamp + width, movement
+
+    # Bring each book's clock to this ledger's wall time, allowing all supported offsets
+    # when just one side has an explicit zone. Do not infer an order across mixed clocks.
+    offsets = {row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None
+               for row in rows}
+    if len(offsets) != 1:
+        return True
+    offset = offsets.pop()
+    required = []
+    for basis in ("unqualified", "utc"):
+        if basis == "utc":
+            early, late = (-_BARE_BEHIND, _BARE_AHEAD) if offset is None else (offset, offset)
+        elif offset is not None:
+            early, late = offset - _BARE_AHEAD, offset + _BARE_BEHIND
+        else:
+            early = late = timedelta()
+        for low, high, movement in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
+            required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement))
+    if not required:
+        return False
+    # A counterpart can be just outside the proof window. Each own row may explain only
+    # one other-book record. No existing or about-to-be-made fold is used as evidence.
+    own = defaultdict(list)
+    lower, upper = min(low for low, _, _ in required), max(high for _, high, _ in required)
+    for low, high, movement in overlapping("own", lower, upper):
+        own[movement].append((low, high))
+    # In order of earliest deadline, consume the compatible own interval that ends first.
+    # Swapping it with a later-ending match leaves the latter available to every later deadline.
+    for slots in own.values():
+        slots.sort(key=lambda span: span[1], reverse=True)
+    for low, high, transfer in sorted(required, key=lambda item: item[1]):
+        slots = own[transfer]
+        for index in reversed(range(len(slots))):
+            left, right = slots[index]
+            if left <= high and low <= right:
+                slots.pop(index)
+                break
+        else:
+            return True
+    return False
 
 
 def _chains_by_time(rows, reach, limit):
@@ -797,14 +871,15 @@ def _chains_by_time(rows, reach, limit):
         if key in seen:
             return False
         seen.add(key)
-    # Records whose reaches overlap one another form one group of undecided order.
+    # Overlap is transitive only for grouping: two precise seconds connected by a minute
+    # still have a definite order. Keep every record's interval through the permutation.
     groups, latest = [], None
     for row, (low, high) in zip(rows, reach):
         if groups and latest is not None and low <= latest:
-            groups[-1].append(row)
+            groups[-1].append((row, low, high))
             latest = max(latest, high)
         else:
-            groups.append([row])
+            groups.append([(row, low, high)])
             latest = high
     if any(len(group) > limit for group in groups):
         return False
@@ -815,13 +890,15 @@ def _chains_by_time(rows, reach, limit):
         reached = set()
         for order in permutations(group):
             for state in states:
-                balance, ok = state, True
-                for row in order:
-                    if balance is not None and Decimal(row["balance"]) - Decimal(balance) != signed(row):
-                        ok = False
+                balance, earliest = state, order[0][1]
+                for row, low, high in order:
+                    # Place each record as early as allowed by all preceding ones.
+                    earliest = max(earliest, low)
+                    if earliest > high or (balance is not None
+                                           and Decimal(row["balance"]) - Decimal(balance) != signed(row)):
                         break
                     balance = row["balance"]
-                if ok:
+                else:
                     reached.add(balance)
         if not reached:
             return False
