@@ -71,13 +71,15 @@ from .cases import ServiceError
 #      generation are read again here.
 #   8  unit-statement-reading-v1 (R1): distinguish narrative remarks from
 #      claims of monetary scale and scope in tables and archive members.
-REREAD_GENERATION = 8
+#   9  currency interpretation 7: preserve the currency value of an account
+#      block aligned with a ledger's time and amount columns.
+REREAD_GENERATION = 9
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {8: "bc0b77ac3e5d36161cac7884953e0f8d"}
+READINGS_PINNED = {9: "6f7e8f2ea366c4cdf7b1adf6ef2d9680"}
 
 
 def readings_digest():

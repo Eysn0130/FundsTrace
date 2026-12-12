@@ -1271,6 +1271,17 @@ def _money_cell(value):
     return bool(_MONEY_TEXT.match(text))
 
 
+def _account_currency_row(headings, row):
+    """An account block's value row, even if 开户日期 and 余额 look like a transaction.
+
+    Keep it only under the block's own currency heading. A foreign name
+    in an ordinary transaction's summary does not describe the sheet.
+    """
+    names = [_norm(_simplified(_text(cell))) for cell in headings]
+    return bool(_BLOCK_LABELS.intersection(names) and any(
+        _currency_heading(name) and _text(value) for name, value in zip(names, row or ())))
+
+
 def _note_row(row):
     """A copy of a non-transaction row kept for the currency-note reading.
 
@@ -10849,6 +10860,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
                 sheet_transactions.add(index)
+            elif (index - 1 in kept_notes and interpreted
+                  and not any("index" in item for item in row_candidates.get("currency", ()))
+                  and _account_currency_row(kept_notes[index - 1], row)):
+                # The strict note reader needs the value beneath the account
+                # block's currency label, even where the ledger columns align.
+                kept_notes[index] = list(row)
             elif ((any(_time(_value(row, item)) for item in row_candidates.get("trade_time", ()))
                    and any(_money_cell(_value(row, item)) for field in ("amount", "income_amt", "expense_amt")
                            for item in row_candidates.get(field, ()) if "index" in item))

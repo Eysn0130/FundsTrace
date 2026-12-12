@@ -45,7 +45,7 @@ OWNER_TOKEN = uuid.uuid4().hex
 TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
-SOURCE_CURRENCY_INTERPRETATION_VERSION = 6
+SOURCE_CURRENCY_INTERPRETATION_VERSION = 7
 # The amount-sign reading (D4, table_amount_sign) of new table sessions.
 # Regressions of the former reading (old cases' source observations) turn it off.
 AMOUNT_SIGN_READING = True
