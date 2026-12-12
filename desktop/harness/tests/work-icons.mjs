@@ -3,30 +3,37 @@ import assert from 'node:assert/strict';
 export async function verifyWorkRow(row, name) {
   const action = row.locator('svg[data-ft-work="action"]');
   const arrow = row.locator('svg[data-ft-work="arrow"]');
-  const assertAction = async () => {
-    await action.waitFor({state: 'visible', timeout: 5000});
+  const page = row.page();
+  const assertSeat = async (direction) => {
+    await action.waitFor({state:'visible', timeout:5000});
+    await row.evaluate(async node => {
+      await Promise.all(node.getAnimations({subtree:true})
+        .filter(a => a.transitionProperty === 'opacity').map(a => a.finished));
+    });
     assert.equal(await action.locator('use').getAttribute('href'), '#ft-work-' + name);
+    assert.equal(await arrow.locator('use').getAttribute('href'), '#ft-work-chev-' + (direction || 'down'));
+    assert.equal(await action.evaluate(svg => getComputedStyle(svg).opacity), direction ? '0' : '1');
+    assert.equal(await arrow.evaluate(svg => getComputedStyle(svg).opacity), direction ? '1' : '0');
     assert.ok(await action.evaluate(svg => {
       const seat = svg.parentElement;
       const otherVisible = [...seat.querySelectorAll('svg:not([data-ft-work])')].some(el => el.getClientRects().length);
-      return !otherVisible && svg.getBBox().width > 12 && getComputedStyle(svg).opacity === '1'
-        && svg.getBoundingClientRect().width === seat.getBoundingClientRect().width + 4;
-    }), 'Only the framed action remains in the leading seat');
+      const arrow = seat.querySelector(':scope > [data-ft-work="arrow"]');
+      if (!arrow || !arrow.getBBox().width) return false;
+      const a = svg.getBoundingClientRect(), b = arrow.getBoundingClientRect();
+      return !otherVisible && svg.getBBox().width > 12 && a.width === seat.getBoundingClientRect().width + 4
+        && Math.abs(a.left + a.width / 2 - b.left - b.width / 2) < 1
+        && Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 1;
+    }), 'D action and arrow share the same left slot');
   };
-  await assertAction();
+  await page.mouse.move(120, 355);
   assert.equal(await row.getAttribute('aria-expanded'), 'false');
+  await assertSeat(null);
   await row.hover();
-  await row.evaluate(async node => { await Promise.all(node.getAnimations({subtree:true})
-    .filter(a => a.transitionProperty === 'opacity').map(a => a.finished)); });
-  assert.equal(await arrow.locator('use').getAttribute('href'), '#ft-work-chev-down');
-  assert.equal(await arrow.evaluate(svg => getComputedStyle(svg).opacity), '1');
-  await assertAction();
+  await assertSeat('down');
   await row.press('Enter');
   assert.equal(await row.getAttribute('aria-expanded'), 'true');
-  assert.equal(await arrow.locator('use').getAttribute('href'), '#ft-work-chev-up');
-  await assertAction();
-  assert.ok(await arrow.evaluate(svg => svg.previousElementSibling?.textContent.trim().length > 0));
-  const page = row.page();
+  await page.mouse.move(120, 355);
+  await assertSeat('up');
   const original = await page.evaluate(() => window.FundsAppearance.get());
   try {
     for (const theme of ['dark', 'light']) {
@@ -41,7 +48,7 @@ export async function verifyWorkRow(row, name) {
           probe.remove();
           return result;
         }, {theme, accent});
-        const tint = await action.evaluate(async (svg, link) => {
+        const tint = await arrow.evaluate(async (svg, link) => {
           const probe = document.createElement('span');
           probe.style.color = 'color-mix(in srgb, ' + link + ' 28%, var(--dsw-alias-label-secondary))';
           svg.parentElement.parentElement.parentElement.append(probe);
@@ -63,7 +70,9 @@ export async function verifyWorkRow(row, name) {
   }
   await row.press('Space');
   assert.equal(await row.getAttribute('aria-expanded'), 'false');
-  await assertAction();
+  await assertSeat('down');
+  await row.press('Tab');
+  await assertSeat(null);
 }
 
 // Rare rows have no trigger in the offline synthetic provider. Exercise their
@@ -120,12 +129,17 @@ export async function verifyWorkVariants(frame) {
       const right = find('[data-compaction-icon=open]');
       const trigger = find('[data-turn-trigger] button');
       const icon = find('[data-process-activity] [data-ft-work=action]');
+      const marker = trigger.firstElementChild.getBoundingClientRect();
+      const toggle = trigger.lastElementChild.getBoundingClientRect();
       return {
         checkpoint: context.querySelector('use')?.getAttribute('href'),
         visible: getComputedStyle(context).opacity,
         right: right.querySelector('use')?.getAttribute('href'),
         afterTitle: right.getBoundingClientRect().left >= find('[data-compaction-seq] > span:nth-child(2)').getBoundingClientRect().right,
-        beforeTime: trigger.lastElementChild.getBoundingClientRect().right <= trigger.querySelector('time').getBoundingClientRect().left,
+        triggerSwap: getComputedStyle(trigger.firstElementChild).opacity === '0'
+          && getComputedStyle(trigger.lastElementChild).opacity === '1'
+          && Math.abs(marker.left + marker.width / 2 - toggle.left - toggle.width / 2) <= 1
+          && Math.abs(marker.top + marker.height / 2 - toggle.top - toggle.height / 2) <= 1,
         trace: getComputedStyle(trigger.nextElementSibling).borderInlineStartWidth,
         glyph: icon.dataset.ftGlyph,
         width: icon.getBoundingClientRect().width,
@@ -134,7 +148,7 @@ export async function verifyWorkVariants(frame) {
     });
     assert.deepEqual(facts, {
       checkpoint:'#ft-work-compress', visible:'1', right:'#ft-work-chev-right', afterTitle:true,
-      beforeTime:true, trace:'0px', glyph:'image', width:18, pen:'1.52',
+      triggerSwap:true, trace:'0px', glyph:'image', width:18, pen:'1.52',
     });
     const controls = () => area.locator('[data-ft-work="control"]').evaluateAll(nodes =>
       nodes.map(use => use.getAttribute('href')).sort());
@@ -156,7 +170,9 @@ export async function verifyWorkVariants(frame) {
     const seat = question.locator('button[aria-expanded]');
     await question.getByText('查看问题').click();
     assert.equal(await seat.getAttribute('aria-expanded'), 'false');
-    await question.locator('[data-ft-work="arrow"]').click({timeout:3000});
+    await seat.hover();
+    assert.equal(await seat.locator('[data-ft-work="arrow"]').count(), 1);
+    await seat.click({timeout:3000});
     assert.equal(await seat.getAttribute('aria-expanded'), 'true');
     assert.equal(await area.locator('[data-subcalls]').evaluate(node =>
       node.getBoundingClientRect().left - node.closest('[data-chat-call-id]').getBoundingClientRect().left), 0);

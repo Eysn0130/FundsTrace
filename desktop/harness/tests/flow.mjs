@@ -131,13 +131,26 @@ export async function verifyNoTrajectory(frame) {
   await verifyWorkRow(disclosure, 'command');
   if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   await card.getByText('synthetic-command-output', {exact: true}).waitFor({state: 'visible'});
-  const leftEdges = await card.evaluate(node => {
+  const layout = await card.evaluate(node => {
     const group = node.closest('[data-step-process]');
+    const body = group.querySelector('[data-step-process-body]');
     const row = node.querySelector('[data-disclosure-row]');
     const terminal = node.querySelector('[data-terminal]');
-    return [group, row, terminal].map(el => el.getBoundingClientRect().left);
+    const arrow = group.querySelector('[data-process-activity] [data-ft-work="arrow"]');
+    const rect = arrow.getBoundingClientRect();
+    return {
+      guideWidth: getComputedStyle(body).borderInlineStartWidth,
+      centerOffset: Math.abs(body.getBoundingClientRect().left + .5 - rect.left - rect.width / 2),
+      groupArrow: getComputedStyle(arrow).opacity,
+      detailLine: getComputedStyle(row.parentElement.parentElement, '::before').content,
+      edgeOffset: Math.abs(row.getBoundingClientRect().left - terminal.getBoundingClientRect().left),
+    };
   });
-  assert.ok(Math.max(...leftEdges) - Math.min(...leftEdges) <= 1, 'group, work row and output align at the same edge');
+  assert.equal(layout.guideWidth, '1px');
+  assert.ok(layout.centerOffset <= 1, 'one outer guide is centered under the group toggle');
+  assert.equal(layout.groupArrow, '1');
+  assert.equal(layout.detailLine, 'none');
+  assert.ok(layout.edgeOffset <= 1, 'the output aligns with the tool row');
   await card.locator('[data-terminal-banner] [data-ft-work="done"] use[href="#ft-work-check"]').waitFor({state:'visible'});
   await card.hover();
   assert.equal(await card.getByRole('button', {name: /^(查看|Inspect)$/u}).count(), 0, 'command output offers a trajectory jump');

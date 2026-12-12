@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 上游自带侧栏 `ui-sidebar` | 关，由 FundsTrace 的面板（embed）替代 | 嵌入集成 |
 | 会话轨迹 `ui-trajectory` | 关闭官方插件；工具调用和模型重试的「查看」入口随视图注销，历史轨迹视图偏好回落到聊天 | 在原会话展开过程和阅读输出（维护者 2026-12-11） |
-| 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，动作图形采用细框，悬停轻染当前主题色，箭头跟随标题。展开明细与工作行左边缘对齐，层级由行距和内容区分。原控件继续处理键盘、点击和内容 | 悬停和展开时保留动作身份 |
+| 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，可展开行悬停或键盘聚焦时，左侧动作图形原位换成下箭头，展开后显示上箭头。仅最外层分组保留一条细竖线，组内明细与工作行左边缘对齐。原控件继续处理键盘、点击和内容 | 标题位置固定，轻染当前主题色 |
 | `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
 | 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
 | 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |

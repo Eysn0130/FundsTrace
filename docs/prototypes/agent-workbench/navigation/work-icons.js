@@ -308,8 +308,7 @@ function setMark(host, role, name) {
 
 function paintRow(row) {
   const seat = row.firstElementChild;
-  const label = row.children[1]?.firstElementChild?.firstElementChild;
-  if (!seat || !label || !row.parentElement?.parentElement?.parentElement) return;
+  if (!seat || !row.parentElement?.parentElement?.parentElement) return;
   const source = seat.querySelector('svg[data-icon]');
   // A group exposes its action directly. For a detail the tool container
   // wraps the DisclosureRow root, which also holds the expanded body.
@@ -334,19 +333,14 @@ function paintRow(row) {
   setMark(seat, 'action', name);
   if (!row.hasAttribute('data-ft-work-row')) row.dataset.ftWorkRow = '';
   const toggle = row.hasAttribute('aria-expanded') ? row : seat;
-  const content = label.parentElement;
   if (!toggle.hasAttribute('aria-expanded')) {
-    content.querySelector(':scope > [data-ft-work="arrow"]')?.remove();
+    seat.querySelector(':scope > [data-ft-work="arrow"]')?.remove();
     row.removeAttribute('data-ft-expand');
     return;
   }
   const open = toggle.getAttribute('aria-expanded') === 'true';
   if (row.dataset.ftExpand !== String(open)) row.dataset.ftExpand = String(open);
-  const arrow = setMark(content, 'arrow', open ? 'chev-up' : 'chev-down');
-  if (label.nextElementSibling !== arrow) label.after(arrow);
-  // Some questions have a separate answer button. Only the new arrow
-  // forwards a pointer click to the existing disclosure button.
-  if (toggle === seat && !arrow.onclick) arrow.onclick = () => seat.click();
+  setMark(seat, 'arrow', open ? 'chev-up' : 'chev-down');
 }
 
 // Preserve each control's hit target, accessible name, rotation and enabled state.
@@ -389,6 +383,7 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
   border-radius: 5px;
 }
 [data-ft-work-row] > :first-child {
+  position: relative;
   width: var(--ft-work-size) !important;
   height: var(--ft-work-size) !important;
   container-type: inline-size;
@@ -403,17 +398,21 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
 @container (width <= 14px) {
   svg[data-ft-work="action"] { --ft-pen: 1.52; --ft-scaled-pen: 1.95; }
 }
-[data-ft-work-row] svg[data-ft-work="arrow"] {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin-inline: 3px 1px;
+/* Keep the icon and toggle in the same seat so the label never moves. */
+[data-ft-work-row] > :first-child > svg[data-ft-work="arrow"] {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: var(--ft-work-size);
+  height: var(--ft-work-size);
   opacity: 0;
   pointer-events: none;
 }
-[data-ft-work-row]:has(> button[aria-expanded]) svg[data-ft-work="arrow"] {
-  pointer-events: auto;
-  cursor: pointer;
+[data-ft-expand]:is(:hover,:focus-visible,:has(> button:focus-visible),[data-ft-expand="true"]) > :first-child > [data-ft-work="action"] {
+  opacity: 0;
+}
+[data-ft-expand]:is(:hover,:focus-visible,:has(> button:focus-visible),[data-ft-expand="true"]) > :first-child > [data-ft-work="arrow"] {
+  opacity: 1;
 }
 [data-tool] summary > svg:has(> [data-ft-work="control"]) { order: 1; }
 /* Only the pointed or keyboard-focused row gets a wash. An open row
@@ -430,10 +429,8 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
 [data-subcalls-omitted]:is(:hover,:focus-visible) svg[data-ft-work],
 :is(button,summary,a):is(:hover,:focus-visible,[aria-expanded="true"]) svg:has(> [data-ft-work="control"]) {
   color: var(--ft-work-hot);
-  opacity: 1;
 }
 [data-ft-work-row][data-process-activity] { padding-bottom: 0 !important; }
-[data-ft-expand] > :nth-child(2) > [inert] > span > span > :first-child { margin-inline-end: 16px; }
 [data-ft-work-row][data-process-activity][aria-expanded="true"] { margin-bottom: 8px; }
 /* The checkpoint opens a separate view. Keep its action in the first slot
    and lay out the existing right arrow between the title and summary. */
@@ -452,12 +449,26 @@ svg:has(> [data-ft-work="control"]) > :not([data-ft-work]) { display: none !impo
   height: calc(var(--ft-work-size) + 4px);
   margin: -2px;
 }
-[data-turn-trigger] > button > span:nth-child(2) { flex: 0 1 auto; }
-[data-turn-trigger] > button > time { order: 1; }
-[data-turn-trigger] > button > svg { opacity: 0; margin-inline-start: -7px; }
+[data-conversation-region="chat"] [data-turn-trigger] > button {
+  display: grid;
+  grid-template-columns: var(--ft-work-size) minmax(0, 1fr) auto;
+}
+[data-turn-trigger] > button > :is(span:first-child, svg) {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  justify-self: center;
+  align-self: center;
+}
+[data-turn-trigger] > button > svg { opacity: 0; }
+[data-turn-trigger] > button:is(:hover,:focus-visible,[aria-expanded="true"]) > span:first-child { opacity: 0; }
 [data-turn-trigger] > button:is(:hover,:focus-visible,[aria-expanded="true"]) > svg { opacity: 1; }
-/* Align the outer edge of the detail with its own header. Keep internal
-   card padding, code gutters and diff columns intact. */
+/* Draw one guide under the outer group icon only. Flat and nested rows
+   keep the full width of their own content area. */
+[data-step-process]:not([data-group-expanded-mode], [data-step-process] [data-step-process]):has(> div > [data-process-activity][data-ft-expand="true"]) > [data-step-process-body] {
+  margin-inline-start: calc(1.5px + var(--ft-work-size) / 2);
+  border-inline-start: 1px solid color-mix(in srgb, var(--ft-work-hot) 36%, transparent);
+  padding-inline-start: calc(3.5px + var(--ft-work-size) / 2);
+}
 [data-turn-trigger] > button[aria-expanded="true"] + div { padding-inline-start: 16px; }
 [data-chat-call-id] > div:has(> [data-subcalls]),
 [data-program-call] > div > [data-disclosure-header] + div {
