@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { fileVersions } from './versions.mjs';
 import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
@@ -38,7 +39,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
 }
 
 // onHostPhase (optional): each case Host's start phases, for the startup page.
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot, onHostPhase }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot, confirmVersion = async () => false, onHostPhase }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -101,7 +102,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   }
   function acquireView(id) {
     if (!owners.has(id)) {
-      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null, toolsSlot:null };
+      const view = { id, key:randomBytes(32).toString('hex'), binding:null, tools:null, toolsSlot:null };
       owners.set(id,view); keys.set(view.key,view);
     }
     return owners.get(id);
@@ -142,7 +143,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   }
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
-    const host = view.binding?.host;
+    const binding = view.binding, host = binding?.host;
     if (!host?.work) { res.writeHead(410).end(); return; }
     // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
     const caseRelative = id => !path.isAbsolute(id) ? id : id.startsWith(host.work + path.sep) ? id.slice(host.work.length + 1) : '';
@@ -156,7 +157,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       json(200,latest && latest.hash === url.searchParams.get('known') ? {hash:latest.hash} : latest); return;
     }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
-    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create'].includes(action)) {
+    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create','version','restore-version'].includes(action)) {
       // A board can be large; every other action is a few names.
       const limit = action === 'save' ? 9 * 1024 * 1024 : 4096;
       // Bytes first, decoded once: a character split across chunks must not become U+FFFD.
@@ -165,6 +166,13 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
       // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
       if (typeof input?.id === 'string') input.id = caseRelative(input.id);
+      if (action === 'version' || action === 'restore-version') {
+        if (!input || input.binding !== binding.path || binding !== view.binding || binding.retired) return json(410,{error:'expired'});
+        const current = () => view.binding === binding && !binding.retired && !req.aborted && !res.destroyed;
+        const versions = binding.versions ??= fileVersions(host.work, () => view.binding === binding && !binding.retired,
+          (id, backup, closing) => confirmVersion(view.id, id, backup, closing));
+        return json(200,await versions(input,action === 'restore-version',current).catch(()=>({error:'unavailable'})));
+      }
       if (action === 'save') { json(200,await saveCanvas(host.work,input.id,input.text,input.base).catch(() => ({saved:false}))); return; }
       if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }
       if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }

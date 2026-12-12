@@ -190,3 +190,23 @@ html[data-ft-dark] .ft-ref-editor { background: var(--dsw-alias-bg-layer-2); }
 @media (forced-colors:active) {
   .ft-ref-tool[aria-pressed=true] { outline: 2px solid Highlight; }
 }
+
+.ft-document-versions {
+  display:flex;gap:2px;align-items:center;flex:none;padding-right:8px;margin-inline:-8px 4px;
+  border-right:1px solid var(--dsw-alias-border-l3);
+}
+.ft-document-versions button {
+  display:grid;place-items:center;width:26px;height:26px;color:var(--dsw-alias-label-secondary);
+  border:0;border-radius:6px;background:transparent;padding:0;cursor:pointer;
+}
+.ft-document-versions button::before {
+  content:"";width:16px;height:16px;mask:var(--glyph) center/contain no-repeat;background:currentColor;
+}
+.ft-document-versions button:nth-child(1){--glyph:url('/static/ui-icons/chevron-left.svg')}
+.ft-document-versions button:nth-child(2){--glyph:url('/static/ui-icons/chevron-right.svg')}
+.ft-document-versions button:nth-child(3){--glyph:url('/static/ui-icons/device-floppy.svg')}
+.ft-document-versions button[aria-disabled=true] {opacity:.42;cursor:default}
+.ft-document-versions button[aria-disabled=false]:hover {color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.ft-document-versions button:focus-visible {outline:2px solid var(--dsw-focus-ring-color)}
+.ft-document-versions button[data-saved]:nth-child(3) {color:var(--dsw-alias-state-success-primary)}
+@media(max-width:620px){.ft-document-versions button{width:23px}}

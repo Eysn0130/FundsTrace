@@ -119,7 +119,7 @@
   const gone = el('div', 'op-gone'); gone.hidden = true;
   // Two upstream documents: the case's (its files, 白板, 文件夹) and the tools' (浏览器, 终端 on a workspace of no
   // case), which stays as it is when the case changes. Only the one in use shows.
-  const caseFrame = el('iframe', 'op-frame'); caseFrame.title = '案件文件';
+  const caseFrame = el('iframe', 'op-frame'); caseFrame.title = '案件文件'; caseFrame.name = 'fundstrace-case-preview';
   const toolsFrame = el('iframe', 'op-frame op-tools'); toolsFrame.title = '浏览器与终端'; toolsFrame.hidden = true;
   const TOOL_TABS = new Set(['browser', 'terminal']);
   let frame = caseFrame;
