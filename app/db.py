@@ -21,6 +21,12 @@ _read_ready = None
 _read_admission = threading.RLock()
 
 
+def _connect(path):
+    # This must be set at open, before DuckDB creates a 2.0-only file.
+    # Readers sharing the same instance must use an identical configuration.
+    return duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0"})
+
+
 def in_read_snapshot():
     return getattr(_read_state, "connection", None) is not None
 
@@ -62,7 +68,7 @@ def read_snapshot():
     with _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
-        reader = duckdb.connect(str(ready[1]))
+        reader = _connect(ready[1])
         try:
             if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
                 raise RuntimeError("Database binding changed while opening a read snapshot")
@@ -839,13 +845,24 @@ def _migrate_source_operations(c):
             c.execute("delete from flow_sources where case_id=? and source_id=?", [case_id, source_id])
 
 
+def _interactive_gib(engine_bytes):
+    """Use a second GiB only when the engine's starting budget is at least six."""
+    if engine_bytes < 1024**3:
+        return None
+    return 2 if engine_bytes >= 6 * 1024**3 else 1
+
+
 def con():
     global _con, _ckpt_started, _read_ready
     _require_writable()
     with _lock:
         if _con is None:
-            candidate = duckdb.connect(str(DB_PATH))
+            candidate = _connect(DB_PATH)
             try:
+                # Pending journal rows must never pass through the spill path.
+                # Fail the transaction on pressure instead. The setting belongs
+                # to the case instance and is inherited by private snapshots.
+                candidate.execute("set temp_directory=''")
                 # Bound per-thread analytical buffers on interactive desktops.
                 # Set the shared instance once, before publishing any reader;
                 # preserve lower engine settings instead of raising them.
@@ -857,8 +874,9 @@ def con():
                 # The engine formats this value by truncating; equality must
                 # also set the cap. Leave room for Python and native vectors,
                 # which are outside DuckDB's buffer-manager budget.
-                if decimal.Decimal(memory) * units[unit] >= 1024**3:
-                    candidate.execute("set memory_limit='1GiB'")
+                limit = _interactive_gib(decimal.Decimal(memory) * units[unit])
+                if limit is not None:
+                    candidate.execute(f"set memory_limit='{limit}GiB'")
                 candidate.execute("begin transaction")
                 for stmt in SCHEMA.strip().split(";"):
                     if stmt.strip():

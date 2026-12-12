@@ -153,6 +153,14 @@ def _require_export_budget(within_limit, detail):
 def export_package(case_id):
     # The lock spans every table and photo read, so writers cannot split the snapshot.
     with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.transaction() as con:
+        def relation(query, *, params):
+            # An execute() result (e.g. the previous Parquet row count)
+            # must be exhausted before switching to DuckDB 2's relation API.
+            # Keep the same transaction and its snapshot across all tables.
+            if hasattr(con, "complete"):
+                con.complete()
+            return con.sql(query, params=params)
+
         case_name = require_case(case_id)["name"]
         has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
         buf = io.BytesIO()
@@ -280,10 +288,10 @@ def export_package(case_id):
                 path = Path(tmp) / f"{table}.parquet"
                 if table in TRACE_PKG_COLS:
                     columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
-                    con.sql("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
+                    relation("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
                             params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path))
                 elif table == "mirror_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
+                    relation("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[decisions, case_id, decisions]).write_parquet(str(path))
@@ -294,12 +302,12 @@ def export_package(case_id):
                     # with that record's current sources.
                     from app import mirror_pairs
                     members = mirror_pairs.decision_members(case_id, decisions)
-                    con.sql("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
+                    relation("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
                             unnest(?::varchar[]) side, unnest(?::varchar[]) source_id, unnest(?::bigint[]) source_row,
                             unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""",
                             params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path))
                 elif table == "same_side_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, policy, created_at_utc,
+                    relation("""select decision_id, seq, verdict, actor, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
                             coalesce(scope, 'pair') as scope
                         from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
@@ -307,17 +315,17 @@ def export_package(case_id):
                 elif table == "same_side_decision_members":
                     # The flow each side named is kept for the record only, and
                     # only while it is a flow of this case.
-                    con.sql("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
+                    relation("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
                             m.source_row, case when f.id is null then 0 else m.flow_id end flow_id
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, same_side]).write_parquet(str(path))
                 elif table in ("source_number_cells", "source_number_unnamed_cells"):
-                    con.sql(f"select {cols} from source_number_cells where case_id = ? and "
+                    relation(f"select {cols} from source_number_cells where case_id = ? and "
                             + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),
                             params=[case_id]).write_parquet(str(path))
                 else:
-                    con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
+                    relation(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
                 rows += _parquet_row_count(con, path)
                 _require_export_budget(rows <= MAX_PACKAGE_ROWS, "Parquet 总行数超出处理范围")
                 write_member(path, path.name)

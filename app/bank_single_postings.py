@@ -117,7 +117,7 @@ def _reused_primary_references(case_id, candidates):
                           when 'ARRAY' then json_extract(field_evidence,'$[*]')
                           when 'OBJECT' then json_extract(field_evidence,'$.*')
                           else []::json[] end,
-                        field -> contains(replace(json_extract_string(field,'$.column'),'\\t',''),'交易流水号')) matches
+                        lambda field: contains(replace(json_extract_string(field,'$.column'),'\\t',''),'交易流水号')) matches
                     from reference_inputs
                     ), reference_fields as (
                     select r.member_path,r.source_row,r.sha256,
