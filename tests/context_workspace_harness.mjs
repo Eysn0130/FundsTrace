@@ -900,3 +900,147 @@ test('local batch withdrawal revokes pending original citation display before aw
   removed.resolve();
   await removal;
 });
+
+const pairCheck = { domain: 'pair', position: 'group:synthetic', state: 'pending' };
+const traceCheck = { domain: 'trace', position: 'step:0:12:target', state: 'pending' };
+const checkStatus = (pending = [], ended = []) => ({ analysis_revision: 'b'.repeat(32), pending, ended });
+const checksPath = '/api/v1/cases/1/decisions/status';
+
+test('the same-pair check reads only its own result and keeps the original ticket, picks and controls', async () => {
+  const h = harness(), data = result(), wait = deferred();
+  data.review.model_check = pairCheck;
+  let polls = 0, reads = 0;
+  h.network(async path => {
+    if (path === checksPath) return ++polls === 1 ? wait.promise
+      : checkStatus([{ domain: 'trace', position: pairCheck.position }], [{ ...pairCheck, reason_class: 'undecidable' }]);
+    if (++reads === 1) return data;
+    return { ...data, review: { ...data.review, token: 'c'.repeat(32), model_check: { ...pairCheck, state: 'unresolved' } } };
+  });
+  await h.open();
+  const input = h.box(11);
+  await h.check(11, true);
+  assert.match(h.element('ctxAnchor').textContent, /同笔.*核对中/);
+  wait.resolve(checkStatus([pairCheck])); await flush(); await flush();
+  assert.equal(polls, 2); assert.equal(reads, 2);
+  assert.match(h.element('ctxAnchor').textContent, /同笔.*待核.*原件/);
+  assert.equal(h.box(11), input); assert.ok(input.checked);
+  assert.equal(h.state.ctx.data.review.token, 'a'.repeat(32));
+  assert.deepEqual(h.requests.filter(call => call.options?.method === 'DELETE')
+    .map(call => call.options.headers['X-FundsTrace-Review']), ['c'.repeat(32)]);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('a changed analysis revision preserves the selections and blocks stale writes without inferring a same pair', async () => {
+  const h = harness(), data = result(), gate = deferred();
+  data.review.model_check = pairCheck;
+  h.network(async path => path === checksPath ? gate.promise : data);
+  await h.open(); await h.check(11, true);
+  gate.resolve({ ...checkStatus(), analysis_revision: 'd'.repeat(32) }); await flush();
+  assert.match(h.element('ctxAnchor').textContent, /已更新.*重新打开/);
+  assert.ok(h.box(11).checked && h.box(11).disabled && h.element('ctxTrack').disabled);
+  await h.submit();
+  assert.equal(h.trackCalls.length, 0);
+  assert.doesNotMatch(h.element('ctxAnchor').textContent, /同笔已核/);
+  assert.equal(h.requests.filter(call => call.path.startsWith('/api/context/12?')).length, 1);
+});
+
+test('a late record receipt names only the original counterparty column and keeps the manual draft intact', async () => {
+  const h = harness(), gate = deferred();
+  await opened(h);
+  let reads = 0;
+  h.network(async (path, options) => {
+    if (path === checksPath) return gate.promise;
+    assert.equal(options.headers['X-FundsTrace-Review'], 'a'.repeat(32));
+    assert.match(path, /^\/api\/context\/12\/record\/11\?/);
+    if (++reads === 1) return { originals: [fieldOriginal], model_check: traceCheck };
+    return { originals: [fieldOriginal], verification: fieldReceipt({ candidate: 'account', citation: { ...fieldScope, column: 3 },
+      analysis_revision: 'b'.repeat(32) }, 'supported') };
+  });
+  await selectField(h, '8');
+  const control = h.element('ctxFieldColumn'); control.focus();
+  assert.match(h.element('ctxDetailContent').textContent, /对手.*核对中/);
+  gate.resolve(checkStatus()); await flush();
+  assert.equal(reads, 2);
+  assert.equal(h.element('ctxFieldColumn'), control); assert.equal(control.value, '8');
+  assert.equal(h.document.activeElement, control); assert.equal(h.element('ctxVerifyField').disabled, false);
+  assert.match(h.element('ctxDetailContent').textContent, /原第 2 行第 3 列的对手账号.*已核.*去向.*本金/);
+  assert.equal(h.element('ctxFieldStatus').textContent, '');
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('leaving the original or changing case cancels its check and discards an uncancellable late reply', async () => {
+  for (const leave of [h => h.element('ctxDetailBack').click(), h => h.close(), h => h.selectCase(2),
+    h => h.run("openContextRecord('13', state.ctx.detail.button)")]) {
+    const h = harness(), gate = deferred();
+    await opened(h);
+    let signal, reads = 0;
+    h.network(async (path, options) => {
+      if (path === checksPath) { signal = options.signal; return gate.promise; }
+      if (path.includes('/record/13?')) return { originals: [], message: '合成新原行' };
+      reads++;
+      return { originals: [fieldOriginal], model_check: traceCheck };
+    });
+    await selectField(h); await flush();
+    await leave(h);
+    assert.ok(signal?.aborted);
+    gate.resolve(checkStatus()); await flush();
+    assert.equal(reads, 1);
+    assert.doesNotMatch(h.element('ctxDetailContent').textContent, /核对中|已核/);
+  }
+});
+
+test('a persistent pending group has a bounded status watch and never resubmits the original query', async () => {
+  const h = harness(), data = result();
+  data.review.model_check = pairCheck;
+  h.network(async path => path === checksPath ? checkStatus([pairCheck]) : data);
+  await h.open();
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(h.requests.filter(call => call.path === checksPath).length, 30);
+  assert.equal(h.requests.filter(call => call.path.startsWith('/api/context/')).length, 1);
+  assert.match(h.element('ctxAnchor').textContent, /尚未查完/);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('a superseded card cannot update its successor, and the temporary ticket is returned even on a late response', async () => {
+  const h = harness(), data = result(), gate = deferred();
+  data.review.model_check = pairCheck;
+  let reads = 0, signal;
+  h.network(async (path, options) => {
+    if (path === checksPath) return checkStatus();
+    if (++reads === 1) return data;
+    if (reads === 2) { signal = options.signal; return gate.promise; }
+    const next = result('SYN-OTHER');
+    next.review.token = 'd'.repeat(32);
+    next.anchor.id = 14;
+    return next;
+  });
+  await h.open(); await flush();
+  await h.open(14);
+  assert.ok(signal.aborted);
+  gate.resolve({ ...data, review: { ...data.review, token: 'c'.repeat(32), model_check: { ...pairCheck, state: 'verified' } } });
+  await flush();
+  assert.equal(h.element('ctxPairCheck'), null);
+  assert.equal(h.state.ctx.data.review.token, 'd'.repeat(32));
+  assert.equal(h.requests.filter(call => call.options?.headers?.['X-FundsTrace-Review'] === 'c'.repeat(32)
+    && call.options.method === 'DELETE').length, 1);
+});
+
+test('a different flow or analysis revision cannot prove the displayed original column', async () => {
+  for (const patch of [{ flow_id: '13' }, { analysis_revision: 'c'.repeat(32) }]) {
+    const h = harness(), gate = deferred();
+    await opened(h);
+    let reads = 0;
+    h.network(async path => {
+      if (path === checksPath) return gate.promise;
+      return ++reads === 1 ? { originals: [fieldOriginal], model_check: traceCheck }
+        : { originals: [fieldOriginal], verification: { ...fieldReceipt({ candidate: 'account', citation: { ...fieldScope, column: 3 },
+          analysis_revision: 'b'.repeat(32) }, 'supported'), ...patch } };
+    });
+    await selectField(h, '8');
+    gate.resolve(checkStatus()); await flush();
+    assert.match(h.element('ctxRecordCheck').textContent, /已更新.*重新打开/);
+    assert.doesNotMatch(h.element('ctxDetailContent').textContent, /与本笔一致/);
+    assert.equal(h.element('ctxFieldColumn').value, '8');
+    assert.ok(h.element('ctxVerifyField').disabled);
+  }
+});
