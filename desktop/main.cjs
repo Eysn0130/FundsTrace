@@ -576,15 +576,25 @@ else {
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
             async confirmVersion(id, file, backup, closing) {
               const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
-              if (!owner || quitting) return false;
-              const result = await dialog.showMessageBox(owner, {
-                type:'question',title:'保存文件版本',message:closing ? '关闭前要保存所选版本吗？' : '用所选版本替换当前文件？',
-                detail:backup ? file + '\n当前内容会保留在同一目录的「' + backup + '」。' : file + '\n版本已变化，无法覆盖。可选择不保存并关闭。',
-                buttons:closing ? ['取消','不保存','保存'] : ['取消','替换并保存'],defaultId:0,cancelId:0,noLink:true,
-              });
-              if (quitting || owner.isDestroyed()) return false;
-              if (closing && result.response === 1) return 'discard';
-              return result.response === (closing ? 2 : 1);
+              const contents = owner && windowContents(owner);
+              if (!contents || quitting || !pageAllowed(contents.getURL(),origin)) return false;
+              const options = {
+                title: closing ? '关闭前保存所选版本？' : '保存所选版本？',
+                message: backup ? '将替换「' + file + '」，原文件会备份到同一文件夹。'
+                  : '「' + file + '」已发生变化，无法覆盖。请取消并核对最新内容，或不保存直接关闭。',
+                accept: closing ? '保存' : '替换并保存', discard: closing ? '不保存' : null,
+                acceptDisabled: !backup, trusted: true,
+              };
+              if (owner.isMinimized()) owner.restore();
+              owner.focus();
+              // Use the workbench's modal, including its current case scope and
+              // focus restoration. File names only enter as JSON string values.
+              const result = await contents.executeJavaScript(
+                'window.FundsFeedbackDialogs?.confirm({...'+JSON.stringify(options)+',scope:window.caseContext()}) ?? false'
+              );
+              if (quitting || owner.isDestroyed() || contents.isDestroyed()) return false;
+              if (closing && result === 'discard') return 'discard';
+              return !!backup && result === true;
             },
             onHostPhase: name => agentStart?.hostPhase(name)});
           // Main's own requests keep going to the data service; the windows load through the gateway.
