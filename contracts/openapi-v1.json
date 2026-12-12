@@ -674,6 +674,23 @@
             "minItems": 1,
             "title": "Column Decisions",
             "type": "array"
+          },
+          "preview_only": {
+            "default": false,
+            "title": "Preview Only",
+            "type": "boolean"
+          },
+          "ready_revision": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ready Revision"
           }
         },
         "required": [
@@ -8286,6 +8303,17 @@
           "recoverable": {
             "title": "Recoverable",
             "type": "boolean"
+          },
+          "replaces_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Source Id"
           },
           "request": {
             "anyOf": [

@@ -1,4 +1,4 @@
-import type { ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
@@ -17,6 +17,13 @@ export interface ImportItem {
   rowsRead?: number;
   /** Why a first preview has not started reading yet (for example a startup redo holds the slot). */
   previewNote?: string;
+  columnDecisions?: ColumnUseDecisions['decisions'];
+  columnQuestions?: ColumnUseDecisions['questions'];
+  columnsPending?: number;
+  checkedColumns?: string[];
+  columnError?: string;
+  autoHeld?: boolean;
+  replacement?: { batchId: string; rowsChanged: boolean };
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
@@ -31,9 +38,13 @@ export interface ImportWorkflow {
   withdraw(id: string, batchId: string): Promise<boolean>;
   select(id: string): void; stop(message?: string): void; dispose(): void;
   acceptAssisted(id: string, revision: string, value: ImportPreview): void;
+  checkColumns(id: string, checked: string[]): void;
+  confirmColumns(id: string, receipts: string[]): Promise<void>;
+  rejectColumn(id: string, receipt: string): Promise<void>;
+  askColumn(id: string, position: string): Promise<void>;
   reviewReference(id: string): Promise<void>;
   edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;
-  resume?: ImportSession; surface?: 'v1' | 'legacy'; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;
+  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;

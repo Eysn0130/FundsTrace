@@ -80,6 +80,39 @@ def test_one_click_reads_the_source_again_with_the_confirmed_column(client, make
     assert gone.status_code == 409
 
 
+def test_lease_host_first_previews_a_replacement_then_commits_its_own_id(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    old = view["import_id"]
+    [reopened] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": old}).json()["items"]
+    revision = reopened["request"]["ready_revision"]
+    assert revision == view["ready_evidence"]["revision"]
+    reread = client.get(f"/api/v1/cases/{case}/imports/{old}/column-decisions", params={"revision": revision})
+    assert reread.raise_for_status().json()["decisions"] == [decision]
+    url = f"/api/v1/cases/{case}/imports/{old}/column-decisions/apply"
+    payload = {"column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": True}],
+               "preview_only": True, "ready_revision": view["ready_evidence"]["revision"]}
+    before = sessions(case)
+    stale = client.post(url, json={**payload, "ready_revision": "0" * 32})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ready_evidence_stale"
+    assert sessions(case) == before
+    body = client.post(url, json=payload).raise_for_status().json()
+    assert body["committed"] is False and body["changed"] == []
+    assert body["import_id"] == body["preview"]["import_id"] != old
+    assert active_sources(case) == [old]
+    [ready] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": body["import_id"]}).json()["items"]
+    assert ready["stage"] == "ready" and ready["attempt"] == 0
+    assert ready["replaces_source_id"] == old
+    assert ready["request"]["ready_revision"] == body["preview"]["ready_evidence"]["revision"]
+    refreshed = repreview(client, case, body["preview"]).raise_for_status().json()
+    assert refreshed["ready_evidence"]["revision"] != ready["request"]["ready_revision"]
+    assert repreview(client, case, body["preview"]).status_code == 409
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+    job = complete(client, case, refreshed, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert active_sources(case) == [body["import_id"]]
+
+
 def test_an_unconfirmed_or_unknown_suggestion_changes_nothing(client, make_case, models):
     case = make_case()
     view, decision = imported_with_a_late_answer(client, case, models[1])

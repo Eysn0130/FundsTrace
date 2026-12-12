@@ -1,0 +1,174 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { ImportPreview, ColumnUseDecisions as ColumnSuggestions } from '../../../contracts/api-v1';
+import type { FundsCaseClientV1 } from '../panel/host';
+import { ImportDialog } from './ImportDialog';
+
+const revision = 'a'.repeat(32);
+const columns = ['SYN-记账日', 'SYN-核算号', 'SYN-发生额'];
+const summary = (mapped: Record<string, string>) => ({ profile: 'funds-trace-table-v69', record_total: 2, accepted: 0, unresolved: 2,
+  non_monetary: 0, non_transaction: 0, auxiliary: 0, reason_counts: { missing_identity: 2 }, currency_totals: {},
+  members: [{ member_path: 'table.csv' }], unresolved_examples: [],
+  documents: [{ member_path: 'table.csv', header_row: 1, columns, role: 'transaction' }],
+  mapping_evidence: Object.entries(mapped).map(([field, column]) => ({ member_path: 'table.csv', header_row: '1', field, column,
+    column_index: String(columns.indexOf(column) + 1), basis: 'header_alias', candidate_count: '1' })) });
+const preview = { case_id: '1', import_id: 'SYN-COLUMNS', filename: 'synthetic-columns.csv', mode: 'B', automatic: false, columns,
+  mapping: { trade_time: columns[0], amount: columns[2] }, self_accounts_in_file: [], stats: { total: 2, ok: 0, skipped: 2 }, preview: [],
+  ready_evidence: { revision }, column_questions: 1,
+  table_summary: summary({ trade_time: columns[0], amount: columns[2] }) } as unknown as ImportPreview;
+const confirmed = { ...preview, column_questions: 0,
+  table_summary: summary({ trade_time: columns[0], self_account: columns[1], amount: columns[2] }) } as unknown as ImportPreview;
+const position = `${revision.slice(0, 12)}:0:1:self_account`;
+const decision = (basis: string) => ({ position, kind: 'column_use_decision', version: 1, field: 'self_account', column: 2, basis,
+  scope: { source_sha256: '0'.repeat(64), member_path: 'table.csv', header_row: 1, region_last_row: 3, preview_revision: revision },
+  admission: 'confirm_required', status: 'suggested' }) as unknown as ColumnSuggestions['decisions'][number];
+
+function clientFor(answers: Partial<ColumnSuggestions>[]): FundsCaseClientV1 {
+  let read = 0;
+  return { binding: { caseId: '1', scopeKey: 'synthetic-columns', generation: 0 }, stats: vi.fn(), flows: vi.fn(),
+    preview: vi.fn(async () => preview), repreview: vi.fn(async () => confirmed),
+    columnDecisions: vi.fn(async () => ({ revision, decisions: [], ...answers[Math.min(read++, answers.length - 1)] })),
+    commit: vi.fn(async () => ({ case_id: '1', import_id: preview.import_id, started: true })),
+    job: vi.fn(), imports: vi.fn(), sources: vi.fn(), cleanup: vi.fn() } as unknown as FundsCaseClientV1;
+}
+function show(client: FundsCaseClientV1) {
+  render(<ImportDialog target={{ caseId: '1', name: '合成列用途案件' }} client={client}
+    scopeSignal={new AbortController().signal} onClose={vi.fn()} onImported={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('选择流水文件'), { target: { files: [new File(['synthetic'], preview.filename)] } });
+}
+const row = (heading: string) => within(screen.getByLabelText('字段映射，可上下左右滚动')).getByText(heading).closest('tr')!;
+
+describe('columns the background models suggest', () => {
+  it('breathes while they decide, shows the suggestion at its column to confirm, and confirms all in one repreview', async () => {
+    const client = clientFor([{ pending: 1 }, { pending: 0, decisions: [decision('model_header_choice')] }]);
+    show(client);
+    expect((await screen.findByText('正在智能识别 1 个字段')).getAttribute('role')).toBe('status');
+    await screen.findByText('已判 · 待确认', {}, { timeout: 2500 });
+    expect(row(columns[1]).textContent).toContain('已判 · 待确认');
+    expect(row(columns[1]).textContent).toContain('本方账号');
+    expect(screen.queryByText('正在智能识别 1 个字段')).toBeNull();
+    expect(row(columns[0]).textContent).toContain('已识别');
+    expect(client.commit).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: '确认所选（0）' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /本方账号，表头第 1 行第 2 列/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认所选（1）' }));
+    await waitFor(() => expect(row(columns[1]).textContent).toContain('已识别'));
+    expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping, ready_revision: revision,
+      column_decisions: [{ receipt_id: position, confirmed_by_user: true }] }, expect.any(AbortSignal));
+    expect(screen.queryByRole('button', { name: /确认所选/ })).toBeNull();
+    expect(client.commit).not.toHaveBeenCalled();
+  });
+
+  it('names a column prefilled from the user\'s own earlier confirmation as such', async () => {
+    const client = clientFor([{ pending: 0, decisions: [decision('remembered_confirmation')] }]);
+    show(client);
+    await waitFor(() => expect(row(columns[1]).textContent).toContain('上次确认 · 待确认'));
+    expect(screen.getByRole('button', { name: '确认所选（0）' })).toBeTruthy();
+  });
+
+  it('shows nothing new when the models name no column', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    show(client);
+    await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText(/正在智能识别/)).toBeNull());
+    expect(row(columns[1]).textContent).toContain('未映射');
+    expect(screen.queryByRole('button', { name: /确认所选/ })).toBeNull();
+  });
+});
+
+describe('columns mapped by the models\' agreement', () => {
+  it('names them as such and takes one back in a repreview without it', async () => {
+    const adopted = { ...confirmed, table_summary: { ...confirmed.table_summary!, mapping_evidence: [
+      ...(confirmed.table_summary!.mapping_evidence ?? []).filter(entry => entry.field !== 'self_account'),
+      { member_path: 'table.csv', header_row: '1', field: 'self_account', column: columns[1], column_index: '2', basis: 'model_agreed',
+        candidate_count: '1' }] } } as unknown as ImportPreview;
+    const frozen = { ...decision('model_header_choice'), status: 'frozen' as const, proof: { kind: 'three_vote_agreement' },
+      scope: { ...decision('model_header_choice').scope, preview_revision: 'b'.repeat(32) } };
+    const client = clientFor([{ pending: 0, decisions: [frozen] }]);
+    client.preview = vi.fn(async () => ({ ...adopted, column_questions: 0 }) as ImportPreview);
+    client.repreview = vi.fn(async () => preview);
+    show(client);
+    await waitFor(() => expect(row(columns[1]).textContent).toContain('智能映射'));
+    expect(row(columns[1]).textContent).not.toContain('待确认');
+    fireEvent.click(await within(row(columns[1])).findByRole('button', { name: /撤回这项/ }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping, ready_revision: revision,
+      column_decisions: [{ receipt_id: position, rejected_by_user: true }] }, expect.any(AbortSignal)));
+  });
+});
+
+describe('which suggestions start ticked', () => {
+  it('offers identity fields without ticking any and prevents using a column twice', async () => {
+    const name = { ...decision('model_header_choice'), field: 'counter_name', column: 2, position: `${revision.slice(0, 12)}:0:1:counter_name` };
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice'), name] as ColumnSuggestions['decisions'] }]);
+    show(client);
+    const own = await screen.findByRole<HTMLInputElement>('checkbox', { name: /本方账号，表头第 1 行第 2 列/ });
+    const counter = screen.getByRole<HTMLInputElement>('checkbox', { name: /对手户名/ });
+    expect(own.checked || counter.checked).toBe(false);
+    fireEvent.click(own);
+    fireEvent.click(counter);
+    expect(own.checked).toBe(false);
+    expect(counter.checked).toBe(true);
+    expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy();
+    fireEvent.click(counter);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认所选（0）' }).disabled).toBe(true);
+  });
+});
+
+it('tracks the original question through a retry even with a prior receipt, then lets the user choose another mapping', async () => {
+  const cell = { position, member_path: 'table.csv', header_row: 1, field: 'self_account' as const };
+  const client = clientFor([
+    { questions: [{ ...cell, state: 'undecided', reason_class: 'unfinished', reason: 'runtime_failed' }] },
+    { pending: 0, questions: [{ ...cell, state: 'deciding' }] },
+    { pending: 0, questions: [{ ...cell, state: 'decided' }], decisions: [decision('model_header_choice')] },
+  ]);
+  client.askColumn = vi.fn(async () => ({ queued: true }));
+  show(client);
+  const retry = await screen.findByRole('button', { name: '重新判断本方账号' });
+  expect(retry.closest('td')?.dataset.reason).toBe('runtime_failed');
+  fireEvent.click(retry);
+  expect(client.askColumn).toHaveBeenCalledWith(preview.import_id, { revision, member_path: 'table.csv', header_row: 1,
+    field: 'self_account' }, expect.any(AbortSignal));
+  expect(screen.getByText('判断中')).toBeTruthy();
+  await screen.findByText('已判 · 待确认', {}, { timeout: 2500 });
+  fireEvent.click(screen.getByRole('button', { name: '改选本方账号' }));
+  const select = screen.getByLabelText('映射本方账号');
+  expect(document.activeElement).toBe(select);
+  fireEvent.change(select, { target: { value: columns[0] } });
+  expect(screen.queryByText('已判 · 待确认')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+  await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, {
+    mode: 'B', mapping: { ...preview.mapping, self_account: columns[0] }, ready_revision: revision }, expect.any(AbortSignal)));
+});
+
+it('keeps a duplicate heading distinct, ignores withdrawn decisions and requires confirmation before import', async () => {
+  const old = { ...decision('model_header_choice'), column: 1, position: 'old', status: 'rejected' as const };
+  const client = clientFor([{ decisions: [old, decision('model_header_choice')] }]);
+  const headings = [columns[1], columns[1], columns[2]];
+  client.preview = vi.fn(async () => ({ ...preview, columns: headings, table_summary: { ...preview.table_summary!,
+    documents: [{ member_path: 'table.csv', header_row: 1, columns: headings }],
+    mapping_evidence: [{ member_path: 'table.csv', header_row: '1', field: 'counter_account',
+      column: columns[1], column_index: '1', basis: 'header_alias' }] } }));
+  show(client);
+  const check = await screen.findByRole('checkbox', { name: /本方账号，表头第 1 行第 2 列/ });
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  fireEvent.click(check);
+  const start = screen.getByRole<HTMLButtonElement>('button', { name: '开始导入' });
+  expect(start.disabled).toBe(true);
+  fireEvent.click(check);
+  expect(start.disabled).toBe(false);
+  expect(client.commit).not.toHaveBeenCalled();
+});
+
+it('undoes a confirmed mapping by omitting the field and refreshing that revision', async () => {
+  const client = clientFor([]);
+  const manual = { ...confirmed, mapping: { ...preview.mapping, self_account: columns[1] }, table_summary: { ...confirmed.table_summary!,
+    mapping_evidence: confirmed.table_summary!.mapping_evidence!.map(row => row.field === 'self_account' ? { ...row, basis: 'manual_override' } : row) } };
+  client.preview = vi.fn(async () => manual);
+  client.repreview = vi.fn(async () => preview);
+  show(client);
+  fireEvent.click(await screen.findByRole('button', { name: /撤销确认，本方账号/ }));
+  fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+  await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id,
+    { mode: 'B', mapping: preview.mapping, ready_revision: revision }, expect.any(AbortSignal)));
+  expect(client.commit).not.toHaveBeenCalled();
+});
