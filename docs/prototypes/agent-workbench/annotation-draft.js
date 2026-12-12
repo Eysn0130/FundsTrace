@@ -283,7 +283,8 @@ export function installAnnotations(ctx, changed, locate, react) {
     title.onclick = () => { if (finishEdit(false) && locate(item.id)) hide(); };
     info.append(title);
     if (source.location && !/^<[^>]+>$/.test(source.location) && source.location !== source.excerpt) {
-      const location = element('small','ft-note-location',source.location);
+      const summary = source.kind === 'web' ? source.location.split(' · ').slice(0,2).join(' · ') : source.location;
+      const location = element('small','ft-note-location',summary);
       location.title = source.location;
       info.append(location);
     }
@@ -305,8 +306,14 @@ export function installAnnotations(ctx, changed, locate, react) {
       row.dataset.annotation = item.id;
       const body = element('div','ft-note-body');
       const isRegion = item.source.locator.includes('"type":"region"');
-      const label = isRegion ? '所选区域' : '所选文本';
+      const label = isRegion ? '所选区域' : item.source.kind === 'web' ? '网页元素' : '所选文本';
       body.append(caption(item),element('span','ft-note-muted',label),element('blockquote','ft-note-excerpt',item.source.excerpt));
+      if (item.source.kind === 'web' && !isRegion && item.source.location?.includes(' · ')) {
+        const properties = element('details','ft-note-properties');
+        properties.append(element('summary','','元素与样式'));
+        for (const field of item.source.location.split(' · ')) properties.append(element('code','',field));
+        body.append(properties);
+      }
       if (isRegion) renderCrop(item,body);
       if (edit?.id === item.id) {
         const done = element('div','ft-note-actions');

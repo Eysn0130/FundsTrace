@@ -74,5 +74,8 @@
 /* Reserve the slot before decoding, so the last comment's controls stay in view. */
 .ft-note-crop { width: min(48%,150px); height: 76px; object-fit: contain; border-radius: 5px; border: 1px solid var(--ft-border); }
 .ft-note-image .ft-note-action { color: var(--ft-accent-link); }
+.ft-note-properties { margin-top: 5px; }
+.ft-note-properties summary { cursor: pointer; font-size: var(--ft-font-size-meta); color: var(--ft-accent-link); }
+.ft-note-properties code { display: block; margin-top: 3px; overflow-wrap: anywhere; font-size: var(--ft-font-size-meta); }
 .ft-annotation-detail .ft-note-action { font-size: var(--ft-font-size-meta); padding: 5px 12px; }
 .ft-annotation-detail .ft-note-actions button:last-child { color: var(--ft-action-on); background: var(--ft-action-fill); }

@@ -63,8 +63,15 @@ export function apply(ctx) {
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
       // The first turn may have a context injection after the human message.
       const marked = options.messages.findLast(message => message.role === 'user' && message.content.some(
-        block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|ANNOTATION-RECEIPT|BROWSER-LINK|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
+        block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|WEB-PICK|ANNOTATION-RECEIPT|BROWSER-LINK|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
       const currentText = marked?.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+      if (currentText?.includes('FT-WEB-PICK')) {
+        const fields = ['查看明细','button','#FFFFFF','#175CD3','12px 18px','网页截图','请核对这个按钮'];
+        const images = marked.content.filter(block => block.type === 'image');
+        const ok = fields.every(field => currentText.includes(field)) && images.length === 1 && !currentText.includes('excluded-secret');
+        yield* textAnswer(ok ? '网页检查与框选图均已收到' : '缺少选区内容');
+        return;
+      }
       if (currentText?.includes('FT-ANNOTATION-RECEIPT')) {
         const fields = ['合成样本甲为 43', '合成样本乙为 26', '第二处评论', '/article', 'FT-ANNOTATION-RECEIPT'];
         yield* textAnswer('引用到达模型 ' + fields.map(field => currentText.includes(field) ? '1' : '0').join(''));

@@ -5,6 +5,15 @@ const BODY = '[data-textpreview-body]';
 const BROWSER = 'iframe[data-sidebar-browser-frame="iframe"]';
 const AREA = '[data-pdf-page] [data-document-zoom-surface],[data-image-preview] img,[data-office-viewport] [data-office-surface],.ftc-board .react-flow__pane,iframe[data-html-preview]';
 const LIMIT = 4000;
+const DRAG_THRESHOLD = 5;
+function colorText(value) {
+  const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+  if (rgb) return '#' + rgb.slice(1).map(n=>Number(n).toString(16).padStart(2,'0')).join('').toUpperCase();
+  return value === 'rgba(0, 0, 0, 0)' ? '透明' : value;
+}
+function dimensions(rect) {
+  return Math.round(rect.width) + ' × ' + Math.round(rect.height);
+}
 const visible = node => node?.isConnected && node.checkVisibility() && node.getBoundingClientRect().width > 0;
 const rectOf = node => node?.getBoundingClientRect();
 const el = (tag, cls, text) => {
@@ -161,13 +170,45 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const stylesheet = el('link',''); stylesheet.rel='stylesheet'; stylesheet.href='/__agent/ui/preview-annotations.css'; document.head.append(stylesheet);
   const card=el('div','ft-ref-inspector');
   const tag=el('span',''), size=el('span',''), color=el('span',''), font=el('span','');
-  card.append(tag,size,el('span','','颜色'),color,el('span','','字体'),font);
+  const background=el('span',''), padding=el('span',''), margin=el('span','');
+  card.append(tag,size,el('span','','颜色'),color,el('span','','背景'),background,el('span','','字体'),font,
+    el('span','','内边距'),padding,el('span','','外边距'),margin);
+  const measure=el('span','ft-ref-measure');
+  measure.hidden=true;
   card.hidden=true;
-  layer.append(box,shield,markers,menu,tip,card); document.body.append(layer);
+  layer.append(box,shield,markers,menu,tip,card,measure); document.body.append(layer);
   tip.setAttribute('role','tooltip'); tip.id='ft-preview-reference-description';
   tip.hidden = shield.hidden = box.hidden = menu.hidden = true;
   const quote = el('button','','引用到对话'), comment = el('button','','写注释');
-  quote.type=comment.type='button'; menu.append(quote,comment);
+  const actions=el('div','ft-ref-actions'), pathRow=el('div','ft-ref-path');
+  const selector=el('code',''), up=el('button','','↑'), down=el('button','','↓');
+  for (const [button,label] of [[up,'选择父元素'],[down,'返回子元素']]) {
+    button.title=label;
+    button.setAttribute('aria-label',label);
+    button.type='button';
+  }
+  const copySelector=el('button','','复制');
+  copySelector.type='button';
+  copySelector.setAttribute('aria-label','复制选择器');
+  copySelector.addEventListener('click',async () => {
+    const current=pending;
+    if (!current?.element) return;
+    try {
+      await navigator.clipboard.writeText(current.element.selector);
+      if (pending===current) copySelector.textContent='已复制';
+    } catch {
+      if (pending===current) {
+        const range=new Range();
+        range.selectNodeContents(selector);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        copySelector.textContent='手动复制';
+      }
+    }
+  },{signal});
+  pathRow.append(up,down,selector,copySelector);
+  quote.type=comment.type='button'; actions.append(quote,comment);
+  menu.append(pathRow,actions);
   menu.setAttribute('role','group');menu.setAttribute('aria-label','选区操作');
   // Built-in binary previews supply the very bytes they render. A
   // higher-priority entry delegates to that same registered component, with
@@ -254,11 +295,21 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   }
   let active = null, context = '', items = [], pending = null, picking = null, drag = null;
   let renderFrame = 0, sweepFrame = 0, hoverToken = 0, webUpdate = 0, selectionContext = '', held = null;
-  function hideMenu() { pending=null; menu.hidden=true; }
+  function hideMenu() {
+    pending=null;
+    menu.hidden=true;
+    if (card.parentElement===menu) layer.append(card);
+    box.classList.remove('ft-ref-locked');
+    delete box.dataset.region;
+    if (!picking) box.hidden=card.hidden=true;
+  }
   function stopPicker() {
     if (picking) controls.get(picking.root)?.setAttribute('aria-pressed','false');
     picking=null; drag=null; hoverToken++; lastPoint=null; card.hidden=true; box.hidden=true; shield.hidden=true;
     markers.inert=false;
+    measure.hidden=true;
+    delete box.dataset.region;
+    delete layer.dataset.capturing;
   }
   function resetMarks() {
     webUpdate++; buttons.clear(); markers.replaceChildren(); items=[]; dismissTip();
@@ -282,6 +333,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     node.style.left=Math.round(left)+'px'; node.style.top=Math.round(top)+'px';
   }
   function cover(node, rect) {
+    if (node===box) node.style.removeProperty('--ft-padding');
     align(node,rect.x,rect.y); node.style.width=Math.max(0,rect.width)+'px'; node.style.height=Math.max(0,rect.height)+'px'; node.hidden=false;
   }
   function beside(node, rect, edge='center', gap=7) {
@@ -302,9 +354,33 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       beside(tip,rect);
       return;
     }
-    pending={source:{...active.source,title:capture.title || active.source.title,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root,bytes:bytesOf(active.root),selection:capture.loc.type==='text'};
+    pending={source:{...active.source,title:capture.title || active.source.title,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root,bytes:bytesOf(active.root),selection:capture.loc.type==='text',
+      element:capture.element, origin:capture.origin, point:capture.point, image:capture.image};
+    pathRow.hidden=!capture.element;
+    if (capture.element) {
+      const element=capture.element;
+      selector.textContent=element.selector;
+      selector.title=element.selector;
+      copySelector.textContent='复制';
+      up.disabled=!element.canAscend;
+      down.disabled=!element.level;
+      menu.insertBefore(card,actions);
+      showElement(element);
+      box.classList.add('ft-ref-locked');
+    } else if (capture.image && capture.rect) {
+      cover(box,capture.rect);
+      box.dataset.region='';
+    }
     menu.hidden = false;
     beside(menu,rect,'center',6);
+    if (capture.element) {
+      selector.scrollLeft=selector.scrollWidth;
+      const bounds=rectOf(active.root);
+      if (rect.right+8+menu.offsetWidth<=bounds.right || rect.left-8-menu.offsetWidth>=bounds.left) {
+        const x=rect.right+8+menu.offsetWidth<=bounds.right ? rect.right+8 : rect.left-8-menu.offsetWidth;
+        align(menu,x,Math.max(bounds.top+4,Math.min(bounds.bottom-menu.offsetHeight-4,rect.top)));
+      }
+    }
   }
   for (const [button, action] of [[quote,'quote'],[comment,'comment']]) {
     button.addEventListener('pointerdown', event => event.preventDefault(), {signal});
@@ -312,6 +388,11 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       if (!event.isTrusted || !pending || !shown() || pending.root !== active.root || pending.context !== context) return;
       const selected=pending, source={...pending.source};
       const loc=JSON.parse(source.locator), bytes=selected.bytes;
+      if (selected.root.matches(BROWSER)) {
+        const match=await inspect(selected.root,'locate',loc);
+        if (pending!==selected || selected.context!==context || !shown()) return;
+        if (!match?.box) { unavailablePick('原位置已变化，请重新选择。');return; }
+      }
       const singleCell=/^[A-Z]+[1-9][0-9]*$/.test(loc.address);
       const unavailable=() => {
         if (pending!==selected || context!==selected.context) return;
@@ -343,7 +424,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         } catch { unavailable();return; }
         finally {menu.inert=false;}
       }
-      let image;
+      let image=selected.image;
       if (bytes && loc.type==='region') {
         try { image=await cropRegion(selected.root.querySelector(BODY),loc); } catch { /* unreadable surface */ }
         if (!image) source.excerpt='仅引用位置 · '+source.excerpt;
@@ -363,7 +444,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     dismissTip();tipOwner=button;
     const item=button.ftItem;
     if (item) tip.textContent=item.comment || item.source.excerpt || item.source.location;
-    else tip.replaceChildren('指向网页元素以提问或请求修改',el('kbd','',/Mac/.test(navigator.platform)?'⇧⌘.':'Ctrl Shift .'));
+    else tip.replaceChildren('指向网页元素检查样式，拖动框选截图',el('kbd','',/Mac/.test(navigator.platform)?'⇧⌘.':'Ctrl Shift .'));
     if (!tip.textContent) return;
     tip.hidden=false; beside(tip,rectOf(button),'center',item ? 10 : 5);
     button.setAttribute('aria-describedby',tip.id);
@@ -427,10 +508,15 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     }
   }
   const redraw=() => { if (!renderFrame) renderFrame=requestAnimationFrame(draw); };
-  function inspect(frame, mode, coords) {
+  async function inspect(frame, mode, coords) {
     if (!visible(frame) || !visible(window.frameElement)) return null;
-    const {x,y,path,documentKey,fingerprint,textNodes,u,v}=coords;
-    return window.parent.FundsAgentWorkbench?.inspectBrowserPoint({name:frame.dataset.ftPickId,mode,x,y,path,documentKey,fingerprint,textNodes,u,v});
+    const {x,y,width,height,path,documentKey,fingerprint,textNodes,u,v,level,region}=coords;
+    try {
+      return await window.parent.FundsAgentWorkbench?.inspectBrowserPoint(
+        {name:frame.dataset.ftPickId,mode,x,y,width,height,path,documentKey,fingerprint,textNodes,u,v,level,region});
+    } catch {
+      return null; // The tools host can be retired during navigation.
+    }
   }
   async function refreshWebMarks() {
     const generation=++webUpdate, frame=active.root, rows=items;
@@ -441,8 +527,11 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         const loc=JSON.parse(item.source.locator), result=await inspect(frame,'locate',loc);
         if (result?.box) {
           const [x,y,w,h]=result.box;
-          if (Number.isFinite(loc.u) && Number.isFinite(loc.v))
+          if (Number.isFinite(loc.u) && Number.isFinite(loc.v)) {
+            // Anchor compact controls at their edge so the pin does not mask the label.
+            if (w<=180 && h<=80) return new DOMRect(base.x+x,base.y+y,w,h);
             return new DOMRect(base.x+x+w*loc.u,base.y+y+h*loc.v,1,1);
+          }
           return new DOMRect(base.x+x,base.y+y,w,h);
         }
       } catch { /* page navigated */ }
@@ -514,9 +603,126 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     });
   }
   function point(event,frame) { const r=rectOf(frame); return {x:event.clientX-r.x,y:event.clientY-r.y}; }
+  function regionRect(start,event,root) {
+    const bounds=rectOf(root);
+    const left=Math.max(bounds.left,Math.min(start.x,event.clientX));
+    const right=Math.min(bounds.right,Math.max(start.x,event.clientX));
+    const top=Math.max(bounds.top,Math.min(start.y,event.clientY));
+    const bottom=Math.min(bounds.bottom,Math.max(start.y,event.clientY));
+    return new DOMRect(left,top,Math.max(0,right-left),Math.max(0,bottom-top));
+  }
+  function clippedBox(result) {
+    const b=rectOf(active.root),[x,y,w,h]=result.box;
+    return new DOMRect(b.x+Math.max(0,x),b.y+Math.max(0,y),
+      Math.min(b.width,x+w)-Math.max(0,x),Math.min(b.height,y+h)-Math.max(0,y));
+  }
+  function showElement(result) {
+    const rect=clippedBox(result);
+    cover(box,rect);
+    // Only shade the content rectangle when the whole border box is on screen.
+    if (result.insets?.every(Number.isFinite) && result.insets.some(value=>value>2) &&
+        rect.width===result.box[2] && rect.height===result.box[3]) {
+      box.style.setProperty('--ft-padding',result.insets.map(n=>Math.max(0,n-2)+'px').join(' '));
+    }
+    tag.textContent=result.tag;
+    size.textContent=dimensions({width:result.box[2],height:result.box[3]});
+    color.textContent=colorText(result.color);
+    background.textContent=colorText(result.backgroundColor);
+    color.style.setProperty('--sample',result.color);
+    background.style.setProperty('--sample',result.backgroundColor);
+    font.textContent=result.font;
+    padding.textContent=result.padding;
+    margin.textContent=result.margin;
+    card.hidden=false;
+    if (card.parentElement===layer) beside(card,rect,'left',8);
+  }
+  function webCapture(result,coords,origin=result) {
+    const [x,y,w,h]=result.box;
+    const loc={type:'web',path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint,
+      textNodes:result.textNodes,u:(coords.x-x)/w,v:(coords.y-y)/h};
+    const style=[result.selector,dimensions({width:w,height:h}), '颜色 '+colorText(result.color),
+      '背景 '+colorText(result.backgroundColor), '字体 '+result.font,'内边距 '+result.padding,'外边距 '+result.margin].join(' · ');
+    return {loc,title:result.title,excerpt:result.excerpt || '<'+result.tag+'>',location:style,
+      element:result,origin,point:coords,rect:clippedBox(result)};
+  }
+  async function changeLevel(delta) {
+    const selected=pending;
+    if (!selected?.element || !shown()) return;
+    const level=selected.element.level+delta;
+    const anchor=selected.origin;
+    const coords={...selected.point,level,documentKey:anchor.documentKey};
+    const original=await inspect(selected.root,'locate',anchor);
+    if (selected!==pending || !shown() || selected.context!==context) return;
+    if (!original?.box || original.box.some((n,i)=>Math.abs(n-anchor.box[i])>1)) {
+      unavailablePick('原位置已变化，请重新选择。');return;
+    }
+    const result=await inspect(selected.root,'pick',coords);
+    if (selected!==pending || !shown() || selected.context!==context) return;
+    if (!result?.box || result.documentKey!==anchor.documentKey ||
+        result.path.length!==anchor.path.length-level || result.path.some((n,i)=>n!==anchor.path[i])) {
+      unavailablePick('无法选取这一层，请重新选择。');
+      return;
+    }
+    showMenu(webCapture(result,coords,anchor),rectOf(box),context);
+  }
+  up.onclick=()=>changeLevel(1);
+  down.onclick=()=>changeLevel(-1);
+  function unavailablePick(message) {
+    stopPicker(); hideMenu();
+    tip.textContent=message;
+    tip.hidden=false;
+    beside(tip,rectOf(controls.get(active.root)));
+  }
+  async function captureWeb(selected, start, event) {
+    const root=selected.root, bounds=rectOf(root);
+    const at={x:event.clientX,y:event.clientY};
+    const area=regionRect(start,event,root);
+    const isDrag=Math.max(area.width,area.height)>=DRAG_THRESHOLD;
+    const current=()=>!signal.aborted && selected===picking && selected.context===context && shown();
+    if (isDrag && Math.min(area.width,area.height)<DRAG_THRESHOLD) {
+      unavailablePick('选区过窄，请重新框选。');
+      return;
+    }
+    const coords=isDrag ? {x:area.x-bounds.x,y:area.y-bounds.y,width:area.width,height:area.height} : point(event,root);
+    selected.reading=true;
+    hoverToken++; lastPoint=null;
+    card.hidden=box.hidden=measure.hidden=true;
+    if (isDrag) {
+      // Wait for the selection outlines and existing pins to leave the captured surface.
+      layer.dataset.capturing='';
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    }
+    let result;
+    try {
+      if (current()) result=await inspect(root,isDrag?'region':'pick',coords);
+    } finally {
+      if (isDrag && selected===picking) {delete layer.dataset.capturing;redraw();}
+    }
+    if (!current()) return;
+    if (result?.obscured) { unavailablePick('选区被遮挡，请关闭浮层后重新框选。');return; }
+    if (result?.tooLarge || result?.clipped) {stopPicker();showMenu(result,at,context);return;}
+    if (!result?.box || (isDrag && !result.image)) {
+      unavailablePick(isDrag ? '网页内容已变化，请重新框选。' : '此处无法选取元素，可拖动框选截图。');
+      return;
+    }
+    stopPicker();
+    let capture;
+    if (isDrag) {
+      const [left,top,width,height]=result.box;
+      const rect=new DOMRect(bounds.x+left,bounds.y+top,width,height);
+      const label='网页截图 · '+dimensions(rect);
+      capture={loc:{type:'region',region:result.region,documentKey:result.documentKey},
+        rect,title:result.title,image:result.image,location:label,excerpt:label};
+    } else capture=webCapture(result,coords);
+    if (active.source.resource!==result.resource) {
+      webInfo.set(root,{resource:result.resource});
+      activate(root,{kind:'web',resource:result.resource,title:new URL(result.resource).hostname});
+      held={root,capture,at,context:selected.context};
+    } else showMenu(capture,at,selected.context);
+  }
   shield.tabIndex=-1;
   shield.addEventListener('pointerdown',event => {
-    if (!event.isTrusted || !picking || event.button !== 0) return;
+    if (!event.isTrusted || !picking || picking.reading || event.button !== 0) return;
     event.preventDefault(); shield.setPointerCapture(event.pointerId);
     drag={x:event.clientX,y:event.clientY,area:atPoint(picking.root,event.clientX,event.clientY)};
   },{signal});
@@ -526,26 +732,29 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (picking?.root.matches(BROWSER)) {lastPoint=null; hoverToken++; card.hidden=true; box.hidden=true;}
   },{signal});
   async function hover() {
-    if (moving || !picking?.root.matches(BROWSER) || !lastPoint) return;
+    if (moving || drag || picking?.reading || !picking?.root.matches(BROWSER) || !lastPoint) return;
     const selected=picking, token=hoverToken, coords=lastPoint; moving=true;lastPoint=null;
     try {
       const result=await inspect(selected.root,'hover',coords);
-      if (token===hoverToken && picking===selected) {
+      if (token===hoverToken && picking===selected && !drag) {
         if (!result?.box) {box.hidden=card.hidden=true;return;}
-        const b=rectOf(selected.root),[x,y,w,h]=result.box;
-        const rect=new DOMRect(b.x+Math.max(0,x),b.y+Math.max(0,y),
-          Math.min(b.width,x+w)-Math.max(0,x),Math.min(b.height,y+h)-Math.max(0,y));
-        cover(box,rect);
-        const rgb=/^rgb\((\d+), (\d+), (\d+)\)$/.exec(result.color);
-        color.textContent=rgb ? '#'+rgb.slice(1).map(n=>Number(n).toString(16).padStart(2,'0')).join('').toUpperCase() : result.color;
-        tag.textContent=result.tag;size.textContent=Math.round(w)+' × '+Math.round(h);font.textContent=result.font;
-        card.hidden=false;beside(card,rect,'left',8);
+        showElement(result);
       }
     } finally { moving=false; if (lastPoint) requestAnimationFrame(hover); }
   }
   shield.addEventListener('pointermove', event => {
-    if (!event.isTrusted || !picking) return;
-    if (picking.root.matches(BROWSER)) { lastPoint=point(event,picking.root); void hover(); }
+    if (!event.isTrusted || !picking || picking.reading) return;
+    if (picking.root.matches(BROWSER)) {
+      if (!drag) {lastPoint=point(event,picking.root);void hover();return;}
+      const area=regionRect(drag,event,picking.root);
+      if (Math.max(area.width,area.height)<DRAG_THRESHOLD) return;
+      box.dataset.region='';
+      card.hidden=true;
+      cover(box,area);
+      measure.textContent=dimensions(area);
+      measure.hidden=false;
+      beside(measure,area);
+    }
     else if (drag?.area) {
       const r=regionAnchor(picking.root.querySelector(BODY),drag.area,drag.x,drag.y,event.clientX,event.clientY);
       if (r) cover(box,r.rect);
@@ -555,18 +764,8 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (!event.isTrusted || !drag || !picking || event.button !== 0) return;
     const selected=picking, start=drag, at={x:event.clientX,y:event.clientY};
     if (selected.root.matches(BROWSER)) {
-      const result=await inspect(selected.root,'pick',point(event,selected.root));
-      if (!result || selected!==picking || selected.context!==context || !shown()) return;
-      if (result.tooLarge || result.clipped) {stopPicker();showMenu(result,at,context);return;}
-      const [x,y,w,h]=result.box, p=point(event,selected.root);
-      const loc={type:'web',path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint,
-        textNodes:result.textNodes,u:(p.x-x)/w,v:(p.y-y)/h};
-      const capture={loc,title:result.title,excerpt:result.excerpt || '<'+result.tag+'>',location:'<'+result.tag+'>'};
-      if (active.source.resource!==result.resource) {
-        webInfo.set(selected.root,{resource:result.resource}); activate(selected.root,{kind:'web',resource:result.resource,title:new URL(result.resource).hostname});
-        // A redirect creates a different source. Wait for its current draft binding.
-        held={root:selected.root,capture,at,context:selected.context};
-      } else { stopPicker();showMenu(capture,at,selected.context); }
+      try { await captureWeb(selected,start,event); }
+      catch { if (selected===picking) unavailablePick('网页选取未完成，请重试。'); }
     } else {
       const capture=start.area && regionAnchor(selected.root.querySelector(BODY),start.area,start.x,start.y,at.x,at.y);
       stopPicker(); showMenu(capture,at,selected.context);
@@ -640,7 +839,10 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       if (JSON.stringify(selection?.loc)!==pending.source.locator) hideMenu();
     }
   },{signal});
-  document.addEventListener('scroll',() => {hideMenu();dismissTip();redraw();},{signal,capture:true,passive:true});
+  document.addEventListener('scroll',event => {
+    if (menu.contains(event.target)) return;
+    hideMenu();dismissTip();redraw();
+  },{signal,capture:true,passive:true});
   window.addEventListener('resize',()=>{hideMenu();dismissTip();redraw();},{signal});
   const zoomWatch=new MutationObserver(records=>{
     if (records.some(record=>record.target.matches('[data-document-zoom-frame]'))) redraw();

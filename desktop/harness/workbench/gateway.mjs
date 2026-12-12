@@ -257,8 +257,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       return browser.parent.url.startsWith(origin + tools.path + '#ft-preview=') ? browser.parent : null;
     },
     browserPoint(contents, request) {
-      const tools = owners.get(contents.id)?.tools;
-      const active = () => tools?.host && owners.get(contents.id)?.tools === tools && !tools.retired;
+      const owner = owners.get(contents.id);
+      const tools = owner?.tools, binding = owner?.binding;
+      // The tools host lives across case switches, the originating draft does not.
+      const active = () => tools?.host && !tools.retired && owners.get(contents.id) === owner &&
+        owner.tools === tools && owner.binding === binding && !binding?.retired;
       return active() ? inspectBrowserPoint(contents, origin + tools.path, request, active) : null;
     },
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },

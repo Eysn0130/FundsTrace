@@ -732,7 +732,8 @@
           data.source?.kind === annotationPage.kind && data.source.resource === annotationPage.resource &&
           ['comment','quote'].includes(data.action)) {
         const shown = dock().annotationTarget(true);
-        const image = frame === caseFrame && data.source.kind === 'file' ? data.image : null;
+        const image = (frame === caseFrame && data.source.kind === 'file') ||
+          (frame === toolsFrame && data.source.kind === 'web') ? data.image : null;
         ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'comment' && !data.comment,image);
       } else if (data.type === 'fundstrace-preview:annotation-focus' &&
           target.draft.items().some(item => item.id === data.id && item.source.resource === annotationPage.resource && item.source.kind === annotationPage.kind)) {
