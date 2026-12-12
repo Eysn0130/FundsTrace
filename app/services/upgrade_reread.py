@@ -75,13 +75,15 @@ from .cases import ServiceError
 #      block aligned with a ledger's time and amount columns.
 #  10  table-structure-reading-v3: verify additional literal direction and
 #      own/counterparty identity headings against their region's transaction rows.
-REREAD_GENERATION = 10
+#  11  same-ledger-repeat-v2: require strictly ordered original time
+#      intervals for opening, closing and interior balance witnesses.
+REREAD_GENERATION = 11
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {10: "c2444a5084b33e4c1a4a6a24307d40ac"}
+READINGS_PINNED = {11: "c4a93edb45faa70016a9bd1bba0dadfc"}
 
 
 def readings_digest():

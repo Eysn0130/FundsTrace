@@ -1,6 +1,6 @@
 """Rows of one own ledger repeated at one moment, proved by the balance to be one posting (I7).
 
-Reading ``same-ledger-repeat-v1`` (coordinator ruling of 2026-12-10, "I7
+Reading ``same-ledger-repeat-v2`` (coordinator ruling of 2026-12-10, "I7
 提前"). Within one member of an upload (one file; a ZIP or directory member is
 a file), one own account and currency, the rows of one booking moment are a
 *time group*. Rows of a group that are equal in every mapped fact (time,
@@ -49,7 +49,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import product
 import json
 
-VERSION = 1
+VERSION = 2
 POLICY = f"same-ledger-repeat-v{VERSION}"
 # The name a committed source records the reading under (importer.SOURCE_READINGS),
 # only when the reading left out at least one row of it.
@@ -91,6 +91,8 @@ class Row:
     # Whether the row belongs to a fact-equal cluster of this upload: only
     # groups holding one are kept while the stream is read.
     candidate: bool = True
+    # End of the source clock's interval. A point is sufficient for exact instants.
+    latest: dt.datetime | None = None
 
 
 BREAK = None
@@ -110,6 +112,22 @@ def moment(row):
     if not isinstance(value, dt.datetime):
         return None
     return ("utc" if utc is not None else "wall", value.replace(tzinfo=None)), utc is None and value.time() == dt.time.min
+
+
+def latest(stamp, details):
+    """Last instant the original can mean, on the same clock as moment().
+
+    A stored zero second can be either :00 or an entire minute. Missing or
+    truncated evidence does not establish that the source wrote seconds.
+    """
+    if stamp.microsecond:
+        return stamp
+    if not stamp.second:
+        from . import time_precision
+        if not time_precision.writes_seconds({"time_evidence": details.get("source_time_evidence"),
+                                             "time_evidence_limited": details.get("source_time_evidence_limited")}):
+            return stamp.replace(second=59, microsecond=999_999)
+    return stamp.replace(microsecond=999_999)
 
 
 def decimal(value):
@@ -178,6 +196,13 @@ def _prove(previous, group, following):
     """
     if not previous or not following or any(row.balance is None for row in (*previous, *group)):
         return {}
+    # An imprecise row can sit on either side of a more precise one. A
+    # balance proof requires three separate, strictly ordered time groups.
+    if any(len({row.latest for row in rows}) != 1 for rows in (previous, group, following)):
+        return {}
+    for earlier, later in ((previous, group), (group, following)):
+        if (earlier[0].latest or earlier[0].moment[1]) >= later[0].moment[1]:
+            return {}
     entry = previous[0].balance
     if any(row.balance != entry for row in previous):
         return {}
@@ -248,6 +273,16 @@ def _prove(previous, group, following):
             for position, anchor in left_out.items()}
 
 
+@dataclass(slots=True)
+class _TimeGroup:
+    rows: list[Row]
+    minute_precision: set[bool]
+    second_precision: set[bool]
+
+    def overlaps(self):
+        return len(self.minute_precision) > 1 or len(self.second_precision) > 1
+
+
 class Stream:
     """One own ledger's rows, fed in physical order (``Row`` or ``BREAK``); ``finish`` gives what is proved.
 
@@ -266,6 +301,7 @@ class Stream:
     def _reset(self):
         self.valid, self.rising, self.falling, self.basis = True, True, True, None
         self.group, self.before, self.windows, self.awaiting = [], None, [], None
+        self.minute, self.second = None, None
 
     def feed(self, row):
         if row is BREAK:
@@ -288,10 +324,23 @@ class Stream:
         self.group = [row]
 
     def _close(self):
-        group = self.group
+        # On a monotone stream all rows of a minute (or second) are
+        # contiguous. Share its precision flags so a wider interval seen
+        # later in descending order also reaches already saved windows.
+        stamp = self.group[0].moment[1]
+        minute, second = stamp.replace(second=0, microsecond=0), stamp.replace(microsecond=0)
+        if minute != self.minute:
+            self.minute, self.minute_precision = minute, set()
+        if second != self.second:
+            self.second, self.second_precision = second, set()
+        for row in self.group:
+            end = row.latest or stamp
+            self.minute_precision.add(end.second != stamp.second)
+            self.second_precision.add(end != stamp)
+        group = _TimeGroup(self.group, self.minute_precision, self.second_precision)
         if self.awaiting is not None:
             self.awaiting[2], self.awaiting = group, None
-        if self.valid and any(row.candidate for row in group):
+        if self.valid and any(row.candidate for row in self.group):
             self.awaiting = [self.before, group, None]
             self.windows.append(self.awaiting)
         self.before = group
@@ -300,7 +349,10 @@ class Stream:
         if self.group:
             self._close()
         if self.valid and self.rising != self.falling:
-            for before, group, after in self.windows:
+            for window in self.windows:
+                if any(part and part.overlaps() for part in window):
+                    continue
+                before, group, after = (part.rows if part else None for part in window)
                 previous, following = (before, after) if self.rising else (after, before)
                 self.found.update(_prove(
                     previous, group if self.rising else group[::-1],

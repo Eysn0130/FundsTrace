@@ -1003,3 +1003,189 @@ def test_a_repeat_in_one_member_never_erases_another_members_distinct_rows(clien
         accepted(client, case_id, members, scope_bank=None)
     assert _paid(client, case_id) == (4, "1250.00", [])
     assert _effective(case_id) == 4
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+@pytest.mark.parametrize("clock", ["10:00", "10:00:59"])
+def test_a_minute_overlapping_the_next_row_cannot_prove_an_opening_reprint(client, make_case, carrier, clock):
+    # Newest first: 900 + 200 = 1100, then two debits of 100 at 10:00:59.
+    # Both print the closing balance of 900. Dropping the seconds must not turn
+    # 10:00:30 into proof of a later credit and erase one of the two debits.
+    cid = make_case(f"SYN D3 reversed {clock} {carrier}")
+    debit = _row(clock, "借", "100.00", "900.00")
+    credit = _row("10:00:30", "贷", "200.00", "1100.00", "SYN-Z")
+    earlier = _row("09:00:00", "贷", "900.00", "900.00", "SYN-X")
+    view, receipt = _put(client, cid, carrier, "SYN-D3.csv", _file(debit, debit, credit, earlier))
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, cid) == (4, "1300.00", [])
+    records = _records(cid, view["import_id"])
+    assert [records[n]["disposition"] for n in (2, 3, 4, 5)] == ["imported"] * 4
+
+
+@pytest.mark.parametrize("clock,following,folded", [
+    ("10:00:00", "10:00:30", True), ("10:00", "10:01:00", True),
+    ("10:00", "10:00:30", False), ("10:00:01", "10:00:01.500", False),
+    ("10:00:01.100", "10:00:01.500", True),
+])
+def test_d3_opening_needs_a_strictly_later_original_clock(client, make_case, clock, following, folded):
+    cid = make_case("SYN D3 time resolution")
+    debit = _row(clock, "借", "100.00", "900.00")
+    credit = _row(following, "贷", "50.00", "950.00", "SYN-Z")
+    _, receipt = _put(client, cid, "table", "SYN-D3.csv", _file(debit, debit, credit))
+    assert (receipt["ok"], receipt["rows_dup"]) == ((2, 1) if folded else (3, 0))
+    assert _paid(client, cid) == ((2, "150.00", []) if folded else (3, "250.00", []))
+
+
+@pytest.mark.parametrize("clock,expected", [("10:00", "imported"), ("10:00:00", "unresolved")])
+def test_a_terminal_pair_needs_a_strictly_earlier_opening_balance(client, make_case, clock, expected):
+    cid = make_case("SYN D3 terminal")
+    opening = _row(clock, "贷", "1000.00", "1000.00", "SYN-X")
+    debit = _row("10:00:30", "借", "100.00", "900.00")
+    view, receipt = _put(client, cid, "table", "SYN-D3.csv", _file(opening, debit, debit))
+    assert receipt["rows_dup"] == 0
+    assert _records(cid, view["import_id"])[4]["disposition"] == expected
+    assert _paid(client, cid) == ((3, "1200.00", []) if expected == "imported" else (2, "1100.00", []))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("before,clock,after,folded", [
+    ("09:00:00", "10:00", "10:00:30", False),
+    ("10:00", "10:00:30", "11:00:00", False),
+    ("09:00:00", "10:00", "10:01:00", True),
+    ("09:00:00", "10:00:00", "10:00:30", True),
+])
+def test_i7_uses_the_written_precision_of_both_neighbours(client, make_case, before, clock, after, folded, reverse):
+    cid = make_case("SYN I7 time interval")
+    payment = _row(clock, "贷", "100.00", "1100.00")
+    rows = [_row(before, "贷", "1000.00", "1000.00", "SYN-X"), payment, payment,
+            _row(after, "借", "50.00", "1050.00", "SYN-Z")]
+    _, receipt = _put(client, cid, "table", "SYN-I7.csv", _file(*(rows[::-1] if reverse else rows)))
+    assert (receipt["ok"], receipt["rows_dup"]) == ((3, 1) if folded else (4, 0))
+    assert _paid(client, cid) == ((3, "1150.00", []) if folded else (4, "1250.00", []))
+    assert receipt["readings"].get(repeat.RECEIPT_KEY) == (repeat.POLICY if folded else None)
+
+
+@pytest.mark.parametrize("other,folded", [("SYN-PAY-001", True), ("SYN-PAY-002", False)])
+def test_overlapping_clocks_do_not_change_independent_number_evidence(client, make_case, other, folded):
+    cid = make_case("SYN D3 issued number")
+    head = [*HEAD[:-1], "交易流水号", ""]
+    first = _row("10:00", "借", "100.00", "900.00", serial="SYN-PAY-001")
+    second = _row("10:00", "借", "100.00", "900.00", serial=other)
+    credit = _row("10:00:30", "贷", "50.00", "950.00", "SYN-Z", serial="SYN-PAY-003")
+    _, receipt = _upload(client, cid, "SYN-D3.csv", _file(first, second, credit, head=head))
+    assert (receipt["ok"], receipt["rows_dup"]) == ((2, 1) if folded else (3, 0))
+    assert _paid(client, cid) == ((2, "150.00", []) if folded else (3, "250.00", []))
+    assert repeat.RECEIPT_KEY not in receipt["readings"]
+
+
+def test_a_strictly_later_witness_does_not_resolve_competing_balance_explanations(client, make_case):
+    # Entry 1000, closing 1200: omitting the third credit would close too.
+    cid = make_case("SYN I7 competing movement")
+    payment = _row("10:00", "贷", "100.00", "1200.00")
+    other = _row("10:00", "贷", "100.00", "1200.00", "SYN-W")
+    end = _row("10:01:00", "借", "50.00", "1150.00", "SYN-Z")
+    _, receipt = _upload(client, cid, "SYN-I7.csv", _file(OPENING, payment, payment, other, end))
+    assert (receipt["ok"], receipt["rows_dup"]) == (5, 0)
+    assert _paid(client, cid) == (5, "1350.00", [])
+
+
+def _use_former_clock_reading(old):
+    """Before v2 a written minute was compared as :00."""
+    from app.services import imports, upgrade_reread
+    old.setattr(repeat, "latest", lambda stamp, details: stamp)
+    old.setattr(repeat, "VERSION", 1)
+    old.setattr(repeat, "POLICY", "same-ledger-repeat-v1")
+    old.setitem(imports._READING_GATES, repeat.RECEIPT_KEY, (1, repeat.REPREVIEW))
+    old.setattr(upgrade_reread, "REREAD_GENERATION", 10)
+
+
+def test_v1_opening_preview_cannot_commit_a_different_number_of_payments(client, make_case, monkeypatch):
+    cid = make_case("SYN D3 earlier preview")
+    payment = _row("10:00", "借", "100.00", "900.00")
+    credit = _row("10:00:30", "贷", "50.00", "950.00", "SYN-Z")
+    with monkeypatch.context() as old:
+        _use_former_clock_reading(old)
+        view = _send(client, cid, "SYN-D3.csv", _file(payment, payment, credit))
+    job = _committed(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", repeat.REPREVIEW), job
+    assert _flows(client, cid) == []
+
+
+def test_v1_minute_repeat_keeps_its_receipt_through_package_reread_and_revert(client, make_case, monkeypatch):
+    from app.services import upgrade_reread
+    from test_cross_source_support import cold_reopen
+    from test_table_currency_region_lifecycle import receipt as saved_receipt
+    cid = make_case("SYN I7 earlier source")
+    payment = _row("10:00", "贷", "100.00", "1100.00")
+    end = _row("10:00:30", "借", "50.00", "1050.00", "SYN-Z")
+    with monkeypatch.context() as old:
+        _use_former_clock_reading(old)
+        view, receipt = _upload(client, cid, "SYN-I7.csv", _file(OPENING, payment, payment, end))
+    assert receipt["readings"][repeat.RECEIPT_KEY] == "same-ledger-repeat-v1"
+    assert _paid(client, cid) == (3, "1150.00", [])
+    prior = _records(cid, view["import_id"])
+    assert prior[4]["disposition"] == "duplicate"
+    _, restored = export_import(client, cid)
+    assert _paid(client, restored) == (3, "1150.00", [])
+    upgrade_reread.run_pending()
+    state = client.get(f"/api/v1/cases/{cid}/reread").json()
+    assert state["state"] == "current", state
+    assert (state["summary"]["added"], state["summary"]["by_currency"][0]["added_amount"]) == (1, "100.00")
+    cold_reopen(db)
+    assert _paid(client, cid) == (4, "1250.00", [])
+    assert _paid(client, restored) == (3, "1150.00", [])
+    assert saved_receipt(client, cid, view["import_id"]) == receipt
+    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert _paid(client, cid) == (3, "1150.00", [])
+    assert _records(cid, view["import_id"]) == prior
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_minute_can_land_between_two_payments_beyond_its_immediate_neighbour(client, make_case, reverse):
+    # In booking order the balance can run 1100 -> 1000 -> 900 -> 1000 -> 900 -> 950.
+    # The 10:00 credit can lie between the two 10:00:20 debits even though
+    # another row at 10:00:10 lies between their printed clock values.
+    cid = make_case("SYN I7 nonadjacent minute")
+    credit = _row("10:00", "贷", "100.00", "1000.00", "SYN-C")
+    debit = _row("10:00:20", "借", "100.00", "900.00")
+    rows = [credit, _row("10:00:10", "借", "100.00", "1000.00", "SYN-B"), debit, debit,
+            _row("10:00:30", "贷", "50.00", "950.00", "SYN-Z")]
+    _, receipt = _upload(client, cid, "SYN-I7.csv", _file(*(rows[::-1] if reverse else rows)))
+    assert (receipt["ok"], receipt["rows_dup"]) == (5, 0)
+    assert _paid(client, cid) == (5, "450.00", [])
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("clock", ["10:00", "10:00:20", None])
+def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(client, make_case, clock, terminal):
+    # Two debits are both compatible with a running balance of 900: the
+    # credit may have been booked between them, restoring the balance to 1000.
+    cid = make_case("SYN D3 competing credit")
+    credit = _row(clock, "贷", "100.00", "1000.00", "SYN-C")
+    if clock is None:
+        credit[0] = "2026-03-04"
+    debit = _row("10:00:20", "借", "100.00", "900.00")
+    rows = ([credit, _row("10:00:10", "借", "50.00", "1000.00", "SYN-B"), debit, debit] if terminal else
+            [debit, debit, _row("10:00:30", "贷", "50.00", "950.00", "SYN-B"), credit])
+    view, receipt = _upload(client, cid, "SYN-D3.csv", _file(*rows))
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
+    assert _paid(client, cid) == (4, "350.00", [])
+    assert {record["disposition"] for record in _records(cid, view["import_id"]).values()} == {"imported"}
+
+
+@pytest.mark.parametrize("scope", ["account", "currency", "later"])
+def test_a_disjoint_payment_does_not_block_an_opening_reprint(client, make_case, scope):
+    cid = make_case("SYN D3 separate ledger or time")
+    debit = _row("10:00:20", "借", "100.00", "900.00")
+    witness = _row("10:00:30", "贷", "50.00", "950.00", "SYN-B")
+    other = _row("10:00:40" if scope == "later" else "10:00", "贷", "100.00", "1050.00", "SYN-C")
+    if scope == "account":
+        other[1] = "SYN-OTHER"
+    if scope == "currency":
+        other[9] = "USD"
+    view, receipt = _upload(client, cid, "SYN-D3.csv", _file(debit, debit, witness, other))
+    assert (receipt["ok"], receipt["rows_dup"]) == (3, 1)
+    assert _records(cid, view["import_id"])[3]["disposition"] == "duplicate"
+    expected = [("CNY", "100.00"), ("CNY", "50.00"), ("USD" if scope == "currency" else "CNY", "100.00")]
+    assert sorted((row["currency"], row["amount"]) for row in _flows(client, cid)) == sorted(expected)
