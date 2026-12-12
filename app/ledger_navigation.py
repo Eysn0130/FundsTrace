@@ -354,21 +354,17 @@ def proven(case_id, account, anchor, direction):
                                order="desc" if before else "asc", limit=1)
     dated = _dated(case_id, [anchor, *boundary, *same_day])
     anchor_dated = int(anchor["id"]) in dated
+    minutes = _minutes(case_id, [anchor, *boundary, *same_day])
+    anchor_span = _clock_span(anchor, dated, minutes)
     # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
-    if any(anchor_dated or int(row["id"]) in dated for row in same_day):
+    if any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in same_day):
         return pending("order_unknown")
-    edge = edge_dated = None
-    if boundary:
-        edge = transaction_time.clock(boundary[0])
-        edge_dated = int(boundary[0]["id"]) in dated
-        # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
-        if edge == at:
-            return pending("order_unknown")
-    # The window (Mid 1 ruling A): the records of the other kind from the anchor
-    # to that boundary, the boundary's own time group whole (its whole day when it
-    # states only a date). Nothing past it bears on the decision.
-    far = None if edge is None else (datetime.combine(edge.date(), time.min) + (
-        timedelta() if before else timedelta(days=1, microseconds=-1)) if edge_dated else edge)
+    # Include the full uncertain boundary in either reading direction.
+    edge_span = _clock_span(boundary[0], dated, minutes) if boundary else None
+    far = None
+    if edge_span:
+        # A candidate stored at :00 may overlap a boundary later in that minute.
+        far = edge_span[0].replace(second=0, microsecond=0) if before else edge_span[1]
     # Records with a stated offset and bare ones share no clock: a record of the other basis that could
     # fall, under some local zone, between the reverse bound (the record of the other kind beyond which no
     # equal record of the anchor's kind competes) and the window's far end leaves the step unplaced
@@ -393,6 +389,10 @@ def proven(case_id, account, anchor, direction):
     if before and far is not None:
         today = [row for row in today if transaction_time.clock(row) >= far]
     dated |= _dated(case_id, [*today, *earlier])
+    minutes |= _minutes(case_id, [*today, *earlier])
+    if before and edge_span:
+        today = [r for r in today if _clock_span(r, dated, minutes)[1] >= edge_span[0]]
+        earlier = [r for r in earlier if _clock_span(r, dated, minutes)[1] >= edge_span[0]]
     # Records of the anchor's day whose order against it no clock proves are
     # placed by the posting order; with none, each may fall inside or outside
     # the window, and every placement is weighed (Mid 1 of the re-review).
@@ -401,7 +401,7 @@ def proven(case_id, account, anchor, direction):
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
-        if clock == at or anchor_dated or int(row["id"]) in dated:
+        if _overlap(anchor_span, _clock_span(row, dated, minutes)):
             pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
             if pair is None:
                 unplaced.append(row)
@@ -422,8 +422,7 @@ def proven(case_id, account, anchor, direction):
             return pending("order_unknown", rows)
         window = []
         for row in rows:
-            clock = transaction_time.clock(row)
-            if edge is not None and (clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date()):
+            if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes)):
                 return pending("order_unknown", rows)
             window.append(row)
         window = _source_ordered(case_id, window, before)
@@ -449,24 +448,21 @@ def proven(case_id, account, anchor, direction):
                 return pending("no_exact_amount", window)
             chosen, rule = [window[index] for index in verdict], "exact_sum"
             # A date-only record of the run may stand anywhere in its day.
-            reach = [transaction_time.clock(row) + (timedelta() if before or int(row["id"]) not in dated
-                                                     else timedelta(days=1, microseconds=-1)) for row in chosen]
+            reach = [_clock_span(row, dated, minutes)[0 if before else 1] for row in chosen]
             last = min(reach) if before else max(reach)
-            low, high = (last, at) if before else (at, last)
+            low, high = (last, anchor_span[1]) if before else (anchor_span[0], last)
             # Another currency's record between: one that states only its date may stand anywhere in its day.
             foreign = _ledger_records(case_id, account, anchor, "any", ">=", datetime.combine(low.date(), time.min),
                                       until=datetime.combine(high.date(), time.max), other_currency=True)
             foreign_dated = _dated(case_id, foreign)
-            if any(int(row["id"]) in foreign_dated or low <= transaction_time.clock(row) <= high for row in foreign):
+            foreign_minutes = _minutes(case_id, foreign)
+            if any(_overlap((low, high), _clock_span(row, foreign_dated, foreign_minutes)) for row in foreign):
                 return pending("no_exact_amount", window)
         # Another ledger of the case may record the account's money moving between the anchor and the chosen
         # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
         # the step is then not proven (second external review of 2026-12-10, item 1).
         # A record that states only its date may stand anywhere in its day (anchor and chosen alike).
-        stated = _dated(case_id, [anchor, *chosen])
-        ends = [(datetime.combine(clock.date(), time.min), datetime.combine(clock.date(), time.max))
-                if int(row["id"]) in stated else (clock, clock)
-                for row in [anchor, *chosen] for clock in [transaction_time.clock(row)]]
+        ends = [_clock_span(row, dated, minutes) for row in [anchor, *chosen]]
         # A record of another ledger that may be the anchor's or a chosen record's own counterpart, not folded
         # with it, may as well be another transfer: it counts too (the pair waits with its dot).
         shown = [int(row["id"]) for row in [anchor, *chosen]]
@@ -690,6 +686,14 @@ def _sum_verdict(case_id, window, amounts, amount, dated):
     anchor makes it, ``"order_unknown"`` when the answer depends on an order
     nobody stated (B2, Mid 1), or None past a budget (L4)."""
     timed = [index for index, row in enumerate(window) if int(row["id"]) not in dated]
+    minutes = _minutes(case_id, [window[index] for index in timed])
+    if minutes:
+        for i in timed:
+            if int(window[i]["id"]) in minutes and any(
+                    transaction_time.clock(window[i]) != transaction_time.clock(window[j])
+                    and _overlap(_clock_span(window[i], dated, minutes), _clock_span(window[j], dated, minutes))
+                    for j in timed):
+                return "order_unknown"
     groups = _unordered_groups(case_id, [window[index] for index in timed])
     group_of = {timed[position]: number for number, group in enumerate(groups) for position in group}
     timed_set = set(timed)
@@ -775,9 +779,21 @@ def _dated(case_id, rows):
     return {int(key) for key in time_precision.day_only(case_id, stamps)} if stamps else set()
 
 
-def _possibly_before(x, x_dated, y, y_dated):
-    """Whether a record at ``x`` may come before (or with) one at ``y``: a date-only one may be anywhere in its day."""
-    return x <= y or (x_dated or y_dated) and x.date() == y.date()
+def _minutes(case_id, rows):
+    return time_precision.whole_minutes(case_id, {int(r["id"]): transaction_time.clock(r) for r in rows})
+
+
+def _clock_span(row, dated, minutes):
+    stamp = transaction_time.clock(row)
+    if int(row["id"]) in dated:
+        return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
+    if int(row["id"]) in minutes:
+        return stamp, stamp.replace(second=59, microsecond=999999)
+    return stamp, stamp
+
+
+def _overlap(left, right):
+    return left[0] <= right[1] and right[0] <= left[1]
 
 
 def _reverse_bound(case_id, account, anchor, before, at, anchor_dated=False):
@@ -790,7 +806,10 @@ def _reverse_bound(case_id, account, anchor, before, at, anchor_dated=False):
     edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
                            order="asc" if before else "desc", limit=1)
     dated = _dated(case_id, edge)
-    if edge and (anchor_dated or int(edge[0]["id"]) in dated) and transaction_time.clock(edge[0]).date() == at.date():
+    minutes = _minutes(case_id, [anchor, *edge])
+    if anchor_dated:
+        dated.add(int(anchor["id"]))
+    if edge and _overlap(_clock_span(anchor, dated, minutes), _clock_span(edge[0], dated, minutes)):
         # Not certainly beyond the anchor: the bound is the nearest one on another day.
         edge = _ledger_records(case_id, account, anchor, other, ">=" if before else "<",
                                day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
@@ -810,7 +829,6 @@ def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_da
     day = datetime.combine(at.date(), time.min)
     edge, dated = _reverse_bound(case_id, account, anchor, before, at, anchor_dated)
     bound = transaction_time.clock(edge[0]) if edge else None
-    bound_dated = bool(edge) and int(edge[0]["id"]) in dated
     far = datetime.combine(bound.date(), time.min) + (timedelta(days=1, microseconds=-1) if before else timedelta()) if edge else None
     near = day if before else day + timedelta(days=1, microseconds=-1)
     low, high = (near, far) if before else (far, near)
@@ -818,13 +836,17 @@ def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_da
     rows = [row for row in rows if money_decimal(row["amount"]) == amount]
     dated |= _dated(case_id, rows)
 
+    minutes = _minutes(case_id, [anchor, *edge, *rows])
+    if anchor_dated:
+        dated.add(int(anchor["id"]))
+    start = _clock_span(anchor, dated, minutes)
+    end = _clock_span(edge[0], dated, minutes) if edge else None
+
     def competes(row):
-        clock, row_dated = transaction_time.clock(row), int(row["id"]) in dated
+        span = _clock_span(row, dated, minutes)
         if before:
-            return (_possibly_before(at, anchor_dated, clock, row_dated)
-                    and (bound is None or _possibly_before(clock, row_dated, bound, bound_dated)))
-        return (_possibly_before(clock, row_dated, at, anchor_dated)
-                and (bound is None or _possibly_before(bound, bound_dated, clock, row_dated)))
+            return start[0] <= span[1] and (end is None or span[0] <= end[1])
+        return span[0] <= start[1] and (end is None or end[0] <= span[1])
     return [row for row in rows if competes(row)]
 
 
