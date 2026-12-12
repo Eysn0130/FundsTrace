@@ -603,7 +603,7 @@ async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApp
 
     with imports._naming_redo_preview():
         result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
-                                                body.column_decisions)
+                                                body.column_decisions, body.preview_only, body.ready_revision)
     if not result["committed"]:
         _ask_columns(request, result["preview"])
     return result

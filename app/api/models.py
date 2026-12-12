@@ -1016,6 +1016,8 @@ class ImportSession(ContractModel):
     upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+    # A pending preview will replace this source on commit, including after reopening.
+    replaces_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RereadFact(ContractModel):
@@ -2098,6 +2100,9 @@ class ColumnUseDecision(ContractModel):
 class ColumnApplyRequest(ContractModel):
     """Use late 2+1 suggestions of an imported preview: the source is read again with them."""
     column_decisions: Annotated[list[ColumnDecisionChoice], Field(min_length=1, max_length=64)]
+    # A host acquires its write lease against the replacement's ready import ID.
+    preview_only: bool = Field(default=False, strict=True)
+    ready_revision: ReadyEvidenceRevision | None = None
 
 
 class ColumnApplyResult(ContractModel):

@@ -4894,6 +4894,8 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    from .decisions.import_queue import COMMITTED_REVISION
+
     _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
@@ -4908,6 +4910,13 @@ def list_sessions(case_id, limit=100, import_id=None):
         if request.get(UPGRADE_REREAD_KEY) and row["stage"] != "done":
             continue  # its case-level re-read status shows the progress
         available = _source_available(row)
+        saved = {k: v for k, v in request.items() if not k.startswith("_")} if "mode" in request else None
+        replacing = request.get(REREAD_REPLACES_KEY) if row["stage"] in ("ready", "error") else None
+        if replacing and saved and row["stage"] == "ready":
+            saved["ready_revision"] = (request.get(import_ready_evidence._KEY) or {}).get("revision")
+        if saved and row["stage"] == "done" and row["surface"] == "v1" and request.get(COMMITTED_REVISION):
+            # Reopen late column suggestions for the exact revision this session imported.
+            saved["ready_revision"] = request[COMMITTED_REVISION]
         items.append({"case_id": str(cid), "import_id": row["import_id"], "surface": row["surface"],
                       "filename": row["filename"], "mode": row["mode"], "mapping": json.loads(row["mapping_json"]),
                       "stage": row["stage"], "source_state": row["source_state"],
@@ -4918,8 +4927,8 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "resumed_after_restart": _resumed(row), "resumed_notice": _resumed_notice(row),
                       "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
                       "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
-                      "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
-                                 if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
+                      **({"replaces_source_id": replacing} if replacing else {}),
+                      "request": saved,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
 
