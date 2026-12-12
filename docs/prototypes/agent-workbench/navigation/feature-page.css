@@ -1,4 +1,3 @@
-@import url("../loading.css");
 @import url("/static/appearance.css") layer(funds);
 *{box-sizing:border-box}
 :root{--hairline:color-mix(in srgb,var(--text-primary) 11%,transparent);--page:var(--surface-input);--plate:var(--surface-raised)}

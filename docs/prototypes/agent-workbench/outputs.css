@@ -1,4 +1,3 @@
-@import url("loading.css");
 /* 本案文件: the rail entry, its menu (the shared popover menu look) and the page that hosts upstream's document area.
    Colours only from appearance.css; file-type glyphs are upstream's. */
 #appRail > .op-rail, #appRail .cf-pin {position:relative}
