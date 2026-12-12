@@ -1,0 +1,160 @@
+// Disposable GitHub Windows runner, verified NSIS install. No live profiles or model inference.
+import { chromium } from 'playwright-core';
+import { spawn } from 'node:child_process';
+import { promises as fs, createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
+import assert from 'node:assert/strict';
+
+assert.equal(process.platform,'win32');
+assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+assert.equal(process.env.GITHUB_ACTIONS,'true');
+const install=path.join(process.env.RUNNER_TEMP,'FTModelTest');
+const root=path.join(process.env.LOCALAPPDATA,'FundsTrace','models');
+const files=JSON.parse(await fs.readFile('desktop/model-manifest.json','utf8')).files;
+const first=files[0], local=path.join(root,first.name);
+const nativeDialog=fileURLToPath(new URL('choose-verified-model.ps1',import.meta.url));
+let stage='launch', child, browser, page, state;
+const phase=label=>{ stage=label; console.log('FTQA',stage); };
+async function until(read,limit=180000) {
+  const end=Date.now()+limit;
+  while (Date.now()<end) {
+    if (child?.exitCode!==null) throw Error('exit');
+    const result=await read();
+    if (result) return result;
+    await delay(240);
+  }
+  throw Error('timeout');
+}
+async function start() {
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(FUND_|FUNDS_TRACE_|ELECTRON_|NODE_OPTIONS|GH_|GITHUB_TOKEN)/i.test(k)));
+  child=spawn(path.join(install,'FundsTrace.exe'), ['--remote-debugging-port=0','--remote-debugging-address=127.0.0.1'],
+    {cwd:install,env,stdio:['ignore','ignore','pipe']});
+  let url,tail='';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data',chunk=>{
+    if(url)return;
+    tail=(tail+chunk).slice(-4096);
+    url=tail.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+)\s/)?.[1];
+  });
+  browser=await chromium.connectOverCDP(await until(()=>url,60000));
+  page=await until(()=>browser.contexts().flatMap(ctx=>ctx.pages()).find(p=>/^http:\/\/127\.0\.0\.1:\d+\/\?/.test(p.url())));
+  await page.waitForFunction(()=>!!window.fundsWorkbenchReady && !!window.FundsDesktopModels,null,{timeout:240000});
+  await until(async()=>!['verifying','unavailable'].includes((await snapshot()).phase));
+}
+async function snapshot(){
+  state=await page.evaluate(()=>window.FundsDesktopModels.state());
+  return state;
+}
+async function panel(){
+  const menu=page.locator('#fundsModelPanel');
+  if (!await menu.isVisible()) await page.locator('funds-desktop-models .funds-model-button').click();
+  await menu.waitFor({state:'visible'});
+  return menu;
+}
+async function action(name){
+  const menu=await panel();
+  await menu.locator('button[data-action="'+name+'"]').click({timeout:15000});
+}
+async function stop(){
+  if(!child || child.exitCode!==null)return;
+  const shutdown=once(child,'exit');
+  if(browser){
+    const cdp=await browser.newBrowserCDPSession();
+    await cdp.send('Browser.close').catch(()=>{});
+  }
+  await Promise.race([shutdown,delay(20000,0,{ref:false})]);
+  if(child.exitCode===null){
+    const close=spawn('pwsh',['-NoProfile','-NonInteractive','-Command','(Get-Process -Id '+child.pid+').CloseMainWindow()'],{stdio:'ignore'});
+    await once(close,'exit');
+    await Promise.race([shutdown,delay(30000,0,{ref:false})]);
+  }
+  assert.equal(child.exitCode,0);
+  await browser?.close().catch(()=>{});
+  browser=null;
+}
+async function verify(file) {
+  const p=path.join(root,file.name);
+  assert.equal((await fs.stat(p)).size,file.bytes);
+  const hash=createHash('sha256');
+  for await(const bytes of createReadStream(p))hash.update(bytes);
+  assert.equal(hash.digest('hex'),file.sha256);
+}
+async function progress() {
+  const chunks=JSON.parse(await fs.readFile(local+'.part.json','utf8')).written;
+  return chunks.reduce((n,x)=>n+x,0);
+}
+try {
+  console.log('FTQA memory MiB',Math.floor(os.totalmem()/2**20));
+  await start();
+  if(os.totalmem()<14*2**30){
+    assert.equal(state.phase,'unsupported');
+    assert.equal(await (await panel()).locator('button:visible').count(),0);
+    phase('low-memory warning only');
+    throw Error('low-memory');
+  }
+  phase('entry shown');
+  const menu=await panel();
+  const auto=menu.locator('[role=switch]');
+  if(await auto.isChecked())await auto.uncheck();
+  await until(async()=>!(await snapshot()).auto);
+  if(['idle','paused','error'].includes(state.phase)) await action('start');
+  phase('downloading signed-off public weights');
+  await until(async()=>{
+    const cur=await snapshot();
+    if(cur.phase==='error')throw Error('download');
+    return cur.phase==='downloading' && cur.percent>=0.3;
+  },240000);
+  await action('pause');
+  await until(async()=>(await snapshot()).phase==='paused');
+  const count=await progress();
+  assert(count>0 && count<first.bytes);
+  await delay(1200);
+  assert.equal(await progress(),count);
+  console.log('FTQA paused at bytes',count);
+  await action('start');
+  await until(async()=>{
+    const cur=await snapshot();
+    if(cur.phase==='error')throw Error('resume');
+    return cur.ready>0 || await progress().catch(()=>0)>count;
+  });
+  phase('resumed');
+  let percent=0;
+  await until(async()=>{
+    const cur=await snapshot();
+    if(cur.phase==='error')throw Error('transfer');
+    if(cur.percent>=percent+10){percent=cur.percent; console.log('FTQA progress',percent);}
+    return cur.phase==='ready';
+  },2400000);
+  await page.locator('funds-desktop-models').waitFor({state:'hidden'});
+  for(const file of files)await verify(file);
+  phase('three hashes match and entry hidden');
+  await stop();
+  const offline=path.join(process.env.RUNNER_TEMP,first.name);
+  await fs.rename(local,offline);
+  phase('reopen with first weight absent');
+  await start();
+  assert.equal(state.ready,2);assert.equal(state.auto,false);
+  const restored=await panel();
+  phase('native picker');
+  const picker=spawn('pwsh',['-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:'ignore'});
+  const chosen=once(picker,'exit');
+  await restored.locator('.funds-model-actions button:not(.primary)').click({timeout:30000});
+  assert.equal((await chosen)[0],0);
+  await until(async()=>(await snapshot()).phase==='ready');
+  assert.equal(state.importCode,'IMPORTED');
+  assert.equal(state.ready,3);
+  await page.locator('funds-desktop-models').waitFor({state:'hidden'});
+  await verify(first);
+  phase('offline import passed and entry hidden');
+  await stop();
+  phase('passed');
+} catch {
+  console.log('FTQA failed',stage,state?.phase,state?.percent,state?.errorCode,state?.importCode);
+  process.exitCode=1;
+  await stop().catch(()=>{ if(child?.exitCode===null)child.kill(); });
+}
