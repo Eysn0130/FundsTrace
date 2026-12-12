@@ -114,6 +114,13 @@ async function progress() {
   const chunks=JSON.parse(await fs.readFile(local+'.part.json','utf8')).written;
   return chunks.reduce((n,x)=>n+x,0);
 }
+async function choose(offline) {
+  phase('native picker');
+  const picker=spawn('pwsh',['-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:['ignore','inherit','inherit']});
+  const chosen=once(picker,'exit');
+  await click('#fundsModelPanel .funds-model-actions button:not(.primary)');
+  const picked=(await chosen)[0];console.log('FTQA owned file picker exit',picked);assert.equal(picked,0);
+}
 async function checkFrozenBackend() {
   phase('preview one synthetic CSV through the installed workbench');
   const source='交易时间,交易金额,标记,账号,对方\n2026-01-01 10:00:00,100.25,J,SYN-A,SYN-B\n\n2026-01-01 10:05:00,22.50,D,SYN-A,SYN-C\n2026-01-01 10:07:00,3.00,J,SYN-A,\n2026-01-01 10:09:00,4.00,D,SYN-A,SYN-D\n';
@@ -166,6 +173,12 @@ try {
   await panel();
   if(state.auto)await click('#fundsModelPanel [role=switch]');
   await until(async()=>!(await snapshot()).auto);
+  const invalid=path.join(process.env.RUNNER_TEMP,'SYN-invalid.gguf');
+  await fs.writeFile(invalid,'synthetic negative control',{flag:'wx'});
+  await choose(invalid);
+  await until(async()=>(await snapshot()).importCode==='IMPORT_UNKNOWN',15000);
+  assert.equal(state.ready,0);
+  phase('invalid file refused and no weights loaded');
   if(['idle','paused','error'].includes(state.phase)) await action('start');
   phase('downloading signed-off public weights');
   await until(async()=>{
@@ -211,11 +224,7 @@ try {
   },90000);
   assert.equal(state.ready,2);assert.equal(state.auto,false);
   await panel();
-  phase('native picker');
-  const picker=spawn('powershell.exe',['-STA','-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:['ignore','inherit','inherit']});
-  const chosen=once(picker,'exit');
-  await click('#fundsModelPanel .funds-model-actions button:not(.primary)');
-  const picked=(await chosen)[0];console.log('FTQA owned file picker exit',picked);assert.equal(picked,0);
+  await choose(offline);
   await until(async()=>(await snapshot()).phase==='ready');
   assert.equal(state.importCode,'IMPORTED');
   assert.equal(state.ready,3);
