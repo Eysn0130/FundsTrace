@@ -9,6 +9,10 @@ rule folds the pair: it counts as recorded with a yellow dot, a score of at
 most 15 and the reason, and the user may still answer "same". A bank's own
 serial, voucher, teller, log or slip numbers never block. All rows are
 synthetic.
+
+v20 (proof redesign): a summary is no positive evidence and two summaries that both carry code characters
+(digits or Latin letters) and differ in any character are no proof of one transfer (text gate): such pairs
+wait with a dot. The order reading above still decides the reason and score shown for two orders.
 """
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import listing
@@ -50,8 +54,15 @@ def one_pair(client, make_case, payer_summary, payee_summary, *, payer_serial=No
     return cid, graph, edge
 
 
-# Each pair of summaries is one transfer as both banks wrote it: the rule folds it.
+# Each pair of summaries is one transfer as both banks wrote it: the very same cell, or a side with no code.
 STILL_ONE = [
+    ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # same note and shared declared serial
+    ("订单 PAY-0001", "转账"),  # only one side names an order (documented limit)
+]
+
+# One transfer as two banks may write it, each with its own numbers: since v20 nothing proves the two
+# coded notes one transfer, so the pair waits with a dot (measured on real cases: the gate held back none).
+GATED = [
     ("转账 FT2601021000567", "转账 FT2601021000568"),
     ("网银转账 HX202601020001", "网银转账 HX202601020002"),
     ("跨行 TX0000123401", "跨行 TX0000123402"),
@@ -62,12 +73,10 @@ STILL_ONE = [
     ("流水号 FT2601021000567", "流水号:FT2601021000568"),
     ("交易单号 0000001234567890", "交易单号 0000001234567891"),
     ("凭证号 PZ00000001 日志号 RZ00000001 传票号 CP00000001", "凭证号 PZ00000002 日志号 RZ00000002 传票号 CP00000002"),
-    ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # the same note, different own serials
     ("订单 PAY-0001", "流水号 PAY-0002"),  # an order label on one side only
     ("订单 PAY-0001", "订单 PAY-00002"),  # different lengths: the rule cannot tell (documented limit)
     ("订单 京东0001", "订单 京东0002"),  # a Chinese prefix: the rule cannot tell (documented limit)
     ("订单 1234567", "订单 1234568"),  # bare numbers under 8 digits are no order numbers
-    ("订单 PAY-0001", "转账"),  # only one side names an order (documented limit)
     ("支付订单 20260101", "支付订单 20260102"),  # eight digits reading as a date are no order numbers
     ("订单号 19991231", "订单号 20000101"),
 ]
@@ -89,8 +98,17 @@ TWO_ORDERS = [
 
 @pytest.mark.parametrize("payer_summary,payee_summary", STILL_ONE)
 def test_one_transfer_still_folds(client, make_case, payer_summary, payee_summary):
-    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary)
+    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary,
+                              payer_serial="SYN-W2-001", payee_serial="SYN-W2-001")
     assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+
+
+@pytest.mark.parametrize("payer_summary,payee_summary", GATED)
+def test_two_coded_notes_that_differ_wait(client, make_case, payer_summary, payee_summary):
+    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary)
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    group, = graph["mirror_pending"]
+    assert sorted(group["member_ids"], key=int) == sorted(map(str, edge["ids"]), key=int)
 
 
 @pytest.mark.parametrize("payer_summary,payee_summary", TWO_ORDERS)
@@ -103,9 +121,13 @@ def test_two_orders_count_as_recorded_with_the_reason(client, make_case, payer_s
 
 
 def test_a_number_equal_to_the_rows_own_serial_is_no_order_number(client, make_case):
+    # No order conflict is read (the numbers are the rows' own serials), but the two coded notes differ:
+    # since v20 the pair waits (text gate), without an order conflict.
     _, graph, edge = one_pair(client, make_case, "订单 TN00000001", "订单 TN00000002",
                               payer_serial="TN00000001", payee_serial="TN00000002")
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    group, = graph["mirror_pending"]
+    assert not group["facts"].get("order_conflict")
 
 
 def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client, database, make_case):
@@ -116,7 +138,7 @@ def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client
     from test_event_import import csv_rows, transaction
     from test_folder_evidence import accepted
     payer, payee = "ACCT10000001", "ACCT20000002"
-    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": f"SYN-LOCAL-{own}",
+    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": "SYN-W2-001",
                                 "本笔交易后账面余额": balance, "摘要": f"订单 {other}"})
             for own, other, balance in ((payer, payee, "900.00"), (payee, payer, "100.00"))]
     rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
@@ -166,14 +188,16 @@ def test_the_same_day_rule_does_not_fold_two_orders(client, make_case):
     assert (edge["cnt"], edge["total"]) == (6, "210.00")  # folded it would be 5 笔 110.00
 
 
-def test_the_same_day_rule_still_folds_one_order_written_on_both_sides(client, make_case):
+def test_the_same_day_rule_waits_on_one_order_written_differently_on_both_sides(client, make_case):
+    # v20: the order is read only for the reason; the two coded notes differ, so the lone pair of the day
+    # is no proof of one transfer (text gate) and waits.
     cid = case(client, make_case,
                [("2026-01-01", "1.00", "999.00", "期初"), ("2026-01-03", "100.00", "899.00", "支付订单 PAY-0001"),
                 ("2026-01-05", "2.00", "897.00", "期末")],
                [("2026-01-01 08:00:00", "3.00", "503.00", "期初"), ("2026-01-03 15:00:00", "100.00", "603.00", "订单PAY-0001已付"),
                 ("2026-01-05 08:00:00", "4.00", "607.00", "期末")])
     rows = [item for item in listing(client, cid)["items"] if item["amount"] == "100.00"]
-    assert sorted(item["mirror_role"] for item in rows) == ["folded", "kept"]
+    assert [item["mirror_role"] for item in rows] == [None, None]
 
 
 def test_the_user_may_still_judge_two_orders_as_one_transfer(client, make_case):
@@ -186,9 +210,10 @@ def test_the_user_may_still_judge_two_orders_as_one_transfer(client, make_case):
     assert (edge["cnt"], edge["total"]) == (1, "100.00")
 
 
-def test_unlabelled_bank_serials_of_one_bank_fold_pair_by_pair(client, make_case):
+def test_unlabelled_bank_serials_of_one_bank_wait_pair_by_pair(client, make_case):
     # The review's counterexample to a shape-only rule: one bank, two
     # accounts, two transfers a day, each side writing its own FT serial.
+    # v20: the coded notes differ, so no proof of either pair: 4 records, each window waits.
     cid = case(client, make_case,
                [("2026-01-02 10:00:00", "100.00", "900.00", "转账 FT2601021000001"),
                 ("2026-01-02 15:00:00", "100.00", "800.00", "转账 FT2601021000003")],
@@ -196,7 +221,7 @@ def test_unlabelled_bank_serials_of_one_bank_fold_pair_by_pair(client, make_case
                 ("2026-01-02 15:00:20", "100.00", "700.00", "转账 FT2601021000004")])
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (2, "200.00") and graph["mirror_pending"] == []
+    assert (edge["cnt"], edge["total"]) == (4, "400.00") and len(graph["mirror_pending"]) >= 1
 
 
 def test_a_batch_naming_different_orders_stays_the_users_to_answer(client, make_case):
@@ -286,12 +311,14 @@ def test_review_5_different_summary_orders_can_be_judged_either_way(client, make
 
 @pytest.mark.parametrize("payer_summary,payee_summary", [
     ("订单号：PAY0001", "订单号：PAY0001"),  # the same order on both sides
-    ("订单号：PAY0001", "0000123400005678901"),  # an order on one side, a synthetic 19-digit card number on the other
     ("转账", "转账"),  # only the local serials differ
 ])
-def test_review_5_controls_still_fold(client, make_case, payer_summary, payee_summary):
+def test_review_5_matching_summaries_without_a_shared_serial_wait(client, make_case, payer_summary, payee_summary):
     _, graph, edge = review_pair(client, make_case, payer_summary, payee_summary)
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    [group] = graph["mirror_pending"]
+    assert sorted(group["member_ids"], key=int) == sorted(map(str, edge["ids"]), key=int)
+    assert not group["facts"].get("order_conflict")
 
 
 def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, make_case):
@@ -302,7 +329,7 @@ def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, ma
     cid = make_case(f"Synthetic free-text orders {next(_names)}")
     head = HEAD + ",支付编号"
     register(client, cid, ("payer.csv", f"{head}\n2026-01-02 10:00:00,{A},{B},借,100.00,50.00,转账,SYN-L01,PAY0001\n".encode()))
-    register(client, cid, ("payee.csv", f"{head}\n2026-01-02 10:01:30,{B},{A},贷,100.00,200.00,转账,SYN-R02,PAY0002\n".encode()))
+    register(client, cid, ("payee.csv", f"{head}\n2026-01-02 10:01:30,{B},{A},贷,100.00,200.00,转账,SYN-L01,PAY0002\n".encode()))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()

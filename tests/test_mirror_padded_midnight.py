@@ -18,9 +18,13 @@ def case(client, make_case, first, day):
     """Both ledgers span 2026-01-01..2026-01-05; the shared 100.00 lies on ``day``."""
     cid = make_case("Synthetic written midnight mirror")
     other = "2026-01-05" if day != "2026-01-05" else "2026-01-03"
-    payer = sorted([(first, "1.00", "999.00"), (f"{other} 00:00:00", "2.00", "997.00"), (f"{day} 00:00:00", "100.00", "897.00")])
-    payee = sorted([("2026-01-01 08:00:00", "3.00", "503.00"), (f"{other} 08:00:00", "4.00", "507.00"),
-                    (f"{day} 10:00:00", "100.00", "607.00")])
+    # Post-transaction balances follow chronological order, including the middle-day control.
+    middle = day < other
+    payer = sorted([(first, "1.00", "999.00"), (f"{other} 00:00:00", "2.00", "897.00" if middle else "997.00"),
+                    (f"{day} 00:00:00", "100.00", "899.00" if middle else "897.00")])
+    payee = sorted([("2026-01-01 08:00:00", "3.00", "503.00"),
+                    (f"{other} 08:00:00", "4.00", "607.00" if middle else "507.00"),
+                    (f"{day} 10:00:00", "100.00", "603.00" if middle else "607.00")])
     register(client, cid, date_ledger("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", payer))
     register(client, cid, date_ledger("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", payee))
     track_all(client, cid)

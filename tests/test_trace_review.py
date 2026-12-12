@@ -881,6 +881,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     for row, balance in zip(pending, ("8400.00", "10100.00"), strict=True):
         row.update({header: "" for header in event_resolution.HEADERS.values()})
         row["本笔交易后账面余额"] = balance
+        row["交易流水号"] = "SYN-V6-PENDING"
     credits = [transaction("SYN-A", **{"付款账号": "SYN-C", "收款账号": "SYN-A",
         "交易流水号": "SYN-V6-CREDIT", "交易时间": "2026-01-01 09:42:00", "交易金额": "8000.00",
         **{header: "" for header in event_resolution.HEADERS.values()}})]

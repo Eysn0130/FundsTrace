@@ -298,6 +298,9 @@ def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_c
                   ["2030-01-02 11:00:00", A, D, "5.00", "CNY", "转账"]]
         b_rows = [["2030-01-02 10:00:30", B, A, "20.00", "CNY", "转账"],
                   ["2030-01-02 12:00:00", B, E, "-3.00", "CNY", "转账"]]
+    headers = [*headers, "交易流水号"]
+    a_rows = [[*a_rows[0], "SYN-AB-001"], [*a_rows[1], "SYN-DA-002"]]
+    b_rows = [[*b_rows[0], "SYN-AB-001"], [*b_rows[1], "SYN-BE-003"]]
     a_view, _ = _import(client, case_id, "A.csv", _csv(headers, a_rows))
     b_view, _ = _import(client, case_id, "B.csv", _csv(headers, b_rows))
 

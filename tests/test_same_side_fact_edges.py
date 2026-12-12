@@ -21,7 +21,7 @@ import pytest
 from test_cross_source_support import register
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import track_all
-from test_same_side_split_edges import FILES, LEDGER, TOTAL, _answer_rule_pair, _judge, _keeping, _kept, _rows, _view
+from test_same_side_split_edges import FILES, TOTAL, _answer_rule_pair, _judge, _keeping, _kept, _rows, _view
 
 PAYER = FILES["P"][1]
 
@@ -29,15 +29,15 @@ PAYER = FILES["P"][1]
 def _files(q_time="10:00:00", c_time="11:00:00", receipt=None):
     """E in the folder (with the payee's evidence receipt R at ``receipt``, if given), Q at ``q_time``
     (none when None) and C at ``c_time``; _build adds P."""
-    folder = LEDGER + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n"
+    folder = FILES["E"][1].decode()
     if receipt is not None:
-        folder += f"2026-01-02 {receipt},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-1\n"
+        folder += f"2026-01-02 {receipt},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-1,SYN-XFER-01\n"
     files = {"E": ("ledger.csv", folder.encode()),
              "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
                                   f"2026-01-02 {c_time},SYN-B-0002,SYN-C-0003,借,100.00\n").encode())}
     if q_time is not None:
-        files["Q"] = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
-                                    f"2026-01-02 {q_time},SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode())
+        files["Q"] = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
+                                    f"2026-01-02 {q_time},SYN-B-0002,SYN-A-0001,贷,100.00,600.00,SYN-XFER-01\n").encode())
     return files
 
 

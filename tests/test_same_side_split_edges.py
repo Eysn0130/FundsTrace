@@ -20,21 +20,20 @@ from test_ledger_mirror_pairs import track_all
 from test_mirror_pending_groups import export_import
 from test_same_side_pending import _group
 
-HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号,交易流水号\n"
 FILES = {
-    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n").encode()),
-    "P": ("payer.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode()),
-    "Q": ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
-                        "2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode()),
+    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23,SYN-XFER-01\n").encode()),
+    "P": ("payer.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123,SYN-XFER-01\n").encode()),
+    "Q": ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
+                        "2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,600.00,SYN-XFER-01\n").encode()),
     "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
                          "2026-01-02 11:00:00,SYN-B-0002,SYN-C-0003,借,100.00\n").encode()),
 }
 # Evidence first (E has the smaller ID) and plain first (P has).
 ORDERS = ["EPQC", "PEQC"]
-# The record kept for E≡P follows the original rows (member digest first), not
-# the import order. These bytes of P keep P; with a blank CRLF line appended,
-# E is kept, so both records carry the payment in one case each.
-KEPT = {"plain": b"", "evidence": b"\r\n"}
+# Blank lines change the member digest without changing its rows. These two
+# forms keep P and E respectively, regardless of the order of imports.
+KEPT = {"plain": b"", "evidence": b"\n\n"}
 TOTAL = lambda count: [{"currency": "CNY", "amount": f"{count}00.00"}]
 
 
@@ -271,16 +270,18 @@ def _pending_pair(client, cid, names):
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
-def test_a_payment_meeting_payee_records_on_two_relations_pairs_the_one_the_ranking_prefers(client, database, make_case, kept):
-    """R2 10 seconds after the payment, Q1 40: the least squared seconds pair it with R2 (Q1 alone), 200.
-
-    On 479c9dd the raw relation came first in a fixed order and took Q1."""
+def test_a_payment_meeting_payee_records_on_two_relations_waits_with_both(client, database, make_case, kept):
+    """R2 10 seconds after the payment, Q1 40: one payment (its two records judged one) against two payee
+    records across its relations. The payment counts once, the payee records twice: unequal counts fold
+    nothing (P0-M, v19), so both pairs wait, 300. Through v18 the least squared seconds paired it with R2
+    (Q1 alone, 200); on 479c9dd the raw relation came first in a fixed order and took Q1."""
     files = _two_payees(("10:00:10", "SYN-Q-2"), ("10:00:40", "SYN-Q-1"))
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept)
         _judge(client, cid)
         assert _two_state(client, database, cid) == {
-            "count": 2, "totals": TOTAL(2), "paired": ["ledger.csv#3"], "mirror_dots": [], "same_side_dots": []}, (order, kept)
+            "count": 3, "totals": TOTAL(3), "paired": [],
+            "mirror_dots": [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], "same_side_dots": []}, (order, kept)
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
@@ -316,15 +317,17 @@ def _payee_pair_files():
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
 def test_the_payees_two_records_judged_one_as_well_end_at_one_payment_paired(client, database, make_case, kept):
-    """E≡P, then R2≡Q1: one transfer of 100, paired, nothing open."""
+    """E≡P, then R2≡Q1. Through v19 one transfer of 100, paired. From v20 both payments are judged one
+    across two relations (joint payments), and no rule folds a window holding one: two records, 200, each
+    relation's window waits for the user."""
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, _payee_pair_files(), order, kept)
         _judge_rows(client, cid, PAYER)
         assert _two_state(client, database, cid)["count"] == 3, (order, kept)
         _judge_rows(client, cid, {"ledger.csv#3", "payee.csv#2"})
         state = _two_state(client, database, cid)
-        assert (state["count"], state["totals"], state["mirror_dots"], state["same_side_dots"]) == (1, TOTAL(1), [], []), state
-        assert len(state["paired"]) == 1 and state["paired"][0] in {"ledger.csv#3", "payee.csv#2"}, state
+        assert (state["count"], state["totals"], state["paired"], state["same_side_dots"]) == (2, TOTAL(2), [], []), state
+        assert state["mirror_dots"] == [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], state
 
 
 def _judge_rows(client, cid, names):
@@ -347,7 +350,7 @@ def test_an_answer_the_payment_cannot_hold_with_another_is_marked_dormant_until_
         client, database, make_case):
     """Ruling on 479c9dd, Q4, reached through the API.
 
-    The rule pairs P–Q1 and E–R2; the user confirms both ("same"), then judges E≡P. Q1 and R2 are
+    The user identifies P–Q1 and E–R2 in their two pending groups ("same"), then judges E≡P. Q1 and R2 are
     an open same-side pair (they may be one receipt), so B2 lets it through; until they are judged
     one, the payment can be the same transfer as one of them only: the later answer (E–R2) holds and
     the earlier one says it does not apply now. Judging Q1≡R2 makes both answers say the same."""
@@ -355,7 +358,8 @@ def test_an_answer_the_payment_cannot_hold_with_another_is_marked_dormant_until_
     cid = _build_two(client, make_case, _payee_pair_files(), "FPQ", "plain")
     named = {name: flow for flow, name in _rows(client, cid).items()}
     for payer, payee in (("payer.csv#2", "payee.csv#2"), ("ledger.csv#2", "ledger.csv#3")):
-        [group] = mirror_pairs.rule_groups(cid, [int(named[payee])])
+        [group] = mirror_pairs.groups_for_rows(cid, [int(named[payee])])
+        assert set(group["member_ids"]) == {named[payer], named[payee]}
         revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
         response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
             "group_key": group["group_key"], "member_ids": [named[payer], named[payee]], "verdict": "same",
@@ -391,14 +395,16 @@ def _recurring(days, tie=None):
     is booked 20 seconds after E, as Q is, instead of 12 days later."""
     import datetime
     base = datetime.date(2026, 1, 1)
-    evidence, payer, payee = [LEDGER], [LEDGER], [LEDGER]
+    head = LEDGER.rstrip() + ",交易流水号\n"
+    evidence, payer, payee = [head], [head], [head]
     for day in range(days):
         date = base + datetime.timedelta(days=25 * day)
         later = (date, "10:00:20") if day == tie else (date + datetime.timedelta(days=12), "11:00:00")
-        evidence.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP{day:03d}\n")
-        evidence.append(f"{later[0]} {later[1]},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-{day:03d}\n")
-        payer.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{day:03d}\n")
-        payee.append(f"{date} 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{day:03d}\n")
+        receipt_serial = f"SYN-XFER-{day:03d}" if day == tie else f"SYN-OTHER-{day:03d}"
+        evidence.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP{day:03d},SYN-XFER-{day:03d}\n")
+        evidence.append(f"{later[0]} {later[1]},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-{day:03d},{receipt_serial}\n")
+        payer.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{day:03d},SYN-XFER-{day:03d}\n")
+        payee.append(f"{date} 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{day:03d},SYN-XFER-{day:03d}\n")
     return {"F": ("ledger.csv", "".join(evidence).encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}
 
@@ -443,7 +449,9 @@ def _recurring_state(client, database, cid):
 # component limit; a longer run adds time, not coverage.
 @pytest.mark.parametrize("days", [20])
 def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, database, make_case, days, kept):
-    """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); now 60 → 59."""
+    """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); v19 60 → 59. From v20
+    day 7's payment, judged one across two relations, leaves only day 7's window waiting: 60 → 60, the
+    other 19 days stay folded."""
     files = _recurring(days)
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
@@ -453,8 +461,11 @@ def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, 
                           "same_side_dots": days}, (order, kept)
         _judge_day(client, cid, 7)
         assert _kept(client, database, cid, kept), (order, kept)
-        assert _recurring_state(client, database, cid) == {**before, "count": 3 * days - 1, "totals": TOTAL(3 * days - 1),
-                                                           "same_side_dots": days - 1}, (order, kept)
+        after = _recurring_state(client, database, cid)
+        assert (after["count"], after["totals"], after["same_side_dots"]) == (3 * days, TOTAL(3 * days), days - 1), (order, kept)
+        assert after["paired"] == [name for name in before["paired"] if name != "payee.csv#9"], (order, kept)
+        assert len(after["mirror_dots"]) >= 1 and all("payee.csv#9" in dot or "ledger.csv#16" in dot or "ledger.csv#17" in dot
+                                                       or "payer.csv#9" in dot for dot in after["mirror_dots"]), (order, kept)
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
@@ -479,23 +490,24 @@ def _crowded(count):
     (so the posting order is known): one plain 120-second component of 2 × count records. E is the
     payer's evidence record of the first payment, R the payee's evidence record of it, booked 13 days later
     (beyond the 10-day same-pair window, F35)."""
-    head = LEDGER.replace("\n", ",余额\n")
+    head = LEDGER.replace("\n", ",余额,交易流水号\n")
     payer, payee = [head], [head]
     for index in range(count):
-        payer.append(f"2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{index:03d},{9000 - 100 * index}.00\n")
-        payee.append(f"2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00\n")
+        payer.append(f"2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{index:03d},{9000 - 100 * index}.00,SYN-XFER-{index:03d}\n")
+        payee.append(f"2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00,SYN-XFER-{index:03d}\n")
     # E states the balance P_0 states: the same posting, as a same-side pair needs.
-    evidence = (head + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP000,9000.00\n"
-                "2026-01-15 11:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-000,500.00\n")
+    evidence = (head + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP000,9000.00,SYN-XFER-000\n"
+                "2026-01-15 11:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-000,500.00,SYN-OTHER-000\n")
     return {"F": ("ledger.csv", evidence.encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
 def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinary_one(client, database, make_case, kept):
-    """40 payments and 40 receipts at one second (80 records): the rule folds them along the posting
-    order, as for any plain oversized component. After E≡P_0 the component holds the payment instead of
-    P_0 and folds the same 40 pairs: 42 → 41 (on 4ef2fc7, 82 records past the limit: 81)."""
+    """40 payments and 40 receipts at one second (80 records): the rule folds them by their shared
+    serials. Through v19, after E≡P_0 the component held the payment instead of P_0 and folded the same 40
+    pairs (42 → 41). From v20 the payment judged one across two relations leaves its whole window waiting
+    (no rule folds a joint payment): 42 → 81, as on 4ef2fc7; a cost to measure, the user answers it."""
     files = _crowded(40)
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
@@ -504,4 +516,4 @@ def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinar
         _judge_day(client, cid, 0)
         assert _kept(client, database, cid, kept), (order, kept)
         after = _recurring_state(client, database, cid)
-        assert (after["count"], after["paired"], after["mirror_dots"]) == (41, before["paired"], []), (order, kept)
+        assert (after["count"], after["paired"]) == (81, []) and after["mirror_dots"], (order, kept)

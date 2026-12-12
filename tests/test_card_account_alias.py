@@ -14,16 +14,16 @@ from test_cross_source_support import register
 from test_ledger_mirror_pairs import track_all
 
 ZHANG, CARD, LI = "6217000000000001", "6222000011112222", "6230000000000002"
-PAYER = ("zhang.csv", ("交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
-                       f"2026-01-02 10:00:00,{ZHANG},张三,{CARD},李四,借,100.00,900.00\n").encode())
+PAYER = ("zhang.csv", ("交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+                       f"2026-01-02 10:00:00,{ZHANG},张三,{CARD},李四,借,100.00,900.00,SYN-PAY-002\n").encode())
 
 
 def _payee(card=True, cards=(CARD,), name="李四"):
     """Li Si's ledger: the receipt, and one more posting per extra card (each on its own account)."""
-    head = "交易时间,本方账号," + ("本方卡号," if card else "") + "本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
-    rows = [f"2026-01-02 10:00:30,{LI}," + (f"{cards[0]}," if card else "") + f"{name},{ZHANG},张三,贷,100.00,600.00\n"]
+    head = "交易时间,本方账号," + ("本方卡号," if card else "") + "本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+    rows = [f"2026-01-02 10:00:30,{LI}," + (f"{cards[0]}," if card else "") + f"{name},{ZHANG},张三,贷,100.00,600.00,SYN-PAY-002\n"]
     for number, extra in enumerate(cards[1:], 1):
-        rows.append(f"2026-01-0{2 + number} 09:00:00,623000000000000{2 + number},{extra},{name},6299000000000009,王五,贷,7.00,{600 + 7 * number}.00\n")
+        rows.append(f"2026-01-0{2 + number} 09:00:00,623000000000000{2 + number},{extra},{name},6299000000000009,王五,贷,7.00,{600 + 7 * number}.00,SYN-EXTRA-{number}\n")
     return ("li.csv", (head + "".join(rows)).encode())
 
 

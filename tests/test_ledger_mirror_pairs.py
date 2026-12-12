@@ -1,6 +1,6 @@
 """One transfer booked in both endpoints' own ledgers counts once (ticket P0-1).
 
-Restores the v0.1.14 120-second two-ledger rule as a display and statistics
+In v21 an independently numbered pair within 120 seconds is a display and statistics
 fold, never an event confirmation: both original records stay, the later one
 is listed as a light row linked to the earlier, and withdrawing either source
 dissolves the fold.
@@ -15,18 +15,23 @@ _names = itertools.count()
 HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额"
 
 
-def ledger(name, rows):
-    return name, (HEAD + "\n" + "\n".join(rows) + "\n").encode()
+def ledger(name, rows, *, numbered=False):
+    # The two synthetic books use the same per-transfer serials in the positive W2 controls.
+    header = HEAD
+    if numbered:
+        header += ",交易流水号"
+        rows = [f"{row},SYN-TRANSFER-{index:04}" for index, row in enumerate(rows, 1)]
+    return name, (header + "\n" + "\n".join(rows) + "\n").encode()
 
 
-def payer_ledger(*times, amount="100.00", account="SYN-A-0001", counter="SYN-B-0002"):
+def payer_ledger(*times, amount="100.00", account="SYN-A-0001", counter="SYN-B-0002", numbered=False):
     return ledger("payer.csv", [f"{stamp},{account},{counter},借,{amount},{1000 - 100 * n}.00"
-                                for n, stamp in enumerate(times, 1)])
+                                for n, stamp in enumerate(times, 1)], numbered=numbered)
 
 
-def payee_ledger(*times, amount="100.00", account="SYN-B-0002", counter="SYN-A-0001"):
+def payee_ledger(*times, amount="100.00", account="SYN-B-0002", counter="SYN-A-0001", numbered=False):
     return ledger("payee.csv", [f"{stamp},{account},{counter},贷,{amount},{500 + 100 * n}.00"
-                                for n, stamp in enumerate(times, 1)])
+                                for n, stamp in enumerate(times, 1)], numbered=numbered)
 
 
 def stats(client, cid):
@@ -70,10 +75,10 @@ def test_zero_and_three_second_delay_count_once_and_keep_both_rows(client, make_
     the file digest), in either import order (recheck of 99d0198, item 7: never the lower record ID)."""
     import hashlib
     for delay in ("10:00:00", "10:00:03"):
-        payer_first = delay != "10:00:00" or (hashlib.sha256(payer_ledger("2026-01-02 10:00:00")[1]).hexdigest()
-                                              < hashlib.sha256(payee_ledger(f"2026-01-02 {delay}")[1]).hexdigest())
+        payer_first = delay != "10:00:00" or (hashlib.sha256(payer_ledger("2026-01-02 10:00:00", numbered=True)[1]).hexdigest()
+                                              < hashlib.sha256(payee_ledger(f"2026-01-02 {delay}", numbered=True)[1]).hexdigest())
         for payee_first in (False, True):
-            cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], [f"2026-01-02 {delay}"], payee_first=payee_first)
+            cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], [f"2026-01-02 {delay}"], payee_first=payee_first, numbered=True)
             assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
             assert roles(client, cid) == [("2026-01-02 10:00:00", "SYN-A-0001", "kept" if payer_first else "folded"),
                                           (f"2026-01-02 {delay}", "SYN-B-0002", "folded" if payer_first else "kept")]
@@ -82,15 +87,22 @@ def test_zero_and_three_second_delay_count_once_and_keep_both_rows(client, make_
 def test_a_burst_of_equal_transfers_pairs_one_to_one_in_time_order(client, make_case):
     payer = ["2026-01-02 10:00:00", "2026-01-02 10:00:10", "2026-01-02 10:00:20"]
     payee = ["2026-01-02 10:00:05", "2026-01-02 10:00:15", "2026-01-02 10:00:25"]
-    cid, _ = pair_case(client, make_case, payer, payee)
+    cid, _ = pair_case(client, make_case, payer, payee, numbered=True)
     assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}], 3)
     assert [role for *_, role in roles(client, cid)] == ["kept", "folded"] * 3
+
+    # Without the shared serials each record can meet all three opposite records.
+    unnumbered, _ = pair_case(client, make_case, payer, payee)
+    assert counted(client, unnumbered) == (6, [{"currency": "CNY", "amount": "600.00"}], 0)
+    assert [role for *_, role in roles(client, unnumbered)] == [None] * 6
 
 
 def test_three_against_two_shows_three(client, make_case):
     payer = ["2026-01-02 10:00:00", "2026-01-02 10:00:10", "2026-01-02 10:00:20"]
     cid, _ = pair_case(client, make_case, payer, payer[:2])
-    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}], 2)
+    # Three payments and two receipts in one 120-second window: which payment has no receipt is no rule's to
+    # say (P0-M, v19), so all five wait with a dot, each counted as recorded (v18 folded two: 3 笔 300.00).
+    assert counted(client, cid) == (5, [{"currency": "CNY", "amount": "500.00"}], 0)
 
 
 def test_records_within_one_ledger_never_fold(client, make_case):
@@ -115,14 +127,14 @@ def test_beyond_the_tolerance_the_pair_waits_for_judgment_counting_as_recorded(c
 
 def test_withdrawing_either_side_dissolves_the_fold(client, make_case):
     for index in (0, 1):
-        cid, sources = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+        cid, sources = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
         assert withdraw(client, cid, sources[index]) == 200
         assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 0)
         assert [role for *_, role in roles(client, cid)] == [None]
 
 
 def test_import_order_opposite_to_time_order_keeps_the_earlier_record(client, make_case):
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], payee_first=True)
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], payee_first=True, numbered=True)
     assert roles(client, cid) == [("2026-01-02 10:00:00", "SYN-A-0001", "kept"),
                                   ("2026-01-02 10:00:03", "SYN-B-0002", "folded")]
     items = {item["self_account"]: item for item in listing(client, cid)["items"]}
@@ -136,7 +148,7 @@ def track_all(client, cid):
 
 
 def test_graph_edge_nodes_and_time_window_agree(client, make_case):
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:30"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:30"], numbered=True)
     track_all(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     [edge] = graph["edges"]
@@ -159,7 +171,7 @@ def _canvas(client, cid):
 
 
 def test_case_package_round_trip_and_delete_leave_consistent_state(client, database, make_case):
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
@@ -173,7 +185,7 @@ def test_case_package_round_trip_and_delete_leave_consistent_state(client, datab
 
 def test_an_existing_database_folds_on_startup_and_changes_the_revision(client, database, make_case):
     from app import analysis_snapshot, mirror_pairs
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     database.x("delete from mirror_pairs where case_id=?", [cid])
     database.x("delete from mirror_state where case_id=?", [cid])
     assert counted(client, cid)[0] == 2
@@ -185,7 +197,7 @@ def test_an_existing_database_folds_on_startup_and_changes_the_revision(client, 
 
 def test_a_card_projection_upgrade_that_changes_folds_changes_the_revision(client, database, make_case):
     from app import analysis_snapshot, evidence_resolution
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     database.x("delete from mirror_pairs where case_id=?", [cid])
     assert counted(client, cid)[0] == 2
     before = analysis_snapshot.revision(cid)
@@ -247,7 +259,7 @@ def test_a_single_day_ledger_never_folds_by_date(client, make_case):
 
 
 def test_pages_split_a_pair_and_keep_totals(client, make_case):
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     seen = []
     for page in (1, 2, 3):
         value = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 1, "page": page}).json()
@@ -258,7 +270,7 @@ def test_pages_split_a_pair_and_keep_totals(client, make_case):
 
 def test_python_projection_folds_across_chunks(client, database, make_case, monkeypatch):
     from app import funds_projection
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     rows = database.q_raw("select * from effective_flows where case_id=? order by id", [cid])
     monkeypatch.setattr(funds_projection, "CHUNK", 1)
     canonical, funds = funds_projection.from_rows(cid, rows)
@@ -274,6 +286,7 @@ def test_typed_endpoint_imports_still_fold(client, database, make_case):
     cid = make_case("Synthetic typed endpoint mirror")
     rows = [own("SYN-A", "SYN-A", "SYN-B", "SYN-E1", 0, "900.00"), own("SYN-B", "SYN-A", "SYN-B", "SYN-E1", 0, "100.00")]
     for row in rows:
+        row["交易流水号"] = "SYN-TRANSFER-0001"
         for key in ("参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"):
             row.pop(key)
     accepted(client, cid, [("synthetic-typed.csv", csv_rows(rows))], scope_bank=None)
@@ -287,7 +300,7 @@ def test_typed_endpoint_imports_still_fold(client, database, make_case):
 def test_exports_analysis_and_report_read_the_fold(client, make_case):
     import io
     import openpyxl
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     track_all(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     revision = graph["analysis_revision"]
@@ -315,7 +328,7 @@ def test_a_confirmed_event_takes_the_pair_and_dissolves_the_fold(client, databas
     """Reference proof (or an adopted pair decision) outranks the fold rule."""
     from app import mirror_pairs
     from test_funds_projection import event
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid]) == [{"n": 2}]
     with database.transaction():
@@ -333,7 +346,7 @@ def test_a_source_pair_over_a_folded_record_is_not_deducted_again(client, databa
     from decimal import Decimal
     from app import funds_projection
     from app.services import trial_pair_comparison
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     kept, folded = sorted((int(item["id"]) for item in listing(client, cid)["items"]),
                           key=lambda key: listing_role(client, cid, key))
     third = folded + 1000
@@ -357,7 +370,7 @@ def test_a_burst_with_only_unmatched_sides_selected_counts_each(client, database
     """Pairs are fixed case-wide: selecting one side of two different pairs counts two."""
     payer = ["2026-01-02 10:00:00", "2026-01-02 10:00:10"]
     payee = ["2026-01-02 10:00:05", "2026-01-02 10:00:15"]
-    cid, _ = pair_case(client, make_case, payer, payee)
+    cid, _ = pair_case(client, make_case, payer, payee, numbered=True)
     pairs = {int(row["flow_id"]): int(row["peer_id"]) for row in database.q_raw(
         "select flow_id,peer_id from mirror_pairs where case_id=?", [cid])}
     items = listing(client, cid)["items"]
@@ -405,7 +418,7 @@ def test_startup_recomputation_commits_case_by_case_and_resumes(client, database
     # A startup stopped midway (the host's timer, a crash) keeps the cases
     # already recomputed; the next start does only the rest.
     from app import mirror_pairs
-    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])[0] for _ in range(3)]
+    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)[0] for _ in range(3)]
     for cid in cases:
         database.x("delete from mirror_pairs where case_id=?", [cid])
         database.x("delete from mirror_state where case_id=?", [cid])
@@ -432,7 +445,7 @@ def test_startup_recomputation_commits_case_by_case_and_resumes(client, database
 
 def test_card_projection_startup_commits_case_by_case(client, database, make_case, monkeypatch):
     from app import evidence_resolution
-    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])[0] for _ in range(2)]
+    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)[0] for _ in range(2)]
     for cid in cases:
         database.x("update resolution_projection_versions set card_version='stale' where case_id=?", [cid])
     real, seen = evidence_resolution.rebuild, []

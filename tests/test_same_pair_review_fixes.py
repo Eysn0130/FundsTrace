@@ -74,18 +74,22 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v18"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v21"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
-    """The same pair with both ledgers covering 30 December to 10 January: folded, 4 payments, 113."""
+    """The same pair with both ledgers covering 30 December to 10 January, both naming order PAY-0001 (the
+    three-day rule's number requirement, external review of 2026-12-10 item 2): folded, 5 payments, 114."""
+    def numbered(name, *rows):
+        body = "".join(row + (",PAY-0001" if ",100.00," in row else ",") + "\n" for row in rows)
+        return name, (HEAD.rstrip("\n") + ",交易流水号\n" + body).encode()
     cid = _case(client, make_case,
-                _csv("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
-                     "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
-                     "2026-01-10 10:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,894.00"),
-                _csv("payee.csv", "2025-12-31 15:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
-                     "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
-                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,608.00"))
+                numbered("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
+                         "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
+                         "2026-01-10 10:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,894.00"),
+                numbered("payee.csv", "2025-12-31 15:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
+                         "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
+                         "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,608.00"))
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (5, [("CNY", "114.00")], 0)
 
@@ -195,8 +199,9 @@ def test_spellings_split_at_different_places_stay_two_accounts(client, make_case
 ])
 def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_case, own, expected):
     paid = "6222-0000-1111-2-2" if own == "6222-0000-1111-22" else "6222-0000-1111-22"
-    cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00"),
-                _csv("li.csv", f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00"))
+    cid = _case(client, make_case,
+                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00,SYN-X1\n").encode()),
+                ("li.csv", (SER_HEAD + f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00,SYN-X1\n").encode()))
     count, _, edges, dots = _state(client, cid)
     assert (count, len(edges), dots) == expected
 
@@ -430,17 +435,21 @@ def _serial_books(receipts, payer_serial="SYN-A1"):
 
 
 @pytest.mark.parametrize("receipts,expected", [
-    # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): the near one folds.
-    ([(15, "SYN-B1"), (140, "SYN-B3")], (2, 0)),
-    # The mixed-column scene: receipts 6 s and 10 s after: the nearer one is the unique best and folds.
-    ([(15, "SYN-B1"), (19, "SYN-B3")], (2, 0)),
-    # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial. Time names the first,
-    # the serial the second: no fold, a dot naming rows 2 and 3 of B's ledger.
+    # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): no shared serial or enclosing balances.
+    ([(15, "SYN-B1"), (140, "SYN-B3")], (3, 1)),
+    # The mixed-column scene: receipts 6 s and 10 s after: one payment against two receipts in one window,
+    # so the rule folds neither (P0-M, v19; through v18 the nearer one folded): a dot.
+    ([(15, "SYN-B1"), (19, "SYN-B3")], (3, 1)),
+    # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial: two receipts against
+    # one payment in the window, no fold, a dot (v19; through v18 the serial named rows 2 and 3 against time).
     ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
-    # Without the rival: fold.
-    ([(9, "SYN-B1")], (1, 0)),
-    # The serial names the receipt time chose: fold, the serial in its basis.
-    ([(9, "SYN-A1"), (55, "SYN-B2")], (2, 0)),
+    # One receipt, but no shared serial or enclosing balances.
+    ([(9, "SYN-B1")], (2, 1)),
+    # The one receipt writes A's serial: fold, the serial in its basis.
+    ([(9, "SYN-A1")], (1, 0)),
+    # The serial names the receipt time chose, yet a second receipt stands in the window: no fold, a dot
+    # (v19; through v18 it folded with the serial in its basis).
+    ([(9, "SYN-A1"), (55, "SYN-B2")], (3, 1)),
 ])
 def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_case, receipts, expected):
     """The bank32 scenes of the trial comparison, written with accounts (no card, no F34), through
@@ -453,19 +462,20 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
     track_all(client, cid)
 
     def state(case):
-        count, _, _, dots = _state(client, case)
+        count, totals, _, dots = _state(client, case)
+        assert totals == [("CNY", f"{20 * expected[0]}.00")]
         graph = client.get("/api/graph", params={"case_id": case}).json()
         conflicts = [group["facts"].get("serial_conflict") for group in graph["mirror_pending"]]
         return count, dots, conflicts
 
     count, dots, conflicts = state(cid)
     assert (count, dots) == expected
-    if dots:
-        assert conflicts == [{"nearest_row": 2, "same_serial_row": 3}]
+    # The window's unequal counts hold the records back before any serial is compared (P0-M, v19).
+    assert conflicts == [None] * dots
     ids = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]]
     folds = mirror_pairs.rule_groups(cid, ids)
     assert [group["facts"]["rule"] for group in folds] == (["120s"] if not dots else [])
-    if receipts[0] == (9, "SYN-A1"):
+    if receipts == [(9, "SYN-A1")]:
         assert folds[0]["facts"]["same_serial"] is True
     assert withdraw(client, cid, upload) == 200
     register(client, cid, b)
@@ -479,30 +489,51 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
 
 
 def test_placeholder_serials_are_no_evidence(client, make_case):
-    """A serial of one repeated character (0000) or a blank substitute names nothing: time decides."""
+    """A serial of one repeated character (0000) or a blank substitute names nothing. Two
+    payments against two receipts in one window leave all four waiting."""
     a, b = _serial_books([(9, "0000"), (55, "0000")], payer_serial="0000")
+    a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,0000\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic placeholder serials")
-    count, _, _, dots = _state(client, cid)
-    assert (count, dots) == (2, 0)
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "80.00")], 1)
 
 
 def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
     """Review of daa92cb: weekly transfers of 100 numbered by row. A's 1 January payment is 12, B's 8 January
     receipt is also 12. The 120-second rule chose 1 January with 1 January (0 s): the 12 a week later lies
-    outside that rule's window, no evidence. Two payments, 200, no dot (daa92cb: 4 records, 400, a dot)."""
+    outside that rule's window, no evidence. Two payments, 200, no dot (daa92cb: 4 records, 400, a dot).
+    v20: a serial written once on each side names one transfer; here it names records a week apart, against
+    the time of both windows: neither window is proven, 4 records, 400, waiting (as daa92cb)."""
     a = ("a.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,900.00,SYN-WEEK-0012\n"
                    "2041-01-08 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,800.00,SYN-WEEK-0013\n").encode())
     b = ("b.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,100.00,SYN-WEEK-0027\n"
                    "2041-01-08 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,200.00,SYN-WEEK-0012\n").encode())
     cid = _case(client, make_case, a, b, title="Synthetic weekly serials")
     count, totals, _, dots = _state(client, cid)
-    assert (count, totals, dots) == (2, [("CNY", "200.00")], 0)
+    assert (count, totals) == (4, [("CNY", "400.00")]) and dots >= 1
 
 
 def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_case):
     """Inside the 120-second window, B's 08:00:55 receipt shares A's row counter 12: a short all-digit serial
-    is no evidence against time, which pairs 08:00:09 with 08:00:09."""
+    cannot identify the receipt. Both payments could meet either receipt."""
     a, b = _serial_books([(9, "27"), (55, "12")], payer_serial="12")
+    a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,13\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic short serials")
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "80.00")], 1)
+
+
+def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
+    """Ruling of 2026-12-04 at equal counts (P0-M keeps them): A pays at 08:00:09 (SYN-A1) and 08:00:55
+    (SYN-A2); B's receipt at 08:00:09 writes SYN-A2 and the one at 08:00:55 writes SYN-A1. Time pairs each
+    with its own second, each serial names the other receipt: no fold, the records wait, the group names the
+    nearest and the same-serial rows."""
+    a = ("a.csv", (SER_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1\n"
+                   "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,SYN-A2\n").encode())
+    b = ("b.csv", (SER_HEAD + "2041-03-02 08:00:09,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,120.00,SYN-A2\n"
+                   "2041-03-02 08:00:55,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,140.00,SYN-A1\n").encode())
+    cid = _case(client, make_case, a, b, title="Synthetic crossed serials")
     count, _, _, dots = _state(client, cid)
-    assert (count, dots) == (2, 0)
+    assert (count, dots) == (4, 1)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert len(group["member_ids"]) == 4  # v20: the serials cross both ledgers' time order (number_against_order)
