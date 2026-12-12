@@ -1464,16 +1464,26 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
         from .services import tracing
         if decisions.runtime_present(app.state):
             from .services.decisions import card_queue
-            if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+            if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
                 trace_review.revoke(card["review"]["token"], case_id, canvas_id)
                 value = _context(flow_id, x, side, case_id, for_review=True)
                 card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
-        if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
-            card["review"]["pair_check_receipt"] = receipt
+        if previous_review is not None:
+            # Only a receipt of this very review can bridge a revision change.
+            if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+                card["review"]["pair_check_receipt"] = receipt
+            else:
+                try:
+                    trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
+                except HTTPException:
+                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                    raise
     if decisions.runtime_present(app.state):
-        if check := card_queue.pairing(app, case_id, canvas_id, flow_id, card):
+        if check := card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None):
             card["review"]["model_check"] = check
+    if previous_review is not None:
+        return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)
     if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
         card["review"]["local_next_outflow_trial"] = trial
@@ -1516,12 +1526,14 @@ def context_summary(body: ContextSummaryIn,
 
 @app.get("/api/context/{anchor_id}/record/{flow_id}")
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
+                   check_only: bool = False,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
     if decisions.runtime_present(app.state):
         from .services.decisions import card_queue
-        if check := card_queue.counterparty(app, case_id, canvas_id, anchor_id, flow_id, review_token, result):
+        if check := card_queue.counterparty(app, case_id, canvas_id, anchor_id, flow_id, review_token, result,
+                                            check_only=check_only):
             result["model_check"] = check
     from . import source_ledger
     with db.read_lock():

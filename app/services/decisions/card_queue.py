@@ -35,7 +35,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
                                       abstain=(_ABSTAIN,))
         if not active():
             return "stale"
-        if decision.review_gate.reason == review.UNAVAILABLE:
+        if decision.review_gate.reason in review.UNSERVED:
             return decision
         # A vote is only a proposed citation. Neither round can bypass the
         # read-only proof here or the fresh verification in the transaction.
@@ -72,7 +72,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, verify, publish):
+              tools, schemas, scope, verify, publish, *, check_only):
     case_id = scope["case_id"]
     text = _json(material)
     options = {**options, _ABSTAIN: "证据不足，保留待核"}
@@ -117,11 +117,17 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
 
     item = queue.Pending(case_id, domain, position, evidence, answer, adopt)
     service = queue.for_app(app)
-    if service.submit(item) or summary in service.state(case_id)["pending"]:
+    # Only opening the card or original is a user trigger. A readback never
+    # schedules work, even when the previous attempt failed or aged out.
+    if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:
         return {**summary, "state": "pending"}
-    status = registry.latest(case_id, domain, [position]).get(position)
+    bound = queue.binding_sha256(item, queue.Evidence(binding, digest), queue.runtime_revision(model_runtime.current(app)))
+    status = registry.terminal(case_id, domain, position, bound)
     if status:
-        state = {"adopted": "verified", "not_enabled": "unavailable"}.get(status[0], "unresolved")
+        if status["outcome"] == "failed":
+            timeout = status["reason"] in {"model_timeout", "review_timeout", "investigation_timeout"}
+            return {**summary, "state": "unavailable", "retryable": True, **({"timed_out": True} if timeout else {})}
+        state = {"adopted": "verified", "not_enabled": "unavailable"}.get(status["outcome"], "unresolved")
         return {**summary, "state": state}
 
 
@@ -141,7 +147,7 @@ def apply_pair_rule(case_id, canvas_id, anchor_id, card):
     return bool(trial_pair_decision.adopt(case_id, body, digest, plan, (witness,)))
 
 
-def pairing(app, case_id, canvas_id, anchor_id, card):
+def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
     if card["review"]["pair"].get("reason") != "reference_reused":
         return
     body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
@@ -195,10 +201,11 @@ def pairing(app, case_id, canvas_id, anchor_id, card):
                      trial_pair_decision.POLICY, material,
                      "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
-                     {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish)
+                     {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish,
+                     check_only=check_only)
 
 
-def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result):
+def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result, *, check_only=False):
     if anchor_id == flow_id or (result.get("verification") or {}).get("business_status") == "verified":
         return
     original = next((r for r in result.get("originals", ()) if r.get("citation_scope") and r["cells"]), None)
@@ -238,4 +245,5 @@ def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result):
                      "为此笔出账定位明确写出的对方账号或卡号列。不得用本方、户名或其他标识替代。",
                      {code: f"第 {i} 列对方{'账号' if kind == 'account' else '卡号'}"
                       for code, (kind, i) in candidates.items()}, evidence_trace.TOOLS,
-                     {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish)
+                     {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish,
+                     check_only=check_only)

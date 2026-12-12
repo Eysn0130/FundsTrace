@@ -545,3 +545,22 @@ def test_a_newer_binding_from_the_background_does_not_jump_the_queue(make_queue,
     release.set()
     assert queue.wait_idle(10)
     assert order == ["c1", "c2", "c1-new"]
+
+
+def test_native_request_cut_off_at_its_deadline_preserves_the_timeout(make_queue, make_case):
+    class Expired(Runtime):
+        @contextmanager
+        def lease(self, roles):
+            self.deadline = 0
+            yield self
+
+    domain = Domain(make_case())
+
+    def transport_error(*_):
+        raise ProviderError("model transport or response failed")
+
+    domain.answer = transport_error
+    queue = make_queue(Expired())
+    run(queue, domain.item())
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "model_timeout")
+    assert not domain.adopted

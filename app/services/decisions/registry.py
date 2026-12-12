@@ -21,7 +21,8 @@ SETTLED = frozenset({"adopted", "undecided", "over_budget"})
 # Reasons the base records; a domain adds its own with register_reasons.
 _REASONS = {
     "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
-    "model_not_enabled", "model_error", "decision_error", "runtime_failed", "review_isolation_unavailable",
+    "model_not_enabled", "model_error", "model_timeout", "model_interrupted", "decision_error", "runtime_failed",
+    "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured",
 }
@@ -113,6 +114,10 @@ def terminal(case_id, domain, position, binding_sha256):
     if not rows:
         return None
     [row] = rows
+    # Older card attempts classified an unfinished review as a settled answer.
+    # Interpret just those failures on lookup, without rewriting the old receipt.
+    if row["outcome"] == "undecided" and row["reason"] in {"investigation_timeout", "investigation_unserved"}:
+        row["outcome"] = "failed"
     row["counts"] = json.loads(row.pop("counts_json"))
     return row
 
