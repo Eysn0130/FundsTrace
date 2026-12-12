@@ -7431,6 +7431,8 @@ async function openManagedCase(id, context, options = {}) {
   if ([...accountDataWrites].some(write => String(write.caseId) === String(context.caseId)) || nodeWrites.size || pcState.binding || window.FundsCanvasEditor?.history?.status?.().busy) { toast('当前编辑正在保存，请稍后切换案件', 'err'); return false; }
   if (window.FundsCanvasActions?.blocked()) { toast('画布操作尚未确认，请先在画布管理中核对', 'err'); return false; }
   if (String(id) === String(state.caseId)) return true;
+  if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
+  if (!isCurrentCase(context)) return false;
   selectCase(id);
   if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) window.FundsWorkspaceSession?.removeCase(context.caseId);
   const opened = caseContext();
@@ -7512,6 +7514,7 @@ function installCaseWorkspace() {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsDataToolsActions?.blocked(context)) throw new Error('本案件资料更新尚未确认，请先完成数据工具中的操作');
       if (window.FundsMainAccountsActions?.blocked(context)) throw new Error('主账号标记尚未确认，请先在主账号管理中核对');
+      if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
       return isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context);
     },
     download: downloadBlob, notify: toast,

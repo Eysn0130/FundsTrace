@@ -1,9 +1,11 @@
+import {documentFooter} from './document-footer.js';
 // Keep the actual preview inputs, scoped to a single live tab. Moving the
 // cursor never changes its resource address or writes the working file.
 export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useState},lifetime,explain) {
   const histories = new Map();
-  const supported = /\.(?:docx?|pptx?|xlsx?|csv|tsv|md|markdown|html?|png|jpe?g|webp|gif|bmp|svg|pdf|txt)$/i;
+  const supported = /\.(?:docx?|pptx?|xlsx?|csv|tsv|md|markdown|html?|png|jpe?g|webp|gif|bmp|svg|pdf|txt|log|xml|json|css|ya?ml)$/i;
 
+  const editable=/\.(docx|xlsx|pptx|md|markdown|html?|csv|tsv|txt|json|log|xml|css|ya?ml)$/i;
   async function request(resource,action,options,signal) {
     const match=/^dsh-resource:\/\/file\/session\/[^/]+\/(.+)$/.exec(resource);
     if (!match) return {};
@@ -13,6 +15,12 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
         method:'POST',headers:{'Content-Type':'application/json'},signal,
         body:JSON.stringify({id,binding:location.pathname,...options}),
       });
+      if(response.headers.get('content-type')==='application/octet-stream'){
+        const data=await response.arrayBuffer();
+        const length=new DataView(data).getUint32(0,true);
+        const status=JSON.parse(new TextDecoder().decode(new Uint8Array(data,4,length)));
+        return {...status,pixels:new Uint8ClampedArray(data,4+length)};
+      }
       return await response.json();
     } catch { return {error:'unavailable'}; }
   }
@@ -21,12 +29,14 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
     host.FundsFeedback?.notify({scope:host.caseContext(),title,severity});
   }
 
-  function toolbar() {
+  function toolbar(resource) {
     const bar = document.createElement('div');
     bar.className = 'ft-document-versions';
     bar.setAttribute('role','toolbar');
     bar.setAttribute('aria-label','文件版本');
-    const buttons = ['上一版','下一版','保存'].map((label,index) => {
+    const labels=['上一版','下一版','保存'];
+    if(editable.test(resource))labels.push('编辑文件');
+    const buttons = labels.map((label,index) => {
       const button = document.createElement('button');
       button.type='button';
       explain(button);
@@ -37,7 +47,8 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
     });
     bar.onkeydown = event => {
       const index=buttons.indexOf(event.target);
-      const next={ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[event.key];
+      const n=buttons.length;
+      const next={ArrowLeft:(index+n-1)%n,ArrowRight:(index+1)%n,Home:0,End:n-1}[event.key];
       if (next===undefined || event.metaKey || event.altKey || event.ctrlKey) return;
       event.stopPropagation();
       event.preventDefault();
@@ -67,6 +78,7 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
   }
   function release(tab) {
     for (const state of tab.views.values()) {
+      state.editor?.close();
       state.rows.forEach(remove);
       state.bar.remove();
     }
@@ -81,11 +93,12 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
       histories.set(tab.id,item);
       tab.signal.addEventListener('abort',()=>release(item),{once:true,signal:lifetime});
     }
-    if (!item.views.has(key)) item.views.set(key,{rows:[],cursor:null,resource,signal:tab.signal,...toolbar()});
+    if (!item.views.has(key)) item.views.set(key,{rows:[],cursor:null,resource,signal:tab.signal,...toolbar(resource)});
     item.active=item.views.get(key);
     return item.active;
   }
   async function save(state,closing) {
+    if(state.editor)return state.editor.finish(closing);
     const selected=state.cursor || state.live;
     if (state.saving || state.loading || !selected) return false;
     state.saving=true;
@@ -115,10 +128,10 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
   }
   const right=ctx.sidebarRight,original=right.closeIn;
   let queue=Promise.resolve();
-  const pendingView=item=>[...item.views.values()].find(view=>view.cursor || view.saving);
+  const pendingView=item=>[...item.views.values()].find(view=>view.cursor || view.saving || view.editor?.dirty || view.editor?.busy);
   const closeIn=(sessionId,id)=>{
     const item=histories.get(id),state=item && pendingView(item);
-    if (!state?.cursor && !state?.saving) return original.call(right,sessionId,id);
+    if (!state) return original.call(right,sessionId,id);
     if (state.closing || state.saving) return;
     state.closing=true;
     queue=queue.then(async()=>{
@@ -129,6 +142,9 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
     }).catch(()=>notify('关闭文件失败，请重试'));
   };
   if (typeof original==='function') right.closeIn=closeIn;
+  window.FundsEditingFiles=()=>[...histories.values()]
+    .filter(item=>[...item.views.values()].some(view=>view.editor || view.saving || view.cursor))
+    .map(item=>decodeURIComponent(item.resource.replace(/^dsh-resource:\/\/file\/session\/[^/]+\//,'')));
   window.FundsPendingFileVersion=()=>[...histories.values()].some(pendingView);
   window.FundsConfirmFileClose=async ()=>{
     await queue;
@@ -142,6 +158,7 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
     if (right.closeIn===closeIn) right.closeIn=original;
     delete window.FundsConfirmFileClose;
     delete window.FundsPendingFileVersion;
+    delete window.FundsEditingFiles;
     for (const item of histories.values()) release(item);
   },{once:true});
 
@@ -158,6 +175,12 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
       const history=item?.resource===resourceAddress ? item.views.get(key) : null;
       const cursor=history?.cursor;
       const displayed=cursor?.content ?? history?.restored?.content ?? content;
+      const footer=useRef(null);
+      useLayoutEffect(()=>{
+        if(!enabled || !/\.(docx?|pptx?|pdf)$/i.test(resourceAddress))return;
+        footer.current=documentFooter(holder.current,/\.docx?$/i.test(resourceAddress));
+        return ()=>{footer.current.close();footer.current=null;};
+      },[enabled,resourceAddress]);
       useLayoutEffect(()=>{
         const node=holder.current;
         if (displayed.kind==='bytes') previewBytes.set(node,displayed.data);
@@ -199,26 +222,43 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
           });
         }
         const selected=state.cursor || state.live;
+        footer.current?.count(selected?.snapshot.characters);
         const index=rows.indexOf(selected);
         const current=meta.status==='live' && state.revision===meta.value.version;
         const busy=state.loading || state.saving || !current;
         file.toggleAttribute('data-ft-earlier',!!state.cursor);
-        buttons[2].toggleAttribute('data-saved',!!selected && !busy && !state.cursor && meta.status==='live');
+        buttons[2].toggleAttribute('data-saved',!!selected && !busy && !state.cursor && !state.editor?.dirty);
         buttons.forEach((button,i)=>{
-          const disabled=busy || !selected || (i===0 ? index<=0 : i===1 ? index===rows.length-1 : false);
+          const disabled=state.editor ? i<2 || state.editor.busy :
+            busy || !selected || (i===0 ? index<=0 : i===1 ? index===rows.length-1 : i===3 && !!state.cursor);
           button.setAttribute('aria-disabled',String(!!disabled));
           const label=button.getAttribute('aria-label');
           button.dataset.versionTip=i===2 ? (state.saving ? '正在保存' : !selected || !current ? '此版本暂不能保存' : state.cursor ? '保存所选版本' : '已保存')
             : disabled ? '没有'+label : '查看'+label;
+          if(i===3) {
+            button.dataset.versionTip=state.editor ? '退出编辑' : state.cursor ? '请先返回已保存版本' : '编辑文件';
+            button.setAttribute('aria-pressed',String(!!state.editor));
+          }
+          if (state.editor && i===2)button.dataset.versionTip=state.editor.dirty?'保存修改':'已保存';
           button.setAttribute('aria-description',button.dataset.versionTip);
-          button.onclick=event=>{
+          button.onclick=async event=>{
             if (disabled || !event.isTrusted || state.saving || state.loading) return;
+            if(i===3){
+              if(state.editor){void save(state,true);return;}
+              if(pendingView(histories.get(tab.id))){notify('请先完成此文件的版本选择');return;}
+              try {
+                const {startEditor}=await import('./document-editor.js');
+                if(!state.editor && !state.cursor && !tab.signal.aborted && state.live===selected && file.isConnected)
+                  await startEditor({state,root:file,request,notify,finish:closing=>save(state,closing)});
+              } catch {notify('编辑器暂不可用');}
+              return;
+            }
             if (i===2) { void save(state,false);return; }
             const pos=rows.indexOf(state.cursor || state.live);
             const next=rows[pos+(i===0?-1:1)];
             if (!next) return;
             const previous=pendingView(histories.get(tab.id));
-            if (previous?.saving) return;
+            if (previous?.saving || previous?.editor) return;
             if (previous && previous!==state) previous.cursor=null;
             if (!state.cursor) state.base=state.live.snapshot.token;
             state.cursor=next===state.live ? null : next;

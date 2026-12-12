@@ -210,3 +210,79 @@ html[data-ft-dark] .ft-ref-editor { background: var(--dsw-alias-bg-layer-2); }
 .ft-document-versions button:focus-visible {outline:2px solid var(--dsw-focus-ring-color)}
 .ft-document-versions button[data-saved]:nth-child(3) {color:var(--dsw-alias-state-success-primary)}
 @media(max-width:620px){.ft-document-versions button{width:23px}}
+
+.ft-document-versions button:nth-child(4){--glyph:url('/static/ui-icons/pencil.svg')}
+.ft-document-versions button[aria-pressed=true]{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover)}
+[data-ft-editing] [data-textpreview-content]{position:relative}
+[data-ft-editing] [data-textpreview-content]>:not(.ft-document-editor){visibility:hidden;pointer-events:none}
+[data-ft-editing] :is([data-document-viewer-menu],[data-textpreview-tool]){visibility:hidden}
+.ft-document-editor {
+  position:absolute;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;z-index:5;
+  color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);font:13px/1.5 system-ui,sans-serif;
+  --edit-edge:var(--dsw-alias-border-l3);--edit-key:var(--dsw-alias-brand-primary);
+}
+.ft-edit-top,.ft-edit-bottom,.ft-edit-actions,.ft-edit-parts,.ft-edit-zoom {display:flex;align-items:center;min-width:0;gap:5px}
+.ft-edit-top,.ft-edit-bottom {padding:5px 10px;min-height:35px;box-sizing:border-box}
+.ft-edit-top{border-bottom:1px solid var(--edit-edge);flex-wrap:wrap}
+.ft-edit-bottom{border-top:1px solid var(--edit-edge)}
+.ft-edit-status,.ft-edit-extent {white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px}
+.ft-edit-status,.ft-edit-zoom {margin-left:auto;flex:none}
+.ft-edit-actions {flex:1 1 auto;overflow:auto}
+.ft-edit-parts {overflow:auto}
+.ft-document-editor button,.ft-edit-zoom button {white-space:nowrap;color:inherit;border:none;min-height:26px;min-width:26px;border-radius:6px;padding:2px 7px;font:inherit;cursor:pointer;background:transparent}
+.ft-document-editor button:hover,.ft-edit-zoom button:hover {background:var(--dsw-alias-interactive-bg-hover)}
+.ft-document-editor button[aria-pressed=true]{color:var(--edit-key);background:color-mix(in srgb,var(--edit-key) 14%,transparent)}
+.ft-document-editor .ft-edit-save,.ft-document-editor .ft-edit-save:hover{background:var(--dsw-alias-button-primary-fill);color:var(--ft-action-on,#fff);padding-inline:13px}
+.ft-document-editor input {height:25px;color:inherit;font:inherit;min-width:0;border:1px solid var(--edit-edge);border-radius:5px;padding-inline:6px;background:transparent}
+.ft-edit-cell {width:60px}.ft-edit-formula{flex:1}
+.ft-edit-content{min-height:0;position:relative;overflow:hidden;isolation:isolate}
+.ft-edit-text {width:100%;height:100%;box-sizing:border-box;border:0;outline:0;resize:none;padding:18px 22px;font:14px/1.75 ui-monospace,monospace;background:transparent;color:inherit;tab-size:4}
+.ft-edit-scroll,.ft-edit-canvas,.ft-edit-marks{position:absolute;inset:0}
+.ft-edit-scroll{overflow:auto;cursor:text;background:var(--dsw-alias-bg-layer-2)}
+.ft-edit-size{min-width:100%;min-height:100%}
+.ft-edit-canvas,.ft-edit-marks{pointer-events:none}
+.ft-edit-marks i {position:absolute;box-sizing:border-box}
+.ft-edit-marks .selection{background:color-mix(in srgb,var(--edit-key) 26%,transparent)}
+.ft-edit-marks .caret{background:var(--edit-key);min-width:2px}
+.ft-edit-marks :is(.cell,.shape){border:2px solid var(--edit-key)}
+.ft-edit-input {position:absolute;opacity:0;width:2px;height:16px;resize:none;padding:0;border:0}
+
+[data-document-zoom-frame]:has(>.ft-page-footer) {container-type:inline-size}
+[data-document-zoom-frame]:has(>.ft-page-footer) [data-document-zoom-scrollport]{height:calc(100% - 38px)}
+.ft-page-footer {
+  display:flex;align-items:center;gap:16px;height:38px;box-sizing:border-box;padding:0 144px 0 13px;
+  border-top:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);
+  background:var(--dsw-alias-bg-layer-1);font:12px/1.4 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:auto;scrollbar-width:none;
+}
+.ft-page-footer div {display:flex;gap:2px}
+.ft-page-footer button {padding:5px 9px;border-radius:6px;background:transparent;color:inherit;border:0;cursor:pointer;font:inherit}
+.ft-page-footer button:hover {background:var(--dsw-alias-interactive-bg-hover)}
+.ft-page-footer button[aria-pressed=true] {color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 12%,transparent)}
+.ft-page-footer ~ [data-document-zoom-controls] {
+  inset:auto 6px 4px auto;opacity:1;transform:none;transition:none;pointer-events:auto;
+  border:0;box-shadow:none;padding:0;background:var(--dsw-alias-bg-layer-1);
+}
+[data-pdf-preview][data-ft-continuous]{gap:0}
+[data-ft-continuous] [data-document-zoom-surface]{box-shadow:none}
+@container (max-width:475px) {
+  [data-document-zoom-frame]:has(>.ft-page-footer) [data-document-zoom-scrollport]{height:calc(100% - 66px)}
+  .ft-page-footer {height:66px;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding-right:0}
+}
+.ft-edit-body {position:absolute;inset:0;overflow:hidden}
+.ft-sheet-editor {--col-width:46px;--row-height:24px;background:var(--dsw-alias-bg-layer-2)}
+.ft-sheet-editor .ft-edit-body {inset:var(--row-height) 0 0 var(--col-width)}
+.ft-row-labels,.ft-col-labels {position:absolute;overflow:hidden;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.ft-row-labels{inset:var(--row-height) auto 0 0;width:var(--col-width)}
+.ft-col-labels{inset:0 0 auto var(--col-width);height:var(--row-height)}
+.ft-row-labels span,.ft-col-labels span {position:absolute;display:grid;place-content:center;box-sizing:border-box;overflow:hidden;height:100%;width:100%;border:solid var(--edit-edge);border-width:0 1px 1px 0}
+.ft-sheet-editor .ft-edit-scroll{cursor:cell}
+
+.ft-edit-actions [data-command="Undo"]{--icon:url('/static/ui-icons/arrow-back-up.svg')}
+.ft-edit-actions [data-command="Redo"]{--icon:url('/static/ui-icons/arrow-forward-up.svg')}
+.ft-edit-actions :is([data-command="Undo"],[data-command="Redo"]) {font-size:0;padding:5px;display:grid;place-content:center}
+.ft-edit-actions :is([data-command="Undo"],[data-command="Redo"])::before{content:"";background:currentColor;mask:var(--icon) center/contain no-repeat;width:16px;height:16px}
+.ft-edit-actions [data-command="Bold"]{font-weight:bold}
+.ft-edit-actions [data-command="Italic"]{font-style:italic}
+.ft-edit-actions [data-command="Underline"]{text-decoration:underline}
+.ft-document-editor button:focus-visible,.ft-page-footer button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}

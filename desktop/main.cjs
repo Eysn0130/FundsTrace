@@ -227,12 +227,18 @@ else {
       const windowContents = win => shells.get(win)?.contents;
       const menuWindow = fallback => process.platform === 'darwin'
         ? [...windows].find(win => !win.isDestroyed() && win.isFocused()) || fallback : fallback;
+      async function reloadWorkspace(win) {
+        if (checkingFiles.has(win) || checkingQuit || quitting) return;
+        const frame = previewFrame(win);
+        if (frame && !await confirmFiles(win,frame)) return;
+        if (!win.isDestroyed() && !quitting) windowContents(win)?.reload();
+      }
       const menuTemplate = win => [
         ...(process.platform === 'darwin' ? [{ label: 'FundsTrace', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
         { label: '文件', submenu: [{ label: '资金图谱', click: () => void navigateWorkspace(menuWindow(win), 'home') }, { label: '案件与导入', click: () => void navigateWorkspace(menuWindow(win), 'cases') }, { type: 'separator' }, { role: 'quit' }] },
         { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
         { label: '显示', submenu: [...(agentWorkbench ? [{ label: '案件助手', accelerator: 'CmdOrCtrl+Alt+A',
-          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
+          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => void reloadWorkspace(menuWindow(win)) },
           { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => windowContents(menuWindow(win))?.setZoomLevel(0) },
           { label: '放大', accelerator: 'CmdOrCtrl+Plus', click: () => zoom(menuWindow(win), .5) },
           { label: '缩小', accelerator: 'CmdOrCtrl+-', click: () => zoom(menuWindow(win), -.5) },
@@ -429,7 +435,7 @@ else {
           if (input.alt || input.meta) return;
           let action;
           if (key === 'f11') action = () => win.setFullScreen(!win.isFullScreen());
-          else if (key === 'f5' || input.control && key === 'r') action = () => contents.reload();
+          else if (key === 'f5' || input.control && key === 'r') action = () => void reloadWorkspace(win);
           else if (input.control && key === '0') action = () => contents.setZoomLevel(0);
           else if (input.control && ['+', '=', 'add'].includes(key)) action = () => zoom(win, .5);
           else if (input.control && ['-', 'subtract'].includes(key)) action = () => zoom(win, -.5);
@@ -574,14 +580,15 @@ else {
           const startHost = async options => (await hostsReady)(options);
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
-            async confirmVersion(id, file, backup, closing) {
+            async confirmVersion(id, file, backup, closing, editing) {
               const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
               const contents = owner && windowContents(owner);
               if (!contents || quitting || !pageAllowed(contents.getURL(),origin)) return false;
               const options = {
-                title: closing ? '关闭前保存所选版本？' : '保存所选版本？',
+                title: editing ? (closing ? '关闭前保存修改？' : '保存修改？')
+                  : closing ? '关闭前保存所选版本？' : '保存所选版本？',
                 message: backup ? '将替换「' + file + '」，原文件会备份到同一文件夹。'
-                  : '「' + file + '」已发生变化，无法覆盖。请取消并核对最新内容，或不保存直接关闭。',
+                  : '无法安全保存「' + file + '」。可取消并核对文件，或不保存直接关闭。',
                 accept: closing ? '保存' : '替换并保存', discard: closing ? '不保存' : null,
                 acceptDisabled: !backup, trusted: true,
               };

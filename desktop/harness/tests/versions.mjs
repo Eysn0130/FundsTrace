@@ -1,6 +1,7 @@
 // Real file preview, synthetic workspace and the workbench confirmation dialog.
 // Never inject file contents into the renderer's save request.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFile,readdir,writeFile,mkdtemp,rm,utimes} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -114,6 +115,27 @@ try {
     const selected=preview.locator('[data-dockkit-tab][aria-selected=true]:visible').first();
     const tabId=await selected.getAttribute('data-dockkit-tab');
     const close=preview.locator('[data-dockkit-tab-close="'+tabId+'"]').first();
+    if(ext==='md'){
+      await bar.getByRole('button',{name:'编辑文件'}).click();
+      const editor=root.getByRole('textbox',{name:'编辑文件内容'});
+      await editor.fill('# 仅供预览');
+      const cases=page.locator('#caseSelect');
+      const before=await cases.inputValue();
+      const other=await cases.evaluate(el=>Array.from(el.options).find(o=>o.value!==el.value && /^\d+$/.test(o.value))?.value);
+      assert.ok(other);
+      await page.evaluate(()=>window.FundsAppNavigation.show('home'));
+      await cases.selectOption(other,{timeout:5000});
+      await respond('取消');
+      assert.equal(await cases.inputValue(),before);
+      await page.evaluate(()=>window.FundsAppNavigation.show('outputs'));
+      assert.equal(await editor.inputValue(),'# 仅供预览');
+      await close.click();await respond('取消');
+      assert.equal(await editor.inputValue(),'# 仅供预览');
+      await root.getByRole('button',{name:'退出编辑'}).click();
+      await respond('不保存');
+      await editor.waitFor({state:'hidden'});
+      assert.deepEqual(await readFile(file),b);
+    }
     await prev.click();await shown(false);
     if (ext==='png') {
       const requestClose=()=>app.evaluate(({BrowserWindow},url)=>{
@@ -136,6 +158,108 @@ try {
     assert.deepEqual(await readFile(file),ext==='md'?b:a);
     console.log('Versions and close decisions passed:',ext);
   }
+  // The address-box Enter must commit A1 before moving, without inserting
+  // a newline into B1. Reopen the new file outside the rendering engine.
+  const file=path.join(work,'grid.xlsx');
+  const python=source=>execFileSync(process.env.FUNDS_TRACE_PYTHON,['-c',source,file]);
+  python(`
+import openpyxl, sys
+book=openpyxl.Workbook()
+book.active.append(['original','untouched','=1+2'])
+book.create_sheet('第二张')['A1']='unchanged'
+book.save(sys.argv[1])
+`);
+  await page.evaluate(async id=>{
+    await window.FundsAgentOutputs.refresh(true);
+    await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/grid.xlsx'});
+  },session);
+  const grid=preview.locator('[data-textpreview-url$="grid.xlsx"]:visible');
+  await grid.locator('[data-excel-preview]').waitFor();
+  await grid.locator('.fortune-zoom-button').last().click();
+  await grid.locator('.fortune-zoom-container').filter({hasText:'110%'}).waitFor({timeout:4000});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await preview.locator('.ft-ref-menu:visible').count(),0);
+  const edit=grid.getByRole('button',{name:'编辑文件'});
+  await until(async()=>await edit.getAttribute('aria-disabled')==='false');
+  await edit.click();
+  const studio=grid.locator('.ft-document-editor');
+  await studio.locator('.ft-row-labels span').nth(10).waitFor({timeout:10000});
+  const field=studio.getByLabel('单元格内容'),address=studio.getByLabel('单元格地址');
+  // Synthetic clipboard events keep the system clipboard untouched.
+  const oversized=element=>element.evaluate(input=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain','甲'.repeat(65537));
+    return !input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  });
+  await field.fill('新说明');
+  assert.ok(await oversized(field));
+  assert.equal(await field.inputValue(),'新说明');
+  await address.fill('B1');
+  await address.press('Enter');
+  await until(async()=>await field.inputValue()==='untouched');
+  await page.keyboard.press('Escape');
+  assert.ok(await studio.getByRole('button',{name:'退出编辑'}).evaluate(b=>document.activeElement===b));
+  await studio.getByRole('button',{name:'第二张'}).click();
+  await studio.locator('[aria-pressed=true]').filter({hasText:'第二张'}).waitFor();
+  await studio.getByRole('button',{name:'保存修改'}).click();
+  await page.locator('dialog.feedback-confirm:modal').getByText('替换并保存').click();
+  await studio.waitFor({state:'hidden'});
+  python(`
+import openpyxl, sys
+book=openpyxl.load_workbook(sys.argv[1])
+assert list(book.worksheets[0].values)[0]==('新说明','untouched','=1+2')
+assert book['第二张']['A1'].value=='unchanged'
+`);
+  console.log('Spreadsheet headers, keyboard focus, sheet switch, draft address and formula readback passed.');
+  // A page can extend behind the footer after scrolling. Its annotation
+  // hit area must not intercept the layout buttons or the zoom controls.
+  const word=path.join(work,'pages.docx');
+  execFileSync(process.env.FUNDS_TRACE_PYTHON,['-c',`
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
+    z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    z.writestr('_rels/.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+    pages='<w:p><w:r><w:t>甲 乙</w:t><w:br w:type="page"/><w:t>丙</w:t></w:r></w:p>'
+    z.writestr('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+pages+'</w:body></w:document>')
+`,word]);
+  await page.evaluate(async id=>{
+    await window.FundsAgentOutputs.refresh(true);
+    await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/pages.docx'});
+  },session);
+  const doc=preview.locator('[data-textpreview-url$="pages.docx"]:visible');
+  const footer=doc.locator('.ft-page-footer');
+  await footer.filter({hasText:'共 2 页'}).waitFor({timeout:15000});
+  await until(async()=>/共 2 页\s+3 字/.test(await footer.innerText()));
+  const port=doc.locator('[data-document-zoom-scrollport]');
+  await port.hover();
+  await page.mouse.wheel(0,1100);
+  await until(async()=>/第 2 页/.test(await footer.innerText()));
+  const gap=()=>doc.locator('[data-pdf-preview]').evaluate(body=>parseFloat(getComputedStyle(body).gap));
+  assert.ok(await gap()>0);
+  await footer.getByRole('button',{name:'连页视图'}).click();
+  assert.equal(await gap(),0);
+  await footer.getByRole('button',{name:'分页视图'}).click();
+  assert.ok(await gap()>0);
+  console.log('Word page counter, whole-body character count and both layouts passed.');
+  await doc.getByRole('button',{name:'编辑文件'}).click();
+  const input=doc.getByRole('textbox',{name:'编辑文档'});
+  await input.waitFor();
+  await input.press('Control+End');
+  await page.keyboard.insertText('保留草稿');
+  assert.ok(await oversized(input));
+  await doc.getByRole('button',{name:'保存修改'}).click();
+  await page.locator('dialog.feedback-confirm:modal').getByText('替换并保存').click({timeout:8000});
+  await input.waitFor({state:'hidden'});
+  execFileSync(process.env.FUNDS_TRACE_PYTHON,['-c',`
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    text=''.join(ET.fromstring(z.read('word/document.xml')).itertext())
+assert '保留草稿' in text and len(text)<100
+`,word]);
+  console.log('Rejected oversized paste retained the previous Word and spreadsheet edits.');
+} catch(error) {
+  await app?.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});
+  throw error;
 } finally {
   await app?.close();
   await rm(dir,{recursive:true,force:true});
