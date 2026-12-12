@@ -43,7 +43,7 @@ def test_generator_is_literal_reproducible_and_refuses_reuse(tmp_path):
     first, second = tmp_path / 'first', tmp_path / 'second'
     receipt = fixtures.generate(first)
     fixtures.generate(second)
-    assert receipt['versions'] == {'openpyxl': '3.1.5', 'xlwt': '1.3.0', 'duckdb': '1.5.6'}
+    assert receipt['versions'] == {'openpyxl': '3.1.5', 'xlwt': '1.3.0', 'duckdb': '2.0.1'}
     for file in receipt['files']:
         assert (first / file['name']).read_bytes() == (second / file['name']).read_bytes()
         assert hashlib.sha256((first / file['name']).read_bytes()).hexdigest() == file['sha256']
