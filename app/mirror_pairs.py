@@ -2010,7 +2010,7 @@ def _keeping(found, classes):
     return result
 
 
-def _pending_candidates(case_id, used, books):
+def _pending_candidates(case_id, used, books=None):
     """Opposite own-ledger records of one key left unfolded by the rules.
 
     A record whose counterparty has no own ledger in the case (a card number,
@@ -2025,12 +2025,13 @@ def _pending_candidates(case_id, used, books):
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
     records each opposite record may answer), for one group with no pairing."""
-    source, params = mirror_relations.comparison_source(books)
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
     # reading every flow whole held about 1 GiB). Both reads see one transaction.
     with nullcontext() if db.in_read_snapshot() else db.transaction():
+        source, params = mirror_relations.comparison_source(
+            _Classes(case_id).books if books is None else books)
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
                     raw_payer_account,raw_payee_account,payer_name,payee_name
