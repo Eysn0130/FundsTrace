@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import { _electron as electron } from 'playwright-core';
 import {execFileSync} from 'node:child_process';
-import {verifyHarnessFlow} from './flow.mjs';
+import {verifyHarnessFlow, verifyNoTrajectory} from './flow.mjs';
 
 const desktop = fileURLToPath(new URL('../../',import.meta.url));
 const gateDir = await mkdtemp(path.join(tmpdir(),'fundstrace-flow-'));
@@ -107,6 +107,7 @@ try {
   },proof.sessionId);
   assert.ok(isolated.ok===false || isolated.records===0);
   assert.ok(!await second.locator('body').innerText().then(text=>text.includes(proof.input)));
+  await verifyNoTrajectory(second);
   await page.locator('#caseSelect').selectOption(original);
   // Back on the first case its conversation opens again (a fresh case Host carrying the same settings).
   const third=await open(second.url());

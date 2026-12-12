@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -173,7 +174,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (assets.has(target) && req.method === 'GET') {
       try {
         const bytes = await readFile(assets.get(target));
-        res.writeHead(200,{'content-type':target.endsWith('.js') ? 'application/javascript':'text/css','cache-control':'no-store'}).end(bytes);
+        // Ship the approved renderer in the workbench entry as well. A frame can
+        // use the same implementation if its standalone UI module fails to load.
+        const orb = await uiAsset(uiPrefix + 'navigation/matrix-orb.js', uiRoot);
+        res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'})
+          .end(orb ? Buffer.concat([orb.bytes, Buffer.from('\n'), bytes]) : bytes);
       } catch { res.writeHead(500).end(); }
       return;
     }
@@ -189,7 +194,15 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // Bound documents are loaded only by the app itself (a second guard behind Main's request rules).
     const site = req.headers['sec-fetch-site'];
     if (binding && site && site !== 'same-origin' && site !== 'none') { res.writeHead(403).end(); return; }
-    const next = binding
+    const sheetQuote = binding && target === binding.path + 'fundstrace-sheet-quote';
+    if (sheetQuote && (view.binding !== binding || req.method !== 'POST' ||
+        !Number.isSafeInteger(Number(req.headers['content-length'])) ||
+        !(Number(req.headers['content-length']) > 0 && Number(req.headers['content-length']) <= 8*1024*1024+1024))) {
+      res.writeHead(403).end(); return;
+    }
+    const next = sheetQuote
+      ? forward(req,backend.port,'/__desktop/sheet-quote',{[desktopHeader]:bootstrap,'x-ft-sheet-parser':'1'})
+      : binding
       ? forward(req,binding.host.port,'/'+target.slice(binding.path.length),{'x-ft-harness':binding.host.peer})
       : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
     if (binding) track(binding,next);
@@ -237,6 +250,20 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   origin='http://127.0.0.1:'+server.address().port;
   return {
     origin,
+    focusedBrowserHost(contents) {
+      const tools = owners.get(contents.id)?.tools;
+      const browser = contents.focusedFrame;
+      if (!tools?.host || tools.retired || !browser?.parent || browser.parent.parent !== contents.mainFrame) return null;
+      return browser.parent.url.startsWith(origin + tools.path + '#ft-preview=') ? browser.parent : null;
+    },
+    browserPoint(contents, request) {
+      const owner = owners.get(contents.id);
+      const tools = owner?.tools, binding = owner?.binding;
+      // The tools host lives across case switches, the originating draft does not.
+      const active = () => tools?.host && !tools.retired && owners.get(contents.id) === owner &&
+        owner.tools === tools && owner.binding === binding && !binding?.retired;
+      return active() ? inspectBrowserPoint(contents, origin + tools.path, request, active) : null;
+    },
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
       const view=owners.get(id);

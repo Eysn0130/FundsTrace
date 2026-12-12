@@ -236,6 +236,18 @@ else {
         contents.on('did-finish-load', () => sendBusinessAppearance(contents));
         const contentsId = contents.id;
         if (agentWorkbench) {
+          // A focused remote page cannot bubble its shortcut to the toolbar.
+          // Route only the physical key to the owning, same-origin tools frame.
+          contents.on('before-input-event', (event, input) => {
+            if (input.type !== 'keyDown' || input.code !== 'Period' || !input.shift || input.alt
+                || input.isComposing || !(process.platform === 'darwin' ? input.meta : input.control)) return;
+            const target = agentGateway?.focusedBrowserHost(contents);
+            if (!target) return;
+            event.preventDefault();
+            if (!input.isAutoRepeat) void target.executeJavaScript(
+              "window.dispatchEvent(new Event('fundstrace:picker-shortcut'))"
+            ).catch(() => { /* Tab closed during the key event. */ });
+          });
           contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
             if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
           });
@@ -508,6 +520,10 @@ else {
         catch (error) { console.error('[agent-workbench] old runtime clean-up failed:', error?.message); }
       }
       if (agentGateway) {
+        ipcMain.handle('fundstrace:browser-point', (event, request) => {
+          if (quitting || !updates.allowed(event, origin, owned)) return null;
+          return agentGateway.browserPoint(event.sender, request);
+        });
         ipcMain.handle('fundstrace:agent-tools', event => {
           if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
           if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
@@ -693,7 +709,7 @@ else {
           if (!harnessSettings) throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
           if(action==='history'){
             // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
-            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived','removedLive','removeLive']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
             if(!ops.includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
               const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});

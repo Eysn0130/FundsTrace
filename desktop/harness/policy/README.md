@@ -1,12 +1,13 @@
 # Agent 面板的 Harness 组成
 
-适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 的 `web` profile。维护者 2026-12-10 决定：前台 Agent 面板按上游 DeepSeek Harness 原样运行，不另加我们自己的禁用、确认或隐形拦截。受管启动用运行包自带的 YAML 解析器读 `--dump-default-config`，校验官方组成的 SHA-256（证明运行包没被替换），再生成下面这层很薄的覆盖。
+适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 的 `web` profile。前台 Agent 面板沿用上游 DeepSeek Harness，下表记录嵌入适配和维护者确认的差异。受管启动用运行包自带的 YAML 解析器读 `--dump-default-config`，校验官方组成的 SHA-256，再生成宿主配置覆盖。
 
 ## 与上游的差别（只有这些）
 
 | 项 | 做法 | 原因 |
 | --- | --- | --- |
 | 上游自带侧栏 `ui-sidebar` | 关，由 FundsTrace 的面板（embed）替代 | 嵌入集成 |
+| 会话轨迹 `ui-trajectory` | 关闭官方插件；工具调用和模型重试的「查看」入口随视图注销，历史轨迹视图偏好回落到聊天 | 在原会话展开过程和阅读输出（维护者 2026-12-11） |
 | `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
 | 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
 | 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |
@@ -35,6 +36,7 @@
 ## 读回与检查
 
 - 读回（`readback.mjs`，Host 启动后执行）：上报服务和上游侧栏未挂载；聊天、设置、工作区和浏览器标签都在；本机模型提供商在；权限菜单四项、默认候选三项。
+- 升级复核轨迹时，保持官方运行树、锁文件和通知完整。检查 `sessionToolResults` 服务和 `ui-trajectory` 客户端均未挂载；用合成命令走查工具输出仍可展开、旧轨迹偏好重开后仍能在聊天继续。开发者工具的其他选项保留。
 - 离线组成检查：`node desktop/harness/policy/check.mjs <stage>`（沿用旧名，检查的是组成，不再是断网）。
 - 回归：`desktop/harness/tests/settings.mjs`（默认值、重启保留、案件读回默认权限、令牌不在进程里）、`workbench.mjs`（完全权限真能写到案件外、令牌不在任何进程的参数与环境里）、`browser.mjs`（上游浏览流程、网页碰不到应用、请求头不外流、外链走系统浏览器）、`tests/test_official_review_isolation.py`（后台 2+1 断网）。
 

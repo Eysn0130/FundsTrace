@@ -33,7 +33,8 @@ html[data-ft-theme="light"] #appRail {
   --rail-solid-opacity:1;
   background:var(--rail-current-fill);color:var(--rail-current-ink);
 }
-body:has(> #fundsAppearanceSettings[open]) #navSettings {
+body:has(> #fundsAppearanceSettings[open]) #navSettings,
+body:has(> .ft-global-search[open]) #appRail > button[aria-label="全局搜索"] {
   --rail-solid-opacity:1;
   background:var(--rail-hover);color:var(--text-primary);
 }
@@ -111,14 +112,25 @@ html[data-ft-theme="light"] #graphPage #left {border-right-color:var(--border)}
 .rail-update-slot{position:relative;width:38px;height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:center}
 .rail-update-slot:not(:has(funds-desktop-update:not([hidden]))){display:none}
 .rail-update-slot funds-desktop-update:not([hidden]){position:absolute;inset:2px 4px;width:30px;height:30px}
-#appRail .funds-update-capsule{width:30px;height:30px;min-height:30px;flex:0 0 30px;padding:0;border:0;border-radius:50%;background:var(--action-fill);color:var(--action-on)}
+#appRail .funds-update-capsule{position:relative;width:30px;height:30px;min-height:30px;flex:0 0 30px;padding:0;border:0;border-radius:50%;background:var(--action-fill);color:var(--action-on)}
+#appRail .funds-update-capsule[data-phase="error"]{background:var(--state-warning);color:var(--surface-rail)}
 #appRail .funds-update-capsule > span:last-child{position:absolute;overflow:hidden;clip-path:inset(50%);width:1px;height:1px}
-#appRail .funds-update-capsule:not([data-phase="downloading"],[data-phase="installing"])::before {
+#appRail .funds-update-capsule::before {
   content:"";width:17px;height:17px;background:currentColor;forced-color-adjust:none;
   mask:url('/static/ui-icons/rail-update.svg') center/contain no-repeat;
 }
+#appRail .funds-update-capsule .funds-update-ring {
+  position:absolute;inset:0;width:auto;height:auto;border:0;border-radius:50%;pointer-events:none;forced-color-adjust:none;
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 1.5px));
+}
+#appRail .funds-update-capsule[data-phase="downloading"] .funds-update-ring {
+  background:conic-gradient(var(--action-on) var(--funds-update-progress,0%), color-mix(in srgb,var(--action-on) 28%,transparent) 0);
+}
+#appRail .funds-update-capsule:is([data-phase="checking"],[data-phase="installing"]) .funds-update-ring {
+  background:conic-gradient(var(--action-on) 0 32%, color-mix(in srgb,var(--action-on) 22%,transparent) 0);
+}
 @media (hover:hover) {
-  #appRail .funds-update-capsule:hover:not(:disabled,:active) {background:var(--action-hover)}
+  #appRail .funds-update-capsule:hover:not(:disabled,:active,[data-phase="error"]) {background:var(--action-hover)}
 }
 #appRail .funds-update-capsule:active:not(:disabled) {
   background:color-mix(in srgb,var(--action-fill) 70%,var(--rail-pressed));

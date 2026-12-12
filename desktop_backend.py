@@ -186,6 +186,34 @@ class DesktopBoundary:
         books = book_scope.active
         if books and not books.permits_http(scope):
             return await reply(403, {"error":"book_scope_required"})
+        if scope["path"] == "/__desktop/sheet-quote":
+            # Only the Agent gateway supplies this header after checking the
+            # actual view's current case binding. It never forwards it from HTTP.
+            if (scope["method"] != "POST" or values(b"x-ft-sheet-parser") != [b"1"]
+                    or any(name.lower().startswith(b"sec-fetch-") for name, _ in headers)):
+                return await reply(403, {"error": "case_binding_required"})
+            from app.agent_sheet_quote import MAX_BYTES, quote_cells
+            from asyncio import to_thread
+            body = bytearray()
+            while True:
+                event = await receive()
+                if event["type"] == "http.disconnect":
+                    return
+                body.extend(event.get("body", b""))
+                if len(body) > MAX_BYTES + 1024:
+                    return await reply(413, {"error": "selection_too_large"})
+                if not event.get("more_body"):
+                    break
+            try:
+                end = body.index(10, 0, 1024)
+                selector = json.loads(body[:end])
+                text = await to_thread(quote_cells, bytes(body[end+1:]), selector["kind"], selector["sheet"], selector["address"])
+            except OverflowError:
+                return await reply(413, {"error": "selection_too_large"})
+            except Exception:
+                # Untrusted archives can fail in the ZIP, XML, BIFF or CSV reader.
+                return await reply(422, {"error": "selection_unavailable"})
+            return await reply(200, {"text": text})
         return await self.application(scope, receive, secured_send)
 
 
