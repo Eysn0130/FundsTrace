@@ -564,3 +564,38 @@ def test_native_request_cut_off_at_its_deadline_preserves_the_timeout(make_queue
     run(queue, domain.item())
     assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "model_timeout")
     assert not domain.adopted
+
+
+@pytest.mark.parametrize("finish", ["completed", "revoked", "drop_case"])
+def test_in_memory_review_successor_is_bound_to_its_own_authority(make_queue, make_case, finish):
+    case = make_case()
+    engine = make_queue(Runtime())
+    entered, release = threading.Event(), threading.Event()
+    old, superseded, fresh = (Domain(case, "step:0:1:target:row:2") for _ in range(3))
+    old.during_answer = lambda: (entered.set(), release.wait(10))
+
+    def card(domain):
+        item = domain.item()
+        item.domain = "trace"
+        item.review_owner = domain
+        return item
+
+    try:
+        assert engine.submit(card(old), front=True)
+        assert entered.wait(5)
+        assert engine.submit(card(superseded), front=True)
+        assert engine.submit(card(fresh), front=True)
+        # A second read by either of the active tickets cannot replace the successor.
+        assert not engine.submit(card(old), front=True)
+        assert not engine.submit(card(fresh), front=True)
+        if finish == "revoked":
+            old.revision = "expired"
+        if finish == "drop_case":
+            engine.drop_case(case)
+    finally:
+        release.set()
+    assert engine.wait_idle(10)
+    assert not superseded.asked
+    assert bool(old.adopted) is (finish == "completed")
+    assert bool(fresh.asked) is bool(fresh.adopted) is (finish == "revoked")
+    assert len(db.q_raw("select 1 from model_attempts where case_id=?", [case])) == 1

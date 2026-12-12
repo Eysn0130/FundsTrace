@@ -365,3 +365,46 @@ def test_older_incomplete_attempts_can_resume_but_reopening_never_overrides_a_re
     assert _settled(client, cid, "trace")["outcome"] == ("adopted" if retryable else original)
     assert len(runtime.seen) == (4 if retryable else 2)
     assert bool(db.q_raw("select 1 from trace_verifications where case_id=?", [cid])) is retryable
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, make_case, local, queued):
+    cid, anchor, target = _trace(client, make_case)
+    # Hold the one worker in another case to leave the original in the waiting queue.
+    blocker = _trace(client, lambda _: make_case("SYN worker occupied")) if queued else None
+    runtime = local()
+    started = threading.Event()
+    runtime.release.clear()
+    choose = runtime.single_choice
+
+    def first(tag, *args):
+        started.set()
+        return choose(tag, *args)
+
+    runtime.single_choice = first
+    if blocker:
+        record(client, *blocker)
+        assert started.wait(5)
+    old, token, revision = record(client, cid, anchor, target)
+    assert started.wait(5)
+    try:
+        client.delete("/api/context/review", params={"case_id": cid},
+                      headers={"X-FundsTrace-Review": token}).raise_for_status()
+        fresh, new_token, new_revision = record(client, cid, anchor, target)
+        assert token != new_token and new_revision == revision
+        assert fresh["model_check"] == old["model_check"]
+        url = f"/api/context/{anchor}/record/{target}"
+        headers = {"X-FundsTrace-Review": new_token}
+        for read_only in (True, False, True):
+            read = client.get(url, params={"case_id": cid, "check_only": read_only}, headers=headers)
+            assert read.raise_for_status().json()["model_check"]["state"] == "pending"
+        assert client.get(url, params={"case_id": cid}, headers={"X-FundsTrace-Review": token}).status_code == 409
+        assert client.get(url, params={"case_id": make_case()}, headers=headers).status_code == 409
+    finally:
+        runtime.release.set()
+    assert _settled(client, cid, "trace")["outcome"] == "adopted"
+    final = client.get(url, params={"case_id": cid, "check_only": True}, headers=headers).raise_for_status().json()
+    assert final["verification"]["business_status"] == "verified"
+    assert final["verification"]["analysis_revision"] == revision
+    assert [entry[0] for entry in runtime.seen] == (["d1-2b", "d3-nano"] if queued else ["d1-2b"]) + ["d1-2b", "d3-nano"]
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
