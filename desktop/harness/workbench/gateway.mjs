@@ -191,9 +191,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         const bytes = await readFile(assets.get(target));
         // Ship the approved renderer in the workbench entry as well. A frame can
         // use the same implementation if its standalone UI module fails to load.
-        const orb = await uiAsset(uiPrefix + 'navigation/matrix-orb.js', uiRoot);
+        const renderers = await Promise.all(['matrix-orb.js', 'work-icons.js'].map(name =>
+          uiAsset(uiPrefix + 'navigation/' + name, uiRoot)));
+        const modules = renderers.filter(Boolean).flatMap(asset => [asset.bytes, Buffer.from('\n')]);
         res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'})
-          .end(orb ? Buffer.concat([orb.bytes, Buffer.from('\n'), bytes]) : bytes);
+          .end(Buffer.concat([...modules, bytes]));
       } catch { res.writeHead(500).end(); }
       return;
     }

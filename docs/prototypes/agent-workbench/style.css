@@ -282,4 +282,5 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 
 /* First use of the installed app: the Agent's components are being prepared (or could not be). */
 #transcripts:has(> .harness-preparing){position:relative}
-.harness-preparing{position:absolute;inset:38% 0 auto;margin:0 auto;padding:0 24px;max-width:28em;text-align:center;color:var(--muted, #888);font-size:13px;line-height:1.6;pointer-events:none}
+#transcripts:has(> .harness-preparing) > .harness-live{visibility:hidden!important}
+.harness-preparing:not(.ft-loading-mark){position:absolute;inset:38% 0 auto;margin:0 auto;padding:0 24px;max-width:28em;text-align:center;color:var(--muted, #888);font-size:13px;line-height:1.6;pointer-events:none}

@@ -14,17 +14,21 @@ function orbActivity(state, density) {
   return {state, density, label: ACTIVITY_LABELS[state]};
 }
 const RUNNING_ICON = 'html[data-ft-embed=""] [data-chat-running] > :last-child > [aria-hidden="true"]:first-child';
-function loadOrbRenderer(spec) {
+function loadRenderer(spec, entry) {
   return Promise.any([import(spec), import('/__agent/loader.js')].map(async source => {
     const mod = await source;
-    if (typeof mod.mountMatrixOrb !== 'function') throw Error('Missing point matrix renderer');
+    if (typeof mod[entry] !== 'function') throw Error('Missing FundsTrace renderer: ' + entry);
     return mod;
   }));
 }
-const PREWARM_ORB = !location.hash.startsWith('#ft-preview=')
+const conversationFrame = !location.hash.startsWith('#ft-preview=')
   && location.hash !== '#fundstrace-plugins'
-  && location.hash !== '#fundstrace-schedules'
-  ? loadOrbRenderer('/__agent/ui/navigation/matrix-orb.js').catch(() => null)
+  && location.hash !== '#fundstrace-schedules';
+const PREWARM_ORB = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/matrix-orb.js', 'mountMatrixOrb').catch(() => null)
+  : null;
+const workIcons = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/work-icons.js', 'mountWorkIcons').catch(() => null)
   : null;
 window.__ModuleLoader__.load({
   id: '@fundstrace/embed',
@@ -79,6 +83,15 @@ window.__ModuleLoader__.load({
         }
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        if (!previewing) ctx.effect(() => {
+          let disposed = false, stop;
+          workIcons.then(renderer => {
+            if (disposed) return;
+            if (renderer) stop = renderer.mountWorkIcons();
+            else console.error('[fundstrace] work icons unavailable');
+          });
+          return () => { disposed = true; stop?.(); };
+        }, 'fundstrace: work icons');
         // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
         if (previewing) ctx.inject(['sidebarRightTabs'], scope => {
           scope.effect(() => retainToolTabs(scope), 'fundstrace: keep visited tool tabs');
@@ -467,7 +480,7 @@ window.__ModuleLoader__.load({
           const followTimer = setInterval(follow, 2000);
           ctx.effect(() => () => { clearInterval(followTimer); for (const w of watching.values()) w.stop(); }, 'fundstrace: produced files');
         } else {
-          let openingBrowser;
+          let openingBrowser, requestedTab;
           const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
@@ -498,9 +511,15 @@ window.__ModuleLoader__.load({
               if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
-            window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
+            // Opening or focusing commits the active record synchronously.
+            const active = ctx.sidebarRight.active();
+            requestedTab = active && ctx.sidebarRight.tabsIn(target.sessionId).some(tab => tab.id === active.id)
+              ? {id:active.id, hash} : null;
+            name();
             await wait(100);
+            if (location.hash !== hash) return;
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+            name();
           };
           // Esc returns to where the file was opened from; the light or dark theme follows FundsTrace.
           // Upstream's collapse button stays as is and works as 返回: it closes the file area back to the canvas or the
@@ -540,6 +559,14 @@ window.__ModuleLoader__.load({
           const t = ctx.locale.bind('sidebarRight');
           const browserLabel = ctx.locale.bind('sidebarBrowser');
           const name = () => {
+            // A restored tab in another pane cannot release the boot cover.
+            if (frameElement && requestedTab?.hash === location.hash && !frameElement.hasAttribute('data-presented')) {
+              const id = CSS.escape(requestedTab.id);
+              const panel = document.querySelector('[data-dockkit-content="' + id + '"]:not([aria-hidden=true])');
+              if (panel?.getClientRects().length && document.querySelector('[data-dockkit-tab="' + id + '"][aria-selected=true]')) {
+                frameElement.setAttribute('data-presented', '');
+              }
+            }
             // Upstream clears aria-busy when its web frame finishes. A refused address
             // has an inline alert instead. Neither requires reading a site's document.
             if (openingBrowser) {
@@ -592,7 +619,7 @@ window.__ModuleLoader__.load({
           };
           if (frameElement) right.toggleFullscreen = toggle;
           const naming = new MutationObserver(name);
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-busy', 'data-sidebar-right-mode']});
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-selected', 'aria-hidden', 'aria-busy', 'data-sidebar-right-mode']});
           if (frameElement) naming.observe(frameElement, {attributes: true, attributeFilter: ['data-ft-fullscreen']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
@@ -661,6 +688,7 @@ window.__ModuleLoader__.load({
               window.parent.postMessage({type: 'fundstrace-preview:unavailable', tab: target.tab, n: target.n}, location.origin);
             });
           };
+          window.addEventListener('pagehide', () => frameElement?.removeAttribute('data-presented'), {once:true});
           window.addEventListener('hashchange', openCurrent);
           ctx.effect(() => () => window.removeEventListener('hashchange', openCurrent), 'fundstrace: preview target');
           openCurrent();
@@ -938,14 +966,22 @@ function composerSkin(ctx, getActivity) {
     `${RUNNING_ICON} > [data-ft-matrix-orb-host]{display:inline-grid;place-items:center;width:20px;height:20px}`,
   ].join('\n');
   document.head.append(style);
-  mirrorAppearance();
+  // After a conversation-only reload, the dock's original appearance callback
+  // belongs to the previous frame. Keep the output cards and work rows on the
+  // same palette using this frame's theme service and the live panel setting.
+  const syncPalette = () => {
+    mirrorAppearance();
+    const theme = document.documentElement.dataset.ftTheme;
+    if (theme === 'light' || theme === 'dark') ctx.theme.setTheme(theme);
+  };
+  syncPalette();
   const stopTiles = tileProgress();
   const stopWording = plainWording();
   const orb = runningOrb(getActivity);
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
-    themeWatch = new MutationObserver(() => { mirrorAppearance(); orb.sync(); });
+    themeWatch = new MutationObserver(() => { syncPalette(); orb.sync(); });
     themeWatch.observe(window.parent.document.documentElement, {attributes: true, attributeFilter: ['style', 'class', 'data-ft-theme', 'data-ft-accent', 'data-ft-translucency']});
   } catch { /* Not inside the FundsTrace panel. */ }
   // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.
@@ -1335,7 +1371,7 @@ function runningOrb(getActivity) {
     loading = true;
     const req = attempts === 0 && PREWARM_ORB
       ? PREWARM_ORB
-      : loadOrbRenderer(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts);
+      : loadRenderer(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts, 'mountMatrixOrb');
     attempts++;
     req.then(mod => {
       loading = false;
@@ -1466,8 +1502,30 @@ function mountManagement(ctx, mode) {
         event.stopImmediatePropagation();
       };
       document.addEventListener('click', guard, true);
-      tell('ready');
-      child.effect(() => () => tell('unavailable'));
+      // Opening the route can precede both the theme presenter and the
+      // plugin inventory. Include the empty and error states, not the skeleton.
+      let paint;
+      const ready = () => {
+        paint = null;
+        const panel = document.querySelector('[data-plugin-panel]');
+        if (!panel || panel.getAttribute('aria-busy') !== 'false' || panel.querySelector('[data-plugin-loading]')) return;
+        const scheme = owner.document.documentElement.dataset.ftTheme;
+        if (scheme && document.documentElement.style.colorScheme !== scheme) return;
+        watch.disconnect();
+        tell('ready');
+      };
+      // The first committed panel can still be idle before the list starts its read.
+      const check = () => { paint ??= requestAnimationFrame(ready); };
+      const watch = new MutationObserver(check);
+      watch.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-busy']});
+      watch.observe(document.documentElement, {attributes:true, attributeFilter:['style']});
+      check();
+      child.effect(() => () => {
+        watch.disconnect();
+        if (paint != null) cancelAnimationFrame(paint);
+        document.removeEventListener('click', guard, true);
+        tell('unavailable');
+      });
     });
     return;
   }

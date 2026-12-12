@@ -67,9 +67,20 @@ body:has(> .ft-global-search[open]) #appRail > button[aria-label="全局搜索"]
   --ft-import-slot-height:calc(100dvh - var(--app-caption-height) - var(--app-page-inset));
 }
 #graphPage {position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0}
-#graphPage.page-inactive {visibility:hidden;pointer-events:none}
+#graphPage.page-inactive:not(.page-outgoing) {visibility:hidden;pointer-events:none}
+/* An outgoing surface is inert until the newly opened document can paint. */
+#appPageHost > .page-incoming {visibility:hidden;pointer-events:none}
+#appPageHost > .page-outgoing {pointer-events:none}
+#appPageHost > iframe.page-outgoing[hidden] {display:block!important}
+#appPageHost > .outputs-page.page-outgoing[hidden] {display:flex!important}
 /* Override #drawer.open visibility while keeping its draft for return home. */
 #graphPage.page-inactive #drawer {visibility:hidden;pointer-events:none}
+#pageOpening:not([hidden]) {
+  position:absolute;inset:0;z-index:1;display:grid;place-items:center;
+  color:var(--muted);background:var(--surface);animation:page-open-delay 240ms step-end;
+}
+@keyframes page-open-delay {from {visibility:hidden} to {visibility:visible}}
+#pageOpening:not([data-slow]) > span, #pageOpening[data-slow] > div {display:none}
 #casesFrame {position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--surface)}
 #editorToolbar {flex-shrink:0}
 #graphPage #workspace {flex:1;min-height:0}

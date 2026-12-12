@@ -1,7 +1,8 @@
 // Real assistant Markdown -> the left browser. Run with --from-file to start with an open case document.
+import {caseWorkspace} from './case-workspace.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -148,10 +149,8 @@ try {
     observer.observe(document.body, {subtree:true,childList:true});
   });
   if (fromFile) {
-    const root = path.dirname(await app.evaluate(({app}) => app.getPath('userData')));
-    const cases = (await readdir(root)).filter(name => name.startsWith('agent-case-'));
-    assert.equal(cases.length, 1);
-    await writeFile(path.join(root, cases[0], 'workspace', 'reply-preview.md'), '# Synthetic document\n\nFirst preview fixture');
+    const work = await caseWorkspace(app);
+    await writeFile(path.join(work, 'reply-preview.md'), '# Synthetic document\n\nFirst preview fixture');
     await page.evaluate(async () => {
       await window.FundsAgentOutputs.refresh();
       const sessionId = await window.agentPreviewDock.previewSession();
@@ -159,6 +158,7 @@ try {
     });
     const doc = await until(() => page.frames().find(f => f.url().includes('reply-preview.md')), 'case document missing');
     await doc.getByText('First preview fixture').first().waitFor();
+    await page.locator('#outputsPage .op-frame:not(.op-tools)').waitFor({state:'visible'});
   }
   // Hold the web response and sample the surface under the pointer on every animation frame.
   await page.evaluate(file => {

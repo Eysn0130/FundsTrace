@@ -1,7 +1,8 @@
 // Real preview windows, a synthetic loopback article and an image in the synthetic workspace.
+import {caseWorkspace} from './case-workspace.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdir,mkdtemp,readdir,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -43,12 +44,7 @@ try {
   await composer.fill('FT-BROWSER-LINK '+article);await composer.press('Enter');
   const link=chat.getByRole('link',{name:'合成网页'});
   await link.waitFor();
-  // Capture the case home before the browser starts its own, separate tools
-  // home. Both have randomized agent-case-* names and directory order varies.
-  const root=path.dirname(await app.evaluate(({app})=>app.getPath('userData')));
-  const cases=(await readdir(root)).filter(name=>name.startsWith('agent-case-'));
-  assert.equal(cases.length,1);
-  const work=path.join(root,cases[0],'workspace');
+  const work = await caseWorkspace(app);
   await link.click();
   const preview=page.frameLocator('.op-tools'), web=preview.frameLocator('iframe[data-sidebar-browser-frame]').first();
   const element=web.locator('main div');
@@ -113,7 +109,7 @@ try {
   await page.waitForFunction(()=>{
     const frame=document.querySelector('.op-frame:not(.op-tools):not([hidden])');
     const image=frame?.contentDocument?.querySelector('[data-image-preview] img');
-    return image?.naturalWidth===400 && image.checkVisibility() && image.getBoundingClientRect().width;
+    return frame?.checkVisibility({visibilityProperty:true}) && image?.naturalWidth===400 && image.checkVisibility() && image.getBoundingClientRect().width;
   });
   const file=page.frameLocator('.op-frame:not(.op-tools):not([hidden])');
   const img=file.locator('[data-image-preview] img:visible');

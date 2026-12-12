@@ -1,8 +1,9 @@
 // Synthetic HTTP documents deliberately disallow caching, so re-navigation cannot pass as retention.
+import {caseWorkspace} from './case-workspace.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
-import {mkdtemp,readdir,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -44,10 +45,7 @@ try {
   await input.press('Enter');
   const link=chat.getByRole('link',{name:'合成网页'});
   await link.waitFor();
-  const root=path.dirname(await app.evaluate(({app})=>app.getPath('userData')));
-  const cases=(await readdir(root)).filter(n=>n.startsWith('agent-case-'));
-  assert.equal(cases.length,1);
-  const work=path.join(root,cases[0],'workspace');
+  const work = await caseWorkspace(app);
   await writeFile(path.join(work,'说明.md'),'# 合成说明\n\n'+('文字段落\n\n').repeat(110));
   await writeFile(path.join(work,'明细.csv'),'编号,说明\n001,合成数据');
   await link.click();
@@ -144,6 +142,27 @@ try {
   await switchTab(file,csv); await grid.waitFor();
   assert.ok(await sheet.evaluate(el=>el.isConnected && el.checkVisibility()),'spreadsheet was recreated');
   await switchTab(file,files); await file.locator('[data-files-page]:visible').waitFor();
+  // A file written by a tool changes its resource version. The hosting
+  // document and sibling tabs must survive both foreground and background edits.
+  await openFile('说明.md');
+  await markdown.waitFor();
+  const host = await file.locator('body').elementHandle();
+  const save = async text => {
+    await writeFile(path.join(work,'说明.md'), '# ' + text + '\n');
+    await page.evaluate(() => window.FundsAgentOutputs.refresh(true));
+  };
+  await save('已更新的说明');
+  await markdown.getByText('已更新的说明',{exact:true}).waitFor();
+  assert.ok(await host.evaluate(body=>body.isConnected),'file save reloaded the preview host');
+  assert.equal(await selected.getAttribute('data-dockkit-tab'),md);
+  await switchTab(file,csv);
+  await grid.waitFor();
+  await save('后台更新的说明');
+  await file.locator('[data-document-markdown]').getByText('后台更新的说明',{exact:true}).waitFor({state:'attached',timeout:5000});
+  assert.equal(await selected.getAttribute('data-dockkit-tab'),csv,'background edit stole focus');
+  assert.ok(await sheet.evaluate(el=>el.isConnected && el.checkVisibility()),'background edit discarded the spreadsheet');
+  await switchTab(file,md);
+  await markdown.getByText('后台更新的说明',{exact:true}).waitFor();
   console.log('terminal, markdown, CSV and file tree switched and closed correctly');
   assert.deepEqual(errors,[]);
 } finally {

@@ -5,7 +5,7 @@
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
-  let harnessCase = null, harnessPath = null, stopFonts = () => {}, toolsPathPromise = null;
+  let harnessCase = null, harnessPath = null, stopFonts = () => {};
   // One Harness binding per window: the case's conversation, file view and managers share it.
   // The installed app may still be unpacking the Harness (first use): everything that opens one waits for it here.
   // onProgress sees {state:'preparing'|'idle', done, total}; a failure rejects with its reason code.
@@ -70,10 +70,17 @@
     frame.sandbox='allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';
     const opening=live?harnessFor(scope().caseId):Promise.resolve(settingsOrigin+'/');
     const status=owner.createElement('p');
-    status.className='fta-description';status.setAttribute('role','status');
-    status.hidden=true;
-    let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
-    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false});
+    status.className='ft-loading-mark';status.setAttribute('role','status');
+    const label=owner.createElement('span');
+    label.textContent='循迹正在打开'+sectionNames[mode]+'…';
+    status.append(label);
+    const unavailable=()=>{
+      status.className='fta-description';
+      status.textContent=sectionNames[mode]+'暂时不可用。';
+      status.hidden=false;
+    };
+    const timeout=setTimeout(unavailable,9000);
+    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},unavailable);
     function appearance(){
       const probe=owner.createElement('span');probe.hidden=true;container.append(probe);
       const colors={};
@@ -88,7 +95,7 @@
       if(event.origin!==frameOrigin||event.source!==frame.contentWindow)return;
       switch(event.data?.type){
         case 'fundstrace-settings:ready':clearTimeout(timeout);status.hidden=true;frame.inert=false;frame.style.visibility='visible';appearance();break;
-        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false;break;
+        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';clearTimeout(timeout);unavailable();break;
         case 'fundstrace-settings:close':onClose();break;
         case 'fundstrace-settings:plugins':onPlugins();break;
       }
@@ -428,8 +435,15 @@
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
     runtimeReady,
     // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
-    startupReport: (name, reason) => { if (live) window.FundsAgentStartup?.report(name, reason); },
-    toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
+    startupReport(name, reason) {
+      if (!live) return;
+      window.FundsAgentStartup?.report(name, reason);
+      // Warm only the window's tools service. Do not restore a webpage or
+      // start a terminal before the user asks. A failed warmup is retried on demand.
+      if (name === 'session-bound') void this.toolsPath().catch(() => {});
+    },
+    // The gateway owns reuse and revocation. Never cache a retired path here.
+    toolsPath: () => live ? runtimeReady().then(() => window.FundsAgentWorkbench.tools()) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
