@@ -474,29 +474,31 @@ def _current(binding):
 
 def interval_closure(case_id, group, record, other):
     """Check W5 on both ledgers. Closure alone says nothing about whether these are the same payment."""
-    from ... import balance_chain, mirror_pairs
+    from ... import balance_chain, mirror_pairs, mirror_relations
 
     left, right = (group.records[_record(group, number)] for number in (record, other))
+    invalid = "请选择相互对应、同币种同金额的付方和收方账本记录。"
     if (not left.account or not right.account or left.account == right.account
-            or {left.side, right.side} != {"payer", "payee"} or left.counterpart != right.account
-            or right.counterpart != left.account or not left.currency or left.currency != right.currency
+            or {left.side, right.side} != {"payer", "payee"} or not left.currency or left.currency != right.currency
             or not left.amount or left.amount != right.amount):
-        raise ArgumentError("请选择相互对应、同币种同金额的付方和收方账本记录。")
+        raise ArgumentError(invalid)
+    account_claims = None
+    if left.counterpart != right.account or right.counterpart != left.account:
+        # A directory can give the very same raw endpoints separate source-local
+        # IDs. Only the product's verified reciprocal relation permits this check.
+        payer, payee = (left, right) if left.side == "payer" else (right, left)
+        def written(item):
+            fields = dict(zip(_ENDS, item.ends))
+            return fields.get("raw_payer_account"), fields.get("raw_payee_account")
+        books, account_claims = mirror_relations.ledger_claims(case_id)
+        if written(payer) != written(payee) or books.get(written(payer)) != (payer.account, payee.account):
+            raise ArgumentError(invalid)
     if not left.source or not right.source:
         raise Unavailable("source_unavailable")
     if left.utc != right.utc:
         return Finding(f"#{record}与#{other}时间基准不同，不能确定共同核对区间。", {},
                        (left.source, right.source), False)
-    # Include the whole written minute or second before applying the two clocks' tolerance.
-    # A date-only record already spans its entire day.
-    bounds = []
-    for item in (left, right):
-        low, high = _span(item)
-        if not item.day_only:
-            low = mirror_pairs._clamped(low, -mirror_pairs.TOLERANCE)
-            high = mirror_pairs._clamped(high, mirror_pairs.TOLERANCE)
-        bounds.append((low, high))
-    low, high = min(start for start, _ in bounds), max(end for _, end in bounds)
+    low, high = mirror_pairs.proof_window((_span(item), item.day_only) for item in (left, right))
     spans, ids, details = [], set(), []
     for number, item in ((record, left), (other, right)):
         offset = item.wall - item.time
@@ -515,7 +517,14 @@ def interval_closure(case_id, group, record, other):
     sources = _sources(case_id, sorted(ids))
     if ids != sources.keys():
         raise Unavailable("source_unavailable")
-    closed = balance_chain.closed_by_time(case_id, spans)
+    # Only a separately named three-day pair can explain a counterpart beyond
+    # the normal clock tolerance. No stored fold or model choice is evidence.
+    pair = (int(left.id), int(right.id))
+    named = (abs(left.time - right.time) > mirror_pairs.TOLERANCE
+             and abs(left.wall.date() - right.wall.date()) <= mirror_pairs.RULE_DAYS
+             and mirror_pairs.named_three_day_pair(case_id, pair))
+    closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims,
+                                          named_pairs=[pair] if named else None)
     summary = ("两侧余额链均闭合" if all(closed) else "两侧余额链均未证闭合" if not any(closed) else
                f"仅#{record if closed[0] else other}所在账本闭合，另一侧未证闭合")
     text = (f"#{record}与#{other}的核对区间内，{summary}。核对{left.currency}余额，"
