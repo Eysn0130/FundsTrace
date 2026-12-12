@@ -106,9 +106,15 @@ try {
     toast.style.cssText='position:fixed;pointer-events:none;width:8px;height:9px;background:green;z-index:20000';
     toast.style.left=x+21+'px';toast.style.top=y+28+'px';document.body.append(toast);
   },rect);
-  assert.deepEqual(await pixels(shot),{obscured:true});
-  await page.evaluate(()=>{document.getElementById('area-toast').style.top='1px';});
-  assert.ok((await pixels(shot)).red);
+  for (let i=0; i<5; i++) {
+    await page.evaluate(async top=>{
+      document.getElementById('area-toast').style.top=top+'px';
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    },rect.y+28);
+    assert.deepEqual(await pixels(shot),{obscured:true});
+    await page.evaluate(()=>{document.getElementById('area-toast').style.top='1px';});
+    assert.ok((await pixels(shot)).red,'a moved overlay must not leave stale pixels in the crop');
+  }
   await page.evaluate(()=>document.getElementById('area-toast').remove());
   const {source}=await pixels(shot);
   const loc={documentKey:source.documentKey,region:source.region};

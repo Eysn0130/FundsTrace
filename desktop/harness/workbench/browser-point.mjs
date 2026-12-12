@@ -269,6 +269,19 @@ export async function inspectBrowserPoint(contents, toolsUrl, request, active) {
       const area=await measure();
       if (!area || !active()) return null;
       if (area.obscured) return {obscured:true};
+      // Layout can already report a clear rectangle while the compositor
+      // still holds the previous toast or selector overlay. Wait in the
+      // owning document, then check both the document and the clip again.
+      const painted=await contents.mainFrame.executeJavaScript(`new Promise(resolve => {
+        const timer = setTimeout(() => resolve(false), 800);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve(!document.hidden);
+        }));
+      })`);
+      if (!painted || !active() || contents.getZoomFactor()!==zoom ||
+          JSON.stringify(await measure())!==JSON.stringify(area) ||
+          JSON.stringify(await evaluate(script))!==JSON.stringify(answer) || !active()) return null;
       const image=await contents.capturePage(area.bounds,{stayHidden:true});
       // Never return pixels after a change of owner, document, scroll or layout.
       if (!active() || image.isEmpty() || contents.getZoomFactor()!==zoom) return null;
