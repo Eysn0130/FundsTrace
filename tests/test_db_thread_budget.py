@@ -17,8 +17,15 @@ def test_existing_lower_thread_budget_is_not_reset_by_later_access(database):
 
 def test_initial_buffer_budget_is_bounded_and_shared_with_snapshot(database):
     limit = database.q_raw("select current_setting('memory_limit') n")[0]['n']
-    value, unit = limit.split()
-    assert unit in {'byte', 'bytes', 'KiB', 'MiB'} or unit == 'GiB' and float(value) <= 1
+    with database.duckdb.connect(':memory:') as fresh:
+        original = fresh.execute("select current_setting('memory_limit')").fetchone()[0]
+    value, unit = original.split()
+    if unit in {'byte', 'bytes', 'KiB', 'MiB'}:
+        assert limit == original
+    elif unit == 'GiB' and float(value) < 6:
+        assert limit == '1.0 GiB'
+    else:
+        assert limit == '2.0 GiB'
     with database.read_snapshot():
         assert database.q_raw("select current_setting('memory_limit') n")[0]['n'] == limit
 
@@ -38,3 +45,12 @@ def test_initialization_preserves_a_lower_existing_buffer_budget(database, monke
     assert database.q_raw("select current_setting('memory_limit') n")[0]['n'] == '128.0 MiB'
     with database.read_snapshot():
         assert database.q_raw("select current_setting('memory_limit') n")[0]['n'] == '128.0 MiB'
+
+
+def test_buffer_cap_uses_the_initial_budget_and_never_raises_small_limits(database):
+    gib = 1024**3
+    assert database._interactive_gib(gib - 1) is None
+    assert database._interactive_gib(gib) == 1
+    assert database._interactive_gib(6 * gib - 1) == 1
+    assert database._interactive_gib(6 * gib) == 2
+    assert database._interactive_gib(100 * gib) == 2
