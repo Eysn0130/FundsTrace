@@ -2,12 +2,13 @@
 
 Not part of the default suite; run by hand on a disposable data root, one step a process,
 e.g. ``RR_ROOT=/tmp/rr RR_STEP=build .venv/bin/python -I scripts/reread_memory_probe.py``,
-then copy the root and run ``RR_STEP=reread RR_MEMORY=16 RR_CHANGE=1`` on each copy and
+then copy the root and run ``RR_STEP=reread RR_MEMORY=16`` on each copy and
 compare the ``digest-*.json`` files it writes (per table, every row, times left out).
 
 RR_ROOT: data root. RR_STEP: build | reread | revert | ops | digest. RR_MEMORY: the machine the
 headroom derives from, in GiB (0: none, the write stays at its ordinary budget).
-RR_CHANGE=1: the re-read reads one amount anew (a content change that commits).
+RR_CHANGE=1: optional synthetic positive control only. Change every 12.34 to 12.35.
+Unset or 0 leaves every value unchanged. Never use this probe on user data.
 """
 import csv, hashlib, io, json, os, random, sys, threading, time, traceback, uuid
 from decimal import Decimal
@@ -143,6 +144,9 @@ def digest():
 
 def main():
     step = os.environ["RR_STEP"]
+    change = os.environ.get("RR_CHANGE", "0")
+    if change not in {"0", "1"}:
+        raise ValueError("RR_CHANGE must be 0 (unchanged) or 1 (synthetic +0.01 control)")
     db.con()
     monitor = threading.Thread(target=sampler, daemon=True)
     monitor.start()
@@ -173,7 +177,8 @@ def main():
                           "candidates": None}), flush=True)
     cid = int(db.q_raw("select max(id) id from cases")[0]["id"])
     if step == "reread":
-        if os.environ.get("RR_CHANGE"):
+        print(json.dumps({"synthetic_amount_control": change == "1"}), flush=True)
+        if change == "1":
             real = table_import._amount_field
 
             def read(row, candidates, name, issues):
@@ -182,7 +187,12 @@ def main():
             table_import._amount_field = read
         upgrade_reread.REREAD_GENERATION += 1
         outcome = measured("reread", lambda: upgrade_reread.reread_case(cid))
-        print(json.dumps({"state": db.q_raw("select state, summary_json from case_rereads where case_id=?", [cid])}, default=str)[:600], flush=True)
+        status = db.q_raw("select state, summary_json from case_rereads where case_id=?", [cid])
+        for item in status:
+            if item["summary_json"]:
+                summary = json.loads(item.pop("summary_json"))
+                item["summary"] = {key: summary[key] for key in ("added", "removed", "changed", "total") if key in summary}
+        print(json.dumps({"state": status}, default=str), flush=True)
     if step == "revert":
         measured("revert", lambda: upgrade_reread.revert(cid)["state"])
     if step == "ops":
