@@ -20,8 +20,8 @@
     text: {name: '文本', icon: 'markdown'},
     browser: {name: '浏览器', page: 'browser', symbol: 'dsw-icon-globe-outline-regular'},
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
-    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
-    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
+    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the unified 24x24 outline style.
+    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="14" width="7.5" height="6" rx="1.5"/><path d="M10.5 7h4a2.5 2.5 0 0 1 2.5 2.5V14"/></svg>'},
     files: {name: '全部文件', page: 'files', icon: 'folder'},
   };
   // 「···」 (design 第五版修订二): four groups, every item always shown. File kinds list the case's files on hover;
@@ -125,8 +125,29 @@
   let frame = caseFrame;
   body.append(caseFrame, toolsFrame); page.append(body, gone);
 
+  const opening = el('div', 'op-opening');
+  const openingStatus = el('span', '', '正在打开网页…');
+  openingStatus.setAttribute('role', 'status');
+  const cancelOpening = el('button', 'btn small', '取消切换');
+  cancelOpening.type = 'button';
+  opening.append(openingStatus, cancelOpening); page.append(opening);
+
+  let previousFile;
+  function finishOpening(ready = false) {
+    if (previousFile) {
+      if (ready) presentFrame(toolsFrame);
+      else { view = previousFile.view; frameTarget = previousFile.target; toolsFrame.hidden = true; }
+    }
+    previousFile = null;
+    page.removeAttribute('data-opening-browser'); body.inert = false; toolsFrame.inert = false;
+  }
+  cancelOpening.onclick = () => {
+    finishOpening();
+    if (nav.page === 'outputs') frame.focus();
+    else { returnFocus?.focus(); returnFocus = null; }
+  };
   const nav = window.FundsAppNavigation;
-  nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); if (foldedForFull) fullScreen(false); } else sync(); paintDot(); }});
+  nav.registerPage('outputs', {element: page, shown(active) { finishOpening(); if (!active) { closeMenu(); fullScreen(false); } else { sync(); queueMicrotask(updateAnnotations); } paintDot(); }});
 
   // ---- rail entries ------------------------------------------------------
   const rail = document.getElementById('appRail');
@@ -335,6 +356,7 @@
       r.insertBefore(el('span', 'cf-when', when(f.mtime)), r.querySelector('.cf-unread') || null);
       const more = el('button', 'cf-more'); more.type = 'button'; more.tabIndex = -1;
       more.setAttribute('aria-label', nameOf(f.id) + ' 更多操作'); more.title = '更多操作';
+      more.innerHTML = navIcon('i-more');
       more.addEventListener('click', event => { event.stopPropagation(); const b = more.getBoundingClientRect(); openActions(r, f, b.left, b.bottom + 4); });
       r.append(more);
       // Opened after the button is released: the release would otherwise light-dismiss the new menu (macOS opens on press).
@@ -492,9 +514,18 @@
   });
 
   // ---- file view ---------------------------------------------------------
+  // Mounting a preview client can announce a newer blank session. The file
+  // strip still belongs to its current case session, not that new timestamp.
+  let fileSession = null;
+  async function currentListing() {
+    const stamp = generation;
+    if (!loaded) await refresh();
+    return !!caseId && stamp === generation && String(caseContext().caseId || '') === caseId;
+  }
   function sessionFor(id) {
     const src = id && meta.src[id]?.sessionId;
     if (src && sessions.some(s => s.id === src)) return src;
+    if (fileSession && sessions.some(s => s.id === fileSession)) return fileSession;
     return [...sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]?.id || src || null;
   }
   function enter(focus) {
@@ -502,15 +533,23 @@
     if (nav.page !== 'outputs') { returnFocus = focus || document.activeElement; nav.show('outputs'); }
   }
   async function openFile(id, {from = 'canvas', focus = null, mode = 'content'} = {}) {
-    if (!loaded) await refresh();
+    finishOpening();
+    if (!loaded && !await currentListing()) return;
     view = {id, from, mode: mode === 'diff' && meta.diff[id] ? 'diff' : 'content'};
     enter(focus);
     delete meta.unread[id]; saveMeta(); paintDot();
     show();
   }
   function openPage(tab, focus = null, extra = {}) {
+    finishOpening();
+    if (tab === 'browser' && extra.url && (nav.page === 'home' || (nav.page === 'outputs' && frame === caseFrame))) {
+      closeMenu();
+      if (nav.page === 'home') returnFocus = focus || document.activeElement;
+      else previousFile = {view, target: frameTarget};
+      page.setAttribute('data-opening-browser', '');
+      body.inert = nav.page === 'home'; toolsFrame.inert = true;
+    } else enter(focus);
     view = {tab, from: 'canvas', ...extra};
-    enter(focus);
     show();
   }
   async function show() {
@@ -527,6 +566,7 @@
     if (view !== shown) return;
     if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '案件对话还没准备好，请稍后再试。')); return; }
     body.hidden = false; gone.hidden = true;
+    fileSession = sessionId;
     const target = view.tab ? {tab: view.tab, sessionId, ...(view.url ? {url: view.url} : {})}
       : view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
     // Upstream's own collapse button is 返回 and names where it goes.
@@ -534,53 +574,198 @@
     load(target);
   }
   let frameTarget = null, loads = 0;
+  function presentFrame(next) {
+    if (frame !== next) fullScreen(false);
+    frame = next;
+    caseFrame.hidden = next !== caseFrame; toolsFrame.hidden = next !== toolsFrame;
+  }
   async function load(target, force = false) {
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
     const tools = TOOL_TABS.has(target.tab);
-    const path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.());
-    if (!path || !view || frameTarget !== target) return;
-    frame = tools ? toolsFrame : caseFrame;
-    caseFrame.hidden = tools; toolsFrame.hidden = !tools;
+    let path;
+    try { path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.()); }
+    catch (error) { if (!tools) throw error; }
+    if (!view || frameTarget !== target) return;
+    if (!path) {
+      if (tools && (nav.page === 'outputs' || page.hasAttribute('data-opening-browser'))) unavailable(target.tab);
+      return;
+    }
+    const nextFrame = tools ? toolsFrame : caseFrame;
+    if (previousFile && tools) toolsFrame.hidden = false;
+    else presentFrame(nextFrame);
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
     // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
     let live = false;
-    try { live = Boolean(frame.contentDocument?.body?.childElementCount); } catch { live = false; }
-    if (!force && live && frame.getAttribute('src')?.startsWith(path)) { frame.contentWindow.location.hash = hash; return; }
-    frame.src = path + hash;
+    try { live = Boolean(nextFrame.contentDocument?.body?.childElementCount); } catch { live = false; }
+    if (!force && live && nextFrame.getAttribute('src')?.startsWith(path)) { nextFrame.contentWindow.location.hash = hash; return; }
+    nextFrame.src = path + hash;
     // A load cancelled under way (the page moving the frame while it switches) leaves an empty document behind the
     // same src: give it one more start.
     const started = loads;
     setTimeout(() => {
       let empty = false;
-      try { empty = frame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
-      if (empty && loads === started && frameTarget === target && view) { frame.removeAttribute('src'); frame.src = path + hash; }
+      try { empty = nextFrame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
+      if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
   }
   function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
   let foldedForFull = false;
   function fullScreen(on) {
+    frame.toggleAttribute('data-ft-fullscreen', on);
     const dockHidden = document.getElementById('agentPreviewDock')?.hidden;
     if (on && !dockHidden) { foldedForFull = true; window.FundsAgentPanel?.toggle(); }
     else if (!on && foldedForFull) { foldedForFull = false; if (dockHidden) window.FundsAgentPanel?.toggle(); }
   }
+  // Reopening Agent through its own control also exits the window-wide preview.
+  window.addEventListener('resize', () => {
+    if (frame.hasAttribute('data-ft-fullscreen') && !document.getElementById('agentPreviewDock')?.hidden) {
+      frame.removeAttribute('data-ft-fullscreen');
+      foldedForFull = false;
+    }
+  });
   // 返回 leaves the page; upstream keeps the open tabs for the next visit.
   function leave() {
     closeMenu();
-    if (foldedForFull) fullScreen(false);
+    fullScreen(false);
     const focus = returnFocus; returnFocus = null;
     nav.show('home');
     if (focus?.isConnected) focus.focus();
   }
+  // The tools document survives a case switch. Its selected page and the intended
+  // conversation must both still match when the user accepts a selection.
+  const annotationPages = new WeakMap();
+  let pendingLocate = null;
+  function workspaceFile(path) {
+    if (!path) return null;
+    const exact = fileById(path);
+    if (exact) return exact;
+    const normalized = path.replaceAll('\\','/');
+    if (!/^(?:\/|[A-Z]:\/)/i.test(normalized)) return null;
+    const matches = files.filter(file => normalized.endsWith('/workspace/'+file.id));
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function missingSource() {
+    window.FundsFeedback?.notify?.({scope:caseContext(), title:'原位置已变化，请重新选择。草稿中保留了原摘录。', severity:'info'});
+  }
+  function locateAnnotation(context,item) {
+    pendingLocate = null;
+    const source = item.source.kind === 'web' ? toolsFrame : caseFrame;
+    const annotationPage = annotationPages.get(source);
+    // A retained browser tab belongs to the tools host. Reuse its actual
+    // document; the display URL intentionally omits its query and fragment.
+    if (source === toolsFrame && annotationPage?.kind === item.source.kind && annotationPage.resource === item.source.resource
+        && (nav.page !== 'outputs' || frame !== source)) {
+      finishOpening();
+      view = {tab:'browser', from:'canvas'};
+      presentFrame(source);
+      enter();
+      updateAnnotations();
+    }
+    if (nav.page === 'outputs' && annotationPage && !frame.hidden &&
+        frame === source && item.source.kind === annotationPage.kind && item.source.resource === annotationPage.resource) {
+      frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',context,id:item.id},location.origin);
+      return true;
+    }
+    if (item.source.kind === 'file') {
+      const match = /^dsh-resource:\/\/file\/session\/(session-[\da-f-]+)\/(.+)$/i.exec(item.source.resource);
+      let path;
+      try { if (match) path = decodeURIComponent(match[2]); } catch { /* Invalid stored address. */ }
+      const file = workspaceFile(path);
+      if (file && sessions.some(s => s.id === match[1])) {
+        pendingLocate = {context,id:item.id,resource:item.source.resource};
+        view = {id:file.id,from:'canvas',mode:'content',sessionId:match[1]};
+        enter(); load({address:item.source.resource,sessionId:match[1],back:'返回画布'});
+        return true;
+      }
+      window.FundsFeedback?.notify?.({scope:caseContext(),title:'请重新打开引用的文件，再定位选区',severity:'info'});
+      return false;
+    }
+    window.FundsFeedback?.notify?.({scope:caseContext(),title:'请切回引用的网页，再定位所选元素',severity:'info'});
+    return false;
+  }
+  function updateAnnotations() {
+    const annotationPage = annotationPages.get(frame);
+    if (!annotationPage || nav.page !== 'outputs' || frame.hidden) return;
+    const {kind,resource} = annotationPage;
+    const target = dock().annotationTarget();
+    const draft = target?.draft.items() || [];
+    const nextNumber = Math.max(0,...draft.map(item=>item.number))+1;
+    const items = draft.filter(item => item.source.kind === kind && item.source.resource === resource);
+    frame.contentWindow.postMessage({type:'fundstrace-preview:annotations',kind,resource,
+      context:target?.context || '',items,nextNumber,atLimit:draft.length>=64},location.origin);
+    if (pendingLocate && pendingLocate.context !== target?.context) pendingLocate = null;
+    if (pendingLocate?.resource === resource && items.some(item => item.id === pendingLocate.id)) {
+      frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',...pendingLocate},location.origin);
+      pendingLocate = null;
+    }
+  }
+  window.addEventListener('funds:annotations-changed',updateAnnotations);
+  window.addEventListener('funds:feedback-binding',updateAnnotations);
+  function unavailable(tab) {
+    finishOpening();
+    window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
+  }
   window.addEventListener('message', event => {
-    if (event.origin !== location.origin || (event.source !== caseFrame.contentWindow && event.source !== toolsFrame.contentWindow)) return;
+    if (event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.type === 'fundstrace-preview:annotations-request') {
+      const sender = [caseFrame,toolsFrame].find(f => f.contentWindow === event.source);
+      if (!sender || !['web','file'].includes(data.kind) || typeof data.resource !== 'string') return;
+      annotationPages.set(sender,{kind:data.kind,resource:data.resource});
+      updateAnnotations();
+      return;
+    }
+    if (page.hasAttribute('data-opening-browser') && event.source === toolsFrame.contentWindow && event.data?.n === loads) {
+      if (event.data.type === 'fundstrace-preview:browser-ready' && event.data.url === frameTarget?.url) {
+        finishOpening(true);
+        queueMicrotask(updateAnnotations);
+        if (nav.page !== 'outputs') nav.show('outputs');
+      }
+      else if (event.data.type === 'fundstrace-preview:unavailable') unavailable('browser');
+      return;
+    }
+    if (nav.page !== 'outputs' || event.source !== frame.contentWindow) return;
+    if (data?.type === 'fundstrace-preview:annotation-missed') {
+      const target = dock().annotationTarget();
+      if (target && target.context === data.context && target.draft.items().some(item => item.id === data.id)) missingSource();
+      return;
+    }
+    const annotationPage = annotationPages.get(frame);
+    if (data?.type === 'fundstrace-preview:annotate' || data?.type === 'fundstrace-preview:annotation-change') {
+      const target = dock().annotationTarget();
+      if (!target || target.context !== data.context || frame.hidden || !annotationPage) {
+        updateAnnotations(); return;
+      }
+      let ok = false;
+      if (data.type === 'fundstrace-preview:annotate' &&
+          data.source?.kind === annotationPage.kind && data.source.resource === annotationPage.resource &&
+          ['comment','quote'].includes(data.action)) {
+        const shown = dock().annotationTarget(true);
+        const image = (frame === caseFrame && data.source.kind === 'file') ||
+          (frame === toolsFrame && data.source.kind === 'web') ? data.image : null;
+        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'quote',image);
+      } else if (data.type === 'fundstrace-preview:annotation-change' &&
+          target.draft.items().some(item => item.id === data.id && item.source.resource === annotationPage.resource && item.source.kind === annotationPage.kind)) {
+        if ((data.action==='edit' && typeof data.comment==='string') || data.action==='delete') {
+          ok = target.draft.change(data.id,data.previous,data.action==='delete' ? null : data.comment);
+        }
+      }
+      if (data.request) {
+        const stale = !ok && data.type === 'fundstrace-preview:annotation-change' &&
+          !target.draft.items().some(item=>item.id===data.id && item.comment===data.previous);
+        frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-result',request:data.request,context:target.context,ok,stale},location.origin);
+      }
+      if (!ok && !data.request) window.FundsFeedback?.notify?.({scope:caseContext(),title:'当前会话无法添加或打开这条注释',severity:'warning'});
+      return;
+    }
     if (event.data?.type === 'fundstrace-preview:escape') leave();
     // A board's web card: the page opens in the window's 浏览器.
     else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
-    else if (event.data?.type === 'fundstrace-preview:fullscreen') fullScreen(event.data.on === true);
-    else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
+    else if (event.data?.type === 'fundstrace-preview:toggle-fullscreen') fullScreen(!frame.hasAttribute('data-ft-fullscreen'));
+    else if (event.data?.type === 'fundstrace-preview:unavailable') unavailable(event.data.tab);
   });
 
   // ---- data --------------------------------------------------------------
@@ -610,8 +795,13 @@
         if (view?.id && !/\.canvas$/i.test(view.id) && before !== undefined && fileById(view.id)?.mtime !== before && !running()) reloadFrame();
         paintDot();
         if (menu.matches(':popover-open')) draw();
-      } catch { if (want === caseId) loaded = true; }
-      finally { refreshing = null; if (dirty) { dirty = false; refresh(); } }
+      } catch { if (stamp === generation) loaded = true; }
+      finally {
+        if (stamp === generation) {
+          refreshing = null;
+          if (dirty) { dirty = false; refresh(); }
+        }
+      }
     })();
     return refreshing;
   }
@@ -624,8 +814,11 @@
   function sync() {
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
-    generation++; caseId = next; files = []; loaded = false; sessions = [];
+    finishOpening();
+    generation++; refreshing = null; dirty = false; caseId = next; files = []; loaded = false; sessions = []; fileSession = null;
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
+    pendingLocate = null;
+    annotationPages.delete(caseFrame);
     caseFrame.removeAttribute('src');
     // 浏览器 and 终端 are not the case's: they stay open; anything of the old case closes.
     if (!TOOL_TABS.has(view?.tab)) {
@@ -679,7 +872,7 @@
       return;
     }
     sync();
-    if (!loaded) await refresh();
+    if (!loaded && !await currentListing()) return;
     const address = String(target.address);
     const review = /^dsh-resource:\/\/changes-review\/session\/([^/]+)\/(\d+)\/(\d+)/.exec(address);
     let id = null, mode = 'content';
@@ -690,7 +883,7 @@
     } else {
       const m = /^dsh-resource:\/\/file\/session\/[^/]+\/(.+)$/.exec(address);
       const path = m ? m[1].split('/').map(decodeURIComponent).join('/') : '';
-      id = files.find(f => path === f.id || path.endsWith('/' + f.id))?.id || null;
+      id = workspaceFile(path)?.id || null;
       if (!id && path) id = path.split('/').pop();
     }
     if (!id) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未找到这个文件', severity: 'warning'}); return; }
@@ -698,5 +891,5 @@
   }
 
   sync(); drawPins();
-  window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh});
+  window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh, locateAnnotation});
 })();

@@ -196,11 +196,21 @@ test('the default check runs the shipped verifier (outside app.asar) in a worker
     fs.mkdirSync(runtime, { recursive: true });
     const log = path.join(f.base, 'modes.log');
     fs.writeFileSync(path.join(runtime, 'verify.cjs'),
-      `exports.verifyStage = async (dir, { mode }) => { require('node:fs').appendFileSync(${JSON.stringify(log)}, mode + '\\n'); if (!${pass}) throw Error('no'); };\n`);
+      `exports.verifyStage = async (dir, { mode, onProgress }) => { require('node:fs').appendFileSync(${JSON.stringify(log)}, mode + '\\n');
+        for (let i = 0; i <= 400; i++) onProgress(i, 400); if (!${pass}) throw Error('no'); };\n`);
+    const states = [];
     const options = { resourcesPath: f.resources, root: f.root, tar: TAR, freeBytes: async () => 1e12 };
-    const unpack = runtimeUnpack(options);
+    const unpack = runtimeUnpack({ ...options, notify: s => states.push(s) });
     if (!pass) { await assert.rejects(unpack.ready('harness'), { code: 'verify_failed' }); continue; }
     assert.ok((await unpack.ready('harness')).runtimeDir.endsWith(`h-${f.receipt.id}`));
+    // The fresh tree's full check reports the files read back, at most once per percent, with the unpack count full.
+    const checking = states.filter(s => 'checked' in s);
+    assert.ok(checking.length > 2 && checking.length <= 101, `${checking.length} check states`);
+    for (const s of checking) assert.deepEqual([s.state, s.done, s.total, s.checkTotal], ['preparing', f.receipt.entries, f.receipt.entries, 400]);
+    assert.deepEqual(checking.map(s => s.checked), [...checking.map(s => s.checked)].sort((a, b) => a - b));
+    assert.equal(checking.at(-1).checked, 400);
+    assert.equal(states.at(-1).state, 'ready');
+    assert.ok(!('checked' in states.at(-1)), 'ready carries no check count');
     // A later start: the shipped verifier gets 'quick' before use, then 'full' in the background.
     const later = runtimeUnpack(options);
     await later.ready('harness');

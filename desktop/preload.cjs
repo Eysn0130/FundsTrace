@@ -1,8 +1,24 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const offsetArgument = '--funds-trace-content-offset=';
+const contentOffset = typeof process === 'undefined' ? NaN : Number(
+  process.argv?.find(argument => argument.startsWith(offsetArgument))?.slice(offsetArgument.length)
+);
 // The browser version retains its own brand; the desktop host already owns it.
 window.addEventListener('DOMContentLoaded', () => {
-  document.documentElement.dataset.fundsDesktopShell = 'true';
+  const root = document.documentElement;
+  root.dataset.fundsDesktopShell = 'true';
+  if (!Number.isInteger(contentOffset) || contentOffset <= 0) return;
+  // The status surface uses window DIPs, while the business view may be zoomed.
+  root.style.setProperty('--funds-window-content-offset', contentOffset + 'px');
+  let previous;
+  const syncZoom = () => {
+    const zoom = webFrame.getZoomFactor();
+    if (zoom !== previous) root.style.setProperty('--funds-window-page-zoom', String(zoom));
+    previous = zoom;
+  };
+  syncZoom();
+  window.addEventListener('resize', syncZoom);
 }, { once: true });
 // Readiness is a one-way signal from the initialized main workbench, with no data.
 window.addEventListener('funds-trace:workbench', event => {
@@ -13,6 +29,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent
   contextBridge.exposeInMainWorld('FundsAgentWorkbench', Object.freeze({
     open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),
     tools: () => ipcRenderer.invoke('fundstrace:agent-tools'),
+    inspectBrowserPoint: request => ipcRenderer.invoke('fundstrace:browser-point', request),
     revoke: () => ipcRenderer.sendSync('fundstrace:agent-revoke'),
   }));
 }
@@ -85,9 +102,22 @@ contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({ open: url =
 const runtimeListeners = new Set();
 ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
   if (!state || typeof state.state !== 'string') return;
-  const copy = Object.freeze({ state: state.state, done: Number(state.done) || 0, total: Number(state.total) || 0, ...(typeof state.reason === 'string' ? { reason: state.reason } : {}) });
+  const copy = Object.freeze({ state: state.state, done: Number(state.done) || 0, total: Number(state.total) || 0,
+    ...(Number(state.checkTotal) > 0 ? { checked: Number(state.checked) || 0, checkTotal: Number(state.checkTotal) } : {}),
+    ...(typeof state.reason === 'string' ? { reason: state.reason } : {}) });
   for (const callback of runtimeListeners) { try { callback(copy); } catch { /* One subscriber cannot stop the others. */ } }
 });
+// The first window's conversation tells the startup page once it is bound and its own input shows (Main keeps only
+// the first of each, and only while starting).
+const STARTUP_EVENTS = ['session-bound', 'input-ready', 'failed'];
+const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
+contextBridge.exposeInMainWorld('FundsAgentStartup', Object.freeze({
+  report: (name, reason) => {
+    if (!STARTUP_EVENTS.includes(name)) return;
+    if (name === 'failed') ipcRenderer.send('funds-trace:startup-agent', name, STARTUP_REASONS.includes(reason) ? reason : 'session_failed');
+    else ipcRenderer.send('funds-trace:startup-agent', name);
+  },
+}));
 contextBridge.exposeInMainWorld('FundsRuntimeState', Object.freeze({
   get: () => ipcRenderer.invoke('funds-trace:runtime-state'),
   subscribe: callback => {

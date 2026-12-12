@@ -1135,7 +1135,7 @@ async function locateGraphFields(fields, { binding, flowId, quiet = false } = {}
   if (!visible.length) result = { ok: false, reason: matches.size ? '匹配账户不在当前显示范围；查询结果已保留，可调整图内显示条件后定位' : '当前追踪图中没有匹配账户；查询结果已保留' };
   else if (visible.length > 100) result = { ok: false, reason: `当前画布匹配 ${fmtCount(visible.length)} 个账户，请补全账号或户名后定位` };
   else result = await focusGraphItems(visible.map(id => state.graph.findById(id)), { binding, flowId, preferredZoom: Math.max(.85, state.graph.getZoom?.() || 1) });
-  if (!quiet && !result.ok && (!binding || currentGraphLocation(binding, false))) toast(result.reason);
+  if (!quiet && !result.ok && (!binding || currentGraphLocation(binding, false))) toast(result.reason, 'info');
   return result;
 }
 window.FundsGraphLocator = Object.freeze({ capture: captureGraphLocation, availability: graphAccountAvailability,
@@ -4954,7 +4954,7 @@ function bindEdgeWorkspaceUI() {
       const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
       const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
       if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
-        toast('该关系超过单次核对上限，请先缩小画布筛选范围。');
+        toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);

@@ -5,7 +5,7 @@
 // Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node> FUNDS_TRACE_PYTHON=<python> node desktop/harness/tests/tabs.mjs
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {readdir, stat, writeFile} from 'node:fs/promises';
+import {readdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -24,21 +24,23 @@ async function scenario(reduced) {
     let page;
     for (let i = 0; i < 360 && !page; i++) { page = app.context().pages().find(p => /^http:\/\/127\.0\.0\.1:\d+\/\?/.test(p.url())); if (!page) await delay(250); }
     assert.ok(page, 'the canvas opened');
-    await page.setViewportSize?.({width: 1400, height: 860}).catch(() => {});
+    const native=await app.evaluate(({BrowserWindow},url)=>{
+      const win=BrowserWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents?.getURL()===url));
+      const view=win.contentView.children.find(v=>v.webContents?.getURL()===url);
+      return {size:win.getContentSize(),bounds:view.getBounds(),zoom:view.webContents.getZoomFactor()};
+    },page.url());
+    const viewport=await page.evaluate(()=>[innerWidth,innerHeight]);
+    assert.equal(native.bounds.width,native.size[0]);
+    assert.equal(native.bounds.y+native.bounds.height,native.size[1]);
+    assert.deepEqual(viewport.map(n=>Math.round(n*native.zoom)),[native.bounds.width,native.bounds.height]);
     if (reduced) await page.emulateMedia({reducedMotion: 'reduce'});
     for (let i = 0; i < 120 && !page.frames().some(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url())); i++) await delay(500);
-    // Synthetic files in the open case's folder (the synthetic run's newest case workspace).
-    const tmp = process.env.TMPDIR || '/tmp';
-    let newest = null;
-    for (const run of (await readdir(tmp)).filter(n => n.startsWith('funds-trace-agent-'))) {
-      const info = await stat(path.join(tmp, run)); if (!newest || info.mtimeMs > newest.t) newest = {run, t: info.mtimeMs};
-    }
-    let work = null;
-    for (const name of (await readdir(path.join(tmp, newest.run))).filter(n => n.startsWith('agent-case-'))) {
-      const folder = path.join(tmp, newest.run, name, 'workspace'), info = await stat(folder).catch(() => null);
-      if (info && (!work || info.mtimeMs > work.t)) work = {folder, t: info.mtimeMs};
-    }
-    for (const name of NAMES) await writeFile(path.join(work.folder, name), '# ' + name + '\n\n合成内容。\n');
+    // Each launch has a fresh synthetic home, even with other Electron tests running.
+    const root=path.dirname(await app.evaluate(({app})=>app.getPath('userData')));
+    const cases=(await readdir(root)).filter(name=>name.startsWith('agent-case-'));
+    assert.equal(cases.length,1);
+    const work=path.join(root,cases[0],'workspace');
+    for (const name of NAMES) await writeFile(path.join(work, name), '# ' + name + '\n\n合成内容。\n');
     await page.evaluate(() => window.FundsAgentOutputs.refresh(true)); await delay(1500);
     for (const name of NAMES) { await page.evaluate(n => window.FundsAgentOutputs.openTarget({address: 'dsh-resource://file/session/x/' + encodeURIComponent(n)}), name); await delay(2000); }
     const frame = () => page.frames().find(f => f.url().includes('ft-preview'));

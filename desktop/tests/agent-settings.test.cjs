@@ -37,9 +37,9 @@ test('a failed first seeding is retried on the next start', async t => {
 });
 
 
-test('the Agent panel composition keeps only the embedding rows and the reporting services off', async () => {
+test('the Agent panel composition keeps the stock sidebar, trajectory and reporting rows off', async () => {
   const { disabledRows } = await import(pathToFileURL(path.join(__dirname, '..', 'harness', 'policy', 'policy.mjs')).href);
-  assert.deepEqual([...disabledRows].sort(), ['desktop-product-telemetry', 'plugin-package-inventory-deepseek', 'product-analytics', 'ui-sidebar']);
+  assert.deepEqual([...disabledRows].sort(), ['desktop-product-telemetry', 'plugin-package-inventory-deepseek', 'product-analytics', 'ui-sidebar', 'ui-trajectory']);
 });
 
 test('settings from installed versions before 0.2.1 are carried over once, never over newer ones; old choices stay', async t => {
@@ -83,4 +83,24 @@ test('settings from installed versions before 0.2.1 are carried over once, never
   assert.equal(await migrateLegacySettings({ legacyHome: legacy, settingsHome: other }), 'settings already present');
   assert.ok(fs.existsSync(path.join(other, MIGRATION_MARKER)));
   assert.equal(await migrateLegacySettings({ legacyHome: path.join(root, 'none'), settingsHome: path.join(root, 'fresh') }), 'nothing to carry over');
+});
+
+test('a removed live session stays hidden across Host starts only for its authorized case incarnation', async t => {
+  const {createSessionHistory} = await import('../harness/session-history.mjs');
+  const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ft-live-removal-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const scopes = [{id:'1', created:'first'}, {id:'2', created:'other'}];
+  const sessionId = 'session-' + require('node:crypto').randomUUID();
+  const call = (op, caseId, created, extra = {}, allowed = scopes) => createSessionHistory({}, root)({
+    action:{op, caseId, created, ...extra}, scopes:allowed,
+  });
+  await call('removeLive','1','first',{sessionId});
+  await call('removeLive','1','first',{sessionId});
+  assert.deepEqual(await call('removedLive','1','first'), {ids:[sessionId]});
+  assert.deepEqual(await call('removedLive','2','other'), {ids:[]});
+  assert.deepEqual(await call('removedLive','1','new',{},[{id:'1',created:'new'}]), {ids:[]});
+  await assert.rejects(call('removeLive','1','stale',{sessionId}), {code:'DSH_CONFLICT'});
+  await assert.rejects(call('removedLive','3','unauthorized'), {code:'DSH_CONFLICT'});
+  await assert.rejects(call('removeLive','1','first',{sessionId:'invalid/session'}), {code:'DSH_INVALID'});
 });

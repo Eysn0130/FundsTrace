@@ -27,7 +27,7 @@ function canvasMock() {
 }
 
 function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
-  let now = 1000, nextFrame = 1, ready, stageCallback, completed = 0, unsubscribed = 0, layoutReads = 0;
+  let now = 1000, nextFrame = 1, ready, stageCallback, scaleCallback, agentCallback, completed = 0, unsubscribed = 0, layoutReads = 0;
   const frames = new Map(), properties = new Map(), writes = [], animations = [], windowListeners = new Map();
   const surface = {
     clientWidth: 1200, clientHeight: 800, dataset: { phase: 'waiting' },
@@ -77,6 +77,8 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
       FundsTraceStartup: {
         onAppearance: appearance ? callback => { callback(appearance); return () => {}; } : undefined,
         onStage(callback) { stageCallback = callback; return () => { unsubscribed++; }; },
+        onScale(callback) { scaleCallback = callback; return () => {}; },
+        onAgent(callback) { agentCallback = callback; return () => {}; },
         onReady(callback) { ready = callback; if (earlyReady) ready(); return () => { unsubscribed++; }; },
         complete() { completed++; },
       },
@@ -98,6 +100,8 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
     },
     ready(time = now) { now = time; ready(); },
     stage(name, time = now) { now = time; stageCallback(name); },
+    scale(name, time = now) { now = time; scaleCallback(name); },
+    agent(view, time = now) { now = time; agentCallback(view); },
     resize(width, height) { surface.clientWidth = width; surface.clientHeight = height; observer.callback(); },
     motion(value) { media.matches = value; for (const callback of motionListeners) callback(); },
     pagehide() { windowListeners.get('pagehide')(); },
@@ -288,7 +292,7 @@ test('startup preload exposes only its narrow bridge, buffers readiness and neve
     },
   });
   assert.equal(Object.isFrozen(api), true);
-  assert.deepEqual(Object.keys(api), ['onAppearance', 'onStage', 'onReady', 'complete']);
+  assert.deepEqual(Object.keys(api), ['onAppearance', 'onStage', 'onScale', 'onAgent', 'onReady', 'complete']);
   api.complete();
   assert.deepEqual(sends, [], 'completion is unavailable until Main confirms readiness');
   const notify = listeners.get('funds-trace:startup');
@@ -339,4 +343,83 @@ test('local surface has strict CSP, transparent document, untouched icon and zer
   assert.match(css, /\.startup-mark\{[^}]*width:132px;height:132px/);
   assert.match(css, /@media \(forced-colors:active\)/);
   assert.doesNotMatch(css, /\btransition\s*:|\banimation\s*:|filter\s*:/);
+});
+
+test('the Agent part shows its real step and position after the data line, and only moves on what Main reports', () => {
+  const view = renderer();
+  view.stage('data', 1000); view.frame(2000);
+  assert.equal(view.value('progress'), 0.85);
+  view.agent({ key: 'agent-host', at: 0.9 }, 3000);
+  view.frame(3700);
+  assert.equal(view.value('progress'), 0.9);
+  assert.equal(view.label.textContent, '正在启动 Agent');
+  view.frame(60000);
+  assert.equal(view.value('progress'), 0.9, 'a slow Host start holds its position: time alone never advances the bar');
+  view.agent({ key: 'agent-session', at: 0.95 }, 60000); view.frame(61000);
+  assert.equal(view.label.textContent, '正在打开 Agent 会话');
+  view.agent({ key: 'agent-host', at: 0.91 }, 61000); view.frame(62000);
+  assert.equal(view.value('progress'), 0.95, 'never back');
+  assert.equal(view.label.textContent, '正在打开 Agent 会话');
+  view.agent({ key: 'agent-failed', at: 0.95, reason: 'timeout' }, 62000); view.frame(63000);
+  assert.equal(view.label.textContent, 'Agent 暂不可用：准备时间过长。其余功能可以正常使用');
+});
+
+test('a first start compresses the data line and lets unpacking and checking carry the bar with their counts', () => {
+  const view = renderer();
+  view.scale('first', 1000);
+  view.stage('backend', 1000); view.frame(2000);
+  assert.equal(view.value('progress'), 0.06);
+  view.stage('data', 2000); view.frame(3000);
+  assert.equal(view.value('progress'), 0.3);
+  view.agent({ key: 'agent-unpack', at: 0.5, n: 44 }, 3000); view.frame(4000);
+  assert.equal(view.value('progress'), 0.5);
+  assert.equal(view.label.textContent, '首次启动，正在准备 Agent 组件（只在这一次）44%');
+  view.agent({ key: 'agent-check', at: 0.8, n: 38 }, 4000); view.frame(5000);
+  assert.equal(view.label.textContent, '首次启动，正在校验 Agent 组件 38%');
+  const late = renderer();
+  late.stage('workbench', 1000); late.frame(2000);
+  assert.equal(late.value('progress'), 0.65);
+  late.scale('first', 2000); late.frame(3000);
+  assert.equal(late.value('progress'), 0.65, 'a scale learned late never moves the bar back');
+});
+
+test('the Agent steps and reasons are the same in Main, the preload and the startup page', () => {
+  const { AGENT_KEYS: KEYS, AGENT_REASONS: REASONS } = require('../startup.cjs');
+  const preload = fs.readFileSync(path.join(startupDirectory, 'preload.cjs'), 'utf8');
+  const list = name => JSON.parse(preload.match(new RegExp('const ' + name + ' = (\\[[^\\]]*\\])'))[1].replace(/'/g, '"'));
+  assert.deepEqual(list('AGENT_KEYS'), [...KEYS]);
+  assert.deepEqual(list('AGENT_REASONS'), [...REASONS]);
+  const block = name => rendererSource.slice(rendererSource.indexOf('const ' + name + ' = Object.freeze({'), rendererSource.indexOf('});', rendererSource.indexOf('const ' + name + ' = Object.freeze({')));
+  assert.deepEqual([...block('AGENT_TEXT').matchAll(/'(agent-[a-z]+)':/g)].map(m => m[1]), [...KEYS]);
+  assert.deepEqual([...block('AGENT_REASONS').matchAll(/([a-z_]+): '/g)].map(m => m[1]), [...REASONS]);
+  assert.doesNotMatch(rendererSource, /setInterval/, 'no timer drives the bar');
+});
+
+test('startup preload forwards the Agent part only as known steps and reasons, forward only, and replays it', () => {
+  const listeners = new Map();
+  let api;
+  vm.runInNewContext(fs.readFileSync(path.join(startupDirectory, 'preload.cjs'), 'utf8'), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld(_name, value) { api = value; } },
+      ipcRenderer: { on(channel, listener) { listeners.set(channel, listener); }, send() {} },
+    }),
+  });
+  const notify = listeners.get('funds-trace:startup');
+  const seen = [], scales = [];
+  api.onAgent(view => seen.push(view)); api.onScale(name => scales.push(name));
+  notify({}, { scale: 'first' }); notify({}, { scale: 'other' }); notify({}, { scale: 'first' });
+  notify({}, { agent: { key: 'agent-host', at: 0.9 } });
+  notify({}, { agent: { key: 'agent-host', at: 0.8 } });
+  notify({}, { agent: { key: 'agent-unknown', at: 0.95 } });
+  notify({}, { agent: { key: 'agent-failed', at: 0.95, reason: '/Users/x' } });
+  notify({}, { agent: { key: 'agent-unpack', at: 0.95, n: 100 } });
+  notify({}, { agent: { key: 'agent-failed', at: 0.95, reason: 'timeout', extra: 'dropped' } });
+  assert.deepEqual(scales, ['first']);
+  assert.deepEqual(seen.map(v => ({ ...v })), [{ key: 'agent-host', at: 0.9 }, { key: 'agent-failed', at: 0.95, reason: 'timeout' }]);
+  const late = [];
+  api.onAgent(view => late.push(view.key));
+  assert.deepEqual(late, ['agent-failed']);
+  notify({}, 'ready');
+  notify({}, { agent: { key: 'agent-session', at: 0.99 } });
+  assert.equal(seen.length, 2, 'nothing after readiness');
 });

@@ -21,7 +21,7 @@ function workspace({collapsed=false,slotLeft=56,width=1024,scale=1,scrolling=fal
       if(!this.scrollLocked&&!(this.restoreLocked&&this._scrollLeft>0&&left===0))this._scrollLeft=Math.max(0,Math.min(left,this.scrollWidth-this.clientWidth));}});
     nodes.set(id,value);if(parent?.children)parent.children.push(value);return value;
   };
-  const slotWidth=width-slotLeft,narrow=slotWidth<1200,stacked=slotWidth<720,headerHeight=stacked?72:44,
+  const slotWidth=width-slotLeft,narrow=slotWidth<1200,stacked=slotWidth<560,headerHeight=stacked?72:44,
     height=collapsed?(stacked?115:87):(stacked?145:narrow?117:137);
   const slot=node('graphPage',box(slotLeft,0,slotWidth,688));
   const toolbar=node('editorToolbar',box(slotLeft,0,slotWidth*scale,height*scale),slot);
@@ -73,7 +73,8 @@ async function toolsFixture(options) {
 }
 
 test('installed projection keeps full-size controls at both three-layout boundaries without legacy topbar scaling',async()=>{
-  const cases=[{slot:719,layout:'stacked',expanded:145,collapsed:115},
+  const cases=[{slot:559,layout:'stacked',expanded:145,collapsed:115},
+    {slot:560,layout:'narrow',expanded:117,collapsed:87},{slot:719,layout:'narrow',expanded:117,collapsed:87},
     {slot:720,layout:'narrow',expanded:117,collapsed:87},{slot:817,layout:'narrow',expanded:117,collapsed:87},
     {slot:1199,layout:'narrow',expanded:117,collapsed:87},{slot:1200,layout:'wide',expanded:137,collapsed:87}];
   for(const expected of cases)for(const collapsed of [false,true]) {

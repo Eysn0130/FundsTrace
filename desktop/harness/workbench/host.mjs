@@ -158,7 +158,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
-  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
+  // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
@@ -237,7 +238,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const command=node, args=[cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
-    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);return performance.now();};
+    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
     const patch=path.join(home,'workbench.yml');
     // The composition check runs the CLI twice (upstream's defaults, then merged with the policy). Its result depends

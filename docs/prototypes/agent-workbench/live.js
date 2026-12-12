@@ -40,6 +40,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     cutRow();
   };
   window.FundsLiveReference = path => Boolean(embed?.reference(path));
+  window.FundsLiveAnnotationTarget = () => {
+    const id = active?.harnessId;
+    if (!id || frame.style.visibility === 'hidden') return null;
+    const draft = embed?.annotationDraft(id);
+    return draft && {id, draft};
+  };
+  window.FundsLiveAnnotationsChanged = sender => {
+    if (sender === frame.contentWindow) dock().annotationsChanged(window);
+  };
+  window.FundsLocateAnnotation = (sender,id) => sender === frame.contentWindow && dock().locateAnnotation(window,id);
   window.FundsComposerTop = (sender, top, menu = false, usage = null, holes = []) => {
     if (sender !== frame.contentWindow) return;
     composerTop = top; composerMenu = menu; composerHoles = Array.isArray(holes) ? holes.filter(hole => Array.isArray(hole) && hole.length === 4 && hole.every(Number.isFinite)) : [];
@@ -54,14 +64,28 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const canvas = String(dock().canvasOf(window));
   const owners = () => { try { return JSON.parse(localStorage.getItem(mapKey)) || {}; } catch { return {}; } };
   const claim = id => { const map = owners(); map[id] = canvas; localStorage.setItem(mapKey, JSON.stringify(map)); };
+  const removed = new Set();
+  let removedKnown = false;
+  const caseId = window.frameElement.dataset.caseId;
+  async function readRemoved() {
+    for (const id of await dock().removedLiveSessions(window)) removed.add(id);
+    removedKnown = true;
+    if (state) apply(state);
+  }
+  const historyChanged = event => {
+    if (event.detail === caseId) void readRemoved().catch(() => {});
+  };
+  window.parent.addEventListener('funds:history-workspace', historyChanged);
+  window.addEventListener('pagehide', () => window.parent.removeEventListener('funds:history-workspace', historyChanged), {once:true});
 
   function rowFor(session) {
     const id = session.harnessId;
     const live = id && state?.current === id ? state.state : null;
     const listed = id ? state?.sessions.find(item => item.id === id) : null;
     const running = Boolean(live ? live.running : listed?.running);
+    const activity = running ? (live?.activity || listed?.activity || {state: 'thinking', density: 3}) : null;
     const error = live?.error || null;
-    return {epoch, turn: session.turns || 0, running, available: Boolean(embed) && !running,
+    return {epoch, turn: session.turns || 0, running, activity, available: Boolean(embed) && !running,
       phase: !embed ? 'lost' : running ? 'stream' : error ? 'failed' : session.finished ? 'done' : 'ready',
       queued: [], ending: null, version: ++session.rowVersion};
   }
@@ -75,7 +99,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (shown && owners()[shown] == null && !seen.has(shown)) claim(shown);
     seen = new Set(next.sessions.map(item => item.id));
     const map = owners();
-    const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas && !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
+    const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas &&
+      !removed.has(item.id) && (!item.archived || removedKnown) &&
+      !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
     for (const item of mine) {
       let session = [...sessions.values()].find(s => s.harnessId === item.id);
       if (!session) {
@@ -109,10 +135,15 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       if (session === active && changed) avatar.state(row.phase, false, session.botBase);
     }
     for (const [id, session] of known) {
-      if (!mine.some(item => item.id === id) && sessions.get(session.id) === session && session !== active) { sessions.delete(session.id); known.delete(id); }
+      if (!mine.some(item => item.id === id) && (session !== active || removed.has(id))) {
+        if (sessions.get(session.id) === session) sessions.delete(session.id);
+        known.delete(id);
+      }
     }
     onSessions?.();
-    const target = shown && [...sessions.values()].find(s => s.harnessId === shown);
+    const target = removed.has(active?.harnessId)
+      ? [...sessions.values()].find(s => !s.archived && !removed.has(s.harnessId)) || createSession('新会话','新会话','new')
+      : shown && [...sessions.values()].find(s => s.harnessId === shown);
     if (target && target !== active) activate?.(target);
     invalidate();
   }
@@ -158,6 +189,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     }).then(found => { embed = found; });
     epoch++;
     workspaceId = await embed.workspace();
+    // Active chats can start immediately; archived rows wait for the case's removal markers.
+    void readRemoved().catch(() => {});
     embed.subscribe(apply);
     dock().appearanceFor?.(embed);
     } catch (error) {
@@ -170,7 +203,33 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     return embed;
   })();
   let failed = false;
-  ready.catch(() => { failed = true; avatar.state('lost', true); invalidate(); });
+  ready.catch(error => {
+    failed = true; avatar.state('lost', true); invalidate();
+    dock().startupReport?.('failed', error?.reason || 'session_failed');
+  });
+  // For the startup page: the active Session bound, then the conversation's own input showing.
+  void ready.then(async () => {
+    for (let i = 0; i < 600 && !active; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    if (!active) return;
+    const id = await sessionFor(active);
+    if (!await embed.bound(id)) return;
+    dock().startupReport?.('session-bound');
+    // A layout inset may already exist while the editor is inert. Check the
+    // actual control in the bound Session, including a pending user decision.
+    const deadline = performance.now() + 120000;
+    while (frame.isConnected && performance.now() < deadline) {
+      const main = frame.contentDocument?.querySelector('[data-conversation-variant=main]');
+      if (main && main.dataset.conversationSession === active?.harnessId) {
+        const controls = main.querySelectorAll('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
+          '[data-composer-seat] :is([data-approval-key],[data-question-key]) :is(button,input,textarea):enabled');
+        if ([...controls].some(control => control.checkVisibility({visibilityProperty:true}) && !control.closest('[inert]'))) {
+          dock().startupReport?.('input-ready');
+          return;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }).catch(() => {});
   // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
   // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
   window.FundsLivePreviewSession = async () => {
@@ -214,6 +273,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     },
     select(session) {
       active = session;
+      queueMicrotask(() => dock().annotationsChanged(window));
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
       frame.style.visibility = session.harnessId ? '' : 'hidden';
@@ -274,6 +334,29 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       return true;
     },
     failed() { return failed; },
+    async remove(session) {
+      await ready;
+      const id = session.harnessId;
+      if (!id) return;
+      // Capture authorization before changing upstream. Once confirmed, closing
+      // the drawer does not redirect the marker to the next canvas or case.
+      const save = await dock().prepareLiveRemoval(window, id);
+      if (save) {
+        const item = state?.sessions.find(row => row.id === id);
+        if (!item || item.running) throw Error('会话状态已变化');
+        if (!item.archived) await embed.archive(id, false);
+        try { await save(); }
+        catch (error) {
+          if (!item.archived) {
+            try { await embed.unarchive(id); }
+            catch { throw Object.assign(Error('会话已归档，移除未完成，请在归档列表重试'), {code:'ARCHIVED_ONLY'}); }
+          }
+          throw error;
+        }
+      }
+      removed.add(id);
+    },
+    async prepareArchiveList() { if (!removedKnown) await readRemoved(); },
     async rename(session, title) {
       await ready;
       // A blank panel session takes its title when Harness creates it.

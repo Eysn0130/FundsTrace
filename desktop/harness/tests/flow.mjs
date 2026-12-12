@@ -106,3 +106,43 @@ export async function verifyHarnessFlow(frame, gateDir) {
   assert.equal((await composer.innerText()).trim(), '');
   return {mounted, sessionId, input, intermediate: opening, tool: 'todo_write', callId, toolState: 'ok', final, journal};
 }
+
+/** The command disclosure stays in Chat, even for a Session last viewed in Trajectory. */
+export async function verifyNoTrajectory(frame) {
+  const input = 'FT-BASH-' + randomBytes(6).toString('hex');
+  const composer = frame.locator('[data-conversation-variant=main] [data-composer-input]').first();
+  const chat = frame.locator('[data-conversation-region=chat]').first();
+  await composer.click();
+  await composer.pressSequentially(input);
+  await composer.press('Enter');
+  const answer = chat.getByText('complete-' + input, {exact: true});
+  await answer.waitFor({state: 'visible'});
+  const turn = chat.locator('[data-turn-process]').last();
+  if (await turn.isEnabled()) {
+    if (await turn.getAttribute('aria-expanded') === 'true') await turn.click();
+    await turn.click();
+  }
+  const turnNumber = await turn.getAttribute('data-turn-process');
+  const groups = chat.locator('[data-step-process][data-chat-turn="' + turnNumber + '"] button[data-process-activity][aria-expanded=false]');
+  for (const group of await groups.all()) if (await group.isVisible()) await group.click();
+  const card = chat.locator('[data-chat-call-id="' + input + '"] [data-sample="bash"][data-state="ok"]');
+  const disclosure = card.locator('[data-disclosure-row]');
+  if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
+  await card.getByText('synthetic-command-output', {exact: true}).waitFor({state: 'visible'});
+  await card.hover();
+  assert.equal(await card.getByRole('button', {name: /^(查看|Inspect)$/u}).count(), 0, 'command output offers a trajectory jump');
+  assert.equal(await frame.evaluate(() => window.__DSH_BOOT__.entries.some(e => e.id === '@deepseek-ai/dsh-client-ui-trajectory')), false);
+  const sessionId = await chat.getAttribute('data-conversation-session');
+  assert.ok(sessionId);
+  await frame.evaluate(({sessionId, callId}) => {
+    const key = 'dsh.conversation.' + sessionId, stored = JSON.parse(localStorage.getItem(key) || '{}');
+    localStorage.setItem(key, JSON.stringify({...stored, view: 'trajectory', viewRequest: {view: 'trajectory', focus: {kind: 'tool-call', callId}}}));
+  }, {sessionId, callId: input});
+  await Promise.all([
+    frame.waitForNavigation({waitUntil: 'domcontentloaded'}),
+    frame.evaluate(() => { setTimeout(() => location.reload(), 0); }),
+  ]);
+  await answer.waitFor({state: 'visible'});
+  assert.equal(await chat.getAttribute('data-conversation-session'), sessionId);
+  await composer.waitFor({state: 'visible'});
+}

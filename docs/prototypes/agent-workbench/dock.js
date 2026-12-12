@@ -427,10 +427,28 @@
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
     runtimeReady,
+    // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
+    startupReport: (name, reason) => { if (live) window.FundsAgentStartup?.report(name, reason); },
     toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
+    annotationTarget(reveal = false) {
+      if (!live || !current || current.hidden || current.dataset.key !== frameKey(scope())) return null;
+      if (reveal && dock.hidden) reopen.click();
+      const target = current.contentWindow?.FundsLiveAnnotationTarget?.();
+      if (!target) return null;
+      const context = JSON.stringify([this.caseOf(current.contentWindow), scope().canvasId, target.id]);
+      return {context, draft:target.draft};
+    },
+    annotationsChanged(sender) {
+      if (current?.contentWindow === sender) window.dispatchEvent(new Event('funds:annotations-changed'));
+    },
+    locateAnnotation(sender,id) {
+      const target = this.annotationTarget();
+      const item = sender === current?.contentWindow && target?.draft.items().find(a => a.id === id);
+      return !!item && window.FundsAgentOutputs?.locateAnnotation(target.context,item);
+    },
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {
       if (dock.hidden) return false;
@@ -462,14 +480,28 @@
       if(!searchAvailable(sender))return false;
       return window.FundsFeedbackDialogs.confirm({...options,scope:caseContext()});
     },
-    chatNotice(sender,title,severity='info',undo){
+    chatNotice(sender,title,severity='info'){
       if(!searchAvailable(sender))return;
-      window.FundsFeedback.notify({scope:caseContext(),title,severity,
-        actions:undo?[{id:'undo',label:'撤销',run:()=>{if(searchAvailable(sender))return undo()}}]:[]});
+      window.FundsFeedback.notify({scope:caseContext(),title,severity});
     },
     previewConversationRows(sender){
       if(live)return [];
       const frame=frameFor(sender);return previewRows().filter(r=>r.key===frame.dataset.key);
+    },
+    async removedLiveSessions(sender) {
+      const {caseId} = frameFor(sender).dataset;
+      const {historyRequest} = await import('/static/session-history.js');
+      const {ids} = await historyRequest({op:'removedLive',caseId,created:caseStamp(caseId)});
+      return ids;
+    },
+    async prepareLiveRemoval(sender, sessionId) {
+      if (!searchAvailable(sender)) throw Error('案件已切换');
+      const {caseId} = frameFor(sender).dataset, created = caseStamp(caseId);
+      const {historyRequest} = await import('/static/session-history.js');
+      const scope = {caseId,created};
+      const {ids} = await historyRequest({op:'removedLive',...scope});
+      if (!searchAvailable(sender) || caseStamp(caseId) !== created) throw Error('案件已切换');
+      return ids.includes(sessionId) ? null : () => historyRequest({op:'removeLive',...scope,sessionId});
     },
     async updateChat(sender,session,status){
       if(!searchAvailable(sender))throw Error('案件已切换');

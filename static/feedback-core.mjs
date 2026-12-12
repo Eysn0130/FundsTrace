@@ -4,7 +4,7 @@ const SEVERITIES = new Set(['success', 'info', 'warning', 'error']);
 const STATUSES = new Set(['queued', 'running', 'unknown', 'success', 'warning', 'error', 'cancelled']);
 const TERMINAL = new Set(['success', 'warning', 'error', 'cancelled']);
 const IMPORTANT = new Set(['warning', 'error']);
-const MAX_TOASTS = 3;
+const MAX_TOASTS = 1;
 const MAX_QUEUE = 20;
 const MAX_ACTIVITY = 100;
 
@@ -179,7 +179,7 @@ export function createFeedbackStore({ now = Date.now, schedule = setTimeout, can
       };
       if (previous && TERMINAL.has(previous.status) && !TERMINAL.has(input.status)) record.dismissed = false;
       const collision = records.get(id);
-      if (collision?.kind === 'notification') removeToast(collision);
+      if (collision?.kind === 'notification') { removeToast(collision); promote(); }
       tasks.set(id, record); records.set(id, record);
       if (TERMINAL.has(input.status) || input.status === 'unknown' || activity.has(id)) remember(record);
       if (input.announce === true && previous?.status !== input.status && (TERMINAL.has(input.status) || input.status === 'unknown')) {
