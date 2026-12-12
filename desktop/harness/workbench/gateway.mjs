@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -256,6 +257,20 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   origin='http://127.0.0.1:'+server.address().port;
   return {
     origin,
+    focusedBrowserHost(contents) {
+      const tools = owners.get(contents.id)?.tools;
+      const browser = contents.focusedFrame;
+      if (!tools?.host || tools.retired || !browser?.parent || browser.parent.parent !== contents.mainFrame) return null;
+      return browser.parent.url.startsWith(origin + tools.path + '#ft-preview=') ? browser.parent : null;
+    },
+    browserPoint(contents, request) {
+      const owner = owners.get(contents.id);
+      const tools = owner?.tools, binding = owner?.binding;
+      // The tools host lives across case switches, the originating draft does not.
+      const active = () => tools?.host && !tools.retired && owners.get(contents.id) === owner &&
+        owner.tools === tools && owner.binding === binding && !binding?.retired;
+      return active() ? inspectBrowserPoint(contents, origin + tools.path, request, active) : null;
+    },
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
       const view=owners.get(id);

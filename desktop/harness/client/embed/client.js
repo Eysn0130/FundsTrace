@@ -84,6 +84,13 @@ window.__ModuleLoader__.load({
           scope.effect(() => retainToolTabs(scope), 'fundstrace: keep visited tool tabs');
         });
         if (previewing) ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
+        if (previewing) ctx.effect(() => {
+          let disposed = false, stop;
+          import('/__agent/ui/preview-annotations.js').then(({mountPreviewAnnotations}) => {
+            if (!disposed) stop = mountPreviewAnnotations(ctx, require('react'));
+          }).catch(() => {});
+          return () => { disposed = true; stop?.(); };
+        }, 'fundstrace: document references');
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
@@ -128,6 +135,15 @@ window.__ModuleLoader__.load({
         let restoreTokens = () => {};
 
         function binding(id) { return id ? ctx.sessions.binding(id) : undefined; }
+        let annotations;
+        if (!previewing) {
+          void import('/__agent/ui/annotation-draft.js').then(({installAnnotations}) => {
+            if (disposed) return;
+            annotations = installAnnotations(ctx, () => window.parent.FundsLiveAnnotationsChanged?.(window),
+              id => window.parent.FundsLocateAnnotation?.(window,id), require('react'));
+            annotations.select(current, binding(current));
+          }).catch(() => { /* Other composer actions remain available. */ });
+        }
         function hasPendingInteraction(id) {
           if (uiSession?.pendingInteractions?.getSnapshot?.()?.get?.(id) !== undefined) return true;
           const b = binding(id);
@@ -295,6 +311,7 @@ window.__ModuleLoader__.load({
         function emit() {
           if (disposed) return;
           const b = binding(current);
+          annotations?.select(current, b);
           if (b !== watched) {
             unwatch();
             watched = b;
@@ -335,6 +352,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.workspaces.list.subscribe(emit), 'fundstrace: workspace list');
         ctx.effect(() => () => {
           disposed = true;
+          annotations?.destroy();
           clearTimeout(activityTimer);
           unwatch();
           for (const entry of eventWatches.values()) entry.stop();
@@ -449,9 +467,8 @@ window.__ModuleLoader__.load({
           const followTimer = setInterval(follow, 2000);
           ctx.effect(() => () => { clearInterval(followTimer); for (const w of watching.values()) w.stop(); }, 'fundstrace: produced files');
         } else {
-          const show = async () => {
-            let target;
-            try { target = JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))); } catch { return; }
+          let openingBrowser;
+          const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
             // The tools frame (浏览器, 终端 on a workspace of no case) brings no Session: use its latest, or a new empty one.
@@ -459,7 +476,7 @@ window.__ModuleLoader__.load({
               for (let i = 0; i < 100 && !ctx.workspaces.list.getSnapshot().items?.length; i++) await wait(100);
               target.sessionId = ctx.sessions.list.getSnapshot().ids?.[0] || await ctx.uiWorkspace.connectWorkspace(await workspace());
             }
-            if (!target.sessionId) return;
+            if (!target.sessionId) throw Error('会话尚未就绪');
             // Startup restoration may replace an early navigation; open once the Session is listed.
             for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().ids.includes(target.sessionId); i++) await wait(100);
             for (let i = 0; i < 20 && !binding(target.sessionId); i++) {
@@ -469,6 +486,7 @@ window.__ModuleLoader__.load({
             }
             await face(target.sessionId);
             await wait(100);
+            if (location.hash !== hash) return;
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.
@@ -476,8 +494,8 @@ window.__ModuleLoader__.load({
               // One terminal per visit from 本案文件: an open one is focused rather than another started.
               const open = page === 'terminal' && (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).find(record => record.kind === 'terminal');
               const url = page === 'browser' && typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : null;
-              try { if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined); }
-              catch (error) { window.parent?.postMessage({type: 'fundstrace-preview:unavailable', tab: page}, location.origin); return; }
+              openingBrowser = url ? {url, href: new URL(url).href, n: target.n} : null;
+              if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
             window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
@@ -520,7 +538,21 @@ window.__ModuleLoader__.load({
           };
           const frameElement = window.frameElement;
           const t = ctx.locale.bind('sidebarRight');
+          const browserLabel = ctx.locale.bind('sidebarBrowser');
           const name = () => {
+            // Upstream clears aria-busy when its web frame finishes. A refused address
+            // has an inline alert instead. Neither requires reading a site's document.
+            if (openingBrowser) {
+              for (const address of document.querySelectorAll('[data-sidebar-right-panel] form input')) {
+                if (address.value !== openingBrowser.url && address.value !== openingBrowser.href) continue;
+                const browser = address.form.parentElement;
+                const web = browser.querySelector('[aria-busy=false] iframe[data-sidebar-browser-frame]');
+                if (address.closest('[data-dockkit-host][hidden]') || !address.getClientRects().length || (web?.src !== openingBrowser.href && !browser.querySelector('[role=alert]'))) continue;
+                window.parent.postMessage({type: 'fundstrace-preview:browser-ready', n: openingBrowser.n, url: openingBrowser.url}, location.origin);
+                openingBrowser = null;
+                break;
+              }
+            }
             const label = backLabel();
             const full = frameElement ? frameElement.hasAttribute('data-ft-fullscreen') : document.querySelector('[data-sidebar-right-mode]')?.getAttribute('data-sidebar-right-mode') === 'push';
             const modeLabel = t(full ? 'chrome.exitFullscreen' : 'chrome.toFullscreen');
@@ -539,6 +571,7 @@ window.__ModuleLoader__.load({
             }
             for (const shield of document.querySelectorAll('[class*="_toolbar"] button[aria-pressed]')) {
               const disabled = shield.getAttribute('aria-pressed') === 'true';
+              if (shield.getAttribute('aria-label') !== browserLabel(disabled ? 'sandbox.enable' : 'sandbox.disable')) continue;
               swapIcon(shield, disabled ? 'i-shield-off' : 'i-shield-check');
             }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {
@@ -559,7 +592,7 @@ window.__ModuleLoader__.load({
           };
           if (frameElement) right.toggleFullscreen = toggle;
           const naming = new MutationObserver(name);
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'data-sidebar-right-mode']});
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-busy', 'data-sidebar-right-mode']});
           if (frameElement) naming.observe(frameElement, {attributes: true, attributeFilter: ['data-ft-fullscreen']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
@@ -602,14 +635,15 @@ window.__ModuleLoader__.load({
               document.documentElement.toggleAttribute('data-ft-dark', t !== 'light');
               probe.hidden = true; doc.body.append(probe);
               const tokens = {};
-              for (const [token, name] of Object.entries(mapping)) {
+              const palette = t === 'light' ? {...mapping, ...lightRoles} : mapping;
+              for (const [token, name] of Object.entries(palette)) {
                 probe.style.color = 'var(--' + name + ')';
                 const value = window.parent.getComputedStyle(probe).color;
                 if (value) tokens[token] = {light: value, dark: value};
               }
-              for (const name of ['state-success-surface', 'state-danger-surface']) {
+              for (const name of ['state-success-surface', 'state-danger-surface','action-on','action-fill','shadow-color']) {
                 probe.style.color = 'var(--' + name + ')';
-                document.documentElement.style.setProperty('--ft-' + name.slice(6), window.parent.getComputedStyle(probe).color);
+                document.documentElement.style.setProperty('--ft-' + name.replace(/^state-/,''), window.parent.getComputedStyle(probe).color);
               }
               probe.remove();
               restoreTheme(); restoreTheme = ctx.theme.overrideTokens('fundstrace-preview', tokens);
@@ -618,12 +652,24 @@ window.__ModuleLoader__.load({
           theme();
           try { window.parent.addEventListener('funds-appearance-change', theme); } catch { /* Not inside FundsTrace. */ }
           ctx.effect(() => () => { window.removeEventListener('keydown', escape); try { window.parent.removeEventListener('funds-appearance-change', theme); } catch { /* Gone. */ } }, 'fundstrace: preview keys and theme');
-          window.addEventListener('hashchange', show);
-          ctx.effect(() => () => window.removeEventListener('hashchange', show), 'fundstrace: preview target');
-          void show();
+          const openCurrent = () => {
+            const hash = location.hash;
+            let target;
+            try { target = JSON.parse(decodeURIComponent(hash.slice('#ft-preview='.length))); } catch { return; }
+            show(target, hash).catch(() => {
+              if (location.hash !== hash) return;
+              window.parent.postMessage({type: 'fundstrace-preview:unavailable', tab: target.tab, n: target.n}, location.origin);
+            });
+          };
+          window.addEventListener('hashchange', openCurrent);
+          ctx.effect(() => () => window.removeEventListener('hashchange', openCurrent), 'fundstrace: preview target');
+          openCurrent();
         }
 
         window.FundsHarnessEmbed = Object.freeze({
+          annotationDraft(id) {
+            return current && id === current && binding(id) ? annotations : null;
+          },
           subscribe(listener) {
             listeners.add(listener);
             listener(snapshot());
@@ -758,6 +804,14 @@ function fundstraceLocale(ctx) {
 // Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.
 const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
+// Map only semantic UI colors, leaving source documents and plugin artwork intact.
+const lightRoles = {
+  '--dsw-alias-label-primary': 'text-primary', '--dsw-alias-label-secondary': 'muted',
+  '--dsw-alias-label-tertiary': 'muted', '--dsw-alias-link': 'accent-link',
+  '--dsw-alias-button-primary-fill': 'action-fill', '--dsw-alias-button-primary-hover': 'action-hover',
+  '--dsw-alias-label-primary-foreground': 'action-on', '--dsw-specific-bubble': 'selection-surface',
+  '--dsw-alias-interactive-bg-hover': 'selection-surface', '--dsw-focus-ring-color': 'focus-ring',
+};
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
   'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease',
@@ -781,9 +835,11 @@ function mirrorAppearance() {
 // confirmed capsule and tells the panel where its top edge is, so the case/canvas row sits on it.
 function composerSkin(ctx, getActivity) {
   const C = 'html[data-ft-embed=""] [data-composer-card]';
-  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
+  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > :not(.ft-note-seat:empty)),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
   style.textContent = [
+    'html[data-ft-embed=""][data-ft-theme=light] body{' +
+      Object.entries(lightRoles).map(([token,name])=>token+':var(--ft-'+name+')').join(';') + '}',
     // The maintainer dropped upstream's usage row (turns/steps/speed, tokens/cache, context ring) under the capsule
     // on 2026-12-09, so every phase keeps image 1's 12px gap below the capsule.
     'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:12px!important}',
@@ -944,7 +1000,12 @@ function composerSkin(ctx, getActivity) {
 function attachmentTiles() {
   const A = 'html[data-ft-embed=""] [data-composer-card] [data-slot="conversation.input.attachments"]';
   const card = `${A} [class*="_card"]`, image = `${A} [class*="_imageItem"]`;
+  const tile = `${A} :is([class*="_card"],.ft-note-tile)`;
+  const row = `${A}:has(.ft-note-tile)`;
   const rules = [
+    `${A}{--ft-tile-face:color-mix(in srgb,var(--ft-text-primary) 7%,var(--ft-composer-face));--ft-tile-line:color-mix(in srgb,var(--ft-text-primary) 20%,var(--ft-composer-face))}`,
+    `${row}{display:flex!important;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:6px 1px 4px;margin:0 0 0 -6px}`,
+    `${row} > [class*="_rail"],${row} > [class*="_rail"] > [class*="_root"],${row} [role=group][class*="_rail"]{display:contents!important}`,
     '@property --ft-tile{syntax:"<integer>";inherits:true;initial-value:0}',
     '@keyframes ft-tile-read{from{--ft-tile:0}to{--ft-tile:99}}',
     `${A} > [class*="_rail"]{padding:6px 1px 4px!important;margin:0 0 0 -6px!important}`,
@@ -953,8 +1014,8 @@ function attachmentTiles() {
     `${A} [role=group][class*="_rail"]{gap:8px!important;flex-wrap:wrap!important;overflow:visible!important}`,
     `${A} [class*="_arrow"]{display:none!important}`,
     `${A} [class*="_item"]{height:56px!important}`,
-    `${card}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
-      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
+    `${tile}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
+      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);overflow:hidden}',
     // Upstream's own file-type glyph (FileTypeIcon), only sized to the tile.
     `${card} [class*="_icon"]{width:24px!important;height:24px!important}`,
     `${card} [class*="_icon"] > svg{width:24px!important;height:24px!important}`,
@@ -978,15 +1039,15 @@ function attachmentTiles() {
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]) [class*="_remove"]{opacity:0!important;filter:blur(2px)}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within) [class*="_remove"]{opacity:1!important;filter:none}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within)::before{opacity:0}`,
-    `${A} [class*="_remove"]{display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
-    `${A} [class*="_remove"] svg{width:10px!important;height:10px!important}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon){display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon) svg{width:10px!important;height:10px!important}`,
     `${card}:has([class*="_metaFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important}`,
     `${image}{width:56px!important;height:56px!important}`,
-    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-border)}`,
+    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line)}`,
     `${image} [class*="_remove"]{color:#fff!important;background:#222a3580!important}`,
     `${image} [class*="_progressTrack"]{left:6px!important;right:6px!important;bottom:4px!important}`,
     // A failed image looks like a failed file tile: plain tile, red text inside, remove button showing; clicking it still retries.
-    `${image} [class*="_thumbnailFailed"]{position:relative;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);cursor:pointer}`,
+    `${image} [class*="_thumbnailFailed"]{position:relative;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);cursor:pointer}`,
     `${image} [class*="_thumbnailFailed"] :is(img,[class*="_failureGlyph"]){display:none!important}`,
     `${image} [class*="_thumbnailFailed"]::before{content:"读取失败";position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
     `${image}:has([class*="_thumbnailFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important}`,
@@ -1356,12 +1417,28 @@ function mountManagement(ctx, mode) {
   fundstraceLocale(ctx);
   const tell = type => window.parent.postMessage({type: 'fundstrace-settings:' + type}, parentOrigin);
   const send = (type, payload = {}) => window.parent.postMessage({type: 'fundstrace-schedule:' + type, ...payload}, parentOrigin);
-  function theme(event) {
-    if (event.origin !== parentOrigin || event.source !== window.parent || event.data?.type !== 'fundstrace:surface-theme') return;
-    if (event.data.theme === 'dark' || event.data.theme === 'light') ctx.theme.setTheme(event.data.theme);
+  // In the plugin view the outer dock creates the iframe on behalf of the
+  // feature document. Read that same-origin owner directly, just as in preview.
+  const owner = window.parent;
+  let restoreColors;
+  function theme() {
+    const doc = owner.document;
+    const light = doc.documentElement.dataset.ftTheme === 'light';
+    ctx.theme.setTheme(light ? 'light' : 'dark');
+    restoreColors?.();
+    restoreColors = null;
+    if (!light) return;
+    const style = owner.getComputedStyle(doc.documentElement);
+    const tokens = {};
+    for (const [token,name] of Object.entries(lightRoles)) {
+      const value = style.getPropertyValue('--'+name).trim();
+      if (value && CSS.supports('color',value)) tokens[token]={light:value,dark:value};
+    }
+    restoreColors = ctx.theme.overrideTokens('fundstrace-management',tokens);
   }
-  window.addEventListener('message', theme);
-  ctx.effect(() => () => window.removeEventListener('message', theme), 'fundstrace: manager theme');
+  theme();
+  owner.addEventListener('funds-appearance-change', theme);
+  ctx.effect(() => () => { owner.removeEventListener('funds-appearance-change',theme); restoreColors?.(); }, 'fundstrace: manager theme');
   const shell = document.createElement('style');
   // Only the selected global panel shows; overlays and confirmations stay operable.
   shell.textContent = [

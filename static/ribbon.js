@@ -101,7 +101,7 @@
         bar.style.setProperty('--toolbar-fit-width', `${width}px`);
         bar.style.setProperty('--toolbar-fit-scale', '1');
       }
-      toolbar.setAttribute('data-ribbon-layout', width < 720 ? 'stacked' : width < 1200 ? 'narrow' : 'wide');
+      toolbar.setAttribute('data-ribbon-layout', width < 560 ? 'stacked' : width < 1200 ? 'narrow' : 'wide');
       syncScrollRail();
       if (changed && notify) announce('start');
     }

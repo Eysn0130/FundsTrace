@@ -433,6 +433,22 @@
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
+    annotationTarget(reveal = false) {
+      if (!live || !current || current.hidden || current.dataset.key !== frameKey(scope())) return null;
+      if (reveal && dock.hidden) reopen.click();
+      const target = current.contentWindow?.FundsLiveAnnotationTarget?.();
+      if (!target) return null;
+      const context = JSON.stringify([this.caseOf(current.contentWindow), scope().canvasId, target.id]);
+      return {context, draft:target.draft};
+    },
+    annotationsChanged(sender) {
+      if (current?.contentWindow === sender) window.dispatchEvent(new Event('funds:annotations-changed'));
+    },
+    locateAnnotation(sender,id) {
+      const target = this.annotationTarget();
+      const item = sender === current?.contentWindow && target?.draft.items().find(a => a.id === id);
+      return !!item && window.FundsAgentOutputs?.locateAnnotation(target.context,item);
+    },
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {
       if (dock.hidden) return false;

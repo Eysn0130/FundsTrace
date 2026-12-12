@@ -13,6 +13,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent
   contextBridge.exposeInMainWorld('FundsAgentWorkbench', Object.freeze({
     open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),
     tools: () => ipcRenderer.invoke('fundstrace:agent-tools'),
+    inspectBrowserPoint: request => ipcRenderer.invoke('fundstrace:browser-point', request),
     revoke: () => ipcRenderer.sendSync('fundstrace:agent-revoke'),
   }));
 }
