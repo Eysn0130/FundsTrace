@@ -32,6 +32,7 @@ from app import diagnostics, import_preview_cache, import_progress, pdf_import, 
 from app import table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
+from app import unit_statement_reading
 from app import identity_complement as identity_reading
 from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
@@ -133,6 +134,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
            same_ledger_repeat.REPREVIEW: same_ledger_repeat.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -416,7 +418,7 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, **options):
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, unit_statement=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -425,7 +427,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     """
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
-    with identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns:
+    with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
+          unit_statement_reading.reading(unit_statement)):
         enabled = identity_reading.active()
         parsed = _parse_read(source, mode, mapping, **options)
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
@@ -2427,6 +2430,7 @@ def _reading_options(session, request):
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
+            "unit_statement": _session_reading(request, unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.VERSION,
             "identity_complement": _session_reading(request, identity_reading.RECEIPT_KEY) == identity_reading.VERSION,
             **_member_reading_options(request)}
 
@@ -2972,6 +2976,7 @@ _READING_GATES = {
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
+    unit_statement_reading.RECEIPT_KEY: (unit_statement_reading.VERSION, unit_statement_reading.REPREVIEW),
     identity_reading.RECEIPT_KEY: (identity_reading.VERSION, identity_reading.REPREVIEW),
     # Read while binding (import_posting_overlap.held_rows), not while
     # parsing: compared after the commit's binding (_refuse_same_ledger_repeats).
@@ -3016,6 +3021,8 @@ def _reading_off(name, request):
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
+    if name == unit_statement_reading.RECEIPT_KEY:
+        return {"unit_statement": False}
     if name == identity_reading.RECEIPT_KEY:
         return {"identity_complement": False}
     if name == same_ledger_repeat.RECEIPT_KEY:
@@ -3035,6 +3042,7 @@ _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", tabl
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
+                  unit_statement_reading.RECEIPT_KEY: unit_statement_reading.LABEL,
                   identity_reading.RECEIPT_KEY: identity_reading.LABEL,
                   same_ledger_repeat.RECEIPT_KEY: same_ledger_repeat.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
@@ -3042,7 +3050,8 @@ _REPREVIEW_READINGS = "_repreview_readings"
 _LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
                         table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
                         table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY,
-                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY}
+                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY,
+                        unit_statement_reading.RECEIPT_KEY: unit_statement_reading.SESSION_KEY}
 
 
 def _current_readings():
@@ -3217,7 +3226,8 @@ def _parse_committed(session, request):
                     # layout (v158) may no longer be read by it.
                     concerned = [name for name in pending if name not in {
                                  table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
-                                 long_number_reading.RECEIPT_KEY, same_ledger_repeat.RECEIPT_KEY} and (
+                                 long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
+                                 same_ledger_repeat.RECEIPT_KEY} and (
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY

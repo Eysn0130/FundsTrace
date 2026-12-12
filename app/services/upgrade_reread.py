@@ -69,13 +69,15 @@ from .cases import ServiceError
 #      closing solution), are written as duplicates of the kept row. Recorded
 #      only where it wrote such a row; sources imported before this
 #      generation are read again here.
-REREAD_GENERATION = 7
+#   8  unit-statement-reading-v1 (R1): distinguish narrative remarks from
+#      claims of monetary scale and scope in tables and archive members.
+REREAD_GENERATION = 8
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {7: "7f6dcf82a61b5c7777229d4250bd98ab"}
+READINGS_PINNED = {8: "bc0b77ac3e5d36161cac7884953e0f8d"}
 
 
 def readings_digest():
@@ -103,7 +105,7 @@ def current_readings(parser_version, *, amount_sign=None):
     is read again, whatever generation its import used.
 
     It states the tests the write makes (table_import.source_readings): the
-    structure reading for its profiles; the cell reading for every table and
+    structure reading for its profiles; the cell and unit-statement readings for every table and
     archive parse (table_import.parse and table_archive's parse set it); the
     duplicate reading for the profiles importer.reading_profiles names, whose
     commit always captures number members (held_rows, NUMBER_MEMBERS in the
@@ -113,6 +115,7 @@ def current_readings(parser_version, *, amount_sign=None):
     overrides, as the readings digest does).
     """
     from app import importer, table_amount_sign, table_archive, table_import, table_structure_reading
+    from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
     if parser_version in table_import.READING_PROFILES:
@@ -120,6 +123,7 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in importer.reading_profiles("posting_identity"):
         readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
+        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING

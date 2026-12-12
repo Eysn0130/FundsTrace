@@ -821,6 +821,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "balance_meaning": frozenset({"balance-meaning-v3"}),
                    # long_number_reading.POLICY (F12).
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # unit_statement_reading.POLICY (R1): unit cues inside record rows.
+                   "unit_statement": frozenset({"unit-statement-reading-v1"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1"}),
