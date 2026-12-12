@@ -19,6 +19,7 @@ const JOURNEY_STEPS = new Set(['csv-open', 'csv-file-input', 'csv-preview', 'csv
   'graph-visible', 'node-label-auto', 'node-label-pan-out', 'node-label-pan-return',
   'node-label-partial-zoom', 'node-label-partial', 'node-label-partial-leave', 'node-label-partial-return',
   'edge-pointer', 'style-tab', 'style-select', 'style-confirm', 'canvas-open', 'canvas-fill',
+  'canvas-clear-notices', 'canvas-save-feedback', 'canvas-saved-annotation', 'canvas-form-error',
   'canvas-submit', 'canvas-closed', 'canvas-activated', 'canvas-clone-verify', 'canvas-default', 'canvas-restored',
   'history-undo', 'history-redo', 'case-empty', 'case-return',
   'annotation-node', 'annotation-open', 'annotation-fill', 'annotation-save', 'annotation-rendered',
@@ -995,15 +996,29 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     return expected;
   }
   async function prompt(selector, name) {
+    // The shared notification stack now shows one item at a time. Hover
+    // pauses its clock. Keep the real pointer off the stack and let previous
+    // results leave before this click, without dismissing or hiding anything.
+    step = 'canvas-clear-notices';
+    await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:8,y:8}, page.sessionId);
+    await until(() => evaluate(`!document.querySelector('.ff-toast-stack:not([hidden]) .ff-toast')`), 30000);
     step = 'canvas-open';
     await clickElement(`document.querySelector(${JSON.stringify(selector)})`);
     await until(() => evaluate(`!!document.querySelector('#canvasActionForm[open]')`), 10000);
+    await evaluate(`Promise.all(document.querySelector('#canvasActionForm').getAnimations()
+      .map(animation => animation.finished)).then(() => true)`);
     step = 'canvas-fill';
     await fill('#canvasActionName', name);
     step = 'canvas-submit';
     await clickElement(`document.querySelector('#canvasActionSubmit')`);
     step = 'canvas-closed';
-    await until(() => evaluate(`!document.querySelector('#canvasActionForm[open]')`), 15000);
+    await until(async () => {
+      const status = await evaluate(`!document.querySelector('#canvasActionForm[open]') ? 'closed'
+        : document.querySelector('#canvasActionError').hidden ? 'pending' : 'error'`);
+      if (status === 'error') { step = 'canvas-form-error'; throw new Error('CANVAS_FORM_ERROR'); }
+      return status === 'closed';
+    }, 15000);
+    await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:8,y:8}, page.sessionId);
   }
   async function rowAction(flowId, action) {
     // The seven-column sidebar owns one native scroll viewport. Scroll it with
@@ -1272,11 +1287,13 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     await check('installedCanvasSaveRestoreTypes', async () => {
       await check('installedCanvasSaveRestoreAnnotation', async () => {
         savedTypes = await type('polyline'); await prompt('#btnCanvasSave', CANVAS);
+        step = 'canvas-save-feedback';
         await until(() => evaluate(`(() => {
           const action = window.FundsCanvasActions?.status?.();
           return [...document.querySelectorAll('.ff-toast-stack:not([hidden]) .ff-toast[data-status=success] .ff-title')].some(node => node.textContent === '画布形态已保存')
             && action?.pending === false && action?.unknown === false;
         })()`), 10000);
+        step = 'canvas-saved-annotation';
         savedWorkspace = await annotation(savedAnnotation);
         savedPositions = positions(savedWorkspace);
         step = 'canvas-default';
