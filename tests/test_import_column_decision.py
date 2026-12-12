@@ -13,6 +13,9 @@ OPEN_DIRECTION = ("交易时间,交易金额,标记,账号,对方\n"
                   "2026-01-01 10:00:00,100.25,收,SYN-A,SYN-B\n"
                   "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C\n"
                   "2026-01-01 10:07:00,3.00,收,SYN-A,SYN-D\n").encode()
+# The same with a counterparty column that has the shape of accounts (five written rows, all digits, distinct).
+OPEN_ACCOUNTS = ("交易时间,交易金额,标记,账号,对方\n" + "".join(
+    f"2026-01-01 10:0{n}:00,{n}.00,{'收付'[n % 2]},SYN-A,622200001111000{n}\n" for n in range(1, 6))).encode()
 
 
 def ready(client, case, rule, content=OPEN_DIRECTION):
@@ -286,7 +289,7 @@ def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
     _, rule = models
     case = make_case()
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
-    view = preview(client, case, OPEN_DIRECTION)
+    view = preview(client, case, OPEN_ACCOUNTS)
     assert import_queue.settle(client.app, 10)
     decisions = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
     assert {"direction", "counter_account"} <= decisions.keys()
@@ -304,7 +307,7 @@ def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
             for item in second["table_summary"]["mapping_evidence"]}
     assert {("direction", 3, "manual_override"), ("counter_account", 5, "manual_override")} <= used
     job = complete(client, case, second, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert job["stage"] == "done" and job["result"]["ok"] == 5
     assert sorted(item["field"] for item in job["result"]["model_mapping"]) == ["counter_account", "direction"]
 
 
