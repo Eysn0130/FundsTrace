@@ -1,0 +1,215 @@
+"""Literal ordinary headers are scoped to the transaction region and its actual values."""
+import io
+import json
+import zipfile
+
+import pytest
+
+from app import table_import, table_structure_reading
+from app.services import imports, upgrade_reread
+from test_api_v1 import poll
+from test_automatic_table_import import preview
+from test_cross_source_support import cold_reopen
+from test_table_structure_reading import assert_same_everywhere, carried, lines, workbook_bytes
+from test_upgrade_reread import status
+
+
+HEAD = ["交易时间", "本方账号", "对方账号", "借贷标志", "交易金额", "本方户名", "对方户名"]
+ROW = ["2041-01-01 09:01:30", "001123450001", "009123450002", "借", "10.01", "合成甲", "合成乙"]
+LITERAL = {
+    (3, "direction"): ("出进标志", "借贷标志借借贷贷", "交易方向(D:借|C:贷)", "借贷方向“D”-借“C”-贷",
+                       "资金收付标志", "借贷标识", "借贷方", "增减标志", "进出标识", "交易主体的出入账标识"),
+    (1, "self_account"): ("核算账号", "我行账户", "客户帐号", "主账号", "开户账号", "本人账号"),
+    (1, "self_card"): ("本人卡号",),
+    (2, "counter_account"): ("对手账号", "对方帐户", "对方记账账号", "对方交易账号"),
+    (5, "self_name"): ("本人户名", "本人姓名", "账户名称", "账户中文名", "账户姓名", "客户名称", "客户姓名", "交易方户名"),
+    (6, "counter_name"): ("交易对方名称（对手方户名）", "对手户名", "对手方客户名称", "对方账号姓名", "对方账号名称",
+                          "对方交易账号名", "对方客户名", "对手名", "交易对手姓名或名称"),
+}
+UNPROVED = {
+    1: ("本人账号/卡号", "查询涉及账（卡）号", "客户账卡号", "账/卡号", "产品号"),
+    2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
+    5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
+    6: ("对方户名2", "对方客户名备注"),
+}
+
+
+def _commit(client, cid, view):
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=body).raise_for_status()
+    return poll(client, cid, view["import_id"])
+
+
+def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
+    cid = make_case("Synthetic ordinary headings")
+    for (column, field), headings in LITERAL.items():
+        for label in headings:
+            header, body = HEAD.copy(), ROW.copy()
+            header[column] = label
+            if "D" in label:
+                body[column] = "D"
+            view = preview(client, cid, lines(header, body))
+            assert view["mapping"].get(field) == label and view["stats"]["ok"] == 1, label
+            assert view["stats"]["currency_totals"] == {"CNY": "10.01"}
+            if field == "self_card":
+                assert "self_account" not in view["mapping"]
+    for column, headings in UNPROVED.items():
+        for label in headings:
+            header = HEAD.copy()
+            header[column] = label
+            view = preview(client, cid, lines(header, ROW))
+            assert label not in view["mapping"].values(), label
+
+
+def test_bad_or_empty_values_and_competing_columns_do_not_acquire_a_role(client, make_case):
+    cid = make_case("Synthetic disputed columns")
+    for index, heading, bad in [(3, "资金收付标志", "1"), (3, "交易方向(D:借|C:贷)", "C:借"),
+                                (1, "本人账号", "****8888"), (1, "本人卡号", "00000000"),
+                                (2, "对方交易账号", "合成乙"), (6, "对方账号姓名", "009123450002 合成乙")]:
+        header, body = HEAD.copy(), ROW.copy()
+        header[index], body[index] = heading, bad
+        assert heading not in preview(client, cid, lines(header, ROW, body))["mapping"].values()
+        body[index] = ""
+        assert heading not in preview(client, cid, lines(header, body))["mapping"].values()
+    header = [*HEAD[:6], "对手名", "对方客户名"]
+    view = preview(client, cid, lines(header, [*ROW, "合成丙"]))
+    assert "counter_name" not in view["mapping"]
+    assert not view["preview"][0].get("payee_name")
+
+
+def test_two_account_and_card_pairs_retain_physical_rows(client, make_case):
+    headings = ["辅助列" + str(n) for n in range(1, 44)]
+    values = [""] * len(headings)
+    for col, heading, value in [
+            (1, "本人卡号", "0007111122"), (2, "本人户名", "合成甲"), (3, "对方卡号", "0008111122"),
+            (5, "对方户名", "合成乙"), (6, "交易时间", "2041-01-01 10:00:11"), (7, "借贷标志", "借"),
+            (8, "交易金额", "19.11"), (9, "余额", "510.00"), (10, "币种", "CNY"), (15, "本人账号", "0001111122"),
+            (20, "对方账号", "0002111122")]:
+        headings[col - 1], values[col - 1] = heading, value
+    case = make_case("SYN multiple reported instruments")
+    later = values.copy()
+    later[5], later[6], later[8] = "2041-01-01 10:01:11", "贷", "529.11"
+    raw = lines(headings, values, later)
+    view = preview(client, case, raw)
+    assert view["table_summary"]["reason_counts"] == {"csv_physical_source_only": 2}
+    assert view["mapping"] == {} and _commit(client, case, view)["result"]["ok"] == 0
+    base = f"/api/v1/cases/{case}"
+    assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
+    assert client.get(base + "/flows").json()["total"] == 0
+
+
+def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
+    headings = ["核算账号", "产品号", "姓名", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名"]
+    values = ["0011111111", "0099999999", "合成甲", "2041-01-01 10:00:11", "19.11", "借", "0002111122", "合成乙"]
+    case = make_case("SYN product ledger")
+    view = preview(client, case, lines(headings, values))
+    assert "self_account" not in view["mapping"] and view["stats"]["ok"] == 0
+
+
+def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(client, database, make_case):
+    cid = make_case("SYN account and card")
+    head = ["交易时间", "本人账号", "对方帐户", "交易方向(D:借|C:贷)", "交易金额", "本人姓名", "对手名", "本人卡号"]
+    raw = lines(head, [*ROW[:3], "D", *ROW[4:], "000123452222"],
+                ["2041-01-01 09:02:30", *ROW[1:3], "C", "17.39", *ROW[5:], "000123452222"])
+    view = preview(client, cid, raw)
+    assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
+    job = _commit(client, cid, view)
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v3"
+    cold_reopen(database)
+    base = f"/api/v1/cases/{cid}"
+    rows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted((row["payer_account"], row["payer_name"], row["payee_account"], row["payee_name"],
+                   row["amount"]) for row in rows) == [
+        ("001123450001", "合成甲", "009123450002", "合成乙", "10.01"),
+        ("009123450002", "合成乙", "001123450001", "合成甲", "17.39")]
+    assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
+
+
+def test_role_evidence_is_local_to_the_physical_region_and_manual_remap_still_wins(client, make_case):
+    cid = make_case("SYN alias remap")
+    header = [*HEAD[:6], "对手名", "另列"]
+    view = preview(client, cid, lines(header, [*ROW, "合成丙"]))
+    assert view["mapping"]["counter_name"] == "对手名"
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    remapped = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
+        **view["mapping"], "counter_name": "另列"}}).raise_for_status().json()
+    assert remapped["mapping"]["counter_name"] == "另列"
+    assert _commit(client, cid, remapped)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert flow["payee_name"] == "合成丙"
+
+    second = [*ROW, "合成丙"]
+    second[6] = ""
+    plan = table_import.parse(lines(header, second, header, [*ROW, "合成丙"]), suffix=".csv", _structure_reading=True)
+    assert [item["header_row"] for item in plan["mapping_evidence"] if item["field"] == "counter_name"] == [3]
+
+
+def test_csv_archive_and_workbook_see_the_same_roles(client, make_case):
+    header = ["交易时间", "本人账号", "对方帐户", "出进标志", "交易金额", "本人户名", "对方客户名"]
+    assert_same_everywhere(carried(client, make_case, "ledger.csv", lines(header, ROW)), 1)
+    assert_same_everywhere(carried(client, make_case, "ledger.xlsx", workbook_bytes([("SYN", [header, ROW])])), 1)
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, database, make_case, archive):
+    cid = make_case("SYN frozen ready")
+    raw = lines([*HEAD[:3], "进出标识", *HEAD[4:]], ROW)
+    if archive:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as bundle:
+            bundle.writestr("ledger.csv", raw)
+        raw = output.getvalue()
+    view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
+    [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(stored["request_json"])
+    assert request["_readings"]["table_structure"] == 3
+    request["_readings"]["table_structure"] = 2
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
+    job = _commit(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW)
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+def test_generation_ten_leaves_an_old_mapping_for_review_and_keeps_its_receipt(client, database, make_case, monkeypatch):
+    cid = make_case("SYN frozen source")
+    raw = lines([*HEAD[:6], "对手名"], ROW)
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "role_headers", lambda: False)
+        old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v2")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 9)
+        old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (2, table_structure_reading.REPREVIEW)})
+        view = preview(client, cid, raw)
+        assert "counter_name" not in view["mapping"]
+        receipt = _commit(client, cid, view)["result"]
+    assert receipt["readings"]["table_structure"] == "table-structure-reading-v2"
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    [held] = status(client, cid)["needs_review"]
+    assert held["source_id"] == view["import_id"] and held["reason"] == "reread_needs_review"
+    base = f"/api/v1/cases/{cid}"
+    assert client.get(base + f"/imports/{view['import_id']}").json()["result"] == receipt
+    [old] = client.get(base + "/flows").json()["items"]
+    assert not old["payee_name"]
+    assert preview(client, make_case("SYN current"), raw)["mapping"]["counter_name"] == "对手名"
+
+
+@pytest.mark.parametrize("heading", ["交易方向(D:借|C:贷)", "借贷方向“D”-借“C”-贷"])
+def test_literal_markers_must_agree_with_their_declared_codes(client, make_case, heading):
+    cid = make_case("SYN declared codes")
+    header = [*HEAD[:3], heading, *HEAD[4:]]
+    rows = [[f"2041-01-01 09:01:{10 + index}", *ROW[1:3], code, f"{index + 1}.01", *ROW[5:]]
+            for index, code in enumerate(["D:借", "C:贷", "C", "D"])]
+    raw = lines(header, *rows)
+    view = preview(client, cid, raw)
+    assert view["mapping"]["direction"] == heading
+    assert _commit(client, cid, view)["result"]["ok"] == 4
+    base = f"/api/v1/cases/{cid}"
+    flows = client.get(base + "/flows").json()["items"]
+    assert {row["amount"]: row["payer_account"] for row in flows} == {
+        "1.01": ROW[1], "2.01": ROW[2], "3.01": ROW[2], "4.01": ROW[1]}
+    assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
+    for bad in ("D:贷", "C:借"):
+        invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
+        assert "direction" not in invalid["mapping"] and invalid["stats"]["ok"] == 0

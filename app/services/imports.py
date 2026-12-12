@@ -2426,7 +2426,7 @@ def _reference_non_number_facts(rows):
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
-            "structure_reading": _session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
+            "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
@@ -3027,7 +3027,7 @@ def _reading_off(name, request):
         return {"identity_complement": False}
     if name == same_ledger_repeat.RECEIPT_KEY:
         return {}  # A binding reading: the parse is the same without it.
-    return {"structure_reading": False}
+    return {"structure_reading": table_structure_reading.session_reading(_session_reading(request, name))}
 
 
 def _readings_off(names, request):
@@ -3710,7 +3710,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
                                       _amount_sign=table_amount_sign.session_read(stored),
-                                      _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
+                                      _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                                       _source_name=session["filename"])
     except table_import.TableImportError:
         return False
@@ -3854,7 +3854,7 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     mapping = json.loads(session["mapping_json"]) if overrides else None
     mode = session["mode"] if overrides else None
     options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
-                   _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
+                   _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                    _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
@@ -4046,8 +4046,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     with _source(session, snapshot=True) as original:
                         try:
                             updated = table_import.reported_endpoint_repreview_profile(
-                                original, session["suffix"], structure_reading=_session_reading(
-                                    stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION)
+                                original, session["suffix"], structure_reading=table_structure_reading.session_reading(
+                                    _session_reading(stored, table_structure_reading.RECEIPT_KEY)))
                         except table_import.TableImportError as exc:
                             raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
                         if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):

@@ -363,8 +363,9 @@ def _registered_readings(session):
     structure = table.table_structure_reading
     saved = request.get("_readings") if isinstance(request.get("_readings"), dict) else {}
     readings = {}
-    if saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY)) == structure.VERSION:
-        readings[structure.RECEIPT_KEY] = structure.POLICY
+    version = saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY))
+    if version in (1, 2, structure.VERSION):
+        readings[structure.RECEIPT_KEY] = structure.POLICIES[version - 1]
     if saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY)) == table.CELL_READING_VERSION:
         readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(table.CELL_READING_VERSION)
     return readings
@@ -395,6 +396,8 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
         readings = _registered_readings(session)
     structure = table.table_structure_reading
     reading = structure.structured(readings)
+    if reading and readings[structure.RECEIPT_KEY] != structure.POLICY:
+        reading = 2  # The v1 and v2 header roles were the same.
     try:
         # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
@@ -431,7 +434,8 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                 joined.add((path, number))
                         if first not in layouts:
                             try:
-                                columns = table._region(head, None, None, strict=True, profile=profile)[0]
+                                columns = table._region(head, None, None, strict=True, profile=profile,
+                                                        region_rows=(rows, first))[0]
                             except table.TableImportError:
                                 continue
                             widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))

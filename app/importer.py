@@ -798,14 +798,15 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-# "table_structure": table_structure_reading.POLICY (v1, or v2 since F75). "cell_reading": the cell
+# "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
 # of a table source (review of 8fd8bad, L3). "amount_sign": the amount-sign
 # reading (table_amount_sign, S0). All are written through
 # table_import.source_readings.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
+                                            "table-structure-reading-v3"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",

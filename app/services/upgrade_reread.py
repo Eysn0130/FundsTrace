@@ -73,13 +73,15 @@ from .cases import ServiceError
 #      claims of monetary scale and scope in tables and archive members.
 #   9  currency interpretation 7: preserve the currency value of an account
 #      block aligned with a ledger's time and amount columns.
-REREAD_GENERATION = 9
+#  10  table-structure-reading-v3: verify additional literal direction and
+#      own/counterparty identity headings against their region's transaction rows.
+REREAD_GENERATION = 10
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {9: "6f7e8f2ea366c4cdf7b1adf6ef2d9680"}
+READINGS_PINNED = {10: "c2444a5084b33e4c1a4a6a24307d40ac"}
 
 
 def readings_digest():
