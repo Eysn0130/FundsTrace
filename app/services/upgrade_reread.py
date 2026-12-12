@@ -429,16 +429,6 @@ def _capture(name, case_id, side):
         select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
-@contextlib.contextmanager
-def _rolled_back_cleanly():
-    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
-    try:
-        yield
-    except BaseException:
-        _after_rollback()
-        raise
-
-
 def _drop_temp():
     for name in _TEMP:
         db.con().execute(f"drop table if exists {name}")

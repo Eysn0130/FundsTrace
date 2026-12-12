@@ -29,6 +29,9 @@ GiB = 1024**3
 duck = {"peak": 0, "spill": 0, "tags": None, "where": None, "run": True, "samples": 0, "limits": set()}
 
 
+sampled = threading.Event()
+
+
 def sampler():
     # Use the same storage configuration as the case. A mismatched reader
     # on DuckDB 2 fails to connect and would otherwise report a false zero.
@@ -45,18 +48,20 @@ def sampler():
                 duck["where"] = [f"{f.f_code.co_filename.split('/')[-1]}:{f.f_code.co_name}"
                                  for f, _ in traceback.walk_stack(main)][:6] if main else None
             duck["samples"] += 1
+            sampled.set()
             time.sleep(0.1)
 
 
 def measured(name, fn):
     duck.update(peak=0, spill=0, tags=None, where=None, samples=0, limits=set())
+    sampled.clear()
+    if not sampled.wait(timeout=10):
+        raise RuntimeError("No valid memory samples")
     started = time.time()
     try:
         result = fn()
     except Exception as error:  # noqa: BLE001
         result = f"{type(error).__name__}: {str(error)[:300]}"
-    if not duck["samples"]:
-        raise RuntimeError("No valid memory samples")
     print(json.dumps({"samples": duck["samples"], "observed_limits": sorted(duck["limits"]), "step": name, "seconds": round(time.time() - started, 1), "duckdb_peak_gib": round(duck["peak"] / GiB, 2),
                       "spill_gib": round(duck["spill"] / GiB, 3), "tags_mib": duck["tags"], "where": duck["where"],
                       "limit": db.q_raw("select memory_limit from pragma_database_size()")[0]["memory_limit"],
