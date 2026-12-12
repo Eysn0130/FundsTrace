@@ -70,10 +70,17 @@
     frame.sandbox='allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';
     const opening=live?harnessFor(scope().caseId):Promise.resolve(settingsOrigin+'/');
     const status=owner.createElement('p');
-    status.className='fta-description';status.setAttribute('role','status');
-    status.textContent='循迹正在打开'+sectionNames[mode]+'…';
-    let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
-    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false});
+    status.className='ft-loading-mark';status.setAttribute('role','status');
+    const label=owner.createElement('span');
+    label.textContent='循迹正在打开'+sectionNames[mode]+'…';
+    status.append(label);
+    const unavailable=()=>{
+      status.className='fta-description';
+      status.textContent=sectionNames[mode]+'暂时不可用。';
+      status.hidden=false;
+    };
+    const timeout=setTimeout(unavailable,9000);
+    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},unavailable);
     function appearance(){
       const probe=owner.createElement('span');probe.hidden=true;container.append(probe);
       const colors={};
@@ -88,7 +95,7 @@
       if(event.origin!==frameOrigin||event.source!==frame.contentWindow)return;
       switch(event.data?.type){
         case 'fundstrace-settings:ready':clearTimeout(timeout);status.hidden=true;frame.inert=false;frame.style.visibility='visible';appearance();break;
-        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false;break;
+        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';clearTimeout(timeout);unavailable();break;
         case 'fundstrace-settings:close':onClose();break;
         case 'fundstrace-settings:plugins':onPlugins();break;
       }

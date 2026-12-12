@@ -135,24 +135,27 @@
   // A fresh preview document boots its own UI before the requested tab exists.
   // Keep that document laid out, but off screen readers and out of the paint.
   const loading = el('div', 'op-loading');
-  const status = el('span');
-  status.setAttribute('role', 'status');
+  const mark = el('div'), status = el('span');
+  mark.setAttribute('role', 'status');
+  mark.append(status);
   const back = el('button', 'btn small', '返回画布');
   back.type = 'button';
   back.onclick = leave;
-  loading.append(el('strong', '', '循迹 FundsTrace'), status, back);
+  loading.append(mark, back);
   body.append(loading);
   let deadline;
   function preparing(next, tab) {
     clearTimeout(deadline);
     const pending = view;
-    status.textContent = '正在打开' + (KINDS[tab]?.name || '文件预览') + '…';
+    mark.className = 'ft-loading-mark';
+    status.textContent = '循迹正在打开' + (KINDS[tab]?.name || '文件预览') + '…';
     deadline = setTimeout(() => {
       if (pending !== view) return;
       if (page.hasAttribute('data-opening-browser')) unavailable('browser');
       else if (nav.page === 'outputs' && frame === next && !next.hasAttribute('data-presented')) {
         frameTarget = null;
         view = null;
+        mark.className = '';
         status.textContent = '打开时间过长，请返回后重试。';
         next.removeAttribute('src');
       }
@@ -759,6 +762,7 @@
   window.addEventListener('funds:feedback-binding',updateAnnotations);
   function unavailable(tab) {
     if (!page.hasAttribute('data-opening-browser') && !frame.hasAttribute('data-presented')) {
+      mark.className = '';
       status.textContent = '暂时无法打开，请返回后重试。';
       frame.removeAttribute('src');
     }

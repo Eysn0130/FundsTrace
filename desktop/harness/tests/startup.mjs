@@ -65,6 +65,22 @@ try {
   });
   await page.locator('#appRail .op-rail').click();
   await page.locator('#caseFilesMenu [data-kind="browser"] .cf-label').click();
+  const mark = page.locator('.op-loading .ft-loading-mark');
+  await mark.waitFor();
+  const shape = await mark.evaluate(async node => {
+    const style = getComputedStyle(node,'::before');
+    const img = new Image();
+    img.src = style.maskImage.match(/url\("([^"]+)"\)/)[1];
+    await img.decode();
+    const rect = node.getBoundingClientRect(), area = node.parentElement.getBoundingClientRect();
+    return {width:rect.width, height:rect.height, imageWidth:img.naturalWidth,
+      x:Math.round(rect.x + rect.width/2 - area.x - area.width/2),
+      y:Math.round(rect.y + rect.height/2 - area.y - area.height/2),
+      loop:style.animationIterationCount, reduced:matchMedia('(prefers-reduced-motion:reduce)').matches};
+  });
+  assert.ok(shape.imageWidth > 0 && shape.width === 44 && shape.height === 44);
+  assert.ok(Math.abs(shape.x) <= 1 && Math.abs(shape.y) <= 1);
+  if (!shape.reduced) assert.equal(shape.loop,'infinite');
   await page.locator('.op-loading button').click();
   await page.evaluate(async () => {
     window.resumeTools();

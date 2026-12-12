@@ -1,3 +1,4 @@
+@import url("loading.css");
 @import url("/static/appearance.css") layer(funds-appearance);
 :root{color-scheme:dark;font:var(--font-size-body)/var(--line-height-body) var(--font-family-ui);color:#e9ebea;background:#151617;-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}body{margin:0;color:inherit;font:inherit}button,input,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer}button{background:none;border:0;padding:0;display:inline-grid;place-items:center}button:hover{color:#fff}button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}button:active:not(:disabled){transform:translateY(1px)}svg{width:19px;height:19px}select{border:0;background:transparent;color:#d4d9d6}option{background:#292c2d;color:#eee}
@@ -283,5 +284,4 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 /* First use of the installed app: the Agent's components are being prepared (or could not be). */
 #transcripts:has(> .harness-preparing){position:relative}
 #transcripts:has(> .harness-preparing) > .harness-live{visibility:hidden!important}
-.harness-preparing::before{content:'循迹 FundsTrace';display:block;margin-bottom:8px;font-weight:600;color:var(--text-primary)}
-.harness-preparing{position:absolute;inset:38% 0 auto;margin:0 auto;padding:0 24px;max-width:28em;text-align:center;color:var(--muted, #888);font-size:13px;line-height:1.6;pointer-events:none}
+.harness-preparing:not(.ft-loading-mark){position:absolute;inset:38% 0 auto;margin:0 auto;padding:0 24px;max-width:28em;text-align:center;color:var(--muted, #888);font-size:13px;line-height:1.6;pointer-events:none}

@@ -1,3 +1,4 @@
+@import url("loading.css");
 /* 本案文件: the rail entry, its menu (the shared popover menu look) and the page that hosts upstream's document area.
    Colours only from appearance.css; file-type glyphs are upstream's. */
 #appRail > .op-rail, #appRail .cf-pin {position:relative}
@@ -25,10 +26,10 @@
   position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:10px;color:var(--muted);background:var(--surface);
 }
-.op-loading strong {font-size:16px;letter-spacing:.02em;color:var(--text-primary)}
-.op-loading strong::before {content:'';display:inline-block;width:8px;height:8px;margin:0 10px 2px 0;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--selection-surface)}
-.op-loading button {margin-top:8px}
-.op-frame {flex:1;width:100%;border:0;background:var(--surface)}
+.op-loading:has(.ft-loading-mark) button {
+  position:absolute;inset:12px auto auto 12px;animation:ft-slow-open 3s step-end;
+}
+@keyframes ft-slow-open {from {visibility:hidden} to {visibility:visible}}
 .op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
 .op-gone p {margin:0}
 

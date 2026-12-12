@@ -151,25 +151,28 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     // First use of the installed app: the Harness may still be unpacking. Progress shows in place of the conversation;
     // a failure says why (no paths) and leaves the rest of the app working.
     const note = document.createElement('p');
-    note.className = 'harness-preparing'; note.setAttribute('role', 'status');
+    const label = document.createElement('span');
+    note.append(label);
+    note.className = 'harness-preparing ft-loading-mark'; note.setAttribute('role', 'status');
     // Claim this window's case at once, as before; the open itself waits for the tree (dock.harnessFor).
     const opening = dock().harness(window);
     opening.catch(() => {});
     try {
       await dock().runtimeReady?.(state => {
         // Everything in place (done === total): the tree is being checked or the Harness started, which is starting.
-        note.textContent = state.total && state.done >= state.total ? 'Agent 正在启动…'
+        label.textContent = state.total && state.done >= state.total ? 'Agent 正在启动…'
           : state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
         if (!note.isConnected) host.append(note);
       });
     } catch (error) {
+      note.classList.remove('ft-loading-mark');
       note.textContent = 'Agent 暂不可用：' + (RUNTIME_REASONS[error?.reason] || '组件未能准备好') + '。重新打开应用会再试一次。';
       if (!note.isConnected) host.append(note);
       throw error;
     }
     // The tree is ready; the case's Harness still starts (on a first start that can take a minute). Say so until the
     // conversation answers, and why if it does not.
-    note.textContent = 'Agent 正在启动…';
+    label.textContent = 'Agent 正在启动…';
     if (!note.isConnected) host.append(note);
     try {
     const path = await opening;
@@ -194,6 +197,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     embed.subscribe(apply);
     dock().appearanceFor?.(embed);
     } catch (error) {
+      note.classList.remove('ft-loading-mark');
       note.textContent = 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。';
       if (!note.isConnected) host.append(note);
       throw error;
