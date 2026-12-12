@@ -1447,7 +1447,8 @@ def track_refresh(body: CaseIdIn):
 
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
-            review: bool = False, canvas_id: int = 0):
+            review: bool = False, canvas_id: int = 0,
+            previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     with db._lock:
         from .services import book_scope
         if books := book_scope.active:
@@ -1461,9 +1462,16 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
                                  product=decisions.product_cards(app.state))
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
         from .services import tracing
+        if decisions.runtime_present(app.state):
+            from .services.decisions import card_queue
+            if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                value = _context(flow_id, x, side, case_id, for_review=True)
+                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+        if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+            card["review"]["pair_check_receipt"] = receipt
     if decisions.runtime_present(app.state):
-        from .services.decisions import card_queue
         if check := card_queue.pairing(app, case_id, canvas_id, flow_id, card):
             card["review"]["model_check"] = check
     scope = getattr(app.state, "desktop_official_trace_scope", None)

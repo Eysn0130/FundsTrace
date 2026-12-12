@@ -20,41 +20,58 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _answer(provider, text, question, options, digest, tools, schemas, scope):
-    first = {tag: provider.single_choice(tag, text, question, options) for tag in gates.FIRST}
+def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify):
+    first = {}
+    for tag in gates.FIRST:
+        if not active():
+            return "stale"
+        first[tag] = provider.single_choice(tag, text, question, options)
+    if not active():
+        return "stale"
     gate = gates.first_agreement(first, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
     decision = queue.Decision(gate, first, {"options": len(options)}, digest)
-    if not gates.reviewable(first, gate, threshold=_THRESHOLD, abstain=(_ABSTAIN,)):
+    if gates.reviewable(first, gate, threshold=_THRESHOLD, abstain=(_ABSTAIN,)):
+        decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
+                                      abstain=(_ABSTAIN,))
+        if not active():
+            return "stale"
+        if decision.review_gate.reason == review.UNAVAILABLE:
+            return decision
+        # A vote is only a proposed citation. Neither round can bypass the
+        # read-only proof here or the fresh verification in the transaction.
+        gate = gates.review_vote(first, decision.review, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
+    elif not gate.passed:
         return decision
-    if not review.ready(provider):
-        return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
 
-    # Keep the first review blind. Its vote alone never resolves a split.
-    # Require a bound tool read before the reviewer answers the competing claims.
-    decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
-                                  abstain=(_ABSTAIN,))
-    if decision.review_gate.reason == review.UNAVAILABLE:
-        return decision
+    if gate.passed and gate.choice in options:
+        proof = verify(gate.choice)
+        if proof == "supported":
+            return replace(decision, review_gate=gate) if decision.review_gate else decision
+        if proof != "insufficient" or not review.ready(provider):
+            return replace(decision, review_gate=gates.Gate(False, None, "proof_failed"))
     choices = [answer.choice for answer in first.values() if answer.choice in options]
     result = investigate.investigate(
         provider, prompt=text + "\n" + question + "\n首判候选：" + _json(choices),
         options=options, tools=tools, schemas=schemas, binding=scope,
-        steps=(investigate.Step(tuple(tools)), investigate.Step(())),
-        enough=lambda *_: None, narrow=[*choices, _ABSTAIN],
+        steps=investigate.limited(tools, 1), active=active,
         deadline=getattr(provider, "deadline", None), max_chars=6000)
+    if not active():
+        return "stale"
     checked = (gates.Gate(False, None, result.reason) if result.reason else
                gates.review_vote(first, result.answer, threshold=_THRESHOLD, abstain=(_ABSTAIN,)))
+    if checked.passed and verify(checked.choice) != "supported":
+        checked = gates.Gate(False, None, "proof_failed")
     return replace(decision, review=result.answer, review_gate=checked,
                    counts={**decision.counts, "review_steps": len(result.steps)})
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, publish):
+              tools, schemas, scope, verify, publish):
     case_id = scope["case_id"]
     text = _json(material)
     options = {**options, _ABSTAIN: "证据不足，保留待核"}
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
-    version = policy + ":card-v1"
+    version = policy + ":card-v2"
     binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
                "packet_version": version, "question_version": version, "threshold": str(_THRESHOLD),
                "review": review.binding(model_runtime.current(app))}
@@ -73,7 +90,13 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     def answer(provider, snapshot):
         if len(text) + len(_json(options)) > 6000:
             return queue.OVER_BUDGET
-        return _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope)
+        try:
+            return _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
+                           lambda: evidence() == snapshot, verify)
+        except (ServiceError, HTTPException) as exc:
+            if getattr(exc, "status_code", getattr(exc, "status", None)) in (404, 409):
+                return "stale"
+            raise
 
     def adopt(decision, _snapshot):
         choice = (decision.review_gate or decision.gate).choice
@@ -96,6 +119,22 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
         return {**summary, "state": state}
 
 
+def apply_pair_rule(case_id, canvas_id, anchor_id, card):
+    """Use a unique explicit settlement first, even on a desktop without weights."""
+    if card["review"]["pair"].get("reason") != "reference_reused":
+        return False
+    body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
+    group, current = trial_pair_decision._current(case_id, body)
+    if group is None or not group.witnesses:
+        return False
+    digest = trial_pair_decision._fingerprint(group, current.revision, anchor_id)
+    claim = trial_pair_decision.explicit_claim(case_id, body, digest)
+    if not claim:
+        return False
+    plan, witness = claim
+    return bool(trial_pair_decision.adopt(case_id, body, digest, plan, (witness,)))
+
+
 def pairing(app, case_id, canvas_id, anchor_id, card):
     if card["review"]["pair"].get("reason") != "reference_reused":
         return
@@ -107,10 +146,16 @@ def pairing(app, case_id, canvas_id, anchor_id, card):
         digest = trial_pair_decision._fingerprint(group, current.revision, anchor_id)
         members = group.flow_ids
         key = mirror_pairs.group_key(members)
-        records = {alias: [row["side"], row["trade_no"], str(row["trade_time"])]
-                   for alias, row in group.rows.items()}
-        # Preserve original numbers, scope, dates and text. Only labels for
-        # selecting a record and its witness are synthesized.
+        records = {}
+        for alias, row in group.rows.items():
+            read = trace_review.original(case_id, canvas_id, anchor_id, int(row["flow_id"]),
+                                         body.review_token, product=True)
+            source = next((item for item in read["originals"] if item["cells"]), None)
+            if not source:
+                return
+            records[alias] = {"侧别": row["side"], "成员": source.get("member_path"),
+                              "原行": source["source_row"], "列号、表头、原值": [
+                                  [cell["column"], cell["header"], cell["value"]] for cell in source["cells"]]}
         lines = {ref: group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1]
                  for ref, w in group.witnesses.items()}
         targets = {code + ref: (code, ref) for code in group.choices for ref in lines}
@@ -121,15 +166,30 @@ def pairing(app, case_id, canvas_id, anchor_id, card):
     scope = {"case_id": case_id, "analysis_revision": current.revision, "policy": mirror_pairs.POLICY,
              "member_ids": members, "group_key": key}
 
+    def verify(code):
+        plan, witness = targets[code]
+        checked = trial_pair_decision.verify(case_id, body, digest, plan, (witness,))
+        return "supported" if checked else "insufficient"
+
     def publish(code):
         plan, witness = targets[code]
-        return trial_pair_decision.adopt(case_id, body, digest, plan, (witness,))
+        outcome = trial_pair_decision.adopt(case_id, body, digest, plan, (witness,))
+        if not outcome:
+            return False
+        event = outcome["receipt"]["event_id"]
+        from ... import event_resolution
+        confirmed = event_resolution.members(case_id, members)
+        current.pair_receipt.update(position=registry.pair_position(key), anchor_id=str(anchor_id),
+                                    prior_revision=current.revision, analysis_revision=outcome["analysis_revision"],
+                                    event_id=str(event), member_ids=[str(row["flow_id"]) for row in confirmed
+                                                                   if row["event_id"] == event])
+        return True
 
     return _schedule(app, "pair", registry.pair_position(key), body, current.revision, digest,
                      trial_pair_decision.POLICY, material,
                      "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
-                     {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, publish)
+                     {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish)
 
 
 def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result):
@@ -154,13 +214,17 @@ def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result):
     citation = original["citation_scope"]
     body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=token)
 
-    def publish(code):
+    def verify(code, *, persist=False):
         kind, column = candidates[code]
         # A field receipt is never a judgment about which outflow carried
         # principal. The pending trace step and its yellow dot remain intact.
         checked = trace_review.verify_counterparty_column(
-            case_id, canvas_id, anchor_id, flow_id, token, current.revision, kind, {**citation, "column": column})
-        return checked["evidence_status"] == "supported"
+            case_id, canvas_id, anchor_id, flow_id, token, current.revision, kind, {**citation, "column": column},
+            persist=persist)
+        return checked["evidence_status"]
+
+    def publish(code):
+        return verify(code, persist=True) == "supported"
 
     position = registry.trace_position(canvas_id, anchor_id, "target") + f":row:{flow_id}"
     return _schedule(app, "trace", position, body, current.revision, citation["sha256"], trace_review.VERIFIER,
@@ -168,4 +232,4 @@ def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result):
                      "为此笔出账定位明确写出的对方账号或卡号列。不得用本方、户名或其他标识替代。",
                      {code: f"第 {i} 列对方{'账号' if kind == 'account' else '卡号'}"
                       for code, (kind, i) in candidates.items()}, evidence_trace.TOOLS,
-                     {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, publish)
+                     {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish)

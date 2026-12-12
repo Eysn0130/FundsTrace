@@ -112,12 +112,25 @@ def test_closed_card_cannot_write_a_late_answer(client, make_case, local):
     assert not db.q_raw("select 1 from trace_verifications where case_id=? and flow_id=?", [cid,target])
 
 
+def test_explicit_settlement_precedes_models(client, make_case, monkeypatch, local):
+    cid, body, _, _, _ = create_scope(client, make_case, monkeypatch, note())
+    runtime = local()
+    runtime.response = "DEFER"
+    opened = review(client, cid, body.anchor_id, x=30)
+    assert opened["review"]["pair"]["status"] == "confirmed"
+    assert "model_check" not in opened["review"]
+    assert not runtime.seen
+    assert not db.q_raw("select 1 from model_attempts where case_id=? and domain='pair'", [cid])
+
+
 @pytest.mark.parametrize("valid", [True, False])
 def test_pair_citation_requires_independent_scope(client, make_case, monkeypatch, local, valid):
     cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
     from app.services import trial_pair_decision
     claim = trial_pair_decision.explicit_claim(cid, body, offer["scope_sha256"])
     assert claim
+    # Exercise only the proposal path, keeping the actual verifier in place.
+    monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
     runtime = local()
     runtime.response = claim[0] + (claim[1] if valid else "W1")
     opened = review(client, cid, body.anchor_id, x=30)
@@ -125,12 +138,24 @@ def test_pair_citation_requires_independent_scope(client, make_case, monkeypatch
     row = _settled(client, cid, "pair")
     assert row["outcome"] == ("adopted" if valid else "undecided")
     assert len(runtime.seen)==2 and all("SYN-A1" in x[1] for x in runtime.seen)
-    current = review(client, cid, body.anchor_id, x=30)
+    assert all("原行" in entry[1] and "列号、表头、原值" in entry[1] for entry in runtime.seen)
+    current = client.get(f"/api/context/{body.anchor_id}", params={"case_id":cid,"review":True,"x":30},
+                         headers={"X-FundsTrace-Review":opened["review"]["token"]}).json()
+    receipt = current["review"].get("pair_check_receipt")
+    assert bool(receipt) is valid
+    if valid:
+        assert receipt["prior_revision"] == opened["analysis_revision"]
+        assert receipt["analysis_revision"] == current["analysis_revision"]
+        assert receipt["position"] == opened["review"]["model_check"]["position"]
+        assert receipt["anchor_id"] == str(body.anchor_id)
+        assert len(receipt["member_ids"]) == 2 and receipt["anchor_id"] in receipt["member_ids"]
+        assert "pair_check_receipt" not in review(client, cid, body.anchor_id, x=30)["review"]
     assert (current["analysis_revision"] != opened["analysis_revision"]) is valid
     assert (current["review"]["pair"]["status"] == "confirmed") is valid
 
 
-def test_disagreement_requires_a_real_tool_read_before_field_verification(client, make_case, local):
+@pytest.mark.parametrize("blind", ["account4", "DEFER"])
+def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case, local, blind):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     runtime.host = runtime
@@ -143,7 +168,7 @@ def test_disagreement_requires_a_real_tool_read_before_field_verification(client
         calls.append(text)
         if len(calls) == 1:
             assert "首判候选" not in text
-            return {"choice": "account4"}
+            return {"choice": blind}
         if len(calls) == 2:
             return {"tool": "window_outflows", "target": {"window": "day"}}
         return {"answer": "account4"}
@@ -151,5 +176,33 @@ def test_disagreement_requires_a_real_tool_read_before_field_verification(client
     runtime.review_counterparty = answer
     record(client, cid, anchor, target)
     assert _settled(client, cid, "trace")["outcome"] == "adopted"
-    assert len(calls) == 3 and "第1步查证 window_outflows" in calls[-1]
+    if blind == "account4":
+        assert len(calls) == 1
+    else:
+        assert len(calls) == 3 and "第1步查证 window_outflows" in calls[-1]
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+
+
+def test_revocation_before_split_prevents_all_further_calls(client, make_case, local):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.release.clear()
+    started = threading.Event()
+    calls = []
+
+    def choose(tag, *_):
+        calls.append(tag)
+        started.set()
+        assert runtime.release.wait(10)
+        return Choice("account4" if tag == "d1-2b" else "account2", .98)
+
+    runtime.single_choice = choose
+    runtime.review_counterparty = lambda *_args, **_kwargs: calls.append("review")
+    _, token, _ = record(client, cid, anchor, target)
+    assert started.wait(5)
+    client.delete("/api/context/review", params={"case_id":cid}, headers={"X-FundsTrace-Review":token})
+    runtime.release.set()
+    assert _settled(client, cid, "trace")["outcome"] == "stale"
+    assert calls == ["d1-2b"]

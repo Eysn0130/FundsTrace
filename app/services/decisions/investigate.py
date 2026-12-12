@@ -144,7 +144,7 @@ def _cited(finding):
 
 
 def investigate(provider, *, prompt, options, tools, schemas, binding, steps, deadline=None, max_chars=None,
-                errors=None, enough=None, narrow=None):
+                errors=None, enough=None, narrow=None, active=None):
     """Run `steps` on one question.
 
     `prompt` is the round's fixed text (question, first-round material, the
@@ -219,6 +219,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             receipt["reply"] = "not_asked"
             return ended("input_over_budget")
         try:
+            if active is not None and not active():
+                return ended("stale")
             reply = provider.review_counterparty(text, {}, None, None, None, answer_schema=schema)
         except Unavailable:
             raise
@@ -240,6 +242,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         name, target = reply["tool"], reply["target"]
         receipt.update(reply="look", tool=name, target=target)
         try:
+            if active is not None and not active():
+                return ended("stale")
             finding = tools[name].run(binding, target)
         except EvidenceUnavailable as exc:
             receipt["tool_failure"] = exc.args[0] if exc.args else "unavailable"

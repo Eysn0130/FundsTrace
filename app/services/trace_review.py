@@ -31,6 +31,7 @@ class Review:
     directions: tuple[frozenset[int], frozenset[int]]
     trace_cards: dict = field(default_factory=dict)
     limited_principal_targets: frozenset[int] = frozenset()
+    pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
 # All callers that issue, use or revoke a review hold the existing DB lock.
@@ -85,6 +86,20 @@ def verify_selection(token, case_id, canvas_id, removed, added):
     if removed or not set(added) <= review.flow_ids:
         raise HTTPException(409, "只能上图本次核对中手选的原始记录")
     return review
+
+
+def pair_receipt(token, case_id, canvas_id, anchor_id, card):
+    """Only the still-open card which triggered this exact change may claim it."""
+    previous = _reviews.get(token)
+    if not previous or (previous.case_id, previous.canvas_id, previous.anchor_id) != (case_id, canvas_id, anchor_id):
+        return None
+    receipt = previous.pair_receipt
+    pair = card["review"]["pair"]
+    if (receipt and receipt["analysis_revision"] == card["analysis_revision"]
+            and receipt["prior_revision"] == previous.revision and pair["status"] == "confirmed"
+            and set(receipt["member_ids"]) == set(map(str, pair["candidate_ids"]))
+            and (previous.canvas_membership is None or previous.canvas_membership == canvas_membership(case_id, canvas_id))):
+        return receipt
 
 
 def revoke(token, case_id, canvas_id):
@@ -1878,7 +1893,7 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
     return "insufficient", "counterparty_role_unproven"
 
 
-def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation):
+def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation, *, persist=True):
     """Admit a field-only historical receipt against the current locked binding."""
     def outcome(status, reason):
         cited = (db.q("""select m.sha256 from import_members m where m.case_id=? and m.source_id=? and m.member_path=?""",
@@ -1886,7 +1901,7 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         record = (citation["sha256"], citation["member_path"], cited[0]["sha256"], citation["source_row"]) if cited else None
         receipt = _verification_receipt(revision, flow_id, status, reason, candidate, citation, anchor_id=anchor_id,
                                         record=record)
-        if status == "supported":
+        if persist and status == "supported":
             # A check the original supports verifies the record; one it does
             # not leaves the record as it was (F32).
             _store_verification(case_id, receipt)
