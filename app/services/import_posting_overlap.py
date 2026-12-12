@@ -1026,7 +1026,50 @@ def _repeat_cells(original):
     return original[0], cells
 
 
-def _balance_proves_one_posting(plan, rows, first, second, actual):
+def _isolated_edge_positions(plan, by_position, incoming):
+    """Positions where the candidate pair alone occupies its source clock interval.
+
+    A third posting could restore the same balance between the two debits,
+    even if printed well away from the pair. Clock intervals nest: a day,
+    a minute, a second or a precise instant. Count finer and coarser clocks
+    in one pass, retaining counters only for candidate prefixes.
+    """
+    def path(row):
+        record = plan["records"][row["_source_row"] - 1]
+        when = same_ledger_repeat.moment(row)
+        if not when:
+            return ()
+        basis, stamp = when[0]
+        day = (record["member_path"], row["self_account"], row.get("currency"), basis, stamp.date())
+        if when[1]:
+            return (day,)
+        minute = (day, stamp.hour, stamp.minute)
+        end = same_ledger_repeat.latest(stamp, record.get("details") or {})
+        if end.second != stamp.second:
+            return day, minute
+        second = (minute, stamp.second)
+        return (day, minute, second) if end != stamp else (day, minute, second, (second, stamp.microsecond))
+
+    clocks = {row["_source_row"]: path(row) for group in incoming.values() if len(group) > 1
+              for row in group if row.get("self_account") and row.get("balance") not in (None, "")}
+    watched = {key for clock in clocks.values() for key in clock}
+    if not watched:
+        return set()
+    contained, exact = Counter(), Counter()
+    for pos, row in by_position.items():
+        if not row.get("self_account"):
+            continue
+        clock = clocks[pos] if pos in clocks else path(row)
+        for key in clock:
+            if key in watched:
+                contained[key] += 1
+        if clock and clock[-1] in watched:
+            exact[clock[-1]] += 1
+    return {pos for pos, clock in clocks.items() if clock and
+            contained[clock[-1]] + sum(exact[key] for key in clock[:-1]) == 2}
+
+
+def _balance_proves_one_posting(plan, rows, first, second, actual, isolated):
     """D3: leave an own ledger's balance decision to I7, except for a proved opening reprint.
 
     A ledger's first two identical rows have no prior balance for I7. D3 still
@@ -1039,7 +1082,7 @@ def _balance_proves_one_posting(plan, rows, first, second, actual):
         return False
     if not item.get("self_account"):
         return True
-    if second != first + 1:
+    if second != first + 1 or first not in isolated or second not in isolated:
         return False
     records = plan["records"]
     member = records[first - 1]["member_path"]
@@ -1075,6 +1118,11 @@ def _balance_proves_one_posting(plan, rows, first, second, actual):
             return None
         return balance_chain.Entry(same_ledger_repeat.decimal(row.get("balance")), (change,), (*when[0], False))
 
+    def strictly_before(pos, left, right):
+        details = records[pos - 1].get("details") or {}
+        return (left.clock[0] == right.clock[0]
+                and same_ledger_repeat.latest(left.clock[1], details) < right.clock[1])
+
     kept, repeat = entry(first), entry(second)
     if not kept or repeat != kept:
         return False
@@ -1084,13 +1132,13 @@ def _balance_proves_one_posting(plan, rows, first, second, actual):
         # Hold the second row. An isolated excerpt with no neighbours and
         # a balance moved by both postings still read as separate (D3).
         previous = entry(first - 1)
-        if ((previous and previous.clock[0] == kept.clock[0] and previous.clock[1] < kept.clock[1]
+        if ((previous and strictly_before(first - 1, previous, kept)
              and balance_chain.analyse([previous, kept]).movement[1] is not None)
                 or (opening and following and records[second]["member_path"] == member)):
             return None
         return False
     after = entry(second + 1)
-    return bool(after and kept.clock[0] == after.clock[0] and kept.clock[1] < after.clock[1]
+    return bool(after and strictly_before(first, kept, after)
                 and balance_chain.analyse([kept, after]).movement[1] is not None)
 
 
@@ -2007,7 +2055,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
         identity = posting(pos) if pos in collided or pos in linked else ("row", pos)
         streams[ledger].feed(same_ledger_repeat.Row(
             pos, record["source_row"], when[0], when[1], change, same_ledger_repeat.decimal(row.get("balance")),
-            content.get(pos, ("posting", identity)), identity, pos in content))
+            content.get(pos, ("posting", identity)), identity, pos in content, same_ledger_repeat.latest(when[0][1], details)))
     found = {}
     for stream in streams.values():
         found.update(stream.finish())
@@ -2254,10 +2302,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         return table.archive_workbook_path(member) or member
 
     terminal_repeats = set()
+    isolated = None
 
     def reprint(first, second):
         """The one call of the balance proof (D3): row ``second`` a reprint of row ``first``."""
-        proved = _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second), actual)
+        nonlocal isolated
+        if isolated is None:
+            isolated = _isolated_edge_positions(plan, by_position, incoming)
+        proved = _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second), actual, isolated)
         if proved is None:
             terminal_repeats.add(max(first, second))
         if not proved and by_position[first].get("balance") not in (None, "") and by_position[first].get("self_account"):
