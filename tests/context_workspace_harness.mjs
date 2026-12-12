@@ -656,7 +656,7 @@ async function citedUpperBound(h, readOriginal, { cited = true } = {}) {
   h.network(async (path, options) => {
     if (path.endsWith('/model-trial/status')) return { enabled: true, configured: false };
     if (path.includes('/record/13?')) {
-      assert.equal(path, '/api/context/12/record/13?case_id=1&canvas_id=0');
+      assert.equal(path, '/api/context/12/record/13?case_id=1&canvas_id=0&check_only=true');
       assert.equal(options.headers['X-FundsTrace-Review'], data.review.token);
       return readOriginal(original, options);
     }
@@ -1130,4 +1130,45 @@ test('a late successful pair cannot paint on a reopened case with the same ancho
   assert.equal(h.element('ctxPairCheck'), null);
   assert.equal(h.state.ctx.data.account, 'SYN-REBOUND');
   assert.equal(h.state.ctx.phase, 'ready');
+});
+
+test('a timed-out pair check stays unverified and its readback cannot start another check', async () => {
+  const h = harness(), data = result(), status = deferred();
+  data.review.model_check = pairCheck;
+  const reads = [];
+  h.network(async (path, options) => {
+    if (path === checksPath) return status.promise;
+    reads.push(options?.headers?.['X-FundsTrace-Review']);
+    if (reads.length === 1) return data;
+    return { ...data, review: { ...data.review, token: 'c'.repeat(32),
+      model_check: { ...pairCheck, state: 'unavailable', retryable: true, timed_out: true } } };
+  });
+  await h.open(); await h.check(11, true);
+  status.resolve(checkStatus()); await flush(); await flush();
+  const output = h.element('ctxPairCheck');
+  assert.match(output.textContent, /超时.*重新打开/);
+  assert.doesNotMatch(output.textContent, /通过|已核/);
+  assert.deepEqual(reads, [undefined, 'a'.repeat(32)]);
+  assert.equal(h.box(11).checked, true);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('only an explicit record open can repeat an interrupted field check', async () => {
+  const h = harness(), gate = deferred(), reads = [];
+  await opened(h);
+  h.network(async path => {
+    if (path === checksPath) return gate.promise;
+    reads.push(path);
+    return { originals: [fieldOriginal], model_check: reads.length === 1 ? traceCheck
+      : { ...traceCheck, state: 'unavailable', retryable: true } };
+  });
+  await selectField(h, '8');
+  gate.resolve(checkStatus()); await flush(); await flush();
+  assert.deepEqual(reads, ['/api/context/12/record/11?case_id=1&canvas_id=0',
+    '/api/context/12/record/11?case_id=1&canvas_id=0&check_only=true']);
+  const output = h.element('ctxRecordCheck');
+  assert.match(output.textContent, /未完成.*重新打开/);
+  assert.doesNotMatch(output.textContent, /超时|已核/);
+  assert.equal(h.element('ctxFieldColumn').value, '8');
+  assert.equal(h.trackCalls.length, 0);
 });

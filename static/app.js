@@ -6396,15 +6396,17 @@ function watchContextCheck(selection, check, detail = null) {
   if (!output || !check.position) return;
   const subject = detail ? '原行对手账号或卡号列' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
-  const show = (state, reason) => {
+  const show = (state, reason, result) => {
     const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
     output.dataset.state = state;
     output.textContent = state === 'pending' ? subject + '核对中…'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
+      : state === 'unavailable' && result?.retryable
+        ? subject + (result.timed_out ? '核对超时' : '核对未完成') + (detail ? '，重新打开原行可重试。' : '，重新打开核对卡可重试。')
       : state === 'unavailable' ? subject + '暂无法核证。'
       : subject + '待核' + (why ? ' · ' + why : '');
   };
-  show(check.state);
+  show(check.state, undefined, check);
   if (check.state !== 'pending') return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
@@ -6429,7 +6431,9 @@ function watchContextCheck(selection, check, detail = null) {
   const unfinished = () => { output.textContent = subject + '尚未查完，请稍后重新打开。'; };
   const schedule = () => {
     if (++attempts > 30) return unfinished();
-    timer = setTimeout(poll, 1500);
+    // Keep the 30-read limit while allowing a cold model load to outlast
+    // the first 45 seconds. Polls only read state and never restart a job.
+    timer = setTimeout(poll, attempts <= 6 ? 1500 : attempts <= 12 ? 3000 : 10000);
   };
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
   async function poll() {
@@ -6461,7 +6465,7 @@ function watchContextCheck(selection, check, detail = null) {
           return;
         }
         if (record.model_check?.state === 'pending') return unfinished();
-        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class);
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class, record.model_check);
       } else {
         const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
           { signal, headers: { 'X-FundsTrace-Review': token } });
@@ -6482,7 +6486,7 @@ function watchContextCheck(selection, check, detail = null) {
         if (!same(next)) return stale();
         data.review.model_check = next;
         if (next.state === 'pending') return unfinished();
-        show(next.state, ended?.reason_class);
+        show(next.state, ended?.reason_class, next);
       }
     } catch (error) {
       if (!current()) return;
@@ -6493,9 +6497,9 @@ function watchContextCheck(selection, check, detail = null) {
   schedule();
 }
 
-function readContextRecord(selection, id, signal) {
+function readContextRecord(selection, id, signal, { open = false } = {}) {
   const anchor = encodeURIComponent(selection.flowId ?? 0);
-  return api(`/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}`,
+  return api(`/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}${open ? '' : '&check_only=true'}`,
     { signal, headers: { 'X-FundsTrace-Review': selection.data.review.token } });
 }
 
@@ -6955,7 +6959,7 @@ async function openContextRecord(id, button) {
   const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection)
     && selection.detail === detail && selection.phase === 'ready' && selection.data?.review?.token === token;
   try {
-    const record = await readContextRecord(selection, id);
+    const record = await readContextRecord(selection, id, undefined, { open: true });
     if (!current()) return;
     const raw = (record.originals || []).map(contextOriginalMarkup).join('');
     const pair = record.pair || selection.data.review.pair || {};
