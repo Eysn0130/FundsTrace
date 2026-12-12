@@ -1,4 +1,4 @@
-// Disposable GitHub Windows runner, verified NSIS install. No live profiles or model inference.
+// Disposable GitHub Windows runner, verified NSIS install. Synthetic preview only. Public weights, no user profiles.
 
 import { spawn } from 'node:child_process';
 import { promises as fs, createReadStream } from 'node:fs';
@@ -94,13 +94,12 @@ async function action(name){
 async function stop(){
   if(!child || child.exitCode!==null)return;
   const shutdown=once(child,'exit');
-  if(socket?.readyState===WebSocket.OPEN)send('Browser.close').catch(()=>{});
-  await Promise.race([shutdown,delay(20000,0,{ref:false})]);
-  if(child.exitCode===null){
-    const close=spawn('pwsh',['-NoProfile','-NonInteractive','-Command','(Get-Process -Id '+child.pid+').CloseMainWindow()'],{stdio:'ignore'});
-    await once(close,'exit');
-    await Promise.race([shutdown,delay(30000,0,{ref:false})]);
-  }
+  phase('close installed window');
+  const close=spawn('pwsh',['-NoProfile','-NonInteractive','-Command',
+    '(Get-Process -Id '+child.pid+').CloseMainWindow()'],{stdio:'ignore'});
+  await once(close,'exit');
+  await Promise.race([shutdown,delay(30000,0,{ref:false})]);
+  console.log('FTQA app exit',child.exitCode);
   assert.equal(child.exitCode,0);
   socket?.close();socket=null;
 }
@@ -114,6 +113,44 @@ async function verify(file) {
 async function progress() {
   const chunks=JSON.parse(await fs.readFile(local+'.part.json','utf8')).written;
   return chunks.reduce((n,x)=>n+x,0);
+}
+async function checkFrozenBackend() {
+  phase('preview one synthetic CSV through the installed workbench');
+  const source='交易时间,交易金额,标记,账号,对方\n2026-01-01 10:00:00,100.25,J,SYN-A,SYN-B\n\n2026-01-01 10:05:00,22.50,D,SYN-A,SYN-C\n2026-01-01 10:07:00,3.00,J,SYN-A,\n2026-01-01 10:09:00,4.00,D,SYN-A,SYN-D\n';
+  const stats=()=>evaluate("(async()=>{const r=await fetch('/api/v1/cases/1/stats');const j=await r.json();return r.ok && j.case_id==='1' && j.flows===0 && j.batches===0 && j.amount_total==='0.00';})()");
+  assert.equal(await stats(),true);
+  const preview=await evaluate(`(async()=>{
+    const f=new FormData(); f.append('file',new File([${JSON.stringify(source)}],'SYN-MODELS.csv',{type:'text/csv'}));
+    const r=await fetch('/api/v1/cases/1/imports/preview',{method:'POST',body:f});
+    if(!r.ok)return {http:r.status};
+    const v=await r.json();
+    return {http:r.status,count:v.column_questions,url:'/api/v1/cases/1/imports/'+encodeURIComponent(v.import_id)+'/column-decisions?revision='+encodeURIComponent(v.ready_evidence.revision)};
+  })()`);
+  console.log('FTQA preview',preview.http,preview.count);
+  assert.equal(preview.http,200);
+  assert.equal(preview.count,3);
+  phase('wait for all preview cells');
+  const result=await until(async()=>{
+    const row=await evaluate(`(async()=>{
+      const r=await fetch(${JSON.stringify(preview.url)});
+      if(!r.ok)return {http:r.status};
+      const v=await r.json();
+      return {http:r.status,pending:v.pending,count:v.questions.length,
+        reasons:v.questions.map(q=>q.reason),
+        confirmOnly:v.decisions.every(d=>d.admission==='confirm_required')};
+    })()`);
+    assert.equal(row.http,200);
+    return row.pending===0 && row;
+  },280000);
+  assert.equal(result.count,3);
+  assert.equal(result.confirmOnly,true);
+  console.log('FTQA preview outcomes',JSON.stringify(result.reasons));
+  assert(result.reasons.every(reason=>!reason || !/timeout|interrupted|(?:model|decision)_error|runtime_failed|not_enabled|unserved/.test(reason)));
+  assert.equal(await stats(),true);
+  phase('verify frozen backend CPU servers and loaded libraries');
+  const script=fileURLToPath(new URL('installed-model-modules.ps1',import.meta.url));
+  const check=spawn('pwsh',['-NoProfile','-NonInteractive','-File',script],{stdio:['ignore','inherit','inherit']});
+  assert.equal((await once(check,'exit'))[0],0);
 }
 try {
   console.log('FTQA memory MiB',Math.floor(os.totalmem()/2**20));
@@ -161,7 +198,8 @@ try {
   for(const file of files)await verify(file);
   phase('three hashes match and entry hidden');
   await stop();
-  const offline=path.join(process.env.RUNNER_TEMP,first.name);
+  phase('stage a verified file outside models on the same volume');
+  const offline=path.join(await fs.mkdtemp(path.join(path.dirname(root),'offline-')),first.name);
   await fs.rename(local,offline);
   phase('reopen with first weight absent');
   await start();
@@ -171,16 +209,18 @@ try {
   const picker=spawn('pwsh',['-NoProfile','-NonInteractive','-File',nativeDialog,'-OwnerProcess',String(child.pid),'-VerifiedFile',offline],{stdio:'ignore'});
   const chosen=once(picker,'exit');
   await click('#fundsModelPanel .funds-model-actions button:not(.primary)');
-  assert.equal((await chosen)[0],0);
+  const picked=(await chosen)[0];console.log('FTQA owned file picker exit',picked);assert.equal(picked,0);
   await until(async()=>(await snapshot()).phase==='ready');
   assert.equal(state.importCode,'IMPORTED');
   assert.equal(state.ready,3);
   await until(()=>evaluate("document.querySelector('funds-desktop-models').hidden"));
   await verify(first);
   phase('offline import passed and entry hidden');
+  await checkFrozenBackend();
   await stop();
   phase('passed');
-} catch {
+} catch (failure) {
+  console.log('FTQA error',failure.name,failure.code,String(failure.stack).match(/installed-model-journey[.]mjs:(\d+)/)?.[1]);
   console.log('FTQA failed',stage,state?.phase,state?.percent,state?.errorCode,state?.importCode);
   process.exitCode=1;
   await stop().catch(()=>{ if(child?.exitCode===null)child.kill(); });
