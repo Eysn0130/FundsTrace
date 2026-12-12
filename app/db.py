@@ -21,6 +21,12 @@ _read_ready = None
 _read_admission = threading.RLock()
 
 
+def _connect(path):
+    # This must be set at open, before DuckDB creates a 2.0-only file.
+    # Readers sharing the same instance must use an identical configuration.
+    return duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0"})
+
+
 def in_read_snapshot():
     return getattr(_read_state, "connection", None) is not None
 
@@ -62,7 +68,7 @@ def read_snapshot():
     with _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
-        reader = duckdb.connect(str(ready[1]))
+        reader = _connect(ready[1])
         try:
             if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
                 raise RuntimeError("Database binding changed while opening a read snapshot")
@@ -844,7 +850,7 @@ def con():
     _require_writable()
     with _lock:
         if _con is None:
-            candidate = duckdb.connect(str(DB_PATH))
+            candidate = _connect(DB_PATH)
             try:
                 # Bound per-thread analytical buffers on interactive desktops.
                 # Set the shared instance once, before publishing any reader;
