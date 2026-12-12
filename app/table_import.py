@@ -40,6 +40,7 @@ from . import table_structure_reading
 from . import long_number_reading
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
+from . import same_ledger_repeat
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -1459,7 +1460,9 @@ _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
-                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD})
+                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
+                            # The proof of a row written as a same-ledger repeat (I7).
+                            same_ledger_repeat.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -4551,6 +4554,9 @@ def source_readings(plan):
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
+    if plan.get(same_ledger_repeat.PLAN_KEY):
+        # Recorded only where the reading wrote a row as a same-ledger repeat (I7).
+        readings[same_ledger_repeat.RECEIPT_KEY] = same_ledger_repeat.POLICY
     return readings
 
 

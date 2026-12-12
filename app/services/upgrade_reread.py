@@ -12,6 +12,7 @@ not been written since. Originals and receipts are never changed. See
 docs/import-lifecycle.md「升级后自动重读」.
 """
 import datetime as dt
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -62,13 +63,19 @@ from .cases import ServiceError
 #      uniform bank query-feedback families included. Recorded only where a
 #      header has a column it reads otherwise; sources imported before this
 #      generation are read again here.
-REREAD_GENERATION = 6
+#   7  the same-ledger repeat reading same-ledger-repeat-v1 (I7, ruling of
+#      2026-12-10): rows of one own ledger at one moment, equal in every
+#      mapped fact, whose net balance movement covers one posting only (one
+#      closing solution), are written as duplicates of the kept row. Recorded
+#      only where it wrote such a row; sources imported before this
+#      generation are read again here.
+REREAD_GENERATION = 7
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {6: "1cf7c3c1b464b48b8698ff2b0ae6a268"}
+READINGS_PINNED = {7: "7f6dcf82a61b5c7777229d4250bd98ab"}
 
 
 def readings_digest():
@@ -127,7 +134,7 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import identity_complement, long_number_reading, table_import, table_structure_reading
+    from app import identity_complement, long_number_reading, same_ledger_repeat, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
@@ -135,6 +142,7 @@ def _data_readings():
             trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
             long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
             identity_complement.RECEIPT_KEY: lambda value: value == identity_complement.POLICY,
+            same_ledger_repeat.RECEIPT_KEY: lambda value: value == same_ledger_repeat.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
@@ -144,7 +152,8 @@ def read_otherwise(recorded, parser_version):
     Every reading the profile records (``current_readings``) must be recorded
     at its current version; a reading recorded only when the rows needed it
     (``_data_readings``: balance, balance meaning, long numbers, the
-    same-class identity reading, the table decoding of a family table) must name the version this program writes.
+    same-class identity reading, same-ledger repeats, the table decoding of a family
+    table) must name the version this program writes.
     Anything else recorded is a reading this program no longer records.
     """
     if recorded is None:
@@ -414,6 +423,16 @@ def _capture(name, case_id, side):
         select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
+@contextlib.contextmanager
+def _rolled_back_cleanly():
+    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
+    try:
+        yield
+    except BaseException:
+        _after_rollback()
+        raise
+
+
 def _drop_temp():
     for name in _TEMP:
         db.con().execute(f"drop table if exists {name}")
@@ -421,12 +440,23 @@ def _drop_temp():
 
 def _release(error=None):
     """Drop the comparison tables. A failure to drop them never hides the error that ended
-    the write (an aborted transaction refuses every statement): it is recorded on its own."""
+    the write. When that error aborted the write's transaction (an engine error such as an
+    out-of-memory inside a query), the transaction refuses every statement: the tables are
+    then dropped after its rollback (``_after_rollback``), never recorded as a second failure."""
     try:
         _drop_temp()
-    except Exception as cleanup:
+    except Exception:
         if error is None:
             raise
+
+
+def _after_rollback():
+    """After a failed write rolled back: drop what the aborted transaction could not.
+    A failure here is a real second failure and is recorded on its own."""
+    try:
+        with db._lock:
+            _drop_temp()
+    except Exception as cleanup:
         diagnostics.record("import_failed", error=cleanup, code="upgrade_reread_cleanup_failed")
 
 
@@ -498,6 +528,49 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
+    # Counted flows of equal facts the re-read now writes as one (the same-ledger
+    # repeat reading, I7): every original row still names a flow of its facts, so
+    # none is unmatched above, yet the flows its rows used before may be fewer
+    # now. Rows link a flow before to a flow after of equal facts; over each
+    # connected set of such flows the net decrease (flows before less flows
+    # after, never below 0) is counted as removed, with its amount (review of
+    # 01cc5d6f, M4: rows moving between flows of a set that keeps its count
+    # remove nothing). A pair whose two flows link nowhere else is its own set
+    # of one each and is left out of the query.
+    pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
+                cast(cast(b.amount as decimal(38,2)) as varchar) amount
+            from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
+              and b.fact_digest is not distinct from a.fact_digest),
+            bd as (select bid from pairs group by bid having count(*) > 1),
+            ad as (select aid from pairs group by aid having count(*) > 1)
+        select * from pairs where bid in (select bid from bd) or aid in (select aid from ad)""")
+    parent = {}
+
+    def find(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for pair in pairs:
+        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
+        if left != right:
+            parent[left] = right
+    components = {}
+    for pair in pairs:
+        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
+                                                                "amount": Decimal(pair["amount"])})
+        entry["b"].add(pair["bid"])
+        entry["a"].add(pair["aid"])
+    totals = {}
+    for entry in components.values():
+        # Equal facts throughout a set: one currency and one amount.
+        if (n := len(entry["b"]) - len(entry["a"])) > 0:
+            found = totals.setdefault(entry["currency"], {"currency": entry["currency"], "n": 0, "total": Decimal("0.00")})
+            found["n"] += n
+            found["total"] += n * entry["amount"]
+    merged = [totals[currency] for currency in sorted(totals)]
+    counts["removed"] += sum(row["n"] for row in merged)
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
@@ -513,6 +586,11 @@ def _diff():
         entry[row["kind"]] += row["n"]
         if row["kind"] in ("added", "removed"):
             entry[f"{row['kind']}_amount"] += Decimal(row["total"])
+    for row in merged:
+        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
+                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry["removed"] += row["n"]
+        entry["removed_amount"] += row["total"]
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
@@ -944,7 +1022,7 @@ def reread_case(case_id):
             staging = directory
             with db.transaction():
                 _set(case_id, staging_dir=str(staging))
-        with db.import_transaction():
+        with _rolled_back_cleanly(), db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
