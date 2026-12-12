@@ -41,7 +41,15 @@ try {
   const chat=page.frameLocator('#agentPreviewDock iframe:not([hidden])').first().frameLocator('.harness-live');
   const composer=chat.locator('[data-conversation-variant=main] [data-composer-input][contenteditable=true]').first();
   await composer.fill('FT-BROWSER-LINK '+article);await composer.press('Enter');
-  await chat.getByRole('link',{name:'合成网页'}).click();
+  const link=chat.getByRole('link',{name:'合成网页'});
+  await link.waitFor();
+  // Capture the case home before the browser starts its own, separate tools
+  // home. Both have randomized agent-case-* names and directory order varies.
+  const root=path.dirname(await app.evaluate(({app})=>app.getPath('userData')));
+  const cases=(await readdir(root)).filter(name=>name.startsWith('agent-case-'));
+  assert.equal(cases.length,1);
+  const work=path.join(root,cases[0],'workspace');
+  await link.click();
   const preview=page.frameLocator('.op-tools'), web=preview.frameLocator('iframe[data-sidebar-browser-frame]').first();
   const element=web.locator('main div');
   await element.waitFor();
@@ -91,9 +99,6 @@ try {
   await page.waitForFunction(()=>window.pickerEvents.some(e=>e.type==='fundstrace-preview:annotation-missed'));
   assert.equal(await preview.getByRole('button',{name:'引用 1',exact:true}).isVisible(),false);
   const sessionId=await page.evaluate(()=>window.agentPreviewDock.previewSession());
-  const run=(await readdir(dir)).find(n=>n.startsWith('funds-trace-agent-'));
-  const caseDir=(await readdir(path.join(dir,run))).find(n=>n.startsWith('agent-case-'));
-  const work=path.join(dir,run,caseDir,'workspace');
   const png=await page.evaluate(()=>{
     const c=document.createElement('canvas');c.width=400;c.height=200;
     const ctx=c.getContext('2d');ctx.fillStyle='red';ctx.fillRect(0,0,400,200);ctx.fillStyle='blue';ctx.fillRect(0,0,200,200);
