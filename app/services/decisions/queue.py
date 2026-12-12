@@ -74,6 +74,8 @@ class Pending:
     answer: Callable[[Any, Evidence], "Decision | str"]
     adopt: Callable[[Decision, Evidence], "str | None"]
     roles: tuple[str, ...] = ("d1-2b", "d3-nano")
+    # Opaque live card identity. Never part of the evidence or the durable binding.
+    review_owner: object | None = field(default=None, repr=False)
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -142,7 +144,7 @@ class DecisionQueue:
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
         self._cancelled: set[tuple] = set()
-        # A newer binding the user asked for while the old one was running.
+        # One successor for a newer binding or a newly opened review card.
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
         self._cond = threading.Condition()
         self._thread = None
@@ -152,14 +154,14 @@ class DecisionQueue:
 
     def submit(self, item: Pending, *, front: bool = False) -> bool:
         """Queue one pending decision. False when it is already queued or
-        running for the same binding, settled for this binding, or cannot be
-        asked. A new binding for a position still running is asked next."""
+        running for the same binding and authority, settled for this binding,
+        or cannot be asked. A reopened card can outlive the original ticket."""
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
         with self._cond:
             if self._closed:
                 return False
-            if item.key in self._items:
+            if item.key in self._items and item.review_owner is None:
                 if front:
                     self._items.move_to_end(item.key, last=False)
                 return False
@@ -180,12 +182,19 @@ class DecisionQueue:
                                     or settled["outcome"] == "failed" and not front):
             return False
         with self._cond:
-            running, waiting = self._current, self._follow.get(item.key, (None,))[0]
-            # The same object may be running or waiting: never rebind it in place.
-            if self._closed or item.key in self._items or item is running or item is waiting:
+            active = self._items.get(item.key)
+            if active is not None and item.review_owner is None:
                 return False
-            if running is not None and running.key == item.key:
-                if binding in (running.binding_sha256, waiting and waiting.binding_sha256):
+            if self._current is not None and self._current.key == item.key:
+                active = self._current
+            waiting = self._follow.get(item.key, (None,))[0]
+            # Never rebind an in-flight answer. Keep the latest new ticket's
+            # own evidence, answer and write callbacks if its predecessor expires.
+            if self._closed or item is active or item is waiting:
+                return False
+            if active is not None:
+                if any(other is not None and binding == other.binding_sha256
+                       and item.review_owner is other.review_owner for other in (active, waiting)):
                     return False
                 item.snapshot, item.binding_sha256 = evidence, binding
                 self._follow[item.key] = (item, front)
@@ -297,6 +306,12 @@ class DecisionQueue:
                         runtime_revision=revision)
 
     def _run(self, item):
+        if item.review_owner is not None:
+            # The earlier card may have finished before revocation reached
+            # the server. Its settled outcome also settles this same question.
+            prior = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
+            if prior and prior["outcome"] in registry.SETTLED:
+                return
         while db._busy and not self._cancelled_now(item):
             time.sleep(_YIELD_SECONDS)
         if self._cancelled_now(item):

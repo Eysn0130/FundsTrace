@@ -72,7 +72,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, verify, publish, *, check_only):
+              tools, schemas, scope, verify, publish, *, check_only, review_owner):
     case_id = scope["case_id"]
     text = _json(material)
     options = {**options, _ABSTAIN: "证据不足，保留待核"}
@@ -115,7 +115,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
                 return "stale"
             raise
 
-    item = queue.Pending(case_id, domain, position, evidence, answer, adopt)
+    item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner)
     service = queue.for_app(app)
     # Only opening the card or original is a user trigger. A readback never
     # schedules work, even when the previous attempt failed or aged out.
@@ -202,7 +202,7 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                      "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
                      {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish,
-                     check_only=check_only)
+                     check_only=check_only, review_owner=current)
 
 
 def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result, *, check_only=False):
@@ -246,4 +246,4 @@ def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result, *, 
                      {code: f"第 {i} 列对方{'账号' if kind == 'account' else '卡号'}"
                       for code, (kind, i) in candidates.items()}, evidence_trace.TOOLS,
                      {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish,
-                     check_only=check_only)
+                     check_only=check_only, review_owner=current)
