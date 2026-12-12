@@ -44,10 +44,10 @@ SCENES = {
                                      "SYN-B1,转账冲正,冲正原交易流水号：SYN-B0"), (1, "20.00", 0)),
     "unproven": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
                                         "SYN-B1,转账冲正,"), (3, "60.00", 1)),
-    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,",
+    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,",
                       "2041-03-02 08:00:49,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,140.00,SYN-B2,转账冲正,"),
                 (3, "60.00", 1)),
-    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,"
+    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,"
                                  "撤销预约原交易流水号：SYN-A1"), (1, "20.00", 0)),
 }
 F78 = pytest.mark.xfail(strict=True, reason="F78: directory entities are scoped per source; the ledgers never meet")
@@ -89,8 +89,8 @@ def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case
     from B at 08:00:03. Neither of B's records is a candidate: 4 records, 80.00, no dot. Before this change
     only the marked receipt left and B's payment folded with A's receipt by the 120-second rule: 3, 60.00."""
     from app import db, mirror_pairs
-    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-A0,转账,", A_ROW)
-    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-B1,转账,")
+    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-B0,转账,", A_ROW)
+    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-A1,转账,")
     cid = make_case("Synthetic proven pair kept as flows")
     register(client, cid, a)
     upload = register(client, cid, b)

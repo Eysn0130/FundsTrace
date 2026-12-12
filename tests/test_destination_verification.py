@@ -274,8 +274,8 @@ def chain_case(client, make_case, name):
     from test_proven_destinations import imported as own_imported
     cid = make_case(name)
     own_imported(client, cid, statement(B, ("2026-05-05 09:00:00", A, "进", "100.00"),
-                                        ("2026-05-05 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
-    own_imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00"),
+                                        ("2026-05-05 10:00:00", C, "出", "100.00", "SYN-BC-001")), "b.csv", mark_own=True)
+    own_imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00", "SYN-BC-001"),
                                         ("2026-05-05 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
     return cid
 

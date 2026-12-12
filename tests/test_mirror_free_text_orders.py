@@ -56,7 +56,7 @@ def one_pair(client, make_case, payer_summary, payee_summary, *, payer_serial=No
 
 # Each pair of summaries is one transfer as both banks wrote it: the very same cell, or a side with no code.
 STILL_ONE = [
-    ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # the same note, different own serials
+    ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # same note and shared declared serial
     ("订单 PAY-0001", "转账"),  # only one side names an order (documented limit)
 ]
 
@@ -98,7 +98,8 @@ TWO_ORDERS = [
 
 @pytest.mark.parametrize("payer_summary,payee_summary", STILL_ONE)
 def test_one_transfer_still_folds(client, make_case, payer_summary, payee_summary):
-    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary)
+    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary,
+                              payer_serial="SYN-W2-001", payee_serial="SYN-W2-001")
     assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
 
 
@@ -137,7 +138,7 @@ def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client
     from test_event_import import csv_rows, transaction
     from test_folder_evidence import accepted
     payer, payee = "ACCT10000001", "ACCT20000002"
-    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": f"SYN-LOCAL-{own}",
+    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": "SYN-W2-001",
                                 "本笔交易后账面余额": balance, "摘要": f"订单 {other}"})
             for own, other, balance in ((payer, payee, "900.00"), (payee, payer, "100.00"))]
     rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
@@ -312,9 +313,12 @@ def test_review_5_different_summary_orders_can_be_judged_either_way(client, make
     ("订单号：PAY0001", "订单号：PAY0001"),  # the same order on both sides
     ("转账", "转账"),  # only the local serials differ
 ])
-def test_review_5_controls_still_fold(client, make_case, payer_summary, payee_summary):
+def test_review_5_matching_summaries_without_a_shared_serial_wait(client, make_case, payer_summary, payee_summary):
     _, graph, edge = review_pair(client, make_case, payer_summary, payee_summary)
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    [group] = graph["mirror_pending"]
+    assert sorted(group["member_ids"], key=int) == sorted(map(str, edge["ids"]), key=int)
+    assert not group["facts"].get("order_conflict")
 
 
 def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, make_case):
@@ -325,7 +329,7 @@ def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, ma
     cid = make_case(f"Synthetic free-text orders {next(_names)}")
     head = HEAD + ",支付编号"
     register(client, cid, ("payer.csv", f"{head}\n2026-01-02 10:00:00,{A},{B},借,100.00,50.00,转账,SYN-L01,PAY0001\n".encode()))
-    register(client, cid, ("payee.csv", f"{head}\n2026-01-02 10:01:30,{B},{A},贷,100.00,200.00,转账,SYN-R02,PAY0002\n".encode()))
+    register(client, cid, ("payee.csv", f"{head}\n2026-01-02 10:01:30,{B},{A},贷,100.00,200.00,转账,SYN-L01,PAY0002\n".encode()))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()

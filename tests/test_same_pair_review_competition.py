@@ -55,8 +55,8 @@ def test_a_monthly_payment_of_the_same_money_is_no_competitor(client, make_case,
     case = make_case("Synthetic monthly payments")
     uploads = [register(client, case, _book("a.csv", _pay("2041-03-02 08:00:09", "100.00", "SYN-A1"),
                                                      _pay("2041-04-02 08:00:09", "80.00", "SYN-A2"))),
-               register(client, case, _book("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-B1"),
-                                                     _receive("2041-04-02 08:00:39", "140.00", "SYN-B2")))]
+               register(client, case, _book("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-A1"),
+                                                     _receive("2041-04-02 08:00:39", "140.00", "SYN-A2")))]
     folded, answers = _answers(client, monkeypatch, case, uploads)
     assert len(folded) == 4
     assert set(answers.values()) == {"two_ledger_rule_same"}
@@ -68,8 +68,8 @@ def test_one_payment_and_two_receipts_answer_alike_from_both_ends(client, make_c
     and no record's end answers by the rule (v18: the canvas folded the nearer receipt, 2 笔 40.00)."""
     case = make_case("Synthetic one payment two receipts")
     uploads = [register(client, case, _book("a.csv", _pay("2041-03-02 08:00:09", "100.00", "SYN-A1"))),
-               register(client, case, _book("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-B1"),
-                                                     _receive("2041-03-02 08:00:49", "140.00", "SYN-B2")))]
+               register(client, case, _book("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-A1"),
+                                                     _receive("2041-03-02 08:00:49", "140.00", "SYN-A2")))]
     folded, _ = _answers(client, monkeypatch, case, uploads)
     assert folded == {}
     flows = [int(item["flow_id"]) for upload in uploads for item in upload["rows"].values() if item.get("flow_id")]

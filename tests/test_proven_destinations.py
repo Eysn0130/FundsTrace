@@ -19,9 +19,13 @@ NAMES = {A: "甲", B: "乙", C: "丙", D: "丁", E: "戊"}
 
 
 def statement(own, *rows):
-    lines = [HEADER]
-    for clock, counter, direction, amount in rows:
-        lines.append(",".join([clock, own, NAMES[own], counter, NAMES.get(counter, ""), direction, amount, "CNY", "转账"]))
+    numbered = any(len(row) == 5 for row in rows)
+    lines = [HEADER + (",交易流水号" if numbered else "")]
+    for clock, counter, direction, amount, *serial in rows:
+        cells = [clock, own, NAMES[own], counter, NAMES.get(counter, ""), direction, amount, "CNY", "转账"]
+        if numbered:
+            cells.append(serial[0] if serial else "")
+        lines.append(",".join(cells))
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -189,10 +193,10 @@ def test_the_source_side_follows_the_same_rule(client, make_case):
 def test_destinations_between_main_accounts_are_drawn_after_import(client, make_case):
     cid = make_case("SYN main accounts chain")
     imported(client, cid, statement(B, ("2026-05-05 09:00:00", A, "进", "100.00"),
-                                    ("2026-05-05 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
+                                    ("2026-05-05 10:00:00", C, "出", "100.00", "SYN-BC-001")), "b.csv", mark_own=True)
     # C is not a main account yet: B's destination waits for the user.
     assert graph(client, cid)["tracked_ids"] == []
-    imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00"),
+    imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00", "SYN-BC-001"),
                                     ("2026-05-05 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
     value = graph(client, cid)
     assert {(edge["source"], edge["target"]) for edge in value["edges"]} == {(A, B), (B, C)}
@@ -372,8 +376,8 @@ def test_inflows_that_cannot_start_a_step_between_main_accounts_do_not_count(cli
 @pytest.mark.parametrize("order", [("b.csv", "c.csv"), ("c.csv", "b.csv")])
 def test_steps_between_main_accounts_do_not_depend_on_import_order(client, make_case, order):
     cid = make_case(f"SYN main chain {'-'.join(order)}")
-    files = {"b.csv": statement(B, ("2026-05-22 09:00:00", A, "进", "100.00"), ("2026-05-22 10:00:00", C, "出", "100.00")),
-             "c.csv": statement(C, ("2026-05-22 10:00:00", B, "进", "100.00"), ("2026-05-22 11:00:00", D, "出", "30.00"))}
+    files = {"b.csv": statement(B, ("2026-05-22 09:00:00", A, "进", "100.00"), ("2026-05-22 10:00:00", C, "出", "100.00", "SYN-BC-001")),
+             "c.csv": statement(C, ("2026-05-22 10:00:00", B, "进", "100.00", "SYN-BC-001"), ("2026-05-22 11:00:00", D, "出", "30.00"))}
     for name in order:
         imported(client, cid, files[name], name, mark_own=True)
     value = graph(client, cid)

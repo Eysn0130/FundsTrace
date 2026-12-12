@@ -12,7 +12,7 @@ from test_cross_source_support import register
 from test_ledger_mirror_pairs import track_all
 
 ZHANG, LI = "6217000000000001", "6222000033334444"
-HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
 SPELLINGS = ["6222 0000 3333 4444", "6222-0000-3333-4444", "'6222000033334444", '="6222000033334444"',
              "６２２２ ００００ ３３３３ ４４４４"]
 
@@ -22,10 +22,10 @@ def _cell(value):
 
 
 def _payer(spelling, name="李四"):
-    return ("zhang.csv", (HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{_cell(spelling)},{name},借,100.00,900.00\n").encode())
+    return ("zhang.csv", (HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{_cell(spelling)},{name},借,100.00,900.00,SYN-PAY-002\n").encode())
 
 
-PAYEE = ("li.csv", (HEAD + f"2026-01-02 10:00:30,{LI},李四,{ZHANG},张三,贷,100.00,600.00\n").encode())
+PAYEE = ("li.csv", (HEAD + f"2026-01-02 10:00:30,{LI},李四,{ZHANG},张三,贷,100.00,600.00,SYN-PAY-002\n").encode())
 
 
 def _graph(client, cid):
@@ -60,7 +60,7 @@ def test_each_row_keeps_its_own_spelling(client, database, make_case):
 def test_two_spellings_without_the_plain_number_meet_on_the_key(client, make_case):
     cid = make_case("Synthetic two spellings")
     register(client, cid, _payer("6222 0000 3333 4444"))
-    register(client, cid, ("zhang2.csv", (HEAD + f"2026-01-09 10:00:00,{ZHANG},张三,6222-0000-3333-4444,李四,借,7.00,893.00\n").encode()))
+    register(client, cid, ("zhang2.csv", (HEAD + f"2026-01-09 10:00:00,{ZHANG},张三,6222-0000-3333-4444,李四,借,7.00,893.00,SYN-PAY-009\n").encode()))
     track_all(client, cid)
     assert _graph(client, cid) == (2, [(ZHANG, LI, 2)], sorted([ZHANG, LI]), 0)
 
@@ -77,9 +77,9 @@ def test_a_card_spelled_with_spaces_is_still_its_accounts(client, make_case):
     """F34 with F15: Li Si's ledger states her card, written with spaces, beside her account."""
     card, account = "6222000011112222", "6230000000000002"
     cid = make_case("Synthetic spelled card")
-    register(client, cid, ("zhang.csv", (HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{card},李四,借,100.00,900.00\n").encode()))
-    register(client, cid, ("li.csv", ("交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
-                                      f"2026-01-02 10:00:30,{account},6222 0000 1111 2222,李四,{ZHANG},张三,贷,100.00,600.00\n").encode()))
+    register(client, cid, ("zhang.csv", (HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{card},李四,借,100.00,900.00,SYN-PAY-002\n").encode()))
+    register(client, cid, ("li.csv", ("交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+                                      f"2026-01-02 10:00:30,{account},6222 0000 1111 2222,李四,{ZHANG},张三,贷,100.00,600.00,SYN-PAY-002\n").encode()))
     track_all(client, cid)
     assert _graph(client, cid) == (1, [(ZHANG, account, 1)], sorted([ZHANG, account]), 0)
 

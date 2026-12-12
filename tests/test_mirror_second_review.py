@@ -97,12 +97,30 @@ def test_a_number_read_short_or_beside_another_is_no_evidence_for_two_days(clien
     ("支付订单号 20410302000001 商户订单号 20410302999999", "支付订单号 20410302000001 商户订单号 20410302999999"),
     ("订单号 PAY-204100；本次支付为第1期（共2期）", "订单号 PAY-204100；本次支付为第1期（共2期）"),
 ])
-def test_one_whole_number_on_both_sides_still_folds_two_days(client, make_case, payer_note, payee_note):
-    """Controls: one whole number, the same ordinal: one transfer of 100.00 and four bookends."""
+def test_whole_matching_summaries_do_not_prove_a_pair_across_two_days(client, make_case, payer_note, payee_note):
+    """Even identical order text does not declare the same serial: two observations plus four bookends."""
     cid = make_case("SYN whole number")
     for name, data in gap_books(payer_note, payee_note):
         register(client, cid, (name, data))
+    assert state(client, cid) == (6, "204.00", 1)
+
+
+@pytest.mark.parametrize("payer_serial,payee_serial", [("SYN-abc", "SYN-ABC"), ("12", "12")])
+def test_review_reports_balance_proof_when_serials_do_not_prove_the_pair(client, make_case, payer_serial, payee_serial):
+    # Both statements close around the only 100.00 transfer. A case-folded match
+    # or a short row counter supplies no W2 proof, even when W5 proves this pair.
+    cid = make_case("SYN proof in review")
+    for item in gap_books("", "", payer_serial, payee_serial, "2041-01-03 10:00:30"):
+        register(client, cid, item)
     assert state(client, cid) == (5, "104.00", 0)
+    records = [item for item in flows(client, cid) if item["amount"] == "100.00"]
+    assert len(records) == 2
+    for item in records:
+        context = client.get(f"/api/context/{item['id']}", params={"case_id": cid, "review": True}).raise_for_status().json()
+        rule = context["review"]["pair"]["two_ledger_rule"]
+        assert rule["same_serial"] is False and "依 W5 按时刻序闭合" in rule["statement"]
+        [group] = context["mirror_groups"]
+        assert group["facts"]["rule"] == "120s" and not group["facts"].get("same_serial")
 
 
 def cross_books(notes):
@@ -139,15 +157,15 @@ def test_a_date_only_payment_writing_a_receipts_serial_keeps_that_receipt_from_a
     """Item 7: the 08:00:10 receipt's serial is the date-only payment's own: the 08:00:09 payment, one
     second away, is no proven counterpart of it. Since v20 the same serial proves the receipt and the
     date-only payment one transfer; the 08:00:09 payment and the 08:00:36 receipt are then the only two left
-    and pair in order within 120 seconds: two transfers, 40.00, no dot."""
+    but lack closing records on both sides: three counted, 60.00, one dot."""
     cid = make_case("SYN serial of a date-only payment")
     register(client, cid, book("a.csv", [row("08:00:09", A, B, "借", 20, 980, "SYN-P001"),
                                          row(DAY, A, B, "借", 20, 960, "SYN-P002")]))
     register(client, cid, book("b.csv", [row("08:00:10", B, A, "贷", 20, 120, "SYN-P002"),
                                          row("08:00:36", B, A, "贷", 20, 140, "SYN-R998")]))
     found = peers(client, cid)
-    assert found["SYN-P001"] == "SYN-R998" and found["SYN-P002"] == "SYN-P002"
-    assert state(client, cid) == (2, "40.00", 0)
+    assert found["SYN-P001"] is found["SYN-R998"] is None and found["SYN-P002"] == "SYN-P002"
+    assert state(client, cid) == (3, "60.00", 1)
 
 
 @pytest.mark.parametrize("kind", ["转账冲正", "转账"])
@@ -165,7 +183,7 @@ def test_a_date_only_record_of_the_day_before_is_outside_a_later_window(client, 
     """Control: at 00:02:05 the day before lies past 120 seconds: the pair folds, the reversal counts."""
     cid = make_case("SYN midnight outside")
     register(client, cid, book("a.csv", [row("2041-03-03 00:02:05", A, B, "借", 20, 100, "SYN-P100")]))
-    register(client, cid, book("b.csv", [row("2041-03-03 00:02:10", B, A, "贷", 20, 120, "SYN-R100"),
+    register(client, cid, book("b.csv", [row("2041-03-03 00:02:10", B, A, "贷", 20, 120, "SYN-P100"),
                                          row(DAY, B, A, "贷", 20, 140, "SYN-R101", kind="转账冲正")]))
     assert state(client, cid) == (2, "40.00", 0)
 

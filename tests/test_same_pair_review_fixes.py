@@ -79,10 +79,10 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
     """The same pair with both ledgers covering 30 December to 10 January, both naming order PAY-0001 (the
-    three-day rule's number requirement, external review of 2026-12-10 item 2): folded, 4 payments, 113."""
+    three-day rule's number requirement, external review of 2026-12-10 item 2): folded, 5 payments, 114."""
     def numbered(name, *rows):
-        body = "".join(row + (",订单号 PAY-0001" if ",100.00," in row else ",") + "\n" for row in rows)
-        return name, (HEAD.rstrip("\n") + ",摘要\n" + body).encode()
+        body = "".join(row + (",PAY-0001" if ",100.00," in row else ",") + "\n" for row in rows)
+        return name, (HEAD.rstrip("\n") + ",交易流水号\n" + body).encode()
     cid = _case(client, make_case,
                 numbered("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
                          "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
@@ -199,8 +199,9 @@ def test_spellings_split_at_different_places_stay_two_accounts(client, make_case
 ])
 def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_case, own, expected):
     paid = "6222-0000-1111-2-2" if own == "6222-0000-1111-22" else "6222-0000-1111-22"
-    cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00"),
-                _csv("li.csv", f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00"))
+    cid = _case(client, make_case,
+                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00,SYN-X1\n").encode()),
+                ("li.csv", (SER_HEAD + f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00,SYN-X1\n").encode()))
     count, _, edges, dots = _state(client, cid)
     assert (count, len(edges), dots) == expected
 
@@ -434,16 +435,16 @@ def _serial_books(receipts, payer_serial="SYN-A1"):
 
 
 @pytest.mark.parametrize("receipts,expected", [
-    # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): the near one folds.
-    ([(15, "SYN-B1"), (140, "SYN-B3")], (2, 0)),
+    # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): no shared serial or enclosing balances.
+    ([(15, "SYN-B1"), (140, "SYN-B3")], (3, 1)),
     # The mixed-column scene: receipts 6 s and 10 s after: one payment against two receipts in one window,
     # so the rule folds neither (P0-M, v19; through v18 the nearer one folded): a dot.
     ([(15, "SYN-B1"), (19, "SYN-B3")], (3, 1)),
     # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial: two receipts against
     # one payment in the window, no fold, a dot (v19; through v18 the serial named rows 2 and 3 against time).
     ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
-    # Without the rival: fold.
-    ([(9, "SYN-B1")], (1, 0)),
+    # One receipt, but no shared serial or enclosing balances.
+    ([(9, "SYN-B1")], (2, 1)),
     # The one receipt writes A's serial: fold, the serial in its basis.
     ([(9, "SYN-A1")], (1, 0)),
     # The serial names the receipt time chose, yet a second receipt stands in the window: no fold, a dot
@@ -461,7 +462,8 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
     track_all(client, cid)
 
     def state(case):
-        count, _, _, dots = _state(client, case)
+        count, totals, _, dots = _state(client, case)
+        assert totals == [("CNY", f"{20 * expected[0]}.00")]
         graph = client.get("/api/graph", params={"case_id": case}).json()
         conflicts = [group["facts"].get("serial_conflict") for group in graph["mirror_pending"]]
         return count, dots, conflicts
@@ -487,13 +489,13 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
 
 
 def test_placeholder_serials_are_no_evidence(client, make_case):
-    """A serial of one repeated character (0000) or a blank substitute names nothing: time decides. Two
-    payments against two receipts in one window, so the least gaps fold both (P0-M keeps equal counts)."""
+    """A serial of one repeated character (0000) or a blank substitute names nothing. Two
+    payments against two receipts in one window leave all four waiting."""
     a, b = _serial_books([(9, "0000"), (55, "0000")], payer_serial="0000")
     a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,0000\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic placeholder serials")
-    count, _, _, dots = _state(client, cid)
-    assert (count, dots) == (2, 0)
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "80.00")], 1)
 
 
 def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
@@ -513,13 +515,12 @@ def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
 
 def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_case):
     """Inside the 120-second window, B's 08:00:55 receipt shares A's row counter 12: a short all-digit serial
-    is no evidence against time, which pairs 08:00:09 with 08:00:09 (and A's own 08:00:55 payment with B's
-    08:00:55 receipt: two against two, P0-M keeps equal counts)."""
+    cannot identify the receipt. Both payments could meet either receipt."""
     a, b = _serial_books([(9, "27"), (55, "12")], payer_serial="12")
     a = (a[0], a[1] + "2041-03-02 08:00:55,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,80.00,13\n".encode())
     cid = _case(client, make_case, a, b, title="Synthetic short serials")
-    count, _, _, dots = _state(client, cid)
-    assert (count, dots) == (2, 0)
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "80.00")], 1)
 
 
 def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):

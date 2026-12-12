@@ -86,6 +86,8 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     cid, other = make_case("Synthetic ordinary graph"), make_case("Synthetic unrelated graph")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-ORDINARY")]
+    for row in ordinary:
+        row["交易流水号"] = "SYN-SHARED-001"
     rows = imported(client, cid, ordinary)
     track(client, cid, rows)
     edge = graph(client, cid)["edges"][0]

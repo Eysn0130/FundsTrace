@@ -204,11 +204,13 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     # time bases differ, a pending group that counts as recorded until the user
     # judges it (P0-3, maintainer decision 2026-12-02).
     offset = any("+08:00" in change.get("交易时间", "") for _, change in changes)
-    count, total, folded = (2, "74.82", 0) if offset else (1, "37.41", 1)
+    # The books end at these entries. Without a shared serial W5 cannot prove a pair either.
+    unproved = offset or rows[1]["交易流水号"] != rows[3]["交易流水号"]
+    count, total, folded = (2, "74.82", 0) if unproved else (1, "37.41", 1)
     assert graph["transaction_count"] == count
     assert graph["funds"]["confirmed_event_count"] == 0 and graph["funds"]["observation_count"] == 2
     assert graph["funds"].get("folded_observation_count", 0) == folded
-    assert len(graph["mirror_pending"]) == int(offset)
+    assert len(graph["mirror_pending"]) == int(unproved)
     assert graph["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": total}]
     assert graph["edges"][0]["total"] == total
     assert bool(graph["edges"][0].get("pending_observation_count")) is pending

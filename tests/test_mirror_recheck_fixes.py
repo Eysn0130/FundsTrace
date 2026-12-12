@@ -75,11 +75,11 @@ def by_summary(payments, receipts):
     return lambda item: names[(side(item), item["summary"])]
 
 
-def plain_ledgers(client, make_case, receipts_at, swapped, payments=PAYMENTS, receipts=RECEIPTS):
-    """Plain own-ledger CSVs with local serials and balances."""
+def plain_ledgers(client, make_case, receipts_at, swapped, payments=PAYMENTS, receipts=RECEIPTS, *, numbered=True):
+    """Both own-ledger CSVs use a shared serial per payment unless testing unnumbered rows."""
     cid = make_case(f"Synthetic receipt order {next(_names)}")
-    paid = [("2026-01-02 10:00:00", "100.00", balance, summary, f"SYN-A-LOCAL-{name}") for name, summary, balance in payments]
-    got = [(f"2026-01-02 {receipts_at}", "100.00", balance, summary, f"SYN-B-LOCAL-{name}") for name, summary, balance in receipts]
+    paid = [("2026-01-02 10:00:00", "100.00", balance, summary, f"SYN-XFER-{name[1:]}" if numbered else f"SYN-A-LOCAL-{name}") for name, summary, balance in payments]
+    got = [(f"2026-01-02 {receipts_at}", "100.00", balance, summary, f"SYN-XFER-{name[1:]}" if numbered else f"SYN-B-LOCAL-{name}") for name, summary, balance in receipts]
     register(client, cid, book("payer.csv", A, B, "借", paid))
     register(client, cid, book("payee.csv", B, A, "贷", got[::-1] if swapped else got))
     return cid, by_summary(payments, receipts)
@@ -92,7 +92,7 @@ def posting_tables(client, make_case, receipts_at, swapped):
     def rows(own, records, clock):
         result = []
         for order, (name, summary, balance) in enumerate(records, 1):
-            row = transaction(own, **{"交易流水号": f"{own}-LOCAL-{name}", "交易时间": f"2026-01-02 {clock}",
+            row = transaction(own, **{"交易流水号": f"SYN-XFER-{name[1:]}", "交易时间": f"2026-01-02 {clock}",
                                       "本笔交易后账面余额": balance, "记账顺序号": str(order), "摘要": summary})
             result.append({key: value for key, value in row.items() if key not in REFERENCE_HEADERS})
         return result
@@ -124,7 +124,7 @@ def distinct_orders(balances):
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
-def test_a_shared_order_number_outranks_the_posting_order(client, make_case, swapped):
+def test_a_shared_declared_serial_identifies_the_pair_despite_the_posting_order(client, make_case, swapped):
     # Q2's balance shows it was booked before Q1; only P2 and Q2 name the same order.
     payments = [("P1", "采购货款", "900.00"), ("P2", "订单号 PAY0002", "800.00")]
     receipts = [("Q1", "转账", "1200.00"), ("Q2", "订单号 PAY0002", "1100.00")]
@@ -214,14 +214,15 @@ def test_a_date_only_payment_against_two_receipts_that_day_is_left_to_the_user(c
     assert (len(group["payer_ids"]), len(group["payee_ids"])) == (1, 2)
 
 
-def test_interchangeable_records_still_fold_without_a_posting_order(client, make_case):
+def test_interchangeable_records_without_a_posting_order_or_shared_number_wait(client, make_case):
     # Two equal payments in one second without order numbers, received in one
-    # second: whichever payment a receipt is paired with, the facts are the same.
+    # second: either could be the counterpart. The rows do not prove a pairing.
     payments = [("P1", "转账", "900.00"), ("P2", "转账", "500.00")]
     receipts = [("Q1", "转账", "1100.00"), ("Q2", "转账", "1600.00")]
-    cid, _ = plain_ledgers(client, make_case, "10:00:30", True, payments, receipts)
+    cid, _ = plain_ledgers(client, make_case, "10:00:30", True, payments, receipts, numbered=False)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
+    assert edges(value) == [(4, "400.00")] and len(value["mirror_pending"]) == 1
+    assert pairing(client, cid, lambda item: item["id"]) == set()
 
 
 # 2. A pair the rule folded can be told apart by the user ---------------------
@@ -235,8 +236,8 @@ def modal_groups(client, cid, anchor):
 def rule_pair_case(client, make_case):
     """One CNY 100.00 transfer, booked 30 seconds apart: the 120-second rule folds it."""
     cid = make_case(f"Synthetic rule pair {next(_names)}")
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账")]))
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1")]))
     value = track_all(client, cid)
     assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
     roles = {item["mirror_role"]: item["id"] for item in listing(client, cid)["items"]}
@@ -476,11 +477,11 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
 def test_a_two_transfers_verdict_leaves_its_window_to_the_user(client, make_case):
     from test_mirror_pending_groups import decide
     cid = make_case("Synthetic verdict beside a new rule pair")
-    # Two payments and two receipts in one window (equal counts, P0-M): by the least gaps P1-Q1 and P2-Q2.
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账"),
-                                                          ("2026-01-02 10:00:40", "100.00", "800.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账"),
-                                                          ("2026-01-02 10:01:00", "100.00", "700.00", "转账")]))
+    # Two payments and two receipts in one window (equal counts, P0-M): by shared serials P1-Q1 and P2-Q2.
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1"),
+                                                          ("2026-01-02 10:00:40", "100.00", "800.00", "转账", "SYN-XFER-2")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1"),
+                                                          ("2026-01-02 10:01:00", "100.00", "700.00", "转账", "SYN-XFER-2")]))
     track_all(client, cid)
     times = {(item["self_account"], item["trade_time"][-8:]): item["id"] for item in listing(client, cid)["items"]}
     p, p2 = times[(A, "10:00:00")], times[(A, "10:00:40")]

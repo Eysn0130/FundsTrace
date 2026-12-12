@@ -2,8 +2,7 @@
 
 The 120-second and same-day rules fold a pair of records, one from the payer's own ledger and one from the
 payee's, of the same ends, amount and currency inside the rule's window. Where the two ledgers hold equal
-counts of such records in one window (a connected set under the rule's window) the least-gap matching folds
-them as before. Where the counts differ (one ledger lacks a row, or holds one more) the rule cannot tell
+counts and the same unique serial per transfer (W2), the matching serials prove the pairs. Where the counts differ (one ledger lacks a row, or holds one more) the rule cannot tell
 which record has no counterpart: the least gap is no evidence. None of that window folds by rule; each
 record counts on its own and the set waits for judgment with a yellow dot. Worked from the rows (A pays B
 20.00; SYN-A-0001 is A's own ledger, SYN-B-0002 B's):
@@ -40,9 +39,9 @@ def _receive(stamp, balance, serial):
 
 
 def _books(pays, receipts):
-    a = ("a.csv", (HEAD + "".join(_pay(stamp, balance, f"SYN-A{index}") + "\n"
+    a = ("a.csv", (HEAD + "".join(_pay(stamp, balance, f"SYN-W2-{index}") + "\n"
                                   for index, (stamp, balance) in enumerate(pays))).encode())
-    b = ("b.csv", (HEAD + "".join(_receive(stamp, balance, f"SYN-B{index}") + "\n"
+    b = ("b.csv", (HEAD + "".join(_receive(stamp, balance, f"SYN-W2-{index}") + "\n"
                                   for index, (stamp, balance) in enumerate(receipts))).encode())
     return a, b
 

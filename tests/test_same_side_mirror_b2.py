@@ -47,6 +47,10 @@ def test_the_payers_two_rows_and_the_payees_row_fold_once_when_judged_one(client
     register(client, cid, PAYER)
     register(client, cid, PAYEE)
     assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    # One payer-side fact now, but the payee's receipt has no shared serial or W5 balance proof.
+    assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
+    assert _mirror_shape(cid) == [(1, [["payee.csv"]], None)]
+    _confirm_pending_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", 2))])
     assert _paid(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}])
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     assert (graph["mirror_pending"], graph["same_side_pending"]) == ([], [])
@@ -78,13 +82,14 @@ PAYEE_TWO = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,
                            "2026-01-02 10:00:40,SYN-B-0002,SYN-A-0001,贷,100.00,700.00\n").encode())
 
 
-def _confirm_rule_pairs(client, cid, payees):
-    """Answer "same" for each pair the two-ledger rule folded with these payee rows (user facts now)."""
+def _confirm_pending_pairs(client, cid, payees):
+    """The user identifies the two pairs by their source rows. Timing alone leaves the group open."""
     from app import mirror_pairs
     pairs = []
-    for payee in payees:
-        [group] = mirror_pairs.rule_groups(cid, [int(payee)])
-        payer = next(flow_id for flow_id in group["member_ids"] if flow_id in group["payer_ids"])
+    for row, payee in enumerate(payees, 2):
+        payer = _flow_of(client, cid, ("payer.csv", row))
+        [group] = mirror_pairs.groups_for_rows(cid, [int(payee)])
+        assert payer in group["payer_ids"] and str(payee) in group["payee_ids"]
         revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
         response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
             "group_key": group["group_key"], "member_ids": [payer, str(payee)], "verdict": "same",
@@ -95,14 +100,14 @@ def _confirm_rule_pairs(client, cid, payees):
 
 
 def test_one_payment_cannot_be_the_same_transfer_as_two_payee_rows(client, make_case):
-    """The rule pairs each payer row with one payee row; the user confirms both pairs (user facts).
+    """The user explicitly pairs each payer row with one payee row (two user facts).
 
     K≡F would make one payment the same transfer as two receipts: refused (409).
     """
     cid = make_case("Synthetic B2 conflict")
     register(client, cid, PAYER)
     register(client, cid, PAYEE_TWO)
-    pairs = _confirm_rule_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", row)) for row in (2, 3)])
+    pairs = _confirm_pending_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", row)) for row in (2, 3)])
     assert len({payer for payer, _ in pairs}) == 2
     refused = _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same")
     assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")
@@ -216,7 +221,7 @@ def test_a_frame_inside_the_day_states_a_payment_judged_one_once(client, make_ca
 
 # Final review of d95b76e, low 2: both ledgers list one payment twice, under
 # two numbers that may be one (ruling D3: formerly apart only by their row
-# ordinal, now two payments without a dot), and the rule pairs P1–Q1 and P2–Q2. Once the user
+# ordinal, now two payments without a dot), and the user pairs P1–Q1 and P2–Q2. Once the user
 # confirms both pairs, P1≡P2 and Q1≡Q2 together are one transfer, so either
 # can be judged first.
 PAYER_LISTED = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
@@ -231,7 +236,7 @@ def _listed_case(client, make_case, name):
     cid = make_case(name)
     register(client, cid, PAYER_LISTED)
     register(client, cid, PAYEE_LISTED)
-    pairs = _confirm_rule_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", row)) for row in (2, 3)])
+    pairs = _confirm_pending_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", row)) for row in (2, 3)])
     assert sorted(pairs) == sorted((_flow_of(client, cid, ("payer.csv", row)), _flow_of(client, cid, ("payee.csv", row)))
                                    for row in (2, 3))
     return cid

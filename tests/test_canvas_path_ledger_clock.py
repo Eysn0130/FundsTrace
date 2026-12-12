@@ -9,10 +9,13 @@ from test_ledger_mirror_pairs import ledger, listing
 from test_mirror_pending_groups import decide
 
 
-def tracked(client, case):
+def tracked(client, case, *, by_ledger=False):
     rows = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "observations"}).json()["items"]
     response = client.post("/api/track", json={"case_id": case, "flow_ids": [row["id"] for row in rows]})
     assert response.status_code == 200, response.text
+    if by_ledger:
+        # A shared serial identifies the transfer; its original account identifies the posting.
+        return {(row["raw_self_account"], row["trade_no"]): row for row in rows}
     return {row["trade_no"]: row for row in rows}
 
 
@@ -113,16 +116,16 @@ def test_date_only_credit_is_a_strict_step_only_when_its_order_is_proved(client,
 def test_same_second_folded_transfer_is_one_strict_path_in_either_import_order(client, make_case, payee_first):
     case = make_case("Synthetic canvas same-second mirror")
     stamp = "2026-06-02 10:00:00"
-    payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-A1", "58.93")]))
+    payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-B1", "58.93")]))
     payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-B1", "141.07", "1"),
                                     plain("SYN-B", "SYN-B", "SYN-C", stamp, "SYN-B2", "100.00", "2")]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)
-    rows = tracked(client, case)
+    rows = tracked(client, case, by_ledger=True)
     result = strict(client, case, "SYN-A", "SYN-C")
     assert checks(result) == [[("SYN-B", stamp, "own_ledger", stamp, "own_ledger", "credit_first")]]
     [check] = result["paths"][0]["hop_checks"]
-    assert (check["credit_entry_id"], check["debit_entry_id"]) == (rows["SYN-B1"]["id"], rows["SYN-B2"]["id"])
+    assert (check["credit_entry_id"], check["debit_entry_id"]) == (rows["SYN-B", "SYN-B1"]["id"], rows["SYN-B", "SYN-B2"]["id"])
 
 
 def compared(check):
@@ -212,28 +215,28 @@ def test_each_transit_account_of_a_ledger_network_is_timed_on_its_own_ledger(cli
     """A pays B, B pays C and C pays D; A's, B's and C's ledgers each record their own side.
 
     Each transfer between two imported ledgers is folded into one fact, whose kept
-    record depends on the import order. B's credit and debit order the first step
+    record is the earlier of its two records. B's credit and debit order the first step
     and C's the second, from the transit account's own records either way.
     """
     case = make_case("Synthetic canvas ledger network")
     day = "2026-06-02 "
     # C credits B's payment at 10:02:30, before paying D at 10:03:00, or at 10:03:30, after it.
-    c_rows = [plain("SYN-C", "SYN-B", "SYN-C", day + c_credit, "SYN-C1", "141.07" if continuous else "100.00",
+    c_rows = [plain("SYN-C", "SYN-B", "SYN-C", day + c_credit, "SYN-B2", "141.07" if continuous else "100.00",
                     "1" if continuous else "2"),
               plain("SYN-C", "SYN-C", "SYN-D", day + "10:03:00", "SYN-C2", "100.00" if continuous else "58.93",
                     "2" if continuous else "1")]
-    ledgers = [("a.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", day + "10:00:00", "SYN-A1", "58.93")])),
+    ledgers = [("a.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", day + "10:00:00", "SYN-B1", "58.93")])),
                ("b.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", day + "10:00:30", "SYN-B1", "141.07", "1"),
                                    plain("SYN-B", "SYN-B", "SYN-C", day + "10:02:00", "SYN-B2", "100.00", "2")])),
                ("c.csv", csv_rows(c_rows))]
     for source in (reversed(ledgers) if reverse_import else ledgers):
         accepted(client, case, [source], scope_bank=None)
     assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [case])[0]["n"] == 4
-    rows = tracked(client, case)
-    expected = [("SYN-B", (day + "10:00:30", "time", "own_ledger", rows["SYN-B1"]["id"],
-                           day + "10:02:00", "time", "own_ledger", rows["SYN-B2"]["id"], "credit_first")),
-                ("SYN-C", (day + c_credit, "time", "own_ledger", rows["SYN-C1"]["id"],
-                           day + "10:03:00", "time", "own_ledger", rows["SYN-C2"]["id"],
+    rows = tracked(client, case, by_ledger=True)
+    expected = [("SYN-B", (day + "10:00:30", "time", "own_ledger", rows["SYN-B", "SYN-B1"]["id"],
+                           day + "10:02:00", "time", "own_ledger", rows["SYN-B", "SYN-B2"]["id"], "credit_first")),
+                ("SYN-C", (day + c_credit, "time", "own_ledger", rows["SYN-C", "SYN-B2"]["id"],
+                           day + "10:03:00", "time", "own_ledger", rows["SYN-C", "SYN-C2"]["id"],
                            "credit_first" if continuous else "debit_first"))]
     analysed, _, _ = run(client, case, "SYN-A", "SYN-D", minimum="41.07", window=5)
     [path] = analysed["paths"]["paths"]
@@ -424,9 +427,9 @@ def time_window(client, cid, **window):
 def test_each_playback_frame_holds_exactly_the_transfers_timed_up_to_it(client, make_case, payee_first):
     """B's ledger credits A's payment at 10:00:00, A's ledger records it at 10:01:00, and B pays C at 10:00:30."""
     cid = make_case("Synthetic playback frames")
-    payer = ledger("payer.csv", [f"2026-01-02 10:01:00,{ZA},{ZB},借,100.00,900.00"])
+    payer = ledger("payer.csv", [f"2026-01-02 10:01:00,{ZA},{ZB},借,100.00,900.00"], numbered=True)
     payee = ledger("payee.csv", [f"2026-01-02 10:00:00,{ZB},{ZA},贷,100.00,600.00",
-                                 f"2026-01-02 10:00:30,{ZB},{ZC},借,60.00,540.00"])
+                                 f"2026-01-02 10:00:30,{ZB},{ZC},借,60.00,540.00"], numbered=True)
     for carrier in ((payee, payer) if payee_first else (payer, payee)):
         register(client, cid, carrier)
     records = {item["trade_time"]: item["id"] for item in listing(client, cid)["items"]}

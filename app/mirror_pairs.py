@@ -3851,11 +3851,13 @@ def rule_pairs(case_id, flow_ids):
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
           and p.rule in ('120s','same_day','three_day')""", [case_id, named])
+    from . import event_resolution
     result = {}
     references = event_resolution.declared_references(
         case_id, sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})) if found else {}
     for row in found:
-        same_serial = _serial(row["trade_no"]) is not None and _serial(row["trade_no"]) == _serial(row["peer_trade_no"])
+        serial = _plain_serial(row)
+        same_serial = serial is not None and serial == (row["peer_trade_no"] or "").strip()
         ours, theirs = references.get(row["flow_id"]) or {}, references.get(row["peer_id"]) or {}
         same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
         # v21: a window fold is proved by one declared number, or else by order with both ledgers closed (W5).
@@ -3894,8 +3896,8 @@ def rule_groups(case_id, flow_ids):
     result = []
     for pair in found:
         members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]
-        same_serial = len(members) == 2 and _serial(members[0]["trade_no"]) is not None and (
-            _serial(members[0]["trade_no"]) == _serial(members[1]["trade_no"]))
+        serial = _plain_serial(members[0]) if len(members) == 2 else None
+        same_serial = serial is not None and serial == _plain_serial(members[1])
         facts = {"rule": pair["rule"], **({"same_serial": True} if same_serial else {})}
         if len(members) == 2 and (group := _pair_group(case_id, members, "same", facts)) is not None:
             result.append(group)

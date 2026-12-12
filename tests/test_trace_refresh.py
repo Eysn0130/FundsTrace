@@ -74,10 +74,10 @@ def main_chain(client, make_case, name, before_c=None):
     from test_proven_destinations import C
     cid = make_case(name)
     imported(client, cid, statement(B, ("2026-06-12 09:00:00", A, "进", "100.00"),
-                                    ("2026-06-12 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
+                                    ("2026-06-12 10:00:00", C, "出", "100.00", "SYN-BC-001")), "b.csv", mark_own=True)
     if before_c:
         before_c(cid)
-    imported(client, cid, statement(C, ("2026-06-12 10:00:00", B, "进", "100.00"),
+    imported(client, cid, statement(C, ("2026-06-12 10:00:00", B, "进", "100.00", "SYN-BC-001"),
                                     ("2026-06-12 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
     return cid
 

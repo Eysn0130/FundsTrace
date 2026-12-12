@@ -53,7 +53,7 @@ def by_serial(client, cid):
 
 def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(client, make_case):
     """Item 3: the date-only payment and the 08:00:10 receipt write PAY-0001; the 08:00:45 receipt names
-    the 08:00:09 payment's serial. Both pairs fold: 2 transfers of 20.00 and four coverage rows (1+1+2+2)."""
+    the 08:00:09 payment's serial. Neither summary proves a pair: four observations of 20.00 and four coverage rows (1+1+2+2)."""
     cid = make_case("SYN date-only order")
     register(client, cid, book("payer.csv", HEAD, [
         line("2041-03-01 08:00:00", "P", ["101.00", "SYN-LEFT", "转账", ""], "1.00", C),
@@ -65,10 +65,9 @@ def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(cl
         line("08:00:10", "R", ["120.00", "SYN-B1", "转账", "订单号 PAY-0001"]),
         line("08:00:45", "R", ["140.00", "SYN-B2", "转账", "订单号 PAY-0002；付款行交易流水号 SYN-P2"]),
         line("2041-03-03 08:00:00", "R", ["142.00", "SYN-END", "转账", ""], "2.00")]))
-    assert state(client, cid) == (6, "46.00", 0)
+    assert state(client, cid) == (8, "86.00", 1)
     rows = by_serial(client, cid)
-    assert rows["SYN-P2"]["mirror_peer_id"] == rows["SYN-B2"]["id"]
-    assert rows["SYN-P1"]["mirror_peer_id"] == rows["SYN-B1"]["id"]
+    assert all(rows[key]["mirror_peer_id"] is None for key in ("SYN-P1", "SYN-P2", "SYN-B1", "SYN-B2"))
 
 
 @pytest.mark.parametrize("stamp,reversal", [("10:00:40", False), (DAY, False), ("10:00:40", True)])
@@ -94,7 +93,7 @@ def test_a_date_only_reversal_competes_in_the_window_of_its_day(client, make_cas
     """Item 4: a reversal stated with its date only may lie in the 120-second window: nothing folds."""
     cid = make_case(f"SYN reversal {stamp}")
     register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-A1", "转账", ""])]))
-    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-B1", "转账", ""]),
+    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-A1", "转账", ""]),
                                                line(stamp, "R", ["140.00", "SYN-B2", "转账冲正", ""])]))
     assert state(client, cid) == expected
 
@@ -143,22 +142,22 @@ def test_a_reversal_outside_the_window_does_not_hold_back_a_fold(client, make_ca
     candidate in the 08:00 window: the pair folds, the reversal counts alone (2 records, 40.00, no dot)."""
     cid = make_case(f"SYN reversal outside {stamp}")
     register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-A1", "转账", ""])]))
-    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-B1", "转账", ""]),
+    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-A1", "转账", ""]),
                                                line(stamp, "R", ["140.00", "SYN-B2", "转账冲正", ""])]))
     assert state(client, cid) == (2, "40.00", 0)
 
 
 def test_a_named_serial_no_record_writes_is_no_evidence(client, make_case):
-    """Item 6's control: the receipts name payer serials neither payment writes: the pairs fold by time."""
+    """Item 6's control: the receipts name payer serials neither payment writes: timing alone leaves both pairs open."""
     cid = make_case("SYN named serial unknown")
     register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-P001", "转账", ""]),
                                                line("08:00:35", "P", ["80.00", "SYN-P002", "转账", ""])]))
     register(client, cid, book("b.csv", HEAD, [
         line("08:00:10", "R", ["120.00", "SYN-R001", "转账", "付款行交易流水号 SYN-Q902"]),
         line("08:00:36", "R", ["140.00", "SYN-R002", "转账", "付款行交易流水号 SYN-Q901"])]))
-    assert state(client, cid) == (2, "40.00", 0)
+    assert state(client, cid) == (4, "80.00", 1)
     rows = by_serial(client, cid)
-    assert rows["SYN-P001"]["mirror_peer_id"] == rows["SYN-R001"]["id"]
+    assert all(rows[key]["mirror_peer_id"] is None for key in ("SYN-P001", "SYN-P002", "SYN-R001", "SYN-R002"))
 
 
 def test_a_payment_naming_the_payee_banks_serial_proves_no_pair(client, make_case):

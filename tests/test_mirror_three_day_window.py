@@ -7,8 +7,8 @@ within 3 days but with a competing candidate, wait for judgment (a yellow dot). 
 apart are two payments, without a dot. The 120-second rule (with its exact comparison of several
 candidates) and "differing order numbers never fold by rule" stay as they were. A rule fold can be
 answered "two payments". Since the external review of 2026-12-10 (item 2) a pair of two days folds only when
-the two records also name one number: here both summaries write order PAY-0001 unless a test says
-otherwise. The rule sees only what both ledgers cover (review of b57bdd9): each ledger here
+the two records also name one declared number. A shared order in the summary alone is insufficient.
+The rule sees only what both ledgers cover (review of b57bdd9): each ledger here
 also books 1.00 with an unrelated party on 20 December 2025 and 1 January 2027, so their coverage holds
 every pair; ``_state`` leaves those four payments out. Expected counts are worked by hand from the synthetic
 rows.
@@ -41,20 +41,26 @@ def _chained(own, flag, entries, notes=None):
 ORDER = "订单号 PAY-0001"
 
 
-def _book(name, own, counter, flag, times, summaries=None):
+def _book(name, own, counter, flag, times, summaries, numbered):
     """One own ledger of 100.00 transfers at ``times``; every summary names order PAY-0001 unless given
     (False: no summary)."""
     if summaries is None:
         summaries = [ORDER] * len(times)
     head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额" + (",摘要" if summaries else "")
     rows = _chained(own, flag, [(stamp, counter, 10000) for stamp in times], summaries or None)
+    if numbered:
+        head += ",交易流水号"
+        # Only the first payment and receipt declare the same serial. Further
+        # candidates still compete with this otherwise provable three-day pair.
+        rows = [row + (",SYN-XFER-001" if index == 1 else ",") for index, row in enumerate(rows)]
     return name, (head + "\n" + "\n".join(rows) + "\n").encode()
 
 
-def _case(client, make_case, payer_times, payee_times, *, payee_first=False, payer_notes=None, payee_notes=None):
+def _case(client, make_case, payer_times, payee_times, *, payee_first=False, payer_notes=None, payee_notes=None,
+          numbered=True):
     cid = make_case(f"Synthetic window {payer_times} {payee_times} {payee_first}")
-    books = [_book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", payer_times, payer_notes),
-             _book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", payee_times, payee_notes)]
+    books = [_book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", payer_times, payer_notes, numbered),
+             _book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", payee_times, payee_notes, numbered)]
     for book in reversed(books) if payee_first else books:
         register(client, cid, book)
     track_all(client, cid)
@@ -63,7 +69,8 @@ def _case(client, make_case, payer_times, payee_times, *, payee_first=False, pay
 
 def _state(client, cid):
     """(payments counted, records folded by rule, pending groups as (payers, payees))."""
-    count, _, folded = stats(client, cid)
+    count, totals, folded = stats(client, cid)
+    assert totals == [{"currency": "CNY", "amount": f"{(count['upper'] - 4) * 100 + 4}.00"}]
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     return count["upper"] - 4, folded, sorted((len(group["payer_ids"]), len(group["payee_ids"])) for group in graph["mirror_pending"])
 
@@ -106,7 +113,8 @@ def test_a_candidate_beyond_three_days_does_not_compete(client, make_case):
     Through v19 folded. From v20 a cross-day pair needs a number each side writes once on the relation, and
     both receipts write order PAY-0001: the number names neither, so the three wait (advisor's closing
     review of ad1c6e3). Without summaries the pair has no number at all and waits too."""
-    cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00", "2026-01-08 10:00:00"])
+    cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00", "2026-01-08 10:00:00"],
+                numbered=False)
     assert _state(client, cid) == (3, 0, [(1, 2)])
 
 
@@ -146,12 +154,13 @@ def test_twenty_pairs_of_distinct_amounts_fold_without_a_review(client, make_cas
     cid = make_case("Synthetic twenty pairs")
     payer = [(f"2026-01-{day:02d} 10:00:00", "SYN-B-0002", 10000 + 100 * day) for day in range(1, 21)]
     payee = [(f"2026-01-{day + 1:02d} 09:00:00", "SYN-A-0001", 10000 + 100 * day) for day in range(1, 21)]
-    orders = [f"订单号 PAY-{1000 + day}" for day in range(1, 21)]
-    head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额,摘要"
+    orders = [f"PAY-{1000 + day}" for day in range(1, 21)]
+    head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号"
     register(client, cid, ("payer.csv", (head + "\n" + "\n".join(_chained("SYN-A-0001", "借", payer, orders)) + "\n").encode()))
     register(client, cid, ("payee.csv", (head + "\n" + "\n".join(_chained("SYN-B-0002", "贷", payee, orders)) + "\n").encode()))
     track_all(client, cid)
-    count, _, folded = stats(client, cid)
+    count, totals, folded = stats(client, cid)
+    assert totals == [{"currency": "CNY", "amount": "2214.00"}]  # 101 through 120, plus four bookends
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     assert (count["upper"] - 4, folded, graph["mirror_pending"]) == (20, 20, [])
 
@@ -167,7 +176,7 @@ def test_a_large_group_folds_its_unique_pairs_first(client, make_case):
     payer = [f"{start + timedelta(days=5 * n)} 10:00:00" for n in range(40)]
     payee = [f"{start + timedelta(days=5 * n + 1)} 09:00:00" for n in range(40)]
     payee.append(f"{start + timedelta(days=5 * 20 - 1)} 09:00:00")
-    cid = _case(client, make_case, payer, sorted(payee))
+    cid = _case(client, make_case, payer, sorted(payee), numbered=False)
     assert _state(client, cid) == (81, 0, [(40, 41)])
 
 
@@ -212,21 +221,23 @@ def test_a_three_day_pair_without_a_balance_chain_waits(client, make_case):
                                             ("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", "2026-01-03 10:00:00")):
         rows = [f"{COVER[0]},{own},SYN-Z-0009,{flag},1.00,", f"{stamp},{own},{counter},{flag},100.00,",
                 f"{COVER[1]},{own},SYN-Z-0009,{flag},1.00,"]
-        register(client, cid, ledger(name, rows))
+        register(client, cid, ledger(name, rows, numbered=True))
     track_all(client, cid)
     assert _state(client, cid) == (2, 0, [(1, 1)])
 
 
 
-@pytest.mark.parametrize("notes,expected", [
-    (False, (2, 0, [(1, 1)])),                            # no number: the balances alone do not fold it
-    (["转账"], (2, 0, [(1, 1)])),                          # a summary naming nothing
-    ([ORDER], (1, 1, [])),                                # one order number on both sides
+@pytest.mark.parametrize("notes,numbered,expected", [
+    (False, False, (2, 0, [(1, 1)])),                            # no number: the balances alone do not fold it
+    (["转账"], False, (2, 0, [(1, 1)])),                          # a summary naming nothing
+    ([ORDER], False, (2, 0, [(1, 1)])),                          # the same summary does not declare a serial
+    ([ORDER], True, (1, 1, [])),                                   # the same declared serial on both ledgers
 ])
-def test_a_pair_of_two_days_folds_only_when_both_name_one_number(client, make_case, notes, expected):
+def test_a_pair_of_two_days_folds_only_when_both_name_one_number(client, make_case, notes, numbered, expected):
     """External review of 2026-12-10, item 2 (advisor ruling, measured: no new dot on the real cases):
     balances that chain prove the visible rows, not that no net-zero pair is missing between two days."""
-    cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 11:00:00"], payer_notes=notes, payee_notes=notes)
+    cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 11:00:00"],
+                payer_notes=notes, payee_notes=notes, numbered=numbered)
     assert _state(client, cid) == expected
 
 

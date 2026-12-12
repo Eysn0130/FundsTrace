@@ -112,13 +112,13 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
 
     known = table_bytes([
         ["2026-01-01 10:10:00", "SYN-A", "SYN-B", "100.00", "CNY", "SYN-A", "SYN-K1"],
-        ["2026-01-01 10:10:01", "SYN-A", "SYN-B", "100.00", "CNY", "SYN-B", "SYN-K2"],
+        ["2026-01-01 10:10:01", "SYN-A", "SYN-B", "100.00", "CNY", "SYN-B", "SYN-K1"],
     ])
     appended = complete(client, case_id, preview(client, case_id, known, "synthetic-confirmed.csv"))
     assert appended["stage"] == "done" and (appended["result"]["ok"], appended["result"]["rows_dup"]) == (2, 0)
     all_ids = [row["id"] for row in database.q("select id from flows where case_id=? order by id", [case_id])]
     track(client, case_id, all_ids)
-    # K1 (A's own ledger) and K2 (B's own ledger) one second apart are one
+    # The two own ledgers name the same K1 one second apart: one
     # transfer booked twice (ticket P0-1); the unknown-owner rows stay separate.
     assert_edge(graph(client, case_id), 3, "300.00", observations=4, folded=1)
     assert_edge(graph(client, case_id, named), 1, "100.00")
