@@ -42,7 +42,9 @@ async function start() {
     url=tail.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+)\s/)?.[1];
   });
   browser=await chromium.connectOverCDP(await until(()=>url,60000));
-  page=await until(()=>browser.contexts().flatMap(ctx=>ctx.pages()).find(p=>/^http:\/\/127\.0\.0\.1:\d+\/\?/.test(p.url())));
+  phase('workbench');
+  page=await until(()=>browser.contexts().flatMap(ctx=>ctx.pages()).find(p=>/^http:\/\/127\.0\.0\.1:\d+\/(?:\?|$)/.test(p.url())));
+  phase('waiting for model controls');
   await page.waitForFunction(()=>!!window.fundsWorkbenchReady && !!window.FundsDesktopModels,null,{timeout:240000});
   await until(async()=>!['verifying','unavailable'].includes((await snapshot()).phase));
 }
