@@ -2020,6 +2020,25 @@ def _declared_deposit_column(headers, candidates):
     return deposits[0]
 
 
+def _ordinary_value(field, heading, cell):
+    """A comparable literal under this exact v3 label, or None when its role is unsupported."""
+    value = _text(cell)
+    if not value:
+        return None
+    if field == "direction":
+        marker = _enum(value)
+        if heading in _DECLARED_DC and marker not in {"d", "c", "借", "贷"}:
+            return table_source_roles.CODED_BANK_DIRECTIONS.get(value)
+        return "in" if marker in _IN else "out" if marker in _OUT else None
+    if field in ACCOUNT_CARD_FIELDS:
+        key = _spelling_key(value)
+        return value if key and key.isdigit() and _literal_identity(value) and not _date_digits(key) else None
+    if (any(c.isalpha() for c in value) and not any(c.isdigit() for c in value)
+            and _enum(value) not in {"未知", "无", "空", "null", "none", "na", "n/a"}):
+        return value
+    return None
+
+
 def _ordinary_role_columns(headers, profile, found, region_rows):
     """Validate exact v3 headings against this region, never rows of the next table."""
     if not found.get("trade_time") or not found.get("amount") or any(
@@ -2028,18 +2047,26 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     names = [_norm(_text(header)) for header in headers]
     pending = defaultdict(list)
     for index, name in enumerate(names):
-        if (field := _ORDINARY_ROLES.get(name)) and not found.get(field):
+        if field := _ORDINARY_ROLES.get(name):
             pending[field].append(index)
     # A second possible source for a field does not break the tie. A split
     # amount column already speaks for direction, and payment layouts have
     # their own rules for the account and its bound card.
-    if found.get("income_amt") or found.get("expense_amt"):
-        pending.pop("direction", None)
     if "核算账号" in names and {"产品号", "产品编号"}.intersection(names):
         pending.pop("self_account", None)
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or _QUERY_OWNER_HEADINGS.keys() & set(names):
         for field in ("self_account", "self_card", "self_name"):
             pending.pop(field, None)
+    # A column already chosen by the earlier rules keeps its position. Another
+    # explicit label of that role can contradict a row, never fill a blank in it.
+    for field in pending.keys() & found.keys():
+        columns = pending.pop(field)
+        for item in found[field]:
+            if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
+                continue
+            item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
+    if found.get("income_amt") or found.get("expense_amt"):
+        pending.pop("direction", None)
     choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
     if not choices:
         return
@@ -2057,7 +2084,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
         if not row:
             continue
         if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
-            if _later_header(row, found, profile):
+            if _later_header(row, found, profile, checking_roles=True):
                 break
             continue
         if len(row) != len(headers) or not any(_money(_value(row, item), item)[0] is not None for item in found["amount"]):
@@ -2066,18 +2093,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             value = _text(row[index])
             if not value:
                 continue
-            if field == "direction":
-                marker = _enum(value)
-                valid = marker in _IN or marker in _OUT
-                if names[index] in _DECLARED_DC:
-                    valid = marker in {"d", "c", "借", "贷"} or value in table_source_roles.CODED_BANK_DIRECTIONS
-            elif field in ACCOUNT_CARD_FIELDS:
-                key = _spelling_key(value)
-                valid = key and key.isdigit() and _literal_identity(value) and not _date_digits(key)
-            else:
-                valid = (any(c.isalpha() for c in value) and not any(c.isdigit() for c in value)
-                         and _enum(value) not in {"未知", "无", "空", "null", "none", "na", "n/a"})
-            if valid:
+            if _ordinary_value(field, names[index], value) is not None:
                 seen.add(index)
             else:
                 del choices[index]
@@ -4877,7 +4893,13 @@ def _field(row, candidates, name, issues, *, normalize=None):
                             issues.append("unsupported_identity_format")
                 except (ValueError, OverflowError):
                     issues.append("unsafe_account_number")
-        values.append(_text(value))
+        text = _text(value)
+        if text and candidate.get("ordinary_checks"):
+            for index, heading in candidate["ordinary_checks"]:
+                other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
+                if other and not (_same_identity(text, other) if name in ACCOUNT_CARD_FIELDS else text == other):
+                    issues.append("conflicting_field")
+        values.append(text)
     nonempty = [value for value in values if value]
     compare = [normalize(value) if normalize else value for value in nonempty]
     if len(set(compare)) > 1:
@@ -6067,6 +6089,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             _sign_used(amount_sign, "flag_code")
         elif value:
             issues.append("invalid_direction")
+    if direction_values:
+        for candidate in candidates.get("direction", ()):
+            for index, heading in candidate.get("ordinary_checks", ()):
+                if index < len(row) and (other := _ordinary_value("direction", heading, row[index])):
+                    direction_values.append(other)
     if len(set(direction_values)) > 1:
         issues.append("conflicting_direction")
     direction = direction_values[0] if direction_values else None
@@ -7483,7 +7510,19 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     return candidates, labels, actual_mode, current_mapping, error, active_reference_policy
 
 
-def _later_header(row, candidates, profile=IDENTITY_PROFILE):
+def _boundary_candidates(row, profile):
+    """A possible v3 role identifies a boundary before sampling either region.
+    Only _region may give it a value-bearing role after the boundary is known."""
+    found = _candidates(row, profile)
+    if profile in READING_PROFILES and table_structure_reading.role_headers() and found.get("trade_time"):
+        for index, cell in enumerate(row):
+            field = _ORDINARY_ROLES.get(_norm(_text(cell)))
+            if field in _REGION_IDENTITIES:
+                found.setdefault(field, []).append({"index": index})
+    return found
+
+
+def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=False):
     # Keep the fast path for ordinary dated financial rows. A complete new
     # header may put a date-named extra column at the previous time coordinate;
     # v16 checks that structure only when the old monetary fields cannot parse.
@@ -7500,10 +7539,13 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE):
     if has_old_money and profile not in REGION_HEADER_PROFILES:
         return False
     time_aliases = _ALIASES["trade_time"] | (_FINANCIAL_ALIASES["trade_time"] if profile in FINANCIAL_PROFILES else set())
+    role_headers = profile in READING_PROFILES and table_structure_reading.role_headers()
+    if role_headers:
+        time_aliases = time_aliases | _READING_TIME_HEADINGS
     if not any(_norm(value) in time_aliases or _declared_time_header(value, profile) for item in row
                if (value := _text(item)) and not value[0].isdigit() and len(value) <= 128):
         return False
-    found = _candidates(row, profile)
+    found = _boundary_candidates(row, profile)
     money_fields = ("amount", "income_amt", "expense_amt")
     if not found.get("trade_time") or not any(found.get(key) for key in money_fields):
         return False
@@ -7523,6 +7565,13 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE):
     old_money = {item["index"] for key in money_fields for item in candidates.get(key, [])}
     new_time = {item["index"] for item in found["trade_time"]}
     new_money = {item["index"] for key in money_fields for item in found.get(key, [])}
+    if role_headers and (checking_roles or any(item.get("ordinary_role") or item.get("ordinary_checks")
+                                               for items in candidates.values() for item in items)):
+        # This ledger's next header may still leave its owner unresolved.
+        # Rebind when a core coordinate or a further ledger label corroborates
+        # the boundary. Words in two unrelated text cells alone do not suffice.
+        return bool(old_time & new_time or old_money & new_money or found.get("direction")
+                    or any(found.get(field) for field in _REGION_IDENTITIES))
     return bool(old_time & new_time and old_money & new_money)
 
 
@@ -7536,7 +7585,9 @@ def _overlapping_header(row, candidates, profile):
     if profile not in OVERLAPPING_HEADER_PROFILES:
         return False
     old_positions = {item["index"] for field in _REGION_IDENTITIES for item in candidates.get(field, [])}
+    role_headers = profile in READING_PROFILES and table_structure_reading.role_headers()
     if not any(_norm(row[index]) in _REGION_IDENTITY_HEADERS
+               or role_headers and _ORDINARY_ROLES.get(_norm(row[index])) in _REGION_IDENTITIES
                or identity_field(_norm(row[index])) in _REGION_IDENTITIES
                for index in old_positions if index < len(row)):
         return False
@@ -7546,7 +7597,7 @@ def _overlapping_header(row, candidates, profile):
                for field in ("amount", "income_amt", "expense_amt")
                for item in candidates.get(field, [])):
         return False
-    found = _candidates(row, profile)
+    found = _boundary_candidates(row, profile)
     new_positions = {item["index"] for field in _REGION_IDENTITIES for item in found.get(field, [])}
     return bool(old_positions & new_positions and _shape(found, profile))
 
@@ -7564,7 +7615,7 @@ def _remember_layout(layouts, candidates):
 
 
 def _unmistakable_header(row, profile, layouts):
-    if not _shape(_candidates(row, profile), profile):
+    if not _shape(_boundary_candidates(row, profile), profile):
         return False
     for layout in layouts.values():
         resolved, _ = _financial_candidates(row, layout)

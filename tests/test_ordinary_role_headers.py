@@ -213,3 +213,103 @@ def test_literal_markers_must_agree_with_their_declared_codes(client, make_case,
     for bad in ("D:贷", "C:借"):
         invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
         assert "direction" not in invalid["mapping"] and invalid["stats"]["ok"] == 0
+
+
+@pytest.mark.parametrize("other", ["本人账号", "本方账号", "本人账号/卡号"])
+def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client, make_case, other):
+    cid = make_case("SYN later amount position")
+    raw = lines(["交易时间", "本人账号", "对方账号", "借贷标志", "交易金额", "参考值"],
+                [*ROW[:5], ""],
+                ["交易时间", other, "对方账号", "借贷标志", "余额", "交易金额"],
+                ["2041-01-01 09:02:30", *ROW[1:4], "985.50", "14.50"])
+    view = preview(client, cid, raw)
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done"
+    base = f"/api/v1/cases/{cid}"
+    expected = "10.01" if other == "本人账号/卡号" else "24.51"
+    assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": expected}]
+    records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
+    assert records[1]["reason_code"] == "repeated_header"
+    assert bool(records[2]["flow_id"]) == (other != "本人账号/卡号")
+
+
+@pytest.mark.parametrize("extra,agree,disagree", [
+    ("进出标识", "支", "贷"), ("交易方向(D:借|C:贷)", "D:借", "C:贷"),
+    ("本人账号", ROW[1], "000123456790"), ("对方帐户", ROW[2], "009123450087"),
+    ("本人户名", ROW[5], "合成丙"), ("对手名", ROW[6], "合成丁"),
+])
+def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(client, make_case, extra, agree, disagree):
+    cid = make_case("SYN conflicting " + extra)
+    header = HEAD.copy()
+    if extra == "本人账号":
+        header[3] = "资金收付标志"
+    else:
+        header[1] = "本人账号"
+    second = ["2041-01-01 09:02:30", *ROW[1:4], "14.50", *ROW[5:], disagree]
+    view = preview(client, cid, lines([*header, extra], [*ROW, agree], second))
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done"
+    base = f"/api/v1/cases/{cid}"
+    records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
+    assert [row["reason_code"] for row in records] == [
+        "transaction_valid", "conflicting_direction" if extra in ("进出标识", "交易方向(D:借|C:贷)") else "conflicting_field"]
+    [flow] = client.get(base + "/flows").json()["items"]
+    assert (flow["payer_account"], flow["payee_account"], flow["amount"]) == (ROW[1], ROW[2], "10.01")
+
+
+def test_changed_amount_column_and_competing_direction_in_each_carrier(client, make_case):
+    rows = [
+        ["交易时间", "本人账号", "对方账号", "借贷标志", "交易金额", "进出标识"],
+        [*ROW[:5], "借"], ["2041-01-01 09:02:30", *ROW[1:5], "贷"],
+        ["交易时间", "本人账号", "对方账号", "借贷标志", "余额", "交易金额"],
+        ["2041-01-01 09:03:30", *ROW[1:4], "985.50", "14.50"]]
+    for name, raw in (("scoped.csv", lines(*rows)), ("scoped.xlsx", workbook_bytes([("Synthetic", rows)]))):
+        results = carried(client, make_case, name, raw)
+        assert_same_everywhere(results, 2)
+        assert results["alone"][3] == {"CNY": "24.51"}
+        assert results["alone"][2]["conflicting_direction"] == 1
+
+
+def test_previous_structure_roles_and_an_explicit_name_remap_do_not_inherit_competition(client, make_case):
+    raw = lines([*HEAD, "对手名"], [*ROW, "合成丙"])
+    older = table_import.parse(raw, suffix=".csv", _structure_reading=2)
+    assert older["rows"][0]["payee_name"] == ROW[6]
+    cid = make_case("SYN choose a name")
+    view = preview(client, cid, raw)
+    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    changed = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
+        **view["mapping"], "counter_name": "对手名"}}).raise_for_status().json()
+    assert _commit(client, cid, changed)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert flow["payee_name"] == "合成丙"
+
+
+def test_same_class_card_claims_do_not_compete_with_the_account(client, make_case):
+    cid = make_case("SYN two card columns")
+    header = [*HEAD, "本方卡号", "本人卡号"]
+    first = [*ROW, "0001077123", "0001077123"]
+    second = ["2041-01-01 10:02:30", *ROW[1:], "0001077123", "0001077999"]
+    view = preview(client, cid, lines(header, first, second))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert flow["payer_account"] == ROW[1]
+
+
+def test_one_competing_direction_cannot_be_outvoted_by_the_first_column(client, make_case):
+    cid = make_case("SYN only one posting")
+    raw = lines(["交易时间", "本人账号", "对方账号", "借贷标志", "交易金额", "进出标识"], [*ROW[:5], "贷"])
+    view = preview(client, cid, raw)
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 0
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"] == []
+
+
+def test_two_header_words_in_extra_cells_do_not_discard_the_remaining_ledger():
+    head = ["交易时间", "本人账号", "对方账号", "借贷标志", "交易金额", "备注", "摘要"]
+    plan = table_import.parse(lines(head, ROW, ["", "", "", "", "", "交易时间", "交易金额"],
+                                    ["2041-01-01 10:02:30", *ROW[1:4], "14.50", "", ""]),
+                              suffix=".csv", _structure_reading=True)
+    assert plan["documents"][0]["header_rows"] == [1]
+    assert plan["stats"]["currency_totals"] == {"CNY": "24.51"}
