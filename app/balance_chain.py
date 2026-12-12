@@ -78,6 +78,12 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     ``PENDING_FIELD`` detail, the same in both import passes, and read back
     the same way at analysis. Streams are keyed by ``(account_key, currency)``;
     ``account_key`` uses its own constant, not POLICY.
+``closed_rows(case_id, account, currency, start, end, *, after=True)``, ``closed_span(...)``, ``closed_spans(case_id, spans)``
+    One own ledger's records from start to end, with the records at the
+    nearest time before (and after) them, in posting order when they lie in one closed
+    segment at consecutive positions, else None; closed_span tells whether
+    they do, closed_spans for many intervals with one evidence read. The
+    three-day same-pair rule and the trace grades read it.
 ``reversal_break(details) -> bool``
     Whether a record is of the amount-sign reading's reversal class
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
@@ -116,6 +122,7 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
 import hashlib
+from itertools import permutations
 import json
 import re
 import threading
@@ -608,3 +615,215 @@ def ledger_evidence(case_id, flow_ids):
         else:
             result[flow_id] = {**base, "balance_kind": "post_book", "basis": BASIS, "posting_order": "", "order_scopes": []}
     return result
+
+
+
+def closed_rows(case_id, account, currency, start, end, *, after=True):
+    """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
+    there, else None (P0-M; T-A).
+
+    Every record of ``account``'s own ledger in ``currency`` written within
+    [start, end] (by its written time), with the nearest record before that
+    interval and, when ``after``, the nearest after it, must lie in one closed
+    segment of the chain (``ledger_evidence``) at consecutive posting
+    positions: no row is missing there, and none was hidden, unless rows
+    netting to twice an amount the other way coincide (the chain's own
+    accepted coincidence). A ledger with no balance column, a break, a
+    pending row, a segment start or end inside the interval, or records of
+    several members that no single segment orders is not closed (a break
+    before the earlier neighbour only starts the segment). The rows come
+    with the earlier neighbour first; read-only."""
+    found = _span_rows(case_id, account, currency, start, end, after)
+    return None if found is None else _closed(found, ledger_evidence(case_id, found))
+
+
+# Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.
+NEIGHBOUR_TIES = 64
+
+
+def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True):
+    """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
+    None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
+    ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
+    crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
+    from . import db
+
+    columns = """select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
+        where case_id=? and self_account=? and currency=? and trade_time is not null"""
+    params = [case_id, account, currency]
+    inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
+    sides = [("<", start, "max")] + ([(">", end, "min")] if after else [])
+    rows = {int(row["id"]): row for row in inside}
+    for comparison, bound, pick in sides:
+        near = db.q_raw(columns + f""" and trade_time=(select {pick}(trade_time) from effective_flows where case_id=?
+            and self_account=? and currency=? and trade_time {comparison} ?) limit ?""",
+                        [*params, *params, bound, NEIGHBOUR_TIES + 1])
+        if whole and (not near or len(near) > NEIGHBOUR_TIES):
+            return None
+        rows.update((int(row["id"]), row) for row in near)
+    return rows
+
+
+def _closed(rows, evidence):
+    """closed_rows' answer for its rows and their chain evidence: the rows in posting order, or None."""
+    if {str(key) for key in rows} - evidence.keys():
+        return None
+    scopes, ranked = None, []
+    for flow_id, row in rows.items():
+        item = evidence[str(flow_id)]
+        if not item.get("posting_order") or not item.get("order_scopes"):
+            return None
+        scopes = set(item["order_scopes"]) if scopes is None else scopes & set(item["order_scopes"])
+        ranked.append((int(item["posting_order"]), row))
+    ranked.sort(key=lambda pair: pair[0])
+    ranks = [rank for rank, _ in ranked]
+    if not scopes or ranks != list(range(ranks[0], ranks[0] + len(ranks))):
+        return None
+    return [row for _, row in ranked]
+
+
+def closed_spans(case_id, spans):
+    """closed_span for each (account, currency, start, end) of ``spans``, the nearest records on both
+    sides included, reading each ledger's records once (from the earliest start to the latest end of its
+    spans, with the ties at the nearest time outside) and the chain evidence of all of them at once. The
+    same test serves the three-day same-pair rule and any later program proof of a pair."""
+    from bisect import bisect_left, bisect_right
+    by_ledger = {}
+    for account, currency, start, end in spans:
+        low, high = by_ledger.get((account, currency), (start, end))
+        by_ledger[account, currency] = (min(low, start), max(high, end))
+    ledgers = {key: _span_rows(case_id, *key, low, high, whole=False) for key, (low, high) in by_ledger.items()}
+    ids = {flow_id for rows in ledgers.values() if rows for flow_id in rows}
+    evidence = ledger_evidence(case_id, ids) if ids else {}
+    timelines = {}
+    for key, rows in ledgers.items():
+        if rows:
+            ordered = sorted(rows.values(), key=lambda row: (row["trade_time"], int(row["id"])))
+            timelines[key] = ([row["trade_time"] for row in ordered], ordered)
+    answers = []
+    for account, currency, start, end in spans:
+        if (account, currency) not in timelines:
+            answers.append(False)
+            continue
+        clocks, ordered = timelines[account, currency]
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if first == 0 or last == len(clocks):
+            answers.append(False)
+            continue
+        # Every record at the nearest earlier and later time, read whole; too many ties there is not closed.
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        if first - before > NEIGHBOUR_TIES or beyond - last > NEIGHBOUR_TIES:
+            answers.append(False)
+            continue
+        first, last = before, beyond
+        rows = {int(row["id"]): row for row in ordered[first:last]}
+        answers.append(_closed(rows, evidence) is not None)
+    return answers
+
+
+def closed_span(case_id, account, currency, start, end):
+    """closed_spans for one interval."""
+    return closed_spans(case_id, [(account, currency, start, end)])[0]
+
+
+# The most records of one undecided time a chain by time weighs in every order.
+TIE_ORDERS = 6
+
+
+def closed_by_time(case_id, spans):
+    """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
+    currency chains by its balances, record by record, in the order of the records' own times, from the
+    nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
+    in time order). Records of several source files make one ledger. Records whose written times do not
+    order them (one second, one minute or one day as written) may stand in any order, and the chain holds
+    when some order closes it (each balance the previous one moved by the amount; the record's balance
+    before is then its own balance less its movement, whatever the order). Not closed: no record on a side,
+    a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
+    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or any gap."""
+    from bisect import bisect_left, bisect_right
+    from . import time_precision
+    by_ledger = {}
+    for account, currency, start, end in spans:
+        low, high = by_ledger.get((account, currency), (start, end))
+        by_ledger[account, currency] = (min(low, start), max(high, end))
+    from . import db
+    # Every record of the ledgers concerned, read at once (a few ledgers in a case, each read whole).
+    read = defaultdict(list)
+    accounts = sorted({account for account, _ in by_ledger})
+    for row in db.q_raw("""select id,payer_account,payee_account,self_account,amount,balance,trade_time,currency
+            from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
+            and trade_time is not null""", [case_id, accounts]):
+        if (row["self_account"], row["currency"]) in by_ledger:
+            read[row["self_account"], row["currency"]].append(row)
+    timelines, slices = {}, []
+    for key in by_ledger:
+        if read.get(key):
+            ordered = sorted(read[key], key=lambda row: (row["trade_time"], int(row["id"])))
+            timelines[key] = ([row["trade_time"] for row in ordered], ordered)
+    for account, currency, start, end in spans:
+        if (account, currency) not in timelines:
+            slices.append(None)
+            continue
+        clocks, ordered = timelines[account, currency]
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if first == 0 or last == len(clocks):
+            slices.append(None)
+            continue
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        slices.append(ordered[before:beyond])
+    stamps = {int(row["id"]): row["trade_time"] for rows in slices if rows for row in rows}
+    days = {int(key) for key in time_precision.day_only(case_id, stamps)}
+    minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
+
+    def reach(row):
+        stamp, flow_id = row["trade_time"], int(row["id"])
+        if flow_id in days:
+            return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
+        if stamp.microsecond:
+            return stamp, stamp
+        return stamp, stamp.replace(second=59, microsecond=999_999) if flow_id in minutes else stamp.replace(microsecond=999_999)
+    return [rows is not None and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS) for rows in slices]
+
+
+def _chains_by_time(rows, reach, limit):
+    if any(row["balance"] is None for row in rows):
+        return False
+    paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
+    seen = set()
+    for row in rows:
+        key = (row["trade_time"], row["amount"], paying(row), row["balance"])
+        if key in seen:
+            return False
+        seen.add(key)
+    # Records whose reaches overlap one another form one group of undecided order.
+    groups, latest = [], None
+    for row, (low, high) in zip(rows, reach):
+        if groups and latest is not None and low <= latest:
+            groups[-1].append(row)
+            latest = max(latest, high)
+        else:
+            groups.append([row])
+            latest = high
+    if any(len(group) > limit for group in groups):
+        return False
+    signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
+    # The balances the chain may stand at after each group (None: before the first record).
+    states = {None}
+    for group in groups:
+        reached = set()
+        for order in permutations(group):
+            for state in states:
+                balance, ok = state, True
+                for row in order:
+                    if balance is not None and Decimal(row["balance"]) - Decimal(balance) != signed(row):
+                        ok = False
+                        break
+                    balance = row["balance"]
+                if ok:
+                    reached.add(balance)
+        if not reached:
+            return False
+        states = reached
+    return True

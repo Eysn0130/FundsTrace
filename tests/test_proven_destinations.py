@@ -496,19 +496,24 @@ def test_a_dated_competitor_on_the_edge_day_counts_against_the_proof(client, mak
     assert detail["decision"]["status"] == "pending"
 
 
-@pytest.mark.parametrize("order", [("b.csv", "c.csv"), ("c.csv", "b.csv")])
-def test_steps_between_main_accounts_with_an_unfolded_mirror_do_not_depend_on_import_order(client, make_case, order):
-    """H2: C's ledger records B's payment five minutes later, too far to fold; either order draws A→B→C."""
-    cid = make_case(f"SYN unfolded mirror {'-'.join(order)}")
+def test_steps_between_main_accounts_with_an_unfolded_mirror_do_not_depend_on_import_order(client, make_case):
+    """H2: C's ledger records B's payment five minutes later, too far to fold. Until judged, that record may
+    as well be a second payment of B, which B's ledger does not show, so B's step from A is not proven
+    (second external review of 2026-12-10, item 1): in either import order it is not drawn by rule."""
     files = {"b.csv": statement(B, ("2026-05-24 09:00:00", A, "进", "100.00"), ("2026-05-24 10:00:00", C, "出", "100.00")),
              "c.csv": statement(C, ("2026-05-24 10:05:00", B, "进", "100.00"), ("2026-05-24 11:00:00", D, "出", "30.00"))}
-    for name in order:
-        imported(client, cid, files[name], name, mark_own=True)
-    value = graph(client, cid)
-    ids = {key: value for key, value in rows_by(client, cid).items()}
-    assert {str(key) for key in value["tracked_ids"]} >= {ids[(A, B, "100.00")]}
-    assert {(edge["source"], edge["target"]) for edge in value["edges"]} == {(A, B), (B, C)}
-    assert value["trace_pending"] == []
+    seen = []
+    for order in (("b.csv", "c.csv"), ("c.csv", "b.csv")):
+        cid = make_case(f"SYN unfolded mirror {'-'.join(order)}")
+        for name in order:
+            imported(client, cid, files[name], name, mark_own=True)
+        value = graph(client, cid)
+        names = {value: key for key, value in rows_by(client, cid).items()}
+        seen.append((sorted(names.get(str(key)) for key in value["tracked_ids"]),
+                     sorted((edge["source"], edge["target"]) for edge in value["edges"]),
+                     sorted((names.get(str(item["anchor_id"])), item["reason"]) for item in value["trace_pending"])))
+    # The step between the two main accounts is not drawn by rule in either order.
+    assert seen == [([], [], []), ([], [], [])]
 
 
 def facts(client, cid):

@@ -678,8 +678,10 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     # card_present_as_account folds too, but the nearby row (B's card written as the account, 18.73 from
     # card_a one second later) is a record of the same ends and money inside 120 seconds: it competes, so the
     # comparison keeps its own question (review of 42f79ac, mirror_pairs.rule_conclusions).
+    # v20: both date-only rows write the very same serial (SYN-FEEDBACK-REF), one on each side of the
+    # relation: proof by the same number folds them; the coverage boundary only limits the same-day lone pair.
     folded = variant in {"verified", "third_reference", "third_reference_unresolved",
-                         "different_time", "reordered_header"}
+                         "different_time", "reordered_header", "date_only"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant != "verified":
         assert "observation_correspondence" not in response
@@ -1326,11 +1328,11 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
         assert {pos for proof in pair["ledger_correspondence"]["witness_rows"] for pos in proof} >= {3, 5, 8, 9}
         answer = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": ids[anchor],
             "canvas_id": "0", "review_token": ctx.json()["review"]["token"]}).raise_for_status().json()
-        # The 120-second rule folded these two records (see the canvas below), but the review also holds the
-        # later record of the same ends and money: a competitor, so the rule's choice is no answer here and the
-        # log's own correspondence answers, as on main (better a dot than a wrong fold).
+        # The 120-second rule folded these two records (see the canvas below): two payments against two
+        # receipts, the least gaps unique. The review answers as the canvas folds; competition is judged once,
+        # where the rule folds (P0-M, v19; through v18 the later record of the same money held it back).
         assert (answer["state"], answer["reason"], answer["receipt"]["status"]) == (
-            "rule", "ledger_observations_linked", "pending")
+            "rule", "two_ledger_rule_same", "pending")
         assert answer["first_calls"] == answer["recheck_calls"] == 0
     added = client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": [int(key) for key in ids.values()]})
     assert added.status_code == 200
@@ -1366,12 +1368,12 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
     for order in ((4, 7), (7, 4)):
         result = comparison(order)
         assert bool(result.get("observation_correspondence")) == (state == "failed")
-        # Unless the rival failed (no posting), B's rival at 11:00:55 writes A's 11:00:09 serial SYN-ALTERNATIVE,
-        # the only record of B's ledger that does: the serial names it while time names B's 11:00:09 receipt, so
-        # the rule does not fold rows 4 and 7 and they wait (ruling of 2026-12-04). Without the rival they fold,
-        # but A's 11:00:35 payment and B's 11:00:35 receipt of the same money lie inside the same 120 seconds:
-        # they compete, so the comparison keeps its own question (review of 42f79ac).
-        assert (result["status"], result["event_attribution"]) == ("pending", "unknown")
+        # Unless the rival failed (no posting), B's ledger holds three receipts of the window against A's two
+        # payments: the rule folds none of them (P0-M, v19) and the comparison keeps its question. Without the
+        # rival the two pairs fold by the least gaps, and the comparison answers as the canvas folds: the
+        # competition is judged once, where the rule folds (v19; through v18 it kept its question).
+        assert (result["status"], result["event_attribution"]) == (
+            "same_by_rule" if state == "failed" else "pending", "unknown")
     assert comparison((2, 10))["observation_correspondence"]["source_reference_kind"] == "ledger_log"
     mixed = comparison((2, 4))
     assert (mixed["reason"] == "other_ledger_correspondence") == (state == "failed")
@@ -1381,18 +1383,17 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
     assert (graph["funds"]["observation_count"], graph["funds"]["confirmed_event_count"]) == (4, 0)
     # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
     # as its counterparty is read as that account. Worked from the rows: by time the matching
-    # 11:00:09-11:00:09 and 11:00:35-11:00:35 is unique. The 11:00:35 pair folds (its serials are the
-    # placeholder 0000). The 11:00:09 pair folds only when the rival failed; otherwise the rival is the one
-    # record of B's ledger writing A's serial SYN-ALTERNATIVE, the evidence names it against time, and the
-    # pair waits with a dot naming both rows (ruling of 2026-12-04): four records, three counted, 60.00.
+    # 11:00:09-11:00:09 and 11:00:35-11:00:35 is unique, and folds when the rival failed. Otherwise B's rival
+    # at 11:00:55 is a third receipt of the same money in the window against A's two payments: the rule folds
+    # none (P0-M, v19; through v18 the 11:00:35 pair folded and the serial evidence held back the other), and
+    # the four tracked records count as recorded, 80.00, waiting with a dot.
     funds = graph["funds"]
     if state == "failed":
         assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (2, 2, "40.00")
         assert graph["mirror_pending"] == []
     else:
-        assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (3, 1, "60.00")
-        [group] = graph["mirror_pending"]
-        assert group["facts"]["serial_conflict"] == {"nearest_row": 4, "same_serial_row": 13}
+        assert (funds["count"]["upper"], funds.get("folded_observation_count", 0), funds["totals"][0]["upper"]) == (4, 0, "80.00")
+        assert len(graph["mirror_pending"]) == 1
     assert graph.get("ledger_summary") is None
 
 
@@ -1505,10 +1506,11 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
     if not reversal:
         native = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": anchor,
             "canvas_id": "0", "review_token": review["token"]}).raise_for_status().json()
-        # The 120-second rule folds the anchor with its peer in every non-reversal variant (worked below): the
-        # native answer is that rule, not the source-level pending lead (ruling of 2026-12-04), except where
-        # B's account-written receipt of the same money 10 seconds later competes inside the window (review of
-        # 42f79ac): the source-level question stands, as on main. The late card (131 s) is outside it.
+        # The 120-second rule folds the anchor with its peer in every non-reversal variant but one (worked
+        # below): the native answer is that rule, not the source-level pending lead (ruling of 2026-12-04).
+        # Where B's account-written receipt of the same money lies 10 seconds later, one payment stands
+        # against two receipts in the window: the rule folds neither (P0-M, v19) and the source-level question
+        # stands. The late card (131 s) is outside the window.
         assert native["reason"] == ("source_card_text_pending" if competition == "account_in_mixed_column"
                                     else "two_ledger_rule_same")
         assert native["first_calls"] == native["recheck_calls"] == 0
@@ -1537,8 +1539,12 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
     # it with that 20.00 出 (F69 reversal_pair): both leave the count and the candidates together, so A's
     # payment stands alone without a dot and two records are tracked. Naming none, it is a reversal S0 could
     # not prove, and it waits with A's payment with a dot (ruling of 2026-12-05): three counted.
+    # With B's account-written receipt 10 seconds later (account_in_mixed_column) one payment stands against
+    # two receipts in the window: nothing folds, three counted, one dot (P0-M, v19).
     if reversal:
         expected = (2, 0, 0) if named else (3, 0, 1)
+    elif competition == "account_in_mixed_column":
+        expected = (3, 0, 1)
     else:
         expected = (2, 1, 0)
     assert (both["transaction_count"], both["funds"].get("folded_observation_count", 0), len(both["mirror_pending"])) == expected
