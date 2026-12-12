@@ -119,11 +119,13 @@ def _restage(case_id, new_id, revision, sources):
     return positions
 
 
-def apply_sync(cancelled, case_id, import_id, choices):
+def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready_revision=None):
     """Returns {"import_id", "committed", "preview", "changed"} for the replacing session."""
     from app.api.models import CommitRequest
 
     old, frozen, revision = _old(case_id, import_id)
+    if ready_revision is not None and ready_revision != revision:
+        raise ServiceError(409, "ready_evidence_stale", "对应的导入修订已更新，请重新打开导入记录")
     batch = _late(case_id, import_id, revision, choices)
     earlier = import_column_decision.frozen(frozen)
     with imports._source(old, snapshot=True) as stream:
@@ -148,8 +150,8 @@ def apply_sync(cancelled, case_id, import_id, choices):
         request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                       [new_id])[0]["request_json"] or "{}")
         agreed = any(entry["basis"] == import_column_decision.AGREED for entry in import_column_decision.frozen(request))
-        if changed or agreed:
-            # Rows read otherwise than the import, or a column the models adopted: the user looks first.
+        if preview_only or changed or agreed:
+            # The host can now reserve this ID before it starts the ordinary commit.
             return {"import_id": new_id, "committed": False, "preview": second, "changed": changed}
         ready = (second.get("ready_evidence") or {}).get("revision")
         imports.commit(case_id, new_id, CommitRequest(

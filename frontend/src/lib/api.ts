@@ -1,7 +1,7 @@
 import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, CommitRequest, RepreviewRequest, ImportSessionList, FlowSourceList, CleanupResult, WithdrawnImport, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
-import type { ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { RereadStatus } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
@@ -82,6 +82,13 @@ export const api = {
     request<ModelTrialResult>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/layout-review/reference-policy-trial`, { ...json(body), signal }),
   importColumnEvidence: (id: string, importId: string, body: ImportColumnEvidenceRequest, signal?: AbortSignal) =>
     request<ImportColumnEvidence>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/layout-review/column-evidence`, { ...json(body), signal }),
+  columnDecisions: (id: string, importId: string, revision: string, signal?: AbortSignal) =>
+    request<ColumnUseDecisions>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions?${new URLSearchParams({ revision })}`, { signal }),
+  askColumn: (id: string, importId: string, body: ColumnUseAskRequest, signal?: AbortSignal) =>
+    request<ColumnUseAsked>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions`, { ...json(body), signal }),
+  previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest, signal?: AbortSignal) =>
+    request<ColumnApplyResult>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions/apply`,
+      { ...json({ ...body, preview_only: true }), signal }),
   intakeStatus: (signal?: AbortSignal) => request<ModelTrialStatus>('/model-trial/status', { signal }),
   importIntake: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<IntakeReceipt>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/intake`, { signal }),
@@ -154,5 +161,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

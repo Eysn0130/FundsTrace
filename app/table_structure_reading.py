@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v2).
+"""Ordinary statement structures read by rule (table-structure-reading-v3).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -46,7 +46,8 @@ import re
 import unicodedata
 
 
-POLICY = "table-structure-reading-v2"
+VERSION = 3
+POLICY = "table-structure-reading-v3"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -54,10 +55,9 @@ RECEIPT_KEY = "table_structure"
 # Set on a parsed plan: whether its tables were read by this reading, so a
 # later re-read of the same original's headers reads them alike.
 PLAN_FLAG = "_table_structure_read"
-# Every version a source may record. Versions differ in how a table's rows
-# are read (v2: totals, row groups, reprinted headers); an original's decoding
-# and header roles, which a re-read uses, are the same in all of them.
-POLICIES = ("table-structure-reading-v1", POLICY)
+# v2 changed totals, row groups and reprinted headers. v3 also resolves
+# additional literal roles against their own table region. Decoding is unchanged.
+POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -73,7 +73,7 @@ def readings_of(plan):
     by it records the profile it was decoded under (table_decoding).
     """
     if plan.get(PLAN_FLAG):
-        return {RECEIPT_KEY: POLICY}
+        return {RECEIPT_KEY: POLICIES[1] if plan[PLAN_FLAG] == 2 else POLICY}
     return {DECODING_KEY: plan[DECODED_AS]} if plan.get(DECODED_AS) else {}
 
 
@@ -86,7 +86,17 @@ def decoded_by(readings):
 def structured(readings):
     """Whether a source's recorded readings include this reading, in any of its versions."""
     return (readings or {}).get(RECEIPT_KEY) in POLICIES
-VERSION = 2
+
+
+def session_reading(version):
+    """v2 still reads all former structures, without v3's additional column roles."""
+    return 2 if version == 2 else version == VERSION
+
+
+def role_headers():
+    return _ACTIVE.get() is True
+
+
 REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 AFFECTED = "_table_structure_affected"
@@ -117,7 +127,7 @@ _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 @contextmanager
 def reading(enabled, source_name=""):
     """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name."""
-    token, named = _ACTIVE.set(bool(enabled)), _SOURCE_NAME.set(source_name or "")
+    token, named = _ACTIVE.set(enabled), _SOURCE_NAME.set(source_name or "")
     try:
         yield
     finally:
@@ -130,6 +140,7 @@ def source_name():
 
 
 def active():
+    """False when off, True for current, or 2 during a v2 replay (including archive members)."""
     return _ACTIVE.get()
 
 

@@ -170,6 +170,8 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
+                # Every table source read by the unit-statement reading (R1) records it.
+                "unit_statement": "unit-statement-reading-v1",
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"

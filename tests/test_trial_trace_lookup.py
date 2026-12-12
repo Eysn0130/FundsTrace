@@ -342,11 +342,11 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
 
     postings = [
         txn(a, card_a, other, 0, "进", "3.00", "30.00"),
-        txn(a, card_a, b, 1, "出", "5.00", "25.00"),
-        txn(a, card_a, other, 2, "出", "1.00", "24.00"),
+        txn(a, card_a, b, 3, "出", "5.00", "25.00"),
+        txn(a, card_a, other, 6, "出", "1.00", "24.00"),
         txn(b, "", other, 0, "进", "3.00", "8.00"),
-        txn(b, "", a, 1, "进", "5.00", "13.00"),
-        txn(b, "", other, 2, "出", "1.00", "12.00"),
+        txn(b, "", a, 3, "进", "5.00", "13.00"),
+        txn(b, "", other, 6, "出", "1.00", "12.00"),
     ]
     transaction_heads = tuple(reversed(sorted(table_import.BANK_FEEDBACK_32_COLUMNS)))
     tx, transaction = _upload_feedback_csv(client, case, payload(postings, transaction_heads), profile="funds-trace-table-v69")
@@ -396,7 +396,7 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     selection = {"member_path": "table.csv", "record_nos": [source[3]["record_no"], source[6]["record_no"]]}
     result = client.post(path + "/compare", json=selection).raise_for_status().json()
     # Ruling of 2026-12-04 23:47Z on S2b: every review reads the canvas's one conclusion about two ledgers'
-    # records. a's 5.00 to b and b's 5.00 from a at 10:01 are each the other's only record within 120
+    # records. a's 5.00 to b and b's 5.00 from a at 10:03 have closing balances on both sides beyond 120
     # seconds, and the canvas folds them below (as on main, ticket P0-1), so the comparison answers by that
     # rule instead of the former source_account_text_pending; the registration context, its roles and dates
     # stay in the answer unchanged.

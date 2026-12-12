@@ -5627,6 +5627,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
 
 function closeContext() {
   const previous = state.ctx;
+  previous?.checkWatch?.abort();
   previous?.modelTrialRequest?.abort();
   stopContextExplanations(previous);
   if (previous) state.ctx = { ...previous, closed: true, phase: 'closed', data: null, detail: null,
@@ -5687,7 +5688,9 @@ function syncContextSelection() {
   $('#ctxTrackLabel').textContent = tracking ? '正在上图…' : picked.length ? `加入图谱（${fmtCount(picked.length)}）` : '加入图谱';
   $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking));
   $$('#ctxTabs .stab').forEach(button => { button.disabled = !ready || !!selection?.edge && button.dataset.mode !== 'all'; });
-  $('#ctxStart').disabled = !ready; $('#ctxEnd').disabled = !ready; $('#ctxX').disabled = tracking;
+  $('#ctxStart').disabled = !ready; $('#ctxEnd').disabled = !ready; $('#ctxX').disabled = tracking || selection?.phase === 'stale';
+  $('#ctxTraceThis').disabled = !ready;
+  $('#ctxDetailBack').disabled = !ready;
   boxes.forEach(box => {
     box.disabled = !ready;
     box.closest('tr').classList.toggle('picked-row', box.checked);
@@ -5720,6 +5723,7 @@ function syncContextSelection() {
 
 async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding = null) {
   const previous = state.ctx;
+  previous?.checkWatch?.abort();
   const x = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
   state.ctx = { flowId, edge, parentEdge, ledgerBinding, x, mode: 'all', start: '', end: '', cards: { payer: new Set(), payee: new Set() },
     lineOptions: { dual: true, time: false, remark: false, summary: false, format: 'short' },
@@ -5744,6 +5748,8 @@ async function loadContext() {
   const context = caseContext(), request = state.ctx, load = {};
   const previous = request.context, previousToken = request.data?.review?.token;
   request.modelTrialRequest?.abort();
+  request.checkWatch?.abort();
+  $('#ctxPairCheck')?.remove?.();
   stopContextExplanations(request);
   Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null });
   $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').innerHTML = '';
@@ -5784,6 +5790,7 @@ async function loadContext() {
   const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
   const kept = request.keepPicks; request.keepPicks = null;
   renderContext(kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks));
+  if (!request.edge && value.review.model_check?.domain === 'pair') watchContextCheck(request, value.review.model_check);
 }
 
 function contextLineTime(times, format) {
@@ -5855,6 +5862,7 @@ function renderContextRelation(value) {
         </fieldset>
         ${aggregate ? '<dl id="ctxLineTotals" class="context-line-totals"></dl>' : ''}
       </div></details>
+    ${!selection.edge && value.review.model_check?.domain === 'pair' ? '<p class="context-check" id="ctxPairCheck" role="status"></p>' : ''}
     ${selection.parentEdge ? '<button type="button" class="context-card-action" id="ctxReturnEdge">返回汇总边</button>' : ''}</div>` + side('payee');
   renderContextLines(selection);
 }
@@ -6358,6 +6366,133 @@ function bindTrialLedgerLookup() {
   };
 }
 
+// A successful settlement check replaces a competing group with a two-member
+// event. Only the receipt issued for this card can link the two revisions.
+function confirmedContextPair(previous, card, position) {
+  const anchor = String(previous.anchor.id), receipt = card.review?.pair_check_receipt;
+  const pair = card.review?.pair, sides = pair?.proof?.sides;
+  if (previous.review.pair?.reason !== 'reference_reused' || receipt?.position !== position
+    || receipt.prior_revision !== previous.analysis_revision || receipt.analysis_revision !== card.analysis_revision
+    || receipt.anchor_id !== anchor || !receipt.event_id || receipt.event_id !== card.anchor?.event_id
+    || card.anchor.event_state !== 'confirmed' || pair?.status !== 'confirmed' || pair.more
+    || pair.proof?.policy !== 'registered-pair-decision-v1' || !Array.isArray(sides) || sides.length !== 2
+    || !Array.isArray(receipt.member_ids) || receipt.member_ids.length !== 2) return;
+  const peer = receipt.member_ids.find(id => id !== anchor);
+  if (!receipt.member_ids.includes(anchor) || !previous.review.pair.candidate_ids?.includes(peer)
+    || !previous.rows.some(row => String(row.id) === peer) || pair.candidate_ids?.length !== 2
+    || !receipt.member_ids.every(id => pair.candidate_ids.includes(id) && sides.some(side => side.flow_id === id)
+      && card.rows?.some(row => row.id === id && row.event_state === 'confirmed' && row.event_id === receipt.event_id))) return;
+  const payer = sides.find(side => side.clock_kind === 'initiation');
+  const payee = sides.find(side => side.clock_kind === 'credit_posting');
+  if (payer?.source_row && payee?.source_row) {
+    return `原件已核为同一笔 · 付款原第 ${payer.source_row} 行、收款原第 ${payee.source_row} 行。`;
+  }
+}
+
+// Follow just the question shown in this view. A queue ending is not a
+// verification: read the result at its original business endpoint once.
+function watchContextCheck(selection, check, detail = null) {
+  const output = $(detail ? '#ctxRecordCheck' : '#ctxPairCheck');
+  if (!output || !check.position) return;
+  const subject = detail ? '原行对手账号或卡号列' : '同笔';
+  const scope = detail ? '资金去向和本金归属需另行判断。' : '';
+  const show = (state, reason) => {
+    const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
+    output.dataset.state = state;
+    output.textContent = state === 'pending' ? subject + '核对中…'
+      : state === 'verified' ? subject + '已通过原件核证。' + scope
+      : state === 'unavailable' ? subject + '暂无法核证。'
+      : subject + '待核' + (why ? ' · ' + why : '');
+  };
+  show(check.state);
+  if (check.state !== 'pending') return;
+  const controller = selection.checkWatch = new AbortController(), { signal } = controller;
+  const { context, load, data, flowId, x } = selection, { token } = data.review;
+  const current = () => !signal.aborted && output.isConnected && contextIsCurrent(selection, context)
+    && contextEdgeIsCurrent(selection) && selection.load === load && selection.detail === detail
+    && selection.data === data && data.review.token === token && selection.checkWatch === controller;
+  const same = row => row?.domain === check.domain && row.position === check.position;
+  function lockPrevious() {
+    if (selection.phase === 'stale') return;
+    selection.phase = 'stale';
+    stopContextExplanations(selection);
+    selection.modelTrialRequest?.abort();
+    syncContextSelection();
+    $$('#ctxDetailContent button, #ctxDetailContent select').forEach(control => { control.disabled = true; });
+  }
+  function stale() {
+    lockPrevious();
+    output.dataset.state = 'stale';
+    output.textContent = '核对范围已更新，请重新打开追踪核对。';
+  }
+  let timer, attempts = 0;
+  const unfinished = () => { output.textContent = subject + '尚未查完，请稍后重新打开。'; };
+  const schedule = () => {
+    if (++attempts > 30) return unfinished();
+    timer = setTimeout(poll, 1500);
+  };
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  async function poll() {
+    if (!current()) return;
+    if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
+    try {
+      const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, { signal });
+      if (!current()) return;
+      if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
+      const changed = status.analysis_revision !== data.analysis_revision;
+      if (changed) {
+        if (detail || !status.analysis_revision || data.review.pair?.reason !== 'reference_reused') return stale();
+        // The old ticket can identify the check but can no longer authorize edits.
+        lockPrevious();
+      } else if (status.pending.some(same)) return schedule();
+      const ended = status.ended?.find(same);
+      if (detail) {
+        const record = await readContextRecord(selection, detail.id, signal);
+        if (!current()) return;
+        const receipt = record.verification;
+        if (record.model_check && !same(record.model_check)) return stale();
+        if (receipt?.business_status === 'verified') {
+          if (receipt.flow_id !== detail.id || receipt.analysis_revision !== data.analysis_revision
+            || receipt.evidence_status !== 'supported' || !['account', 'card'].includes(receipt.candidate)
+            || !receipt.citation?.source_row || !receipt.citation.column) return stale();
+          // Leave the user's in-progress citation and its own status untouched.
+          output.dataset.state = 'verified';
+          output.textContent = contextFieldReviewLabel(receipt) + scope;
+          return;
+        }
+        if (record.model_check?.state === 'pending') return unfinished();
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class);
+      } else {
+        const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
+          { signal, headers: { 'X-FundsTrace-Review': token } });
+        // The fresh card issues a separate review. Keep the user's original token, filters and selections.
+        if (card.review?.token !== token) revokeContext(context, card.review?.token);
+        if (!current()) return;
+        if (String(card.anchor?.id) !== String(flowId) || String(data.anchor.id) !== String(flowId)) return stale();
+        if (changed || card.analysis_revision !== data.analysis_revision) {
+          if (changed && status.analysis_revision !== card.analysis_revision) return stale();
+          const confirmed = confirmedContextPair(data, card, check.position);
+          if (!confirmed) return stale();
+          lockPrevious();
+          output.dataset.state = 'verified';
+          output.textContent = confirmed + '原勾选已保留，继续操作请重新打开核对。';
+          return;
+        }
+        const next = card.review?.model_check;
+        if (!same(next)) return stale();
+        data.review.model_check = next;
+        if (next.state === 'pending') return unfinished();
+        show(next.state, ended?.reason_class);
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (selection.phase === 'stale' || error.status === 409) return stale();
+      show('unavailable');
+    }
+  }
+  schedule();
+}
+
 function readContextRecord(selection, id, signal) {
   const anchor = encodeURIComponent(selection.flowId ?? 0);
   return api(`/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}`,
@@ -6806,6 +6941,9 @@ function renderCtxRows(rows, picked) {
 
 async function openContextRecord(id, button) {
   const selection = state.ctx, context = selection.context, token = selection.data.review.token;
+  selection.checkWatch?.abort();
+  const pairCheck = $('#ctxPairCheck');
+  if (pairCheck) pairCheck.hidden = true;
   selection.modelTrialRequest?.abort();
   stopContextExplanations(selection);
   const detail = { button, id };
@@ -6814,7 +6952,8 @@ async function openContextRecord(id, button) {
   $('#ctxDetailContent').textContent = '正在回查原始记录…';
   $('#ctxDetailBack').focus();
   syncContextSelection();
-  const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection) && selection.detail === detail;
+  const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection)
+    && selection.detail === detail && selection.phase === 'ready' && selection.data?.review?.token === token;
   try {
     const record = await readContextRecord(selection, id);
     if (!current()) return;
@@ -6851,8 +6990,11 @@ async function openContextRecord(id, button) {
       </select></label>
       <button type="button" class="btn small" id="ctxVerifyField" disabled>核证所引原列</button>
       <p id="ctxFieldStatus" role="status"></p></section>` : '';
-    $('#ctxDetailContent').innerHTML = rowDescription + fieldReview + raw
+    const check = record.model_check?.domain === 'trace' ? record.model_check : null;
+    $('#ctxDetailContent').innerHTML = rowDescription
+      + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
       + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+    if (check) watchContextCheck(selection, check, detail);
     if (fieldOriginal && !written) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
     $$('#ctxDetailContent .ctx-peer-record').forEach(peer => {
@@ -7016,7 +7158,12 @@ function bindContextUI() {
     const detail = state.ctx?.detail;
     if (!detail || !editable()) return;
     state.ctx.modelTrialRequest?.abort();
+    state.ctx.checkWatch?.abort();
     state.ctx.detail = null;
+    if ($('#ctxPairCheck')) {
+      $('#ctxPairCheck').hidden = false;
+      if (state.ctx.data.review.model_check?.state === 'pending') watchContextCheck(state.ctx, state.ctx.data.review.model_check);
+    }
     $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true;
     $('#ctxDetailContent').innerHTML = ''; renderSuggestions(visibleContextRows(state.ctx)); syncContextSelection();
     detail.button.focus({ preventScroll: true });

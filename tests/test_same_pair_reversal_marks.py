@@ -17,9 +17,7 @@ A pays B 20.00 at 08:00:09 (A's ledger). B's ledger is varied. Expected values a
   rule folds it with A's payment: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
   reversal: 2, 40.00, a dot; after the merge that recognition was already unreachable, now it is gone).
 
-Carriers: each ledger uploaded alone, both in one ZIP, both in one directory; either ledger first. The
-directory entry does not meet two ledgers until F78 lands (tests/test_mirror_directory_carrier.py): the
-scenes that need the ledgers to meet are strict xfail there.
+Carriers: each ledger alone, both in one ZIP or both in a directory, in either import order.
 """
 import json
 
@@ -44,13 +42,12 @@ SCENES = {
                                      "SYN-B1,转账冲正,冲正原交易流水号：SYN-B0"), (1, "20.00", 0)),
     "unproven": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
                                         "SYN-B1,转账冲正,"), (3, "60.00", 1)),
-    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,",
+    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,",
                       "2041-03-02 08:00:49,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,140.00,SYN-B2,转账冲正,"),
                 (3, "60.00", 1)),
-    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,"
+    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,"
                                  "撤销预约原交易流水号：SYN-A1"), (1, "20.00", 0)),
 }
-F78 = pytest.mark.xfail(strict=True, reason="F78: directory entities are scoped per source; the ledgers never meet")
 
 
 def _carry(client, cid, carrier, first, second):
@@ -71,9 +68,8 @@ def _state(client, cid):
 
 
 @pytest.mark.parametrize("b_first", [False, True])
-@pytest.mark.parametrize("carrier,scene", [
-    pytest.param(carrier, scene, marks=F78) if carrier == "directory" and scene != "named" else (carrier, scene)
-    for carrier in ("single", "zip", "directory") for scene in SCENES])
+@pytest.mark.parametrize("carrier", ["single", "zip", "directory"])
+@pytest.mark.parametrize("scene", SCENES)
 def test_the_rules_read_only_s0s_marks_in_every_carrier_and_order(client, make_case, carrier, scene, b_first):
     book, expected = SCENES[scene]
     cid = make_case(f"Synthetic reversal marks {scene} {carrier} {b_first}")
@@ -89,8 +85,8 @@ def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case
     from B at 08:00:03. Neither of B's records is a candidate: 4 records, 80.00, no dot. Before this change
     only the marked receipt left and B's payment folded with A's receipt by the 120-second rule: 3, 60.00."""
     from app import db, mirror_pairs
-    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-A0,转账,", A_ROW)
-    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-B1,转账,")
+    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-B0,转账,", A_ROW)
+    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-A1,转账,")
     cid = make_case("Synthetic proven pair kept as flows")
     register(client, cid, a)
     upload = register(client, cid, b)

@@ -339,13 +339,17 @@ class DecisionQueue:
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
 
+_creation = threading.Lock()
+
+
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
-    queue = getattr(app.state, "decision_queue", None)
-    if queue is None:
-        queue = app.state.decision_queue = DecisionQueue(
-            lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
-    return queue
+    with _creation:
+        queue = getattr(app.state, "decision_queue", None)
+        if queue is None:
+            queue = app.state.decision_queue = DecisionQueue(
+                lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
+        return queue
 
 
 class _Absent:

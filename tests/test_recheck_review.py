@@ -366,7 +366,7 @@ def test_a_related_pair_of_different_amounts_names_the_amount_that_counts(client
 # reviewer's A/B/C were not forwarded: A, a reprint in the middle whose next row's movement closes
 # from the kept row (one payment, the stand-in agrees); B, a reprint at the end of the stream (nothing
 # proves it: held, not folded); C, the next row in another segment (another own account: nothing
-# proves it). B and C fail strictly until ``_balance_proves_one_posting`` reads the balance chain.
+# proves it). An unproved repeat is held at the segment end.
 def _ledger(*rows):
     from test_archive_profile_upgrade import transaction
     from test_table_container_identity import csv_bytes
@@ -384,11 +384,7 @@ BALANCE_CASES = {
 }
 
 
-@pytest.mark.parametrize("case", [
-    "A-middle",
-    pytest.param("B-end", marks=pytest.mark.xfail(strict=True, reason="T3 merged (e90e99eb), still open: at a segment end the reprint proof folds two rows of one balance; the balance chain does not decide reprints")),
-    pytest.param("C-other-segment", marks=pytest.mark.xfail(strict=True, reason="T3 merged (e90e99eb), still open: at a segment end the reprint proof folds two rows of one balance; the balance chain does not decide reprints")),
-])
+@pytest.mark.parametrize("case", sorted(BALANCE_CASES))
 def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client, make_case, case):
     blob, expected = BALANCE_CASES[case]
     case_id = make_case(f"Synthetic balance {case}")

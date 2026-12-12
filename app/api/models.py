@@ -1016,6 +1016,8 @@ class ImportSession(ContractModel):
     upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+    # A pending preview will replace this source on commit, including after reopening.
+    replaces_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RereadFact(ContractModel):
@@ -1558,14 +1560,41 @@ class DecisionPosition(ContractModel):
     position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
 
 
+ReasonClass = Literal["improvable", "undecidable", "unfinished"]
+
+
+class DecisionEnded(ContractModel):
+    """A same-pair group (`group:<group_key>`) or trace step
+    (`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended
+    without an answer: the yellow dot stays, with the program's reason and its class.
+    A key whose members or canvas changed stays listed and simply matches nothing."""
+    domain: Literal["pair", "trace"]
+    position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    reason: str
+    reason_class: ReasonClass
+
+
 class DecisionStatus(ContractModel):
     """Polled while background decisions run. A changed analysis revision means
     the case's graph should be reloaded; `pending` lists the original positions
-    still being decided (queued or running), in order."""
+    still being decided (queued or running), in order; `ended` the same-pair
+    groups and trace steps whose attempt ended without an answer. A client
+    matches positions to the groups and steps the graph gives now and ignores
+    the rest (a key changes with its members or canvas). Import cells are in
+    the import's column decisions (`questions`)."""
     analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
     models: DecisionModels
     busy: bool
     pending: list[DecisionPosition]
+    ended: list[DecisionEnded]
+
+
+class DecisionReasonClasses(ContractModel):
+    """Every program reason code with its class: improvable (a rule, tool or
+    material is missing), undecidable (the original cannot settle it, or has
+    no unique answer), unfinished (models unavailable, out of time or budget,
+    or not investigated to the end). Fixed for one program version."""
+    classes: dict[str, ReasonClass]
 
 
 class ImportTrialColumnCheck(ContractModel):
@@ -2071,6 +2100,9 @@ class ColumnUseDecision(ContractModel):
 class ColumnApplyRequest(ContractModel):
     """Use late 2+1 suggestions of an imported preview: the source is read again with them."""
     column_decisions: Annotated[list[ColumnDecisionChoice], Field(min_length=1, max_length=64)]
+    # A host acquires its write lease against the replacement's ready import ID.
+    preview_only: bool = Field(default=False, strict=True)
+    ready_revision: ReadyEvidenceRevision | None = None
 
 
 class ColumnApplyResult(ContractModel):

@@ -12,7 +12,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function harness() {
+function harness(startup = {}) {
   const callbacks = new Map(), elements = new Map(), posts = [], calls = { refreshCases: 0, open: [], capture: 0, refresh: 0, camera: 0, dialog: [], click: [], loads: [], withWrites: 0, writes: [], canvasLists: 0,
     feedback: [], feedbackTasks: [], feedbackSync: 0, feedbackDispose: 0, feedbackBindings: [], feedbackDetached: [], modal: [],
     ledgerResets: [] };
@@ -58,7 +58,7 @@ function harness() {
   const sandbox = { state, document, location, URL, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout, requestAnimationFrame: callback => callback(),
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     history: { replaceState(_state, _unused, url) { location.href = String(url); } },
-    window: { addEventListener(type, callback) { const list = callbacks.get(type) || []; list.push(callback); callbacks.set(type, list); },
+    window: { ...startup, addEventListener(type, callback) { const list = callbacks.get(type) || []; list.push(callback); callbacks.set(type, list); },
       dispatchEvent(event) { for (const callback of callbacks.get(event.type) || []) callback(event); return true; },
       FundsWorkspaceSession: { capture() { calls.capture++; }, retainedCaseIds: () => ['1'] },
       FundsFeedback: { bind(scope) { calls.feedbackBindings.push(plain(scope)); }, task(value) { calls.feedbackTasks.push(value); }, setModalBlocked(open) { calls.modal.push(open); } },
@@ -698,4 +698,35 @@ test('the layout task return action reveals the canvas while preserving its came
   assert.equal(h.state.graphCamera, camera); assert.deepEqual(camera.transform, transform);
   assert.equal(h.calls.camera, resizes + 1, 'returning lets the existing camera resize without fitting or resetting it');
   assert.deepEqual(h.calls.writes, []); assert.deepEqual(h.calls.loads, []);
+});
+
+
+test('optional desktop analysis warm-up is idle, once, current-case only and never activates a tab', async () => {
+  const idle = [];
+  const requestIdleCallback = fn => idle.push(fn);
+  const low = harness({ FundsAgentStartup: { prewarm: false }, requestIdleCallback });
+  assert.equal(idle.length, 0);
+  assert.equal(low.analysis.src, null);
+  low.navigation.show('analysis');
+  assert.equal(low.analysis.src, '/analysis?embedded=1&case_id=1');
+
+  const h = harness({ FundsAgentStartup: { prewarm: true }, requestIdleCallback });
+  h.navigation.sync();
+  assert.equal(idle.length, 1);
+  assert.equal(h.analysis.src, null);
+  h.state.caseGeneration++;
+  h.state.caseId = 2;
+  idle.shift()();
+  assert.equal(h.analysis.src, null, 'the old binding cannot initiate a load');
+  h.navigation.sync();
+  idle.shift()();
+  assert.equal(h.analysis.src, '/analysis?embedded=1&case_id=2');
+  assert.equal(h.navigation.page, 'home');
+  assert.ok(h.analysis.hidden && !h.graph.inert);
+  assert.equal(h.frame.src, null);
+  await h.ready('warm-analysis', h.analysis);
+  h.navigation.show('analysis');
+  assert.equal(idle.length, 0);
+  assert.ok(!h.analysis.hidden && !h.analysis.classList.contains('page-incoming'));
+  assert.equal(h.posts.at(-1).message.caseId, '2');
 });

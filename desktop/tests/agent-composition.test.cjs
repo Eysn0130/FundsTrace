@@ -9,6 +9,25 @@ const MARK = '"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
 const entry = port => `    - id: fundstrace-local-model\n      config: {"provider":"x","baseURL":"http://127.0.0.1:${port}/v1","apiKeyEnv":"FT_LOCAL_MODEL_KEY"}\n`;
 const patch = port => '- id: policy\n  enabled: false\n- insert:\n' + entry(port);
 
+test('the local Agent identity follows the selected provider and model at each step', async () => {
+  const {apply} = await import('../harness/workbench/local-identity.mjs');
+  let section;
+  const ctx = {systemPrompt: {section: value => { section = value; }, getSectionOrder: () => 10200}};
+  apply(ctx, {model: 'qwen35-4b'});
+  const read = (provider, model) => section.text({modelSelection: {provider, model}});
+  const local = read('fundstrace-local', 'qwen35-4b');
+  assert.match(local, /我是循迹模型.*当前版本/);
+  assert.match(local, /Qwen3\.5-4B/);
+  assert.equal(read('other-provider', 'qwen35-4b'), '');
+  assert.equal(read('fundstrace-local', 'other-model'), '');
+  assert.equal(section.text({}), '');
+  apply(ctx, {model: 'other-model'});
+  assert.ok(read('fundstrace-local', 'other-model').includes('other-model'));
+  assert.ok(!read('fundstrace-local', 'other-model').includes('Qwen'));
+  apply(ctx, {model: ''});
+  assert.equal(read('fundstrace-local', 'qwen35-4b'), '');
+});
+
 test('a checked patch is kept with the local model address marked, and filled with the address of the next start', async () => {
   const { patchTemplate, patchFromTemplate } = await load();
   const kept = patchTemplate(patch(40123), 'http://127.0.0.1:40123/v1');

@@ -1,0 +1,286 @@
+"""An upgrade re-read's write runs with memory headroom and leaves the case whole when it fails (RR, 2026-12-11).
+
+The write keeps a case's new and withdrawn rows in one transaction; under the
+interactive 1 GiB budget its queries ran at the limit. It now runs under
+``db.memory_headroom`` (a quarter of physical memory, at most 4 GiB, never
+below the current budget), reset however it ends. A write that fails rolls
+back whole: the old batches, flows, links and reading labels stay, and the
+comparison tables are dropped after the rollback, so an aborted transaction
+records no second (cleanup) failure. Synthetic statements only.
+"""
+import json
+
+import pytest
+
+from app import db, diagnostics
+from app.services import upgrade_reread
+from test_upgrade_reread import HEADER, ROWS, load, status, upgrade
+
+GiB = 1024**3
+
+
+def _limit():
+    return db.q_raw("select memory_limit from pragma_database_size()")[0]["memory_limit"]
+
+
+@pytest.fixture
+def machine(database, monkeypatch, former_amount_sign_reading):
+    """Run restoration paths from the earlier explicit 1 GiB budget."""
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+
+
+@pytest.mark.parametrize("physical,expected", [(16, 4 * GiB), (8, 2 * GiB), (64, 4 * GiB), (2, 1 * GiB)])
+def test_the_headroom_is_a_quarter_of_memory_at_most_4_gib_never_below_the_budget(monkeypatch, physical, expected):
+    monkeypatch.setattr(db, "_engine_memory", int(physical * GiB * 0.8))
+    assert db.headroom_bytes(1 * GiB) == expected
+    monkeypatch.setattr(db, "_engine_memory", None)
+    assert db.headroom_bytes(1 * GiB) == 1 * GiB
+
+
+_KEPT = {
+    "batches": "select id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup from batches where case_id=? order by id",
+    "flows": "select * exclude(case_id) from flows where case_id=? order by id",
+    "flow_sources": "select source_id,source_row,flow_id,disposition from flow_sources where case_id=? order by all",
+    "import_sources": "select source_id,parser_version,readings_json from import_sources where case_id=? order by source_id",
+    "import_records": "select source_id,record_no,disposition,reason_code,details_json from import_records where case_id=? order by all",
+    "operations": "select source_id,batch_id,active from import_source_operations where case_id=? order by all",
+}
+
+
+def _kept(cid):
+    return {name: db.q_raw(sql, [cid]) for name, sql in _KEPT.items()}
+
+
+def _events():
+    log = diagnostics.path()
+    return [json.loads(line) for line in log.read_text(encoding="ascii").splitlines()] if log.exists() else []
+
+
+def _temporary():
+    return db.q_raw("select table_name from duckdb_tables() where temporary and table_name like 'reread_%'")
+
+
+def _seen_limits(monkeypatch, name="_follow"):
+    seen = []
+    real = getattr(upgrade_reread, name)
+
+    def spy(*args, **options):
+        seen.append(_limit())
+        return real(*args, **options)
+    monkeypatch.setattr(upgrade_reread, name, spy)
+    return seen
+
+
+def _raise_memory():
+    raise MemoryError("synthetic")
+
+
+def _raise_duckdb_memory():
+    import duckdb
+    raise duckdb.OutOfMemoryException("synthetic")
+
+
+def _raise_plain():
+    raise RuntimeError("synthetic")
+
+
+def _abort_statement():
+    # The engine fails a statement: the write transaction is aborted, as an
+    # out-of-memory inside a query aborts it.
+    db.x("select error('synthetic')")
+
+
+@pytest.mark.parametrize("failure", [_raise_memory, _raise_duckdb_memory, _raise_plain, _abort_statement],
+                         ids=["memory", "duckdb-memory", "plain", "aborted-transaction"])
+def test_a_write_that_fails_keeps_the_case_resets_the_budget_and_cleans_up_once(
+        client, database, make_case, monkeypatch, machine, failure):
+    cid = make_case(f"Synthetic re-read failure {failure.__name__}")
+    load(client, cid, HEADER + ROWS)
+    before, budget, seen_events = _kept(cid), _limit(), len(_events())
+    upgrade(monkeypatch)
+    follow = upgrade_reread._follow
+    seen = []
+
+    def failing(*args, **options):
+        seen.append(_limit())
+        failure()
+        return follow(*args, **options)
+    monkeypatch.setattr(upgrade_reread, "_follow", failing)
+    upgrade_reread.run_pending()
+    assert status(client, cid)["state"] == "failed"
+    assert seen == ["4.0 GiB"] and _limit() == budget == "1.0 GiB"
+    assert _kept(cid) == before
+    codes = [event.get("code") for event in _events()[seen_events:] if event.get("event") == "import_failed"]
+    assert codes == ["upgrade_reread_failed"]
+    assert not _temporary()
+    # A failure waits for the user, who applies the reading again.
+    monkeypatch.setattr(upgrade_reread, "_follow", follow)
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
+    upgrade_reread.wait_idle(30)
+    assert status(client, cid)["state"] == "current" and _limit() == "1.0 GiB"
+
+
+def test_every_way_a_write_ends_resets_the_budget(client, database, make_case, monkeypatch, machine):
+    """current, unchanged, review and waiting (failures above): the budget is the one before."""
+    # current: the synthetic upgrade reads the negative row anew.
+    cid = make_case("Synthetic re-read current")
+    load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    seen = _seen_limits(monkeypatch)
+    upgrade_reread.run_pending()
+    assert status(client, cid)["state"] == "current" and seen == ["4.0 GiB"] and _limit() == "1.0 GiB"
+    # The revert restores the revision under the same headroom, and resets it.
+    reverted = _seen_limits(monkeypatch, "_remap_canvases")
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert reverted == ["4.0 GiB"] and _limit() == "1.0 GiB" and not _temporary()
+
+
+def test_unchanged_review_and_waiting_writes_reset_the_budget(client, database, make_case, monkeypatch, machine):
+    plain = "交易时间,本方账号,对方账号,交易金额,收付标志,币种\n2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n"
+    held, busy, hold = upgrade_reread._held_at_write, upgrade_reread._busy, upgrade_reread._hold
+    for outcome in ("none", "review", "waiting"):
+        cid = make_case(f"Synthetic re-read {outcome}")
+        load(client, cid, plain)
+        monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+        monkeypatch.setattr(upgrade_reread, "_held_at_write", (lambda case_id, new_id: {("synthetic", 1)})
+                            if outcome == "review" else held)
+        monkeypatch.setattr(upgrade_reread, "_busy", (lambda case_id, own=(): bool(
+            getattr(db._transaction_state, "depth", 0)) or busy(case_id, own)) if outcome == "waiting" else busy)
+        monkeypatch.setattr(upgrade_reread, "_hold", hold)
+        seen = _seen_limits(monkeypatch, "_hold")
+        upgrade_reread.reread_case(int(cid))
+        assert status(client, cid)["state"] == outcome
+        assert seen == ([] if outcome == "waiting" else ["4.0 GiB"]) and _limit() == "1.0 GiB" and not _temporary()
+
+
+def test_a_revert_failing_in_an_aborted_transaction_reports_its_own_error(
+        client, database, make_case, monkeypatch, machine):
+    cid = make_case("Synthetic revert failure")
+    load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert status(client, cid)["state"] == "current"
+    before, seen_events = _kept(cid), len(_events())
+    monkeypatch.setattr(upgrade_reread, "_remap_canvases", lambda *args: _abort_statement())
+    import duckdb
+    with pytest.raises(duckdb.Error) as raised:
+        upgrade_reread.revert(cid)
+    # The engine's own error, never the drop of a comparison table refused by the aborted transaction.
+    assert "synthetic" in str(raised.value)
+    assert _kept(cid) == before and status(client, cid)["state"] == "current"
+    assert _limit() == "1.0 GiB" and not _temporary()
+    assert not [event for event in _events()[seen_events:] if event.get("code") == "upgrade_reread_cleanup_failed"]
+
+
+@pytest.mark.parametrize("engine,current,expected", [
+    ("12.7 GiB", 1 * GiB, 4 * GiB),   # a 16 GiB machine, as the engine prints its default (truncated)
+    ("6.3 GiB", 1 * GiB, 2 * GiB),    # an 8 GiB machine
+    ("12.7 GiB", 512 * 1024**2, 512 * 1024**2),  # a budget set below 1 GiB is kept
+    ("12.7 GiB", 6 * GiB, 6 * GiB),   # never below the current budget
+])
+def test_the_headroom_reads_the_engine_default_as_printed(monkeypatch, engine, current, expected):
+    monkeypatch.setattr(db, "_engine_memory", db.memory_bytes(engine))
+    assert db.headroom_bytes(current) == expected
+
+
+def test_the_first_connection_records_the_engine_default(database, monkeypatch):
+    import duckdb
+    default = db.memory_bytes(duckdb.connect().execute("select current_setting('memory_limit')").fetchone()[0])
+    with db._lock:
+        db._con.close()
+        db._con = None
+        monkeypatch.setattr(db, "_engine_memory", None)
+        db.con()
+    assert db._engine_memory == default
+    assert db.memory_bytes(_limit()) == (2 * GiB if default >= 6 * GiB else min(default, GiB))
+
+
+def test_a_reset_the_engine_refuses_is_recorded_and_the_next_write_puts_the_budget_back(
+        database, monkeypatch, machine):
+    """Another connection (no read admission) holds memory the engine cannot free: lowering fails."""
+    import duckdb
+    seen = len(_events())
+    other = db._connect(db.DB_PATH)
+    with db.memory_headroom("synthetic") as budget:
+        assert budget == 4 * GiB
+        spill = other.execute("select current_setting('temp_directory')").fetchone()[0]
+        other.execute("set temp_directory=''")
+        other.execute("create temp table pinned as select range i, repeat('x', 100) || range s from range(15000000)")
+    assert [(event["event"], event.get("code")) for event in _events()[seen:]] == [
+        ("memory_headroom_reset_failed", "synthetic")]
+    # High for the time being; the write's outcome is untouched.
+    assert _limit() == "4.0 GiB"
+    other.execute("drop table pinned")
+    other.execute("set temp_directory=?", [spill])
+    other.close()
+    # The next write puts back the budget from before the first one.
+    with db.memory_headroom("synthetic") as budget:
+        assert budget == 4 * GiB and _limit() == "4.0 GiB"
+    assert _limit() == "1.0 GiB"
+
+
+def test_a_nested_headroom_changes_nothing_and_only_memory_limit_moves(database, machine):
+    settings = "select current_setting('temp_directory') t, current_setting('threads') n, current_setting('preserve_insertion_order') p"
+    before = db.q_raw(settings)
+    with db.memory_headroom("outer") as outer:
+        assert outer == 4 * GiB and _limit() == "4.0 GiB"
+        with db.memory_headroom("inner") as inner:
+            assert inner == 4 * GiB and _limit() == "4.0 GiB"
+        assert _limit() == "4.0 GiB"
+        assert db.q_raw(settings) == before
+    assert _limit() == "1.0 GiB" and db.q_raw(settings) == before
+
+
+def test_the_inner_headroom_does_not_hold_the_read_admission(database, machine):
+    import threading
+    admitted = []
+
+    def admit():
+        if db._read_admission.acquire(timeout=5):
+            admitted.append(True)
+            db._read_admission.release()
+    with db.memory_headroom("outer"):
+        with db.memory_headroom("inner"):
+            other = threading.Thread(target=admit)
+            other.start()
+            other.join(10)
+    assert admitted == [True]
+
+
+def test_a_headroom_inside_a_transaction_is_refused(database, machine):
+    with db.transaction():
+        with pytest.raises(RuntimeError):
+            with db.memory_headroom("synthetic"):
+                pass
+    assert _limit() == "1.0 GiB"
+
+
+@pytest.mark.parametrize("resting", [1500, 1700, 3840])
+def test_a_budget_of_no_round_figure_comes_back_exact_round_after_round(database, machine, resting):
+    with db._lock, db._read_admission:
+        db._set_memory_limit(db.con(), resting * 1024**2)
+    shown = _limit()
+    for _ in range(4):
+        with db.memory_headroom("synthetic"):
+            assert _limit() == "4.0 GiB"
+        assert _limit() == shown and db._memory_limit == resting * 1024**2
+    with db._lock, db._read_admission:
+        db._set_memory_limit(db.con(), GiB)
+
+@pytest.mark.parametrize("initial,expected", [("6.3 GiB", "2.0 GiB"), ("12.7 GiB", "4.0 GiB")])
+def test_new_budget_covers_the_actual_reread_and_returns_to_two_gib(
+        client, database, make_case, monkeypatch, former_amount_sign_reading, initial, expected):
+    monkeypatch.setattr(db, "_engine_memory", db.memory_bytes(initial))
+    db._set_memory_limit(db.con(), 2 * GiB)
+    cid = make_case("SYN bounded re-read")
+    load(client, cid, HEADER + ROWS)
+    before = _kept(cid)
+    seen = _seen_limits(monkeypatch)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert status(client, cid)["state"] == "current"
+    assert seen == [expected] and _limit() == "2.0 GiB"
+    assert db.con().execute("select current_setting('temp_directory')").fetchone() == ("",)
+    assert upgrade_reread.revert(cid)["state"] == "reverted"
+    assert _limit() == "2.0 GiB" and _kept(cid) == before

@@ -1,0 +1,104 @@
+"""Counterexamples of the external review's fourth pass of 2026-12-10 (on 11b0b52), synthetic, kept as the
+reviewer wrote them (tests/fixtures/mirror_fourth_review.json: one case per entry, its files imported in
+order; M8's two files as one folder). Expected counts follow the world axioms of 2026-12-11 (W2 a declared
+serial or reference names one transfer; W3/W3t 120 seconds between two ledgers' clocks; W5 a balance chain
+closed in time order misses no record): a pair folds and a trace step scores only on such proof. Where the
+reviewer allowed a fold that rests on order alone between ledgers that do not close (M7-outside, edge-121,
+edge-clock-reversal), each record now counts and waits with a dot: fewer folds, never a wrong one."""
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from test_cross_source_support import register
+from test_folder_evidence import accepted
+from test_mirror_second_review import flows, state, trace_step
+
+DATA = json.loads((Path(__file__).parent / "fixtures" / "mirror_fourth_review.json").read_text(encoding="utf-8"))
+
+
+def load(client, make_case, case):
+    cid = make_case(f"SYN fourth {case}")
+    members = []
+    for name, digest in DATA["cases"][case].items():
+        header, body = DATA["files"][digest]
+        raw = (DATA["headers"][header] + "\n" + body).encode("utf-8")
+        assert hashlib.sha256(raw).hexdigest()[:16] == digest
+        members.append((name, raw))
+    if case.startswith("M8"):
+        accepted(client, cid, members, scope_bank=None)
+    else:
+        for member in members:
+            register(client, cid, member)
+    return cid
+
+
+SAME_PAIR = {
+    # M1: two instructions, one row of each ledger: no number pairs them, no balance closes around them.
+    "M1-cut": (2, "200.00", 1), "M1-full": (2, "200.00", 0),
+    # M2: other-currency records give no coverage of the CNY ledger.
+    "M2-boundary": (2, "200.00", 1), "M2-usd": (6, "200.00", 1), "M2-full": (6, "200.00", 0),
+    # M3: batch, channel and template words name no transfer.
+    "M3-batch": (2, "200.00", 1), "M3-batch-full": (2, "200.00", 0), "M3-batch-text": (2, "200.00", 1),
+    "M3-generic": (2, "200.00", 1), "M3-cross-generic": (6, "204.00", 1), "M3-cross-channel": (6, "204.00", 1),
+    "M3-cross-control": (6, "204.00", 1), "M3-cross-full": (8, "404.00", 0),
+    # M4: a summary naming another payment's serial speaks against the pair the numbers chose.
+    "M4-window": (4, "80.00", 1), "M4-window-control": (4, "80.00", 1),
+    "M4-cross": (7, "304.00", 1), "M4-cross-control": (6, "204.00", 0),
+    # M5: a number is counted on the whole relation, records other rules settled included.
+    "M5-repeat": (7, "304.00", 1), "M5-full": (9, "504.00", 0), "M5-control": (7, "304.00", 1),
+    # M6: a coded summary the other ledger writes on another record points there.
+    "M6-wait": (7, "304.00", 1), "M6-control": (6, "204.00", 0),
+    # M7: a minute as written is the whole minute; fractions of a second count.
+    "M7-minute": (3, "300.00", 1), "M7-inside": (3, "300.00", 1), "M7-outside": (3, "300.00", 1),
+    "M7-120p8": (2, "200.00", 1), "M7-121": (2, "200.00", 1),
+    "M7-cross-ms": (4, "400.00", 1), "M7-cross-control": (4, "400.00", 1),
+    # M8: a record whose event facts conflict still competes.
+    "M8-conflict": (4, "401.00", 1), "M8-control": (4, "401.00", 1),
+    "M8-balanced": (4, "401.00", 1), "M8-balanced-control": (4, "401.00", 1),
+    # M9: accented Latin letters are code.
+    "M9-latin": (2, "200.00", 1), "M9-ascii": (2, "200.00", 1),
+    # S1: a far record of the other basis widens nothing near.
+    "S1-offset": (3, "300.00", 0), "S1-control": (3, "300.00", 0),
+    "edge-east-120": (3, "300.00", 1), "edge-east-121": (3, "300.00", 1), "edge-west-120": (3, "300.00", 1),
+    "edge-west-121": (3, "300.00", 1), "edge-date-reversal": (3, "300.00", 1), "edge-clock-reversal": (3, "300.00", 1),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SAME_PAIR))
+def test_same_pair_counts(client, make_case, case):
+    assert state(client, load(client, make_case, case)) == SAME_PAIR[case]
+
+
+@pytest.mark.parametrize("case,serial", [("M4-window", "SYN-P001"), ("M7-cross-ms", "SYN-LOCAL1")])
+def test_two_records_of_two_transfers_are_two_on_the_canvas(client, make_case, case, serial):
+    """The reviewer's selections: the two rows are two transfers, drawn as two."""
+    cid = load(client, make_case, case)
+    ids = sorted(int(item["id"]) for item in flows(client, cid) if item["trade_no"] == serial)
+    client.post("/api/track", json={"case_id": cid, "flow_ids": ids})
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert sum(edge["cnt"] for edge in graph["edges"]) == 2
+
+
+# (case, anchor, direction) -> (status, score, certain)
+TRACE = {
+    ("T1-target-near", "SYN-ANCHOR", "target"): ("pending", None, None),
+    ("T1-source-near", "SYN-ANCHOR", "source"): ("pending", None, None),
+    ("T1-target-far", "SYN-ANCHOR", "target"): ("proven", 95, None),
+    ("T1-source-far", "SYN-ANCHOR", "source"): ("proven", 95, None),
+    **{(case, anchor, direction): expected
+       for case, expected in (("T2-minute", ("pending", None, None)), ("T2-inside", ("pending", None, None)),
+                              ("T2-precise", ("proven", 100, "100.00")), ("T3-empty", ("pending", None, None)),
+                              ("T3-dated", ("pending", None, None)), ("T3-elsewhere", ("proven", 100, "100.00")),
+                              ("T4-bilateral", ("pending", None, None)), ("T4-identified", ("pending", None, None)),
+                              ("T4-outside", ("proven", 100, "100.00")))
+       for anchor, direction in (("SYN-IN", "target"), ("SYN-OUT", "source"))},
+}
+
+
+@pytest.mark.parametrize("case,anchor,direction", sorted(TRACE))
+def test_trace_scores(client, make_case, case, anchor, direction):
+    found = trace_step(client, load(client, make_case, case), anchor, direction)
+    proof = found.get("proof") or {}
+    assert (found["status"], proof.get("score"), proof.get("certain")) == TRACE[case, anchor, direction]

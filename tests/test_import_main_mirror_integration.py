@@ -25,7 +25,7 @@ def seed_tracked_source(client, database, make_case, flow_row, owners, *, second
     assert len(seconds) == len(owners)
     for index, owner in enumerate(owners):
         flow_id = insert_flow(database, cid, flow_row,
-                              trade_no=f"SYN-MAIN-{index}",
+                              trade_no=f"SYN-MAIN-{owners[:index].count(owner)}",
                               trade_time=datetime(2026, 1, 1, 10) + timedelta(seconds=seconds[index]),
                               payer_account="SYN-A", payee_account="SYN-B", amount=Decimal("100.00"),
                               currency="CNY", self_account=owner)
@@ -120,7 +120,7 @@ def test_graph_time_and_paths_fold_an_established_mirror_without_rewriting_sourc
 
 
 @pytest.mark.parametrize("endpoint", ["graph", "time", "paths"])
-def test_unproven_rows_cannot_consume_the_established_fifo_in_any_public_entry(
+def test_unproven_rows_cannot_consume_numbered_pairs_in_any_public_entry(
         client, database, make_case, flow_row, endpoint):
     owners = ["SYN-A", "", "SYN-C", "SYN-A", None, "SYN-B", "SYN-B"]
     cid, source_id, ids = seed_tracked_source(
@@ -128,7 +128,7 @@ def test_unproven_rows_cannot_consume_the_established_fifo_in_any_public_entry(
     before = source_snapshot(database, cid)
     value = request_entry(client, cid, endpoint)
     assert source_snapshot(database, cid) == before
-    # FIFO folds 0/120 and 110/220 without consuming unknown owners; the
+    # The shared serials fold 0/120 and 110/220 without consuming unknown owners; the
     # folds are not confirmed events (confirmed_event_count stays 0).
     assert fold_oracle(before["flows"]) == {ids[5], ids[6]}
     assert_public_observations(value, endpoint, source_id, ids, list(range(7)),
@@ -154,7 +154,7 @@ def test_window_keeps_each_unconfirmed_observation_at_its_original_time(
                           end="2026-01-01T10:00:00", include_undated=False)
     assert_public_observations(early, endpoint, source_id, ids, [0])
     # An unconfirmed opposite-side observation cannot be suppressed or have its
-    # provenance moved into the early window solely by the legacy FIFO rule.
+    # provenance moved into the early window because the two records fold.
     late = request_entry(client, cid, endpoint,
                          start="2026-01-01T10:01:59" if include_unknown else "2026-01-01T10:02:00",
                          end="2026-01-01T10:02:00", include_undated=False)

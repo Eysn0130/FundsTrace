@@ -125,9 +125,24 @@
     return {type:'context',surface,unresolvedOperations:accountActions?.operations(caseContext()) || [],caseId:String(state.caseId),name:state.cases.find(item=>String(item.id)===String(state.caseId))?.name || '当前案件',generation:state.caseGeneration,
       pendingImports:window.FundsImportWorkflow?.externalStatus?.(caseContext()) || [], desktopSources:!!window.FundsDesktopSources, navigationPending:!!busyOwner, revision, active:page===surface, retainedCaseIds:window.FundsWorkspaceSession.retainedCaseIds()};
   }
+  let analysisScheduled = false;
+  function loadAnalysis() {
+    if (!analysisFrame.getAttribute('src')) analysisFrame.src=`/analysis?embedded=1&case_id=${encodeURIComponent(state.caseId)}`;
+  }
   function ensureFrames() {
     if (!state.caseId || !state.cases.length) return;
-    if (page==='analysis' && !analysisFrame.getAttribute('src')) analysisFrame.src=`/analysis?embedded=1&case_id=${encodeURIComponent(state.caseId)}`;
+    if (page === 'analysis') loadAnalysis();
+    else if (window.FundsAgentStartup?.prewarm && window.requestIdleCallback && !analysisScheduled
+             && page === 'home' && !busyOwner && !analysisFrame.getAttribute('src')) {
+      // Reuse the same frame and its handshake. Loading reads the case summary only.
+      const { caseId, caseGeneration } = state;
+      analysisScheduled = true;
+      window.requestIdleCallback(() => {
+        analysisScheduled = false;
+        if (page === 'home' && !busyOwner && !state.graphLoading && state.cases.length
+            && state.caseId === caseId && state.caseGeneration === caseGeneration) loadAnalysis();
+      });
+    }
     if ((page==='cases' || page==='accounts') && !frame.getAttribute('src')) frame.src=`/workspace/?embedded=1&surface=${surface}&case_id=${encodeURIComponent(state.caseId)}`;
   }
   function sync(changed = false) {

@@ -12,12 +12,12 @@ from test_mirror_pending_groups import decide, name_pairs, refused_whole_same
 A, B = "SYN-A-0001", "SYN-B-0002"
 
 
-def out(name, *rows):
-    return ledger(name, [f"{stamp},{A},{B},借,{amount},{balance}" for stamp, amount, balance in rows])
+def out(name, *rows, numbered=False):
+    return ledger(name, [f"{stamp},{A},{B},借,{amount},{balance}" for stamp, amount, balance in rows], numbered=numbered)
 
 
-def into(name, *rows):
-    return ledger(name, [f"{stamp},{B},{A},贷,{amount},{balance}" for stamp, amount, balance in rows])
+def into(name, *rows, numbered=False):
+    return ledger(name, [f"{stamp},{B},{A},贷,{amount},{balance}" for stamp, amount, balance in rows], numbered=numbered)
 
 
 def canvas(client, cid):
@@ -77,9 +77,9 @@ def test_a_same_verdict_still_counts_once_after_later_imports(client, make_case)
     assert canvas(client, cid) == (3, "103.00", 0)
 
 
-def judged_pair(client, make_case, name, verdict, payer_row, payee_row):
+def judged_pair(client, make_case, name, verdict, payer_row, payee_row, *, numbered_payer=False):
     cid = make_case(name)
-    register(client, cid, out("payer.csv", payer_row))
+    register(client, cid, out("payer.csv", payer_row, numbered=numbered_payer))
     register(client, cid, into("payee.csv", payee_row))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
@@ -165,12 +165,12 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
 
 def test_a_rule_may_pair_a_judged_separate_record_with_another_record(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic separate verdict and a 120-second partner", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"), numbered_payer=True)
     assert canvas(client, cid) == (2, "200.00", 0)
     # A second incoming record 30 seconds after the outgoing one, not tracked.
     # The verdict only keeps 10:00:00 and 5 days later apart; the 120-second rule
     # pairs 10:00:00 with 10:00:30 as for any unjudged record.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
+    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), numbered=True))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-07 10:10:00": None}
     assert case_counted(client, cid) == (2, "200.00", 1)
@@ -184,14 +184,14 @@ def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make
     assert canvas(client, cid) == (1, "100.00", 0)
     # 30 seconds after the outgoing record, not tracked. The judged pair stays
     # locked; the new record finds no unjudged partner and counts on its own.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
+    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), numbered=True))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-07 10:10:00": "folded", "2026-01-02 10:00:30": None}
     assert canvas(client, cid) == (1, "100.00", 0)       # the judged transfer, counted once
     assert case_counted(client, cid) == (2, "200.00", 1)  # plus the new record
     assert decisions(cid) == [("same", "user")]
     # A new outgoing record pairs with the unjudged incoming one by rule.
-    register(client, cid, out("payer-more.csv", ("2026-01-02 10:00:40", "100.00", "800.00")))
+    register(client, cid, out("payer-more.csv", ("2026-01-02 10:00:40", "100.00", "800.00"), numbered=True))
     assert case_counted(client, cid) == (2, "200.00", 2)
     assert canvas(client, cid) == (1, "100.00", 0)
 

@@ -102,8 +102,8 @@ def test_different_order_numbers_of_one_shape_in_free_summaries_are_two_transfer
     assert "reference_conflict" not in group["facts"]
 
 
-def test_the_same_order_number_in_both_free_summaries_still_folds(client, make_case):
-    assert_counted(free_summary_orders(client, make_case, "PAY-0001", "PAY-0001"), 1, "100.00")
+def test_the_same_order_number_in_both_free_summaries_is_no_proof(client, make_case):
+    assert_counted(free_summary_orders(client, make_case, "PAY-0001", "PAY-0001"), 2, "200.00")
 
 
 @pytest.mark.parametrize("summaries", [
@@ -112,14 +112,16 @@ def test_the_same_order_number_in_both_free_summaries_still_folds(client, make_c
     ("转账 SYN-BANK-A-0001", "转入 SYN-BANK-B-7788"),  # different prefixes
     ("转账 TX0001", "转入 TX00077881"),  # one prefix, different lengths
 ])
-def test_two_banks_different_local_serials_still_fold_as_one_transfer(client, make_case, summaries):
+def test_different_local_serials_and_no_closing_records_leave_both_observations(client, make_case, summaries):
     payer, payee = summaries or ("", "")
     edge = canvas(client, make_case,
                   ordinary(transaction("SYN-A", **{"交易流水号": "SYN-BANK-A-0001", "交易时间": "2026-01-01 10:00:00",
                                                    **({"摘要": payer} if summaries else {})})),
                   ordinary(transaction("SYN-B", **{"交易流水号": "SYN-BANK-B-7788", "交易时间": "2026-01-01 10:00:01",
                                                    **({"摘要": payee} if summaries else {})})))
-    assert_counted(edge, 1, "100.00")
+    # v20 text gate: two summaries that both carry code characters and differ are no proof of one transfer,
+    # so each record counts and waits with a dot (measured on real cases: no fold held back by the gate).
+    assert_counted(edge, 2, "200.00")
 
 
 @pytest.mark.parametrize("previous", ["ledger-mirror-pairs-v4", "ledger-mirror-pairs-v5", "ledger-mirror-pairs-v6"])
@@ -155,7 +157,7 @@ def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(cli
     fresh, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert_counted(fresh, 2, "200.00")
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY == "ledger-mirror-pairs-v18"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY == "ledger-mirror-pairs-v22"
 
 
 def test_contradicting_orders_are_offered_for_judgment_with_a_low_score_and_the_reason(client, make_case, database):

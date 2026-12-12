@@ -303,7 +303,7 @@ def test_resolution_write_failure_rolls_back_whole_import_and_retry_is_explicit(
 def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
-            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T2", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
+            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T1", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", rows[:1])),
                            ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", rows[1:])),
                            ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}])),
@@ -333,13 +333,13 @@ def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mi
 def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_dedup(client, make_case):
     cid = make_case("Synthetic typed counterparty")
     a = transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B"})
-    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T2"})
+    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T1"})
     members = [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [a])),
                ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", [b])),
                ("accounts.csv", table("account", [account(card="SYN-CA", bank="Synthetic bank A"), account(number="SYN-B", card="SYN-CB", bank="Synthetic bank B")])),
                ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}]))]
     accepted(client, cid, members, scope_bank=None)
-    rows = sorted(client.get(f"/api/v1/cases/{cid}/flows").json()["items"], key=lambda row: row["trade_no"])
+    rows = sorted(client.get(f"/api/v1/cases/{cid}/flows").json()["items"], key=lambda row: row["raw_self_account"])
     assert rows[0]["payer_account"] == rows[1]["payer_account"]
     assert rows[0]["payee_account"] == rows[1]["payee_account"]
     assert rows[0]["raw_payee_account"] == "SYN-CB" and rows[1]["raw_payee_account"] == "SYN-B"
@@ -435,7 +435,7 @@ def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(clie
     from app import importer
     cid = make_case("Synthetic mixed policy")
     first = flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
-    second = flow_row(trade_no="SYN-L2", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
+    second = flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
     importer.commit_rows("historical.csv", "A", [first, second], case_id=cid)
     accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-UNRELATED")]))], scope_bank=None)
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
@@ -829,7 +829,7 @@ def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, 
     cid = make_case("Synthetic retained statistical policy")
     importer.commit_rows("historical.csv", "A", [
         flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
-        flow_row(trade_no="SYN-L2", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
     ], case_id=cid)
     _, auxiliary = accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-OTHER")]))], scope_bank=None)
     assert client.delete(f"/api/batches/{auxiliary['batch_id']}", params={"case_id": cid}).status_code == 200

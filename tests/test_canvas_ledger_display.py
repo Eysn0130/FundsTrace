@@ -89,6 +89,9 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
             "rule", "two_ledger_rule_same", 0, 0)
         assert answer["receipt"]["status"] == "pending"
         packet = answer["packet"]
+        rule = packet["facts"]["two_ledger_rule"]
+        assert rule["same_serial"] is True and "流水号相同" in rule["statement"]
+        assert rule["peer_id"] == peer
         assert len(packet["candidates"]) == 8 and packet["candidates"][0]["id"] == "F" + peer
         assert packet["facts"]["candidate_total"] == len(noise) + 1
         assert packet["facts"]["candidate_total_exact"] and packet["facts"]["more_candidates"]

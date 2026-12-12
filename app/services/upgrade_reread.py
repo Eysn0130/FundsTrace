@@ -12,6 +12,7 @@ not been written since. Originals and receipts are never changed. See
 docs/import-lifecycle.md「升级后自动重读」.
 """
 import datetime as dt
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -62,13 +63,25 @@ from .cases import ServiceError
 #      uniform bank query-feedback families included. Recorded only where a
 #      header has a column it reads otherwise; sources imported before this
 #      generation are read again here.
-REREAD_GENERATION = 6
+#   7  the same-ledger repeat reading same-ledger-repeat-v1 (I7, ruling of
+#      2026-12-10): rows of one own ledger at one moment, equal in every
+#      original cell and mapped fact, whose balance covers one posting only (one
+#      closing solution), are written as duplicates of the kept row. Recorded
+#      only where it wrote such a row; sources imported before this
+#      generation are read again here.
+#   8  unit-statement-reading-v1 (R1): distinguish narrative remarks from
+#      claims of monetary scale and scope in tables and archive members.
+#   9  currency interpretation 7: preserve the currency value of an account
+#      block aligned with a ledger's time and amount columns.
+#  10  table-structure-reading-v3: verify additional literal direction and
+#      own/counterparty identity headings against their region's transaction rows.
+REREAD_GENERATION = 10
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {6: "1cf7c3c1b464b48b8698ff2b0ae6a268"}
+READINGS_PINNED = {10: "c2444a5084b33e4c1a4a6a24307d40ac"}
 
 
 def readings_digest():
@@ -96,7 +109,7 @@ def current_readings(parser_version, *, amount_sign=None):
     is read again, whatever generation its import used.
 
     It states the tests the write makes (table_import.source_readings): the
-    structure reading for its profiles; the cell reading for every table and
+    structure reading for its profiles; the cell and unit-statement readings for every table and
     archive parse (table_import.parse and table_archive's parse set it); the
     duplicate reading for the profiles importer.reading_profiles names, whose
     commit always captures number members (held_rows, NUMBER_MEMBERS in the
@@ -106,6 +119,7 @@ def current_readings(parser_version, *, amount_sign=None):
     overrides, as the readings digest does).
     """
     from app import importer, table_amount_sign, table_archive, table_import, table_structure_reading
+    from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
     if parser_version in table_import.READING_PROFILES:
@@ -113,6 +127,7 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in importer.reading_profiles("posting_identity"):
         readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
+        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING
@@ -127,7 +142,7 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import identity_complement, long_number_reading, table_import, table_structure_reading
+    from app import identity_complement, long_number_reading, same_ledger_repeat, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
@@ -135,6 +150,7 @@ def _data_readings():
             trial_trace_decision.MEANING_READING: lambda value: value == trial_trace_decision.MEANING_EXTRACTOR,
             long_number_reading.RECEIPT_KEY: lambda value: value == long_number_reading.POLICY,
             identity_complement.RECEIPT_KEY: lambda value: value == identity_complement.POLICY,
+            same_ledger_repeat.RECEIPT_KEY: lambda value: value == same_ledger_repeat.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
@@ -144,7 +160,8 @@ def read_otherwise(recorded, parser_version):
     Every reading the profile records (``current_readings``) must be recorded
     at its current version; a reading recorded only when the rows needed it
     (``_data_readings``: balance, balance meaning, long numbers, the
-    same-class identity reading, the table decoding of a family table) must name the version this program writes.
+    same-class identity reading, same-ledger repeats, the table decoding of a family
+    table) must name the version this program writes.
     Anything else recorded is a reading this program no longer records.
     """
     if recorded is None:
@@ -421,13 +438,34 @@ def _drop_temp():
 
 def _release(error=None):
     """Drop the comparison tables. A failure to drop them never hides the error that ended
-    the write (an aborted transaction refuses every statement): it is recorded on its own."""
+    the write. When that error aborted the write's transaction (an engine error such as an
+    out-of-memory inside a query), the transaction refuses every statement: the tables are
+    then dropped after its rollback (``_after_rollback``), never recorded as a second failure."""
     try:
         _drop_temp()
-    except Exception as cleanup:
+    except Exception:
         if error is None:
             raise
+
+
+def _after_rollback():
+    """After a failed write rolled back: drop what the aborted transaction could not.
+    A failure here is a real second failure and is recorded on its own."""
+    try:
+        with db._lock:
+            _drop_temp()
+    except Exception as cleanup:
         diagnostics.record("import_failed", error=cleanup, code="upgrade_reread_cleanup_failed")
+
+
+@contextlib.contextmanager
+def _rolled_back_cleanly():
+    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
+    try:
+        yield
+    except BaseException:
+        _after_rollback()
+        raise
 
 
 def _fact_of(row):
@@ -498,6 +536,42 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
+    # A re-read can fold repeated prints or separate genuine movements a
+    # former balance shortcut merged (I7). Each row still has a flow of the
+    # same facts, so none is unmatched above. Count the net change over each
+    # connected set of before/after flows. One-to-one pairs need no adjustment.
+    pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
+                cast(cast(b.amount as decimal(38,2)) as varchar) amount
+            from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
+              and b.fact_digest is not distinct from a.fact_digest),
+            bd as (select bid from pairs group by bid having count(*) > 1),
+            ad as (select aid from pairs group by aid having count(*) > 1)
+        select * from pairs where bid in (select bid from bd) or aid in (select aid from ad)""")
+    parent = {}
+
+    def find(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for pair in pairs:
+        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
+        if left != right:
+            parent[left] = right
+    components = {}
+    for pair in pairs:
+        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
+                                                                "amount": Decimal(pair["amount"])})
+        entry["b"].add(pair["bid"])
+        entry["a"].add(pair["aid"])
+    adjustments = []
+    for entry in components.values():
+        delta = len(entry["a"]) - len(entry["b"])
+        if delta:
+            kind = "added" if delta > 0 else "removed"
+            counts[kind] += abs(delta)
+            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
@@ -513,6 +587,11 @@ def _diff():
         entry[row["kind"]] += row["n"]
         if row["kind"] in ("added", "removed"):
             entry[f"{row['kind']}_amount"] += Decimal(row["total"])
+    for currency, kind, count, amount in adjustments:
+        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
+                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry[kind] += count
+        entry[f"{kind}_amount"] += amount
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
@@ -944,7 +1023,9 @@ def reread_case(case_id):
             staging = directory
             with db.transaction():
                 _set(case_id, staging_dir=str(staging))
-        with db.import_transaction():
+        # The write keeps the case's new and withdrawn rows in one transaction: it runs under
+        # the memory headroom (db.memory_headroom), reset whichever way it ends.
+        with db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(), db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
@@ -1390,7 +1471,7 @@ def _summary_text(summary):
 def revert(case_id):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
-    with db.import_transaction():
+    with db.memory_headroom("upgrade_reread_revert"), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:
@@ -1407,30 +1488,30 @@ def revert(case_id):
         mapping = _quoted(directory / (row.get("mapping_file") or "mapping.parquet"))
         db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
              [case_id])
-        try:
-            for table in manifest["tables"]:
-                if table == "tracked_flows":
-                    continue
-                db.x(f'delete from "{table}" where case_id=?', [case_id])
-                db.con().execute(f'insert into "{table}" by name select * from read_parquet({_quoted(directory / (table + ".parquet"))})')
-            # Canvas references: the snapshot's, and those added since on the restored flows;
-            # never onto a canvas deleted since. The layout itself stays.
-            db.x("delete from tracked_flows where case_id=?", [case_id])
-            db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
-                select ?, t.flow_id, t.canvas_id, t.tracked_at from read_parquet({_quoted(directory / 'tracked_flows.parquet')}) t
-                where exists (select 1 from flows f where f.case_id=? and f.id=t.flow_id)
-                  and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
-                 [case_id, case_id, case_id])
-            db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
-                select ?, coalesce(m.old_id, t.flow_id), t.canvas_id, t.tracked_at
-                from reread_tracked t left join read_parquet({mapping}) m on m.new_id=t.flow_id
-                where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
-                  and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
-                 [case_id, case_id, case_id])
-            _remap_canvases(case_id, lambda ids: {row["new_id"]: row["old_id"] for row in db.q_raw(
-                f"select new_id,old_id from read_parquet({mapping}) where new_id in (select unnest(?::bigint[]))", [ids])})
-        finally:
-            db.con().execute("drop table if exists reread_tracked")
+        # A failure leaves reread_tracked to the rollback's cleanup (_rolled_back_cleanly):
+        # dropping it inside an aborted transaction would hide the error that ended the write.
+        for table in manifest["tables"]:
+            if table == "tracked_flows":
+                continue
+            db.x(f'delete from "{table}" where case_id=?', [case_id])
+            db.con().execute(f'insert into "{table}" by name select * from read_parquet({_quoted(directory / (table + ".parquet"))})')
+        # Canvas references: the snapshot's, and those added since on the restored flows;
+        # never onto a canvas deleted since. The layout itself stays.
+        db.x("delete from tracked_flows where case_id=?", [case_id])
+        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
+            select ?, t.flow_id, t.canvas_id, t.tracked_at from read_parquet({_quoted(directory / 'tracked_flows.parquet')}) t
+            where exists (select 1 from flows f where f.case_id=? and f.id=t.flow_id)
+              and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
+             [case_id, case_id, case_id])
+        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
+            select ?, coalesce(m.old_id, t.flow_id), t.canvas_id, t.tracked_at
+            from reread_tracked t left join read_parquet({mapping}) m on m.new_id=t.flow_id
+            where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
+              and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
+             [case_id, case_id, case_id])
+        _remap_canvases(case_id, lambda ids: {row["new_id"]: row["old_id"] for row in db.q_raw(
+            f"select new_id,old_id from read_parquet({mapping}) where new_id in (select unnest(?::bigint[]))", [ids])})
+        db.con().execute("drop table if exists reread_tracked")
         summary = json.loads(row["summary_json"])
         for session in db.q_raw("select import_id,request_json from import_sessions where case_id=? and import_id in "
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):

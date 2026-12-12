@@ -1,10 +1,9 @@
 """Read-only evidence tools for the trace review steps (2+1, 资金追踪).
 
 A trace question asks where money that arrived in an account went next. These
-tools restate what the account's own ledger books after the arrival; amounts
-are never added up here (trace amounts come only from principal_ledger's
-evidence calculation), so a list says which rows exist, not how much of the
-arrival each carries.
+tools restate what the account's own ledger books after the arrival. A
+balance recount compares recorded movements with changes in the displayed
+balance; it never assigns any share of the arrival to a particular payment.
 
 `window_outflows` lists the account's outflows from the arrival to the end of
 a closed window, in the ledger's own time order, and counts the other
@@ -15,10 +14,10 @@ from datetime import timedelta
 from typing import Mapping, NamedTuple
 
 from .evidence import Finding, Tool, Unavailable
-from .evidence_pair import (ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _when,
-                            _written)
+from .evidence_pair import (ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _span,
+                            _valid_id, _when, _written)
 
-VERSION = "evidence-trace-v1"
+VERSION = "evidence-trace-v2"
 LIST = 1_500
 WINDOWS = {"day": ("当天", timedelta(days=0)), "3days": ("3天内", timedelta(days=2)),
            "7days": ("7天内", timedelta(days=6))}
@@ -44,9 +43,11 @@ def _after(arrival, row):
         return "undated_arrival"
     if row.day_only:
         return "undated"
-    if row.time.replace(microsecond=0) == arrival.time.replace(microsecond=0):
-        return "same"
-    return "after" if row.time > arrival.time else None
+    low, high = _span(arrival)
+    first, last = _span(row)
+    if first <= high and low <= last:
+        return "overlap" if arrival.minute_only or row.minute_only else "same"
+    return "after" if first > high else None
 
 
 def _day(row, arrival):
@@ -54,23 +55,29 @@ def _day(row, arrival):
     offset, beside an arrival with one, is moved to the arrival's offset first (two offsets write different days
     for one instant); any other row counts on the day it writes."""
     if row.utc and arrival.utc:
-        return (row.time + (arrival.wall - arrival.time)).date()
+        from ...mirror_pairs import _clamped
+        return _clamped(row.time, arrival.wall - arrival.time).date()
     return row.wall.date()
 
 
-_MARK = {"after": "", "same": "（同一时刻）", "undated_arrival": "（到账仅日期，先后不定）",
+_MARK = {"after": "", "same": "（同一时刻）", "overlap": "（时间范围重叠，先后不定）", "undated_arrival": "（到账仅日期，先后不定）",
          "undated": "（仅日期，先后不定）", "other_basis": "（时间基准不同，先后不可比）"}
 
 
-def window_outflows(ledger, window):
-    """The ledger's outflows from the arrival to the window's end, and how many other arrivals fall between."""
+def _window(ledger, window):
     if not isinstance(window, str) or window not in WINDOWS:
         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
     label, span = WINDOWS[window]
     arrival = ledger.arrival
     placed = [(row, _after(arrival, row)) for row in ledger.rows
               if row.id != arrival.id and 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days]
-    placed = [(row, where) for row, where in placed if where is not None]
+    return label, [(row, where) for row, where in placed if where is not None]
+
+
+def window_outflows(ledger, window):
+    """The ledger's outflows from the arrival to the window's end, and how many other arrivals fall between."""
+    arrival = ledger.arrival
+    label, placed = _window(ledger, window)
     out = [(row, where) for row, where in placed if row.way == "out"]
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
     unordered = sum(1 for _row, where in arrivals if where != "after")
@@ -85,11 +92,71 @@ def window_outflows(ledger, window):
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"outflows": len(out), "equal_amount": equal, "other_arrivals": len(arrivals),
                "arrivals_order_unknown": unordered,
-               "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival")),
+               "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival", "overlap")),
                "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
                "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
     cited = tuple(row.source for row in (arrival, *(row for row, _where in out[:shown])) if row.source)
     return Finding(text, numbers, cited, cut)
+
+
+def balance_recount(case_id, ledger, window):
+    """Arithmetic on consecutive observations only. A source chain link is checked separately."""
+    from ... import balance_chain
+    from ...money import money_decimal, money_string
+
+    label, placed = _window(ledger, window)
+    arrival = ledger.arrival
+    rows = [arrival, *(item for item, _ in placed)]
+    if not arrival.account or not arrival.currency or not all(row.source for row in rows):
+        raise Unavailable("source_unavailable")
+    # A broad timestamp may overlap several more precise ones. Neither a tie nor
+    # the physical order chosen for display establishes adjacency in time.
+    mixed = any(row.utc != arrival.utc for row in rows)
+    unordered, latest = set(), None
+    for row in sorted(rows, key=_order):
+        low, high = _span(row)
+        if latest and low <= latest[0]:
+            unordered.update((latest[1], row.id))
+        if not latest or high > latest[0]:
+            latest = high, row.id
+
+    evidence = balance_chain.ledger_evidence(case_id, [row.id for row in rows])
+    numbers = {"steps": len(placed), "matches": 0, "mismatches": 0, "unknown": 0, "chain_links": 0}
+    parts = []
+    for before, row in zip(rows, rows[1:]):
+        if mixed or row.id in unordered or before.id in unordered:
+            result = "时间基准不同，先后不定" if mixed else "时间范围重叠，先后不定"
+        elif row.balance is None or before.balance is None:
+            result = "余额缺失，无法复算"
+        elif row.amount is None or row.way not in ("in", "out"):
+            result = "金额或方向不明，无法复算"
+        else:
+            opening, change = money_decimal(before.balance), money_decimal(row.amount)
+            expected = opening + change if row.way == "in" else opening - change
+            match = expected == money_decimal(row.balance)
+            numbers["matches" if match else "mismatches"] += 1
+            first, last = (evidence.get(item.id, {}) for item in (before, row))
+            # A second source can also support a flow. Only report a proven link when
+            # the two positions we actually cite are in the same supporting member.
+            linked = (match and before.member == row.member and before.source[0] == row.source[0]
+                      and first.get("source_ids") == last.get("source_ids") == [row.source[0]]
+                      and set(first.get("order_scopes", ())).intersection(last.get("order_scopes", ()))
+                      and int(last["posting_order"]) == int(first["posting_order"]) + 1)
+            if linked:
+                numbers["chain_links"] += 1
+            result = (f"{before.balance}{'+' if row.way == 'in' else '−'}{row.amount}={money_string(expected)}，"
+                      + ("与记录相符" if match else f"与记录余额{row.balance}不符")
+                      + ("，来源余额链相接" if linked else ""))
+            parts.append(f"；{_when(row)} {result}")
+            continue
+        numbers["unknown"] += 1
+        parts.append(f"；{_when(row)} {result}")
+    head = (f"{label}本账{arrival.currency}相邻记录复算，{numbers['matches']}步相符，"
+            f"{numbers['mismatches']}步不符，{numbers['unknown']}步无法确定。仅核账面变化。"
+            f"到账{_when(arrival)}" + (f"后余额{arrival.balance}" if arrival.balance is not None else "余额缺失"))
+    text, cut, shown = _fit(head, parts, lambda n: f"（另{n}步未列）" if n else "。", LIST)
+    numbers["listed"] = shown
+    return Finding(text, numbers, tuple(row.source for row in rows[:shown + 1]), cut)
 
 
 # --- reading a bound arrival from the case ----------------------------------
@@ -114,21 +181,24 @@ def load(case_id, anchor_id):
         raise Unavailable("not_an_arrival")
     # Two days either side: moved to the arrival's offset, a row of another offset can count up to two days
     # away from the day it writes.
-    first = arrival.wall.date() - timedelta(days=2)
+    from ...mirror_pairs import _clamped
+    first = _clamped(arrival.wall, -timedelta(days=2)).date()
+    last = _clamped(arrival.wall, max(span for _label, span in WINDOWS.values()) + timedelta(days=2)).date()
     rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
         and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit {_MOST_ROWS + 1}""",
-                    [case_id, arrival.account, arrival.currency, first,
-                     first + max(span for _label, span in WINDOWS.values()) + timedelta(days=4)])
+                    [case_id, arrival.account, arrival.currency, first, last])
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
     return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)))
 
 
 def _read(binding):
+    if not isinstance(binding, Mapping):
+        raise Unavailable("binding_invalid")
     case_id, anchor, revision = binding.get("case_id"), binding.get("anchor_id"), binding.get("analysis_revision")
-    if (not isinstance(case_id, int) or isinstance(case_id, bool) or not isinstance(anchor, str)
-            or not (anchor.isascii() and anchor.isdigit()) or not isinstance(revision, str)):
+    if (type(case_id) is not int or not 0 < case_id < 2 ** 63 or not _valid_id(anchor)
+            or not isinstance(revision, str)):
         raise Unavailable("binding_invalid")
     if _revision(case_id) != revision:
         raise Unavailable("stale")
@@ -140,8 +210,9 @@ def _read(binding):
 
 # --- the two exits -----------------------------------------------------------
 
-_TARGETS = {"window_outflows": ("window",)}
-DESCRIPTIONS = {"window_outflows": "列出收入到账后，本账本在所选时间窗（当天、3天内、7天内）里的各笔流出，"
+_TARGETS = {"window_outflows": ("window",), "balance_recount": ("window",)}
+DESCRIPTIONS = {"balance_recount": "按本账同币种记录逐笔复算到账后的余额变化，说明相符、不符和无法确定的步骤，不分配本金。",
+                "window_outflows": "列出收入到账后，本账本在所选时间窗（当天、3天内、7天内）里的各笔流出，"
                                    "并数出其间另有几笔收入；不计算金额。"}
 
 
@@ -165,6 +236,14 @@ def check(name, target):
 def _run(name):
     def run(binding, target):
         found = check(name, target)
+        if name == "balance_recount":
+            from ... import db
+            with db.read_lock():
+                ledger = _read(binding)
+                result = balance_recount(binding["case_id"], ledger, **found)
+                if _revision(binding["case_id"]) != binding["analysis_revision"]:
+                    raise Unavailable("stale")
+                return result
         return window_outflows(_read(binding), **found)
     return run
 

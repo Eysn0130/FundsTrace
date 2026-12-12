@@ -1914,3 +1914,80 @@ def test_generation_6_leaves_an_original_mapped_otherwise_for_review(client, dat
     assert facts(database, cid) == before
     [waiting] = status(client, cid)["needs_review"]
     assert waiting["reason"] == "reread_needs_review"
+
+
+def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receipts(client, database, make_case, monkeypatch):
+    """Synthetic earlier readers in one case. I1, I7 and R1 have independent source labels.
+    The currency rule must also re-read generation 8, even though its source labels are current."""
+    from app import identity_complement, same_ledger_repeat, unit_statement_reading
+    from test_cross_source_support import cold_reopen, funds
+    from test_default_currency import _aligned_block, _encode
+    from test_identity_complement import HEAD, R2_ROWS, lines
+    from test_note_unit_statement_form import astra_table
+    from test_same_ledger_repeat import TWICE
+    from test_table_currency_region_lifecycle import receipt
+
+    cid = make_case("Synthetic generations 6 through 8")
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    originals = {}
+    for generation, name, payload in [
+            (6, "SYN-I1.csv", lines(HEAD, *R2_ROWS)),
+            (7, "SYN-I7.csv", TWICE),
+            (7, "SYN-R1.csv", astra_table("可用余额以银行系统记录为准", "备注")),
+            (8, "SYN-FX.csv", _encode(_aligned_block(), ".csv"))]:
+        with monkeypatch.context() as old:
+            old.setattr(upgrade_reread, "REREAD_GENERATION", generation)
+            old.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
+            old.setattr(table_import, "_account_currency_row", lambda *args: False)
+            gates = dict(imports._READING_GATES)
+            if generation < 8:
+                old.setattr(unit_statement_reading, "active", lambda: False)
+                gates.pop(unit_statement_reading.RECEIPT_KEY)
+            if generation < 7:
+                gates.pop(same_ledger_repeat.RECEIPT_KEY)
+            old.setattr(imports, "_READING_GATES", gates)
+            source = load(client, cid, payload, name)
+            originals[name] = source, receipt(client, cid, source)
+    assert originals["SYN-I1.csv"][1]["readings"]["identity_complement"] == identity_complement.POLICY
+    assert originals["SYN-I7.csv"][1]["readings"]["same_ledger_repeat"] == same_ledger_repeat.POLICY
+    assert originals["SYN-FX.csv"][1]["readings"]["unit_statement"] == unit_statement_reading.POLICY
+    assert {name for name, (_, result) in originals.items() if "unit_statement" in result["readings"]} == {"SYN-FX.csv"}
+    assert funds(client, cid) == (7, [{"currency": "CNY", "amount": "1273.08"}])
+    cold_reopen(database)
+    candidates = upgrade_reread._eligible(cid)
+    assert {entry["import_id"] for entry in candidates} == {source for source, _ in originals.values()}
+    requests = [json.loads(entry["request_json"]) for entry in candidates]
+    assert {request[imports.GENERATION_KEY] for request in requests} == {6, 7, 8}
+    for request in requests:
+        generation = request[imports.GENERATION_KEY]
+        assert request[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == 6
+        assert ("same_ledger_repeat" in request[imports.READINGS_KEY]) is (generation >= 7)
+        assert ("unit_statement" in request[imports.READINGS_KEY]) is (generation >= 8)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["generation"] == upgrade_reread.REREAD_GENERATION, current
+    [held] = current["needs_review"]
+    assert (held["source_id"], held["reason"]) == (originals["SYN-FX.csv"][0], "reread_needs_review")
+    assert (current["summary"]["added"], current["summary"]["by_currency"][0]["added_amount"]) == (2, "5.00")
+    cold_reopen(database)
+    assert funds(client, cid) == (9, [{"currency": "CNY", "amount": "1278.08"}])
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    active = database.q_raw("""select s.filename,s.parser_version,s.readings_json from import_sources s
+        join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
+    assert {entry["filename"] for entry in active} == originals.keys()
+    assert all(not upgrade_reread.read_otherwise(json.loads(row["readings_json"]), row["parser_version"]) for row in active)
+    labels = {row["filename"]: json.loads(row["readings_json"]) for row in active}
+    assert labels["SYN-I1.csv"]["identity_complement"] == identity_complement.POLICY
+    assert labels["SYN-I7.csv"]["same_ledger_repeat"] == same_ledger_repeat.POLICY
+    assert all(item["unit_statement"] == unit_statement_reading.POLICY for item in labels.values())
+    for source, result in originals.values():
+        assert receipt(client, cid, source) == result
+    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    assert reverted.status_code == 200 and reverted.json()["state"] == "reverted", reverted.text
+    assert funds(client, cid) == (7, [{"currency": "CNY", "amount": "1273.08"}])
+    for source, result in originals.values():
+        assert receipt(client, cid, source) == result
+    restored = database.q_raw("""select s.source_id,s.readings_json from import_sources s
+        join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
+    assert {item["source_id"]: json.loads(item["readings_json"]) for item in restored} == {
+        source: result["readings"] for source, result in originals.values()}

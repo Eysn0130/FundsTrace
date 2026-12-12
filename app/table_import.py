@@ -30,7 +30,7 @@ import zipfile
 from .importer import FIELD_SYNONYMS, READING_SYNONYMS, _row_key
 from . import money
 from .table_mapping import (
-    ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
+    ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
@@ -38,8 +38,10 @@ from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
 from . import long_number_reading
+from . import unit_statement_reading
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
+from . import same_ledger_repeat
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -1269,6 +1271,17 @@ def _money_cell(value):
     return bool(_MONEY_TEXT.match(text))
 
 
+def _account_currency_row(headings, row):
+    """An account block's value row, even if 开户日期 and 余额 look like a transaction.
+
+    Keep it only under the block's own currency heading. A foreign name
+    in an ordinary transaction's summary does not describe the sheet.
+    """
+    names = [_norm(_simplified(_text(cell))) for cell in headings]
+    return bool(_BLOCK_LABELS.intersection(names) and any(
+        _currency_heading(name) and _text(value) for name, value in zip(names, row or ())))
+
+
 def _note_row(row):
     """A copy of a non-transaction row kept for the currency-note reading.
 
@@ -1372,6 +1385,8 @@ for _field in set(FIELD_SYNONYMS) | set(_EXTRA):
 _ALIASES["currency"].discard(_norm("钞汇标志"))
 # Further spellings read only under table_structure_reading (F21).
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
+_ORDINARY_ROLES = {_norm(word): field for field, words in ORDINARY_ROLES.items() for word in words}
+_DECLARED_DC = frozenset((_norm(table_source_roles.CODED_BANK_DIRECTION), _norm("借贷方向“D”-借“C”-贷")))
 _READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items() if field == "trade_time")
 _PAYMENT_ACCOUNT_HEADINGS = frozenset(_norm(word) for word in ("支付账号", "支付账户", "支付账户号"))
 _QUERY_OWNER_HEADINGS = {_norm("查询卡号"): "self_card", _norm("查询账号"): "self_account", _norm("查询帐号"): "self_account"}
@@ -1459,7 +1474,9 @@ _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
-                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD})
+                            identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
+                            # The proof of a row written as a same-ledger repeat (I7).
+                            same_ledger_repeat.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -2003,7 +2020,105 @@ def _declared_deposit_column(headers, candidates):
     return deposits[0]
 
 
-def _candidates(headers, profile=IDENTITY_PROFILE):
+def _ordinary_value(field, heading, cell):
+    """A comparable literal under this exact v3 label, or None when its role is unsupported."""
+    value = _text(cell)
+    if not value:
+        return None
+    if field == "direction":
+        marker = _enum(value)
+        if heading in _DECLARED_DC and marker not in {"d", "c", "借", "贷"}:
+            return table_source_roles.CODED_BANK_DIRECTIONS.get(value)
+        return "in" if marker in _IN else "out" if marker in _OUT else None
+    if field in ACCOUNT_CARD_FIELDS:
+        key = _spelling_key(value)
+        return value if key and key.isdigit() and _literal_identity(value) and not _date_digits(key) else None
+    if (any(c.isalpha() for c in value) and not any(c.isdigit() for c in value)
+            and _enum(value) not in {"未知", "无", "空", "null", "none", "na", "n/a"}):
+        return value
+    return None
+
+
+def _ordinary_role_columns(headers, profile, found, region_rows):
+    """Validate exact v3 headings against this region, never rows of the next table."""
+    amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
+    if not found.get("trade_time") or not amounts or any(
+            found.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name")):
+        return
+    names = [_norm(_text(header)) for header in headers]
+    pending = defaultdict(list)
+    for index, name in enumerate(names):
+        if field := _ORDINARY_ROLES.get(name):
+            pending[field].append(index)
+    # A split column or an existing marker already supplies direction.
+    # Competing markers are checks only, never a mapping or an input to
+    # the amount-sign reading. Keep them with the original monetary column.
+    markers = pending.get("direction", ())
+    if markers and (found.get("direction") or found.get("income_amt") or found.get("expense_amt")
+                    or len(markers) > 1):
+        amounts[0]["ordinary_direction_checks"] = tuple((index, names[index]) for index in markers)
+        pending.pop("direction")
+    if not found.get("amount"):
+        return
+    if "核算账号" in names and {"产品号", "产品编号"}.intersection(names):
+        pending.pop("self_account", None)
+    if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or _QUERY_OWNER_HEADINGS.keys() & set(names):
+        for field in ("self_account", "self_card", "self_name"):
+            pending.pop(field, None)
+    # A column already chosen by the earlier rules keeps its position. Another
+    # explicit label of that role can contradict a row, never fill a blank in it.
+    for field in pending.keys() & found.keys():
+        columns = pending.pop(field)
+        for item in found[field]:
+            if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
+                continue
+            item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
+    choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
+    if not choices:
+        return
+    # A new own identifier cannot turn a source-only table with competing
+    # or mixed counterparty instruments into an ordinary ledger. That requires
+    # the separate endpoint contract, whose selection precedes this reading.
+    if not (found.get("self_account") or found.get("self_card")) and any(
+            counter_instrument_role(name) in {"card", "mixed", "query", "history", "possible"}
+            and name not in _ORDINARY_ROLES for name in names):
+        return
+    rows, first = region_rows
+    seen = set()
+    for pos in range(first, len(rows)):
+        row = rows[pos]
+        if not row:
+            continue
+        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        if len(row) != len(headers) or not any(_money(_value(row, item), item)[0] is not None for item in found["amount"]):
+            continue
+        for index, field in tuple(choices.items()):
+            value = _text(row[index])
+            if not value:
+                continue
+            if _ordinary_value(field, names[index], value) is not None:
+                seen.add(index)
+            else:
+                del choices[index]
+        if not choices:
+            return
+    usable = {field: index for index, field in choices.items() if index in seen}
+    roles = set(found) | set(usable)
+    if not (roles & {"self_account", "self_card"} and roles & {"direction", "income_amt", "expense_amt"}):
+        return
+    for field, index in usable.items():
+        if field.startswith("self_") and not names[index].startswith("本人") and not roles.intersection(
+                {"counter_account", "counter_card", "counter_name"}):
+            continue
+        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
+                         "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
+                         "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC}]
+
+
+def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
     reading = table_structure_reading.active() and profile in READING_PROFILES
@@ -2111,6 +2226,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
         found = {field: items for field, items in found.items() if field in _DIRECT_POSTING_FIELDS}
     if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
         _paired_split_columns(headers, found, profile)
+    if reading and not query_owner and region_rows is not None and table_structure_reading.role_headers():
+        _ordinary_role_columns(headers, profile, found, region_rows)
     if reading:
         _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
     elif identity_complement.active() and _identity_family(headers, profile):
@@ -4540,6 +4657,7 @@ def source_readings(plan):
         # A registered description's balance meaning was read by this extractor.
         readings[trial_trace_decision.MEANING_READING] = meaning
     readings.update(long_number_reading.readings_of(plan))
+    readings.update(unit_statement_reading.readings_of(plan))
     readings.update(identity_complement.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
@@ -4551,6 +4669,9 @@ def source_readings(plan):
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
+    if plan.get(same_ledger_repeat.PLAN_KEY):
+        # Recorded only where the reading wrote a row as a same-ledger repeat (I7).
+        readings[same_ledger_repeat.RECEIPT_KEY] = same_ledger_repeat.POLICY
     return readings
 
 
@@ -4778,7 +4899,13 @@ def _field(row, candidates, name, issues, *, normalize=None):
                             issues.append("unsupported_identity_format")
                 except (ValueError, OverflowError):
                     issues.append("unsafe_account_number")
-        values.append(_text(value))
+        text = _text(value)
+        if text and candidate.get("ordinary_checks"):
+            for index, heading in candidate["ordinary_checks"]:
+                other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
+                if other and not (_same_identity(text, other) if name in ACCOUNT_CARD_FIELDS else text == other):
+                    issues.append("conflicting_field")
+        values.append(text)
     nonempty = [value for value in values if value]
     compare = [normalize(value) if normalize else value for value in nonempty]
     if len(set(compare)) > 1:
@@ -5938,7 +6065,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     flag_code = None
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
-        if candidate.get("coded_bank_csv"):
+        if candidate.get("coded_bank_csv") or (candidate.get("declared_dc")
+                                               and _text(raw) in table_source_roles.CODED_BANK_DIRECTIONS):
             marker = _text(raw)
             if declared := table_source_roles.CODED_BANK_DIRECTIONS.get(marker):
                 direction_values.append(declared)
@@ -5967,7 +6095,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             _sign_used(amount_sign, "flag_code")
         elif value:
             issues.append("invalid_direction")
-    if len(set(direction_values)) > 1:
+    checks = ()
+    if mode == "B":
+        for field in ("income_amt", "expense_amt", "amount"):
+            items = candidates.get(field)
+            if items and (checks := items[0].get("ordinary_direction_checks", ())):
+                break
+    other_directions = {_ordinary_value("direction", heading, row[index]) for index, heading in checks
+                        if index < len(row)} - {None} if checks else ()
+    if len(set(direction_values).union(other_directions)) > 1:
         issues.append("conflicting_direction")
     direction = direction_values[0] if direction_values else None
     explicit_direction = direction
@@ -6203,6 +6339,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             sign["witness"] = witness
         if mode == "B" and not direction and amount != 0:
             issues.append("invalid_direction" if unproved_payment_marker else "missing_direction")
+    # Compare only after the normal split/sign/chain reading has resolved
+    # direction. In particular a negative split amount can be mere notation.
+    if direction and other_directions and any(value != direction for value in other_directions):
+        issues.append("conflicting_direction")
     if sign is not None and not coded_native and sign["status"] != table_amount_sign.DECIDED:
         # A flag against its 收入/支出 column keeps the established code.
         # The strict reversal pairing of a registered archive reads its
@@ -6368,7 +6508,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         raw_direction = next((_text(_value(row, item)) for item in candidates.get("direction", [])
                               if _text(_value(row, item))), "")
         if raw_direction in table_source_roles.CODED_BANK_DIRECTIONS and any(
-                item.get("coded_bank_csv") for item in candidates.get("direction", ())):
+                item.get("coded_bank_csv") or item.get("declared_dc") for item in candidates.get("direction", ())):
             # The literal coded cell remains in positional source evidence.
             raw_direction = raw_direction[0]
         if (mode == "B" and amount == 0 and not direction and not raw_direction
@@ -6962,11 +7102,11 @@ def _coded_bank_csv_columns(headers, candidates):
 
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
-            reported_bank_name_roles=False, direction_alternatives=False, model_columns=None):
+            reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None):
     """Resolve labels against this region's positions, never an earlier region."""
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
-    candidates = _candidates(headers, profile)
+    candidates = _candidates(headers, profile, region_rows=region_rows)
     paired, original_amounts = direction_alternative_columns(headers, profile, candidates) if direction_alternatives else ((), ())
     if paired:
         for field in ("income_amt", "expense_amt"):
@@ -7095,6 +7235,14 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         candidates = tiered
         proved_columns = {index: field for index, field, *_ in table_tiered_headers.candidate_columns(tiered_proof)}
         if tiered_proof["version"] == 2:
+            # A grouped amount is bound only now. An independent direction
+            # heading outside the physical merges can refute, never supply, it.
+            movements = candidates.get("income_amt") or candidates.get("expense_amt")
+            if movements and unit_statement_reading.active():
+                checks = tuple((index, _norm(_text(cell))) for index, cell in enumerate(headers)
+                               if index not in proved_columns and _ORDINARY_ROLES.get(_norm(_text(cell))) == "direction")
+                if checks:
+                    movements[0]["ordinary_direction_checks"] = checks
             proved_columns.update({column - 1: role for column, _, _, role, _ in tiered_proof["columns"]
                                    if role == "available_balance"})
     if reported_bank_name_roles and profile != COUNTER_BANK_NAME_TAB_PROFILE:
@@ -7383,7 +7531,19 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     return candidates, labels, actual_mode, current_mapping, error, active_reference_policy
 
 
-def _later_header(row, candidates, profile=IDENTITY_PROFILE):
+def _boundary_candidates(row, profile):
+    """A possible v3 role identifies a boundary before sampling either region.
+    Only _region may give it a value-bearing role after the boundary is known."""
+    found = _candidates(row, profile)
+    if profile in READING_PROFILES and table_structure_reading.role_headers() and found.get("trade_time"):
+        for index, cell in enumerate(row):
+            field = _ORDINARY_ROLES.get(_norm(_text(cell)))
+            if field in _REGION_IDENTITIES:
+                found.setdefault(field, []).append({"index": index})
+    return found
+
+
+def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=False):
     # Keep the fast path for ordinary dated financial rows. A complete new
     # header may put a date-named extra column at the previous time coordinate;
     # v16 checks that structure only when the old monetary fields cannot parse.
@@ -7400,10 +7560,13 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE):
     if has_old_money and profile not in REGION_HEADER_PROFILES:
         return False
     time_aliases = _ALIASES["trade_time"] | (_FINANCIAL_ALIASES["trade_time"] if profile in FINANCIAL_PROFILES else set())
+    role_headers = profile in READING_PROFILES and table_structure_reading.role_headers()
+    if role_headers:
+        time_aliases = time_aliases | _READING_TIME_HEADINGS
     if not any(_norm(value) in time_aliases or _declared_time_header(value, profile) for item in row
                if (value := _text(item)) and not value[0].isdigit() and len(value) <= 128):
         return False
-    found = _candidates(row, profile)
+    found = _boundary_candidates(row, profile)
     money_fields = ("amount", "income_amt", "expense_amt")
     if not found.get("trade_time") or not any(found.get(key) for key in money_fields):
         return False
@@ -7423,6 +7586,14 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE):
     old_money = {item["index"] for key in money_fields for item in candidates.get(key, [])}
     new_time = {item["index"] for item in found["trade_time"]}
     new_money = {item["index"] for key in money_fields for item in found.get(key, [])}
+    if role_headers and (checking_roles or any(item.get("ordinary_role") or item.get("ordinary_checks")
+                                               or item.get("ordinary_direction_checks")
+                                               for items in candidates.values() for item in items)):
+        # This ledger's next header may still leave its owner unresolved.
+        # Rebind when a core coordinate or a further ledger label corroborates
+        # the boundary. Words in two unrelated text cells alone do not suffice.
+        return bool(old_time & new_time or old_money & new_money or found.get("direction")
+                    or any(found.get(field) for field in _REGION_IDENTITIES))
     return bool(old_time & new_time and old_money & new_money)
 
 
@@ -7436,7 +7607,9 @@ def _overlapping_header(row, candidates, profile):
     if profile not in OVERLAPPING_HEADER_PROFILES:
         return False
     old_positions = {item["index"] for field in _REGION_IDENTITIES for item in candidates.get(field, [])}
+    role_headers = profile in READING_PROFILES and table_structure_reading.role_headers()
     if not any(_norm(row[index]) in _REGION_IDENTITY_HEADERS
+               or role_headers and _ORDINARY_ROLES.get(_norm(row[index])) in _REGION_IDENTITIES
                or identity_field(_norm(row[index])) in _REGION_IDENTITIES
                for index in old_positions if index < len(row)):
         return False
@@ -7446,7 +7619,7 @@ def _overlapping_header(row, candidates, profile):
                for field in ("amount", "income_amt", "expense_amt")
                for item in candidates.get(field, [])):
         return False
-    found = _candidates(row, profile)
+    found = _boundary_candidates(row, profile)
     new_positions = {item["index"] for field in _REGION_IDENTITIES for item in found.get(field, [])}
     return bool(old_positions & new_positions and _shape(found, profile))
 
@@ -7464,7 +7637,7 @@ def _remember_layout(layouts, candidates):
 
 
 def _unmistakable_header(row, profile, layouts):
-    if not _shape(_candidates(row, profile), profile):
+    if not _shape(_boundary_candidates(row, profile), profile):
         return False
     for layout in layouts.values():
         resolved, _ = _financial_candidates(row, layout)
@@ -8358,9 +8531,11 @@ def _counter_scope(candidates, headers):
         if role == "possible" and table_structure_reading.active():
             # A heading with 账户 and 名 (对方账户名) is a name, not an account;
             # a counterparty-account spelling (对方账户账号) is the account (F21).
-            if _account_name_heading(_norm(title)):
+            if _account_name_heading(_norm(title)) or any(item["index"] == index and item.get("ordinary_role")
+                                                         for item in candidates.get("counter_name", ())):
                 role = None
-            elif _READING_FIELDS.get(_norm(title)) == "counter_account":
+            elif _READING_FIELDS.get(_norm(title)) == "counter_account" or any(
+                    item["index"] == index and item.get("ordinary_role") for item in candidates.get("counter_account", ())):
                 role = "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
@@ -9148,28 +9323,30 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
     """
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
-    enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
-        "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
+    enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
+        "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
-          long_number_reading.recording() as long_numbers):
+          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
+        unit_read = unit_statement_reading.active()
     if isinstance(plan, dict):
         # A table selected into a profile that keeps its own reading (a
         # dedicated family, F74) was decoded by this reading but its rows were
         # not read by it: it records how it was decoded, not this reading.
-        rows_read = enabled and plan.get("profile", profile) in READING_PROFILES
+        rows_read = plan.get("profile", profile) in READING_PROFILES and enabled
         plan[table_structure_reading.PLAN_FLAG] = rows_read
         if enabled and not rows_read and plan.get("profile") not in CSV_DIRECT_ORIGINAL_PROFILES:
             plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
+        plan[unit_statement_reading.PLAN_FLAG] = unit_read
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
     return plan
@@ -9830,7 +10007,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if mapping is not None:
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
-            native = reported_endpoint_columns(header)
+            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1))
+            _partition_endpoint_columns(native, header)
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
@@ -9957,7 +10135,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
-            model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None))
+            model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
+            region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -10015,7 +10194,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
-            endpoint_notes=direct_endpoint_notes))
+            endpoint_notes=direct_endpoint_notes, tiers=tiers))
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
@@ -10248,7 +10427,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     voucher_reference=voucher_reference, profile=profile,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
-                    model_columns=_model_region(sheet["path"], index))
+                    model_columns=_model_region(sheet["path"], index),
+                    region_rows=(raw_rows, index) if structure else None)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -10839,6 +11019,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
                 sheet_transactions.add(index)
+            elif (index - 1 in kept_notes and interpreted
+                  and not any("index" in item for item in row_candidates.get("currency", ()))
+                  and _account_currency_row(kept_notes[index - 1], row)):
+                # The strict note reader needs the value beneath the account
+                # block's currency label, even where the ledger columns align.
+                kept_notes[index] = list(row)
             elif ((any(_time(_value(row, item)) for item in row_candidates.get("trade_time", ()))
                    and any(_money_cell(_value(row, item)) for field in ("amount", "income_amt", "expense_amt")
                            for item in row_candidates.get(field, ()) if "index" in item))

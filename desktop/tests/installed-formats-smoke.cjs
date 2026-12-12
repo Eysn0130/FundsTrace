@@ -178,7 +178,7 @@ async function run(options) {
   const receipt = JSON.parse(await fs.readFile(path.join(options.fixtures, 'fixture-receipt.json'), 'utf8'));
   assert.equal(receipt.kind, 'fundstrace-windows-import-fixtures'); assert.equal(receipt.format, 1);
   assert.equal(path.resolve(receipt.outputRoot), options.fixtures); assert.equal(path.resolve(receipt.python), options.python);
-  assert.deepEqual(receipt.versions, { openpyxl: '3.1.5', xlwt: '1.3.0', duckdb: '1.5.6' });
+  assert.deepEqual(receipt.versions, { openpyxl: '3.1.5', xlwt: '1.3.0', duckdb: '2.0.1' });
   assert.equal(receipt.developmentLockSha256, digest(await fs.readFile(path.join(__dirname, '../../requirements-dev.lock'))));
   assert.equal(receipt.generatorSha256, digest(await fs.readFile(path.join(__dirname, '../../scripts/windows_import_fixtures.py'))));
   assert.deepEqual(receipt.files.map(file => file.name).sort(), FILES);

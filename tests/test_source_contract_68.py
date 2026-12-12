@@ -237,7 +237,11 @@ def test_placeholder_primary_reference_stays_raw_and_never_becomes_an_identifier
     assert view["stats"]["ok"] == 4
     assert complete(client, cid, view)["stage"] == "done"
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert len(rows) == 3 and all(row["trade_no"] == "" for row in rows)
+    # A dash is not a shared identifier. The two rows at 09:11:12
+    # name different branches, so their original cells do not prove a repeat.
+    assert len(rows) == 4 and all(row["trade_no"] == "" for row in rows)
+    assert sorted(row["amount"] for row in rows) == ["17.00", "17.00", "17.00", "5.31"]
+    assert len({row["id"] for row in rows}) == 4
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert len(records) == 4
     for record in records:

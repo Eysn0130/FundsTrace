@@ -627,6 +627,8 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     rows = [transaction(own) for own in ('SYN-A', 'SYN-B')]
     if not confirmed:
         rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
+        for row in rows:
+            row["交易流水号"] = "SYN-SHARED-001"
     accepted(client, case, [('observed-pair.csv', csv_rows(rows))], scope_bank=None)
     original = database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case])
     ids = [str(row['id']) for row in original]

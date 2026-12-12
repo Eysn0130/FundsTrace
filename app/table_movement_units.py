@@ -1,11 +1,12 @@
 """Bind documentary unit assignments to the monetary columns in their source region."""
+import datetime
 import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations
+from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -44,6 +45,27 @@ _MONETARY_MODIFIER = re.compile(r"额|币|元|分|角|厘|单位|计|按|以|倍
 MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.01"))}
 
 
+# These expressions identify a declaration, never a conversion factor.
+# Treat the scope as unknown unless the original assignment grammar can
+# attach a stated unit to its own field. A business name such as 万达广场
+# or 百度 inside parentheses is not a scale.
+_SCALE_CAPTION = re.compile(
+    r"(?:金额|金額|餘額|余额|发生额|發生額|单位|單位)[:=]?[(\[]"
+    r"(?:人民币|人民幣|cny|rmb|美元|usd)?(?:[十拾百佰千仟万萬亿億兆]+[元圆圓园]?|[角分厘])"
+    r"(?=[)\],;、]|人民币|人民幣|cny|rmb|美元|usd)"
+    r"|(?:金額|餘額|發生額)?單位[:=為是]?(?:人民幣)?[百佰千仟萬億]+[元圓]")
+_SCALE_EQUATION = re.compile(
+    r"(?:金额|金額|余额|餘額|发生额|發生額|数值|原值)=(?:原始?|实际|表列|展示|导出|显示)?"
+    r"(?:金额|金額|余额|餘額|发生额|發生額|数值|值)的?(?:[×*x÷/]\d|\d+(?:\.\d+)?[%‰])"
+    r"|(?:金额|金額|余额|餘額|发生额|發生額)(?:[×*x÷/]\d+(?:\.\d+)?(?:元|倍)?(?:[,;。]|$)|减半后(?:予以)?列示)")
+_ENGLISH_SCALE = re.compile(
+    r"amounts?in(?:cny|rmb|usd)?(?:thou(?:sands?)?|millions?|billions?|\d[\d,]*(?:k|s|yuan)|"
+    r"(?:k|mn|bn)(?:cny|rmb|usd|$)|[^()]{1,40}\(\d+(?:cny|rmb|usd)percount\))"
+    r"|amounts?\((?:cny|rmb|usd)['’]0{3,}\)"
+    r"|(?:amounts?shownare|amounts?are)\d+(?:\.\d+)?[%‰]of")
+_WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
+
+
 def _statement(text):
     if not isinstance(text, str) or len(text) < 3:
         return None
@@ -52,12 +74,20 @@ def _statement(text):
         return None
     if value in MINOR_UNITS or value in {"cents", "cent"}:
         return "", "", ""
+    if unit_statement_reading.active():
+        if "额" in value or "額" in value or "单位" in value or "單位" in value or "原值" in value:
+            if _SCALE_CAPTION.search(value) or _SCALE_EQUATION.search(value):
+                return "", "", ""
+        if "amount" in value and _ENGLISH_SCALE.search(value.replace("\u200b", "")):
+            return "", "", ""
     if not _CUE.search(value):
         return None
     match = _ASSIGN.fullmatch(value)
     if not match:
         return "", "", ""
     scope, subject, unit = match.group("scope", "subject", "unit")
+    if unit_statement_reading.active() and scope in {"本行", "本笔"} and _WIDER_THAN_ROW.search(value):
+        return "", "", ""  # 本行 may name the issuing bank, not a single physical row.
     # Exemption requires the complete declaration to attach to a different
     # measure/table. A compound or qualified clause cannot clear another one.
     if any(mark in value for mark in ",;。"):
@@ -112,9 +142,39 @@ def unbound_workbook_units(sheets):
     return problems
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
+_AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9, ]*(?:\.[0-9]+)?\s*\)?(?:元)?")
+_TIME_WHOLE = re.compile(r"(?:19|20)[0-9]{2}(?:[-/.年]?[01]?[0-9][-/.月]?[0-3]?[0-9]日?)"
+                         r"(?:[ t]*[0-2]?[0-9][:时][0-5][0-9](?:[:分][0-5][0-9](?:\.[0-9]+)?秒?)?)?"
+                         r"(?:\s*(?:z|[+-][0-9]{2}:?[0-9]{2}))?"
+                         r"|(?:19|20)[0-9]{12}")
+
+
+def _record_row(row, columns):
+    """Whether a physical row is itself a transaction record: a whole amount or a whole time in its region's columns."""
+    for index in columns:
+        cell = row[index] if index < len(row) else None
+        if isinstance(cell, source._WorkbookValue) and cell.formula:
+            return True  # a formula cell is read by its stored result (cell reading): a value
+        value = source._raw(cell)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float, Decimal, datetime.date)):
+            return True
+        text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
+            return True
+    return False
+
+
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     if first is None:
         return {}
+    # A verified merged heading such as 收支发生额(分) already binds
+    # its scale to the children inside that physical merge. Never apply it
+    # to the whole worksheet, nor suppress neighbouring unit declarations.
+    bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
+             if proof["version"] == 2 and proof["status"] == "verified"
+             for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
     claims = []
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
@@ -128,20 +188,27 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos == first + 1 or not row or included is not None and pos not in included:
             continue
         for col, cell in enumerate(row, 1):
-            if col in endpoint_notes.get(pos, ()):
+            if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
                 continue
             value = source._raw(cell)
             # The closed transaction-time statement has its own row consumer.
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
+            if (not claim and value.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
+                    and unit_statement_reading.active()):
+                # A printed caption can span cells, including blank parts of
+                # a merged cell. Do not concatenate transaction values.
+                adjacent = next((source._text(cell) for cell in row[col:] if source._text(cell)), "")
+                if adjacent.startswith(("(", "（", "[", "［")) and _statement(value + adjacent):
+                    claim = ("", "", "")
             if not claim and col in note_columns and _note_unit_cue(value):
                 if (separate_effects and complete_event_statement(value)
                         or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
                     continue
                 claim = ("", "", "")
             if claim and not (signed_contract and table_sign_declarations.parse(value)):
-                claims.append((pos, col, claim))
+                claims.append((pos, col, claim, value))
     if not claims:
         return {}
     boundaries = [first + 1]
@@ -150,6 +217,15 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items()
                 if field.endswith("_unit") for item in items}
     scalar_columns = {first + 1: unit_columns(initial)}
+    def record_columns(mapping):
+        return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ()) if "index" in item}
+    record_scopes = {first + 1: record_columns(initial)}
+    # R1 releases only in unmapped columns and in summary or remark columns;
+    # mapped identity, time, money and currency columns read as before.
+    def mapped_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
+                if "index" in item}
+    mapped = {first + 1: mapped_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -158,11 +234,21 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             boundaries.append(pos)
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
+            record_scopes[pos] = record_columns(candidates)
+            mapped[pos] = mapped_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
-    for pos, col, (scope, subject, unit) in claims:
+    release = unit_statement_reading.active()
+    for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
+            continue
+        # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
+        # record row, an unmapped or summary cell whose cue the former reading
+        # no longer finds once its closed narrative phrases are removed states
+        # no unit. Everything else reads exactly as the former reading.
+        if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
+                and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
             continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
@@ -230,7 +316,8 @@ def apply(claims, header, number, row, candidates):
                                             for item in candidates.get(f, ()))]
         if subject in {"金额", "交易金额", "发生额", "交易发生额"}:
             fields = [f for f in _MOVEMENT if candidates.get(f)]
-        if not fields:
+        if not fields or (unit_statement_reading.active()
+                          and sum(len(candidates[field]) for field in fields) != 1):
             return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
         named_currency = source._CURRENCY.get(unit, unit.upper())
         if unit in MINOR_UNITS:

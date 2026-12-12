@@ -4,8 +4,8 @@ Asked only where the two first answers differ and at least one is a grounded
 choice. The review model reads the same question and the same material as the
 first answers, without their answers and without tools, and names one option.
 Its choice forms two votes of three only with a first choice that is grounded
-on its own (gates.review_vote). The second round, which shows the review the
-first answers' claims and may read the source through tools, is not built yet.
+on its own (gates.review_vote). For supported card questions, card_queue follows a split with a scoped
+investigation and only the domain verifier can accept a claim.
 
 The review runs in the official host. Until that host is available on this
 machine nothing is asked, and the item's binding says so (`binding`), so that

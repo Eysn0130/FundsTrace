@@ -7,6 +7,20 @@ can add a candidate; arbitrary prefixes, suffixes and annotations do not match.
 
 import re
 
+# Ordinary own-ledger statements only. Full labels nominate a role, never a
+# substring, a mixed account/card, a query condition or a numbered alternative.
+# The reader must still verify the actual cells of this region.
+ORDINARY_ROLES = {
+    "direction": ("出进标志", "借贷标志借借贷贷", "交易方向(D:借|C:贷)", "借贷方向“D”-借“C”-贷",
+                  "资金收付标志", "借贷方", "增减标志", "进出标识", "交易主体的出入账标识"),
+    "self_account": ("本人账号", "核算账号", "我行账户", "客户帐号", "开户账号"),
+    "self_card": ("本人卡号",),
+    "counter_account": ("对方帐户", "对方记账账号", "对方交易账号"),
+    "self_name": ("本人户名", "本人姓名", "账户中文名", "账户姓名", "客户姓名", "交易方户名"),
+    "counter_name": ("交易对方名称（对手方户名）", "对手方客户名称", "对方账号姓名", "对方账号名称",
+                     "对方交易账号名", "对方客户名", "对手名", "交易对手姓名或名称"),
+}
+
 _ROLES = {
     "payer": ("付款方", "付款人", "付款", "汇出方", "转出方", "payer", "sender", "from"),
     "payee": ("收款方", "收款人", "收款", "汇入方", "转入方", "payee", "recipient", "to"),
