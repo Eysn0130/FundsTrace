@@ -313,3 +313,77 @@ def test_two_header_words_in_extra_cells_do_not_discard_the_remaining_ledger():
                               suffix=".csv", _structure_reading=True)
     assert plan["documents"][0]["header_rows"] == [1]
     assert plan["stats"]["currency_totals"] == {"CNY": "24.51"}
+
+
+@pytest.mark.parametrize("standalone_amount", [True, False])
+def test_split_amounts_check_literal_directions_without_filling_or_mapping_them(client, make_case, standalone_amount):
+    cid = make_case("SYN split amount directions")
+    header = ["交易时间", "本人账号" if standalone_amount else "本方账号", "对方账号",
+              "收入金额", "支出金额", "进出标识", "交易方向(D:借|C:贷)"]
+    if standalone_amount:
+        header.append("交易金额")
+    rows = []
+    for n, (incoming, marker, coded) in enumerate([
+            (True, "借", ""), (False, "贷", ""), (True, "贷", "C:贷"),
+            (False, "", ""), (True, "贷", "D:借"), (False, "", "D:借")], 1):
+        value = f"{n}.01"
+        values = [f"2041-01-01 09:01:{10 + n}", *ROW[1:3], value if incoming else "",
+                  "" if incoming else value, marker, coded]
+        rows.append([*values, value] if standalone_amount else values)
+    view = preview(client, cid, lines(header, *rows))
+    assert "direction" not in view["mapping"]
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 3, "transaction_valid": 3}
+    assert _commit(client, cid, view)["result"]["ok"] == 3
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert {r["amount"]: r["payer_account"] for r in flows} == {"3.01": ROW[2], "4.01": ROW[1], "6.01": ROW[1]}
+
+
+def test_two_unmapped_direction_labels_can_only_contradict_a_signed_amount(client, make_case):
+    cid = make_case("SYN multiple direction labels")
+    header = ["交易时间", "本方账号", "对方账号", "交易金额", "进出标识", "资金收付标志"]
+    raw = lines(header, [*ROW[:3], "-10.01", "借", "贷"], ["2041-01-01 09:02:30", *ROW[1:3], "-20.02", "借", ""])
+    view = preview(client, cid, raw)
+    assert "direction" not in view["mapping"]
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "transaction_valid": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (flow["amount"], flow["payer_account"]) == ("20.02", ROW[1])
+
+
+def test_split_positions_keep_v2_replay_and_explicit_direction_selection(client, make_case):
+    header = ["交易时间", "本方账号", "对方账号", "交易金额", "收入金额", "支出金额", "进出标识", "另列"]
+    raw = lines(header, [*ROW[:3], "10.01", "10.01", "", "借", "贷"])
+    legacy = table_import.parse(raw, suffix=".csv", _structure_reading=2)
+    assert legacy["stats"]["ok"] == 1 and "direction" not in legacy["mapping"]
+    cid = make_case("SYN explicit direction")
+    view = preview(client, cid, raw)
+    assert view["stats"]["ok"] == 0
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    edited = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
+        **view["mapping"], "direction": "另列"}}).raise_for_status().json()
+    assert edited["mapping"]["direction"] == "另列"
+    # Choosing a direction cannot erase independent monetary evidence.
+    assert _commit(client, cid, edited)["result"]["ok"] == 0
+
+
+def test_unassigned_markers_neither_supply_a_missing_direction_nor_hide_a_contradiction(client, make_case):
+    cid = make_case("SYN no independent direction")
+    header = ["交易时间", "本方账号", "对方账号", "交易金额", "进出标识", "资金收付标志"]
+    raw = lines(header, [*ROW[:3], "10.01", "借", "贷"],
+                ["2041-01-01 09:02:30", *ROW[1:3], "20.02", "贷", ""])
+    view = preview(client, cid, raw)
+    assert "direction" not in view["mapping"]
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "missing_direction": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 0
+
+
+def test_direction_check_uses_the_final_reading_of_a_negative_expense_column(client, make_case):
+    cid = make_case("SYN negative expense notation")
+    header = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "进出标识"]
+    raw = lines(header, [*ROW[:3], "", "-10.01", "借"],
+                ["2041-01-01 09:02:30", *ROW[1:3], "", "-20.02", "贷"])
+    view = preview(client, cid, raw)
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "transaction_valid": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (flow["amount"], flow["payer_account"]) == ("10.01", ROW[1])

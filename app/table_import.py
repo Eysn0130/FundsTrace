@@ -2041,7 +2041,8 @@ def _ordinary_value(field, heading, cell):
 
 def _ordinary_role_columns(headers, profile, found, region_rows):
     """Validate exact v3 headings against this region, never rows of the next table."""
-    if not found.get("trade_time") or not found.get("amount") or any(
+    amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
+    if not found.get("trade_time") or not amounts or any(
             found.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name")):
         return
     names = [_norm(_text(header)) for header in headers]
@@ -2049,9 +2050,16 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     for index, name in enumerate(names):
         if field := _ORDINARY_ROLES.get(name):
             pending[field].append(index)
-    # A second possible source for a field does not break the tie. A split
-    # amount column already speaks for direction, and payment layouts have
-    # their own rules for the account and its bound card.
+    # A split column or an existing marker already supplies direction.
+    # Competing markers are checks only, never a mapping or an input to
+    # the amount-sign reading. Keep them with the original monetary column.
+    markers = pending.get("direction", ())
+    if markers and (found.get("direction") or found.get("income_amt") or found.get("expense_amt")
+                    or len(markers) > 1):
+        amounts[0]["ordinary_direction_checks"] = tuple((index, names[index]) for index in markers)
+        pending.pop("direction")
+    if not found.get("amount"):
+        return
     if "核算账号" in names and {"产品号", "产品编号"}.intersection(names):
         pending.pop("self_account", None)
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or _QUERY_OWNER_HEADINGS.keys() & set(names):
@@ -2065,8 +2073,6 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
                 continue
             item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
-    if found.get("income_amt") or found.get("expense_amt"):
-        pending.pop("direction", None)
     choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
     if not choices:
         return
@@ -6089,12 +6095,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             _sign_used(amount_sign, "flag_code")
         elif value:
             issues.append("invalid_direction")
-    if direction_values:
-        for candidate in candidates.get("direction", ()):
-            for index, heading in candidate.get("ordinary_checks", ()):
-                if index < len(row) and (other := _ordinary_value("direction", heading, row[index])):
-                    direction_values.append(other)
-    if len(set(direction_values)) > 1:
+    checks = ()
+    if mode == "B":
+        for field in ("income_amt", "expense_amt", "amount"):
+            items = candidates.get(field)
+            if items and (checks := items[0].get("ordinary_direction_checks", ())):
+                break
+    other_directions = {_ordinary_value("direction", heading, row[index]) for index, heading in checks
+                        if index < len(row)} - {None} if checks else ()
+    if len(set(direction_values).union(other_directions)) > 1:
         issues.append("conflicting_direction")
     direction = direction_values[0] if direction_values else None
     explicit_direction = direction
@@ -6330,6 +6339,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             sign["witness"] = witness
         if mode == "B" and not direction and amount != 0:
             issues.append("invalid_direction" if unproved_payment_marker else "missing_direction")
+    # Compare only after the normal split/sign/chain reading has resolved
+    # direction. In particular a negative split amount can be mere notation.
+    if direction and other_directions and any(value != direction for value in other_directions):
+        issues.append("conflicting_direction")
     if sign is not None and not coded_native and sign["status"] != table_amount_sign.DECIDED:
         # A flag against its 收入/支出 column keeps the established code.
         # The strict reversal pairing of a registered archive reads its
@@ -7566,6 +7579,7 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=F
     new_time = {item["index"] for item in found["trade_time"]}
     new_money = {item["index"] for key in money_fields for item in found.get(key, [])}
     if role_headers and (checking_roles or any(item.get("ordinary_role") or item.get("ordinary_checks")
+                                               or item.get("ordinary_direction_checks")
                                                for items in candidates.values() for item in items)):
         # This ledger's next header may still leave its owner unresolved.
         # Rebind when a core coordinate or a further ledger label corroborates
