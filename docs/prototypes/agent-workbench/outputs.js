@@ -435,21 +435,24 @@
     return response?.ok ? response.json() : null;
   }
   function closeActions() { if (actions.matches(':popover-open')) actions.hidePopover(); }
+  function editingFile(id) {
+    return caseFrame.contentWindow?.FundsEditingFiles?.().some(path=>workspaceFile(path)?.id===id);
+  }
   function openActions(item, f, x, y) {
     closeActions(); actionsFor = item;
-    const busy = writing(fileById(f.id) || f);
+    const busy = editingFile(f.id) || writing(fileById(f.id) || f);
     // guarded: rename and trash are refused at click time too if a turn started writing the file meanwhile.
     const act = (label, run, disabled = false, hint = '', guarded = false) => {
       const b = el('button', 'cf-row', label); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.tabIndex = -1;
       if (disabled) { b.setAttribute('aria-disabled', 'true'); b.title = hint; }
       b.onclick = () => {
       if (disabled) return;
-      if (guarded && writing(fileById(f.id) || f)) { window.FundsFeedback?.notify?.({scope: caseContext(), title: hint, severity: 'info'}); closeActions(); return; }
+      if (guarded && (editingFile(f.id) || writing(fileById(f.id) || f))) { window.FundsFeedback?.notify?.({scope: caseContext(), title: hint, severity: 'info'}); closeActions(); return; }
       closeActions(); run();
     };
       return b;
     };
-    const hint = '循迹正在写这个文件，写完后再操作';
+    const hint = editingFile(f.id) ? '请先完成文件编辑或版本选择' : '循迹正在写这个文件，写完后再操作';
     actions.replaceChildren(
       act('重命名', () => rename(item, f), busy, hint, true),
       act('在文件夹中显示', () => fileAction('reveal', {id: f.id})),
@@ -471,6 +474,7 @@
   });
   document.addEventListener('pointerdown', event => { if (actions.matches(':popover-open') && !actions.contains(event.target)) closeActions(); }, true);
   function rename(item, f) {
+    const stamp=generation;
     const label = item.querySelector('.cf-label'), input = el('input', 'cf-rename');
     input.value = nameOf(f.id); input.setAttribute('aria-label', '新文件名');
     label.replaceWith(input); input.focus();
@@ -479,8 +483,9 @@
     const finish = async commit => {
       if (done) return; done = true;
       const name = input.value.trim();
-      if (!commit || !name || name === nameOf(f.id)) { input.replaceWith(label); item.focus(); return; }
+      if (!commit || !name || name === nameOf(f.id) || stamp!==generation || editingFile(f.id) || writing(f)) { input.replaceWith(label); item.focus(); return; }
       const result = await fileAction('rename', {id: f.id, name});
+      if (stamp!==generation) return;
       if (!result?.id) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能重命名：名称无效或已被占用', severity: 'warning'}); input.replaceWith(label); item.focus(); return; }
       for (const key of ['unread', 'seen', 'src', 'diff']) if (meta[key][f.id] !== undefined) { meta[key][result.id] = meta[key][f.id]; delete meta[key][f.id]; }
       saveMeta(); await refresh(true); relist();
@@ -494,9 +499,11 @@
     input.addEventListener('blur', () => finish(true));
   }
   async function trash(f) {
+    const stamp=generation;
     const ok = await window.FundsFeedbackDialogs.confirm({title: '把「' + nameOf(f.id) + '」移到回收站？', message: '文件会移到系统回收站，需要时可以从那里恢复。不影响案件数据、原件和对话记录。', accept: '移到回收站', danger: true, scope: caseContext()});
-    if (!ok) return;
+    if (!ok || stamp!==generation || editingFile(f.id) || writing(f)) return;
     const result = await fileAction('trash', {id: f.id});
+    if (stamp!==generation) return;
     if (!result?.trashed) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能移到回收站', severity: 'warning'}); return; }
     for (const key of ['unread', 'seen', 'src', 'diff']) delete meta[key][f.id];
     saveMeta();
@@ -945,5 +952,10 @@
   }
 
   sync(); drawPins();
-  window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh, locateAnnotation});
+  async function confirmFileClose() {
+    const preview=caseFrame.contentWindow;
+    if (!preview?.FundsPendingFileVersion?.()) return true;
+    return await preview.FundsConfirmFileClose();
+  }
+  window.FundsAgentOutputs = Object.freeze({confirmFileClose,openTarget, produced, activity, sync, refresh, locateAnnotation});
 })();

@@ -157,21 +157,31 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       json(200,latest && latest.hash === url.searchParams.get('known') ? {hash:latest.hash} : latest); return;
     }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
-    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create','version','restore-version'].includes(action)) {
+    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create','version','restore-version','edit-file'].includes(action)) {
       // A board can be large; every other action is a few names.
-      const limit = action === 'save' ? 9 * 1024 * 1024 : 4096;
+      const limit = action === 'edit-file' ? 5 * 1024 * 1024 : action === 'save' ? 9 * 1024 * 1024 : 4096;
       // Bytes first, decoded once: a character split across chunks must not become U+FFFD.
       const chunks = []; let size = 0;
       for await (const chunk of req) { size += chunk.length; if (size > limit) { res.writeHead(413).end(); return; } chunks.push(chunk); }
       let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
       // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
       if (typeof input?.id === 'string') input.id = caseRelative(input.id);
-      if (action === 'version' || action === 'restore-version') {
+      if (action === 'version' || action === 'restore-version' || action === 'edit-file') {
         if (!input || input.binding !== binding.path || binding !== view.binding || binding.retired) return json(410,{error:'expired'});
         const current = () => view.binding === binding && !binding.retired && !req.aborted && !res.destroyed;
         const versions = binding.versions ??= fileVersions(host.work, () => view.binding === binding && !binding.retired,
-          (id, backup, closing) => confirmVersion(view.id, id, backup, closing));
-        return json(200,await versions(input,action === 'restore-version',current).catch(()=>({error:'unavailable'})));
+          (id, backup, closing,editing) => confirmVersion(view.id, id, backup, closing,editing),
+          {runtime:host.editorRuntime,signal:binding.abort.signal});
+        const result=await versions(input,action==='restore-version',current,action==='edit-file').catch(()=>({error:'unavailable'}));
+        if (action==='edit-file' && !current()) return json(410,{error:'expired'});
+        if (result.pixels) {
+          const {pixels,...status}=result;
+          const header=Buffer.from(JSON.stringify(status)),size=Buffer.alloc(4);
+          size.writeUInt32LE(header.length);
+          res.writeHead(200,{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff'});
+          res.write(size);res.write(header);res.end(pixels);return;
+        }
+        return json(200,result);
       }
       if (action === 'save') { json(200,await saveCanvas(host.work,input.id,input.text,input.base).catch(() => ({saved:false}))); return; }
       if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }

@@ -293,6 +293,18 @@ export function mountPreviewAnnotations(ctx, React) {
       const post=worker.postMessage;
       worker.postMessage=function(message,...rest) {
         delete worker.postMessage;
+        // Pad the display matrix only. Share the original allocation ceiling
+        // across all sheets, including sparse and very wide workbooks.
+        worker.addEventListener('message',event=>{
+          const sheets=event.data?.value?.sheets;
+          if(!event.isTrusted || !event.data?.ok || !Array.isArray(sheets))return;
+          let spare=message.limits.maxCells-sheets.reduce((n,s)=>n+s.row*s.column,0);
+          for(const s of sheets){
+            const rows=Math.max(s.row,200),cols=Math.max(s.column,52);
+            const extra=rows*cols-s.row*s.column;
+            if(extra<=spare){s.row=rows;s.column=cols;spare-=extra;}
+          }
+        },{capture:true,once:true,signal});
         const copy=message?.bytes;
         if (copy instanceof Uint8Array && copy.byteLength<=8*1024*1024) {
           for (const view of document.querySelectorAll('[data-ft-byte-body]')) {
@@ -436,7 +448,7 @@ export function mountPreviewAnnotations(ctx, React) {
     hideMenu(); stopPicker(); resetMarks(); context='';
     active={root,source}; send('annotations-request',{kind:source.kind,resource:source.resource});
   }
-  function shown() { return !active?.root.hasAttribute('data-ft-earlier') && visible(active?.root) && visible(window.frameElement) && (!active.root.matches(FILE) || active.root.dataset.textpreviewUrl===active.source.resource); }
+  function shown() { return !active?.root.matches('[data-ft-earlier],[data-ft-editing]') && visible(active?.root) && visible(window.frameElement) && (!active.root.matches(FILE) || active.root.dataset.textpreviewUrl===active.source.resource); }
   function start(root) {
     if (root.matches(FILE)) {
       const source = fileSource(root);
@@ -844,7 +856,7 @@ export function mountPreviewAnnotations(ctx, React) {
   const watch=new MutationObserver(records => {
     if (records.some(r => !layer.contains(r.target))) scheduleSweep();
   });
-  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-ft-earlier','data-textpreview-url','data-textpreview-state','aria-selected','data-document-zoom-mode']});
+  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-ft-earlier','data-ft-editing','data-textpreview-url','data-textpreview-state','aria-selected','data-document-zoom-mode']});
   watch.observe(window.frameElement,{attributes:true,attributeFilter:['hidden']});
   function atPoint(root,x,y) {
     return [...root.querySelectorAll(AREA)].find(target => {
@@ -1027,6 +1039,11 @@ export function mountPreviewAnnotations(ctx, React) {
     if (!event.isTrusted || editor.matches(':popover-open') || layer.contains(event.target) || event.target.closest('.ft-ref-tool')) return;
     hideMenu(); dismissTip(); stopPicker();
     const root=event.target.closest(FILE);
+    // A scrolled page can extend behind the footer. Those clicks belong to
+    // the controls, even when the unclipped page rectangle contains them.
+    if (root?.hasAttribute('data-ft-editing') || event.target.closest('.ft-page-footer,[data-document-zoom-controls]')) {
+      selectionContext=null;return;
+    }
     if (root) start(root);
     selectionContext=context;
     const body=event.target.closest(BODY);
@@ -1044,13 +1061,14 @@ export function mountPreviewAnnotations(ctx, React) {
   },{capture:true,signal});
   function readFileSelection(event) {
     const body=event.target.closest?.(BODY), root=body?.closest(FILE), token=selectionContext;
-    if (!root || !token || active?.root!==root || event.target.closest('button,input') && !event.target.closest('[data-excel-preview]')) return;
+    if (!root || !token || active?.root!==root || event.target.closest('.fortune-sheet-area-right,.fortune-zoom-container,.fortune-sheettab-container,.fortune-fx-editor')) return;
+    if (event.target.closest('button,input') && !event.target.closest('[data-excel-preview]')) return;
     const at={x:event.clientX,y:event.clientY};
     requestAnimationFrame(() => {
       if (active?.root!==root || context!==token || !shown()) return;
       let capture=textAnchor(body,window.getSelection());
       const target=event.target;
-      if (!capture && target.closest('[data-excel-preview]') && !target.closest('.fortune-sheettab-container,.fortune-fx-editor')) capture=sheetAnchor(body,target);
+      if (!capture && target.closest('[data-excel-preview]')) capture=sheetAnchor(body,target);
       if (!capture && target.closest('[data-office-document-area]')) {
         const area=body.querySelector('[data-office-surface]'), selection=body.querySelector('[data-office-selection],[data-office-graphic-selection],[data-office-cell-cursor]');
         const r=rectOf(selection);
