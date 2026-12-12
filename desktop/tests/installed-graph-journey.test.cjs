@@ -581,7 +581,8 @@ test('failure diagnostics retain only known step and failure enums', () => {
     { step: 'node-label-pan-return', kind: 'assertion' });
   assert.deepEqual(safeJourneyFailure({ installedGraphDiagnostic: { step: 'node-label-partial-leave', kind: 'assertion' } }),
     { step: 'node-label-partial-leave', kind: 'assertion' });
-  for (const step of ['annotation-node','annotation-open','annotation-fill','annotation-save','annotation-rendered',
+  for (const step of ['canvas-clear-notices','canvas-save-feedback','canvas-saved-annotation','canvas-form-error',
+    'annotation-node','annotation-open','annotation-fill','annotation-save','annotation-rendered',
     'annotation-undo','annotation-redo','annotation-style-reset','annotation-offset','annotation-follow','annotation-restored']) {
     assert.deepEqual(safeJourneyFailure({ installedGraphDiagnostic: { step, kind: 'runtime', payload: error.message } }), { step, kind: 'runtime' });
   }
