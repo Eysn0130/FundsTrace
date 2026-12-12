@@ -12,7 +12,7 @@ up to `_VALUE_CHARS`; `numbers` and `cited` hold no original value, only
 counts and record positions `(source_id, record_no)` that open the original.
 """
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, time
 import json
 import re
 import unicodedata
@@ -20,7 +20,7 @@ from typing import Mapping, NamedTuple
 
 from .evidence import Finding, Tool, Unavailable, render
 
-VERSION = "evidence-pair-v1"
+VERSION = "evidence-pair-v2"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -59,6 +59,8 @@ class Record(NamedTuple):
     source: tuple = None
     ends: tuple = ()
     wall: datetime = None
+    minute_only: bool = False
+    member: str = None
 
 
 class Group(NamedTuple):
@@ -78,10 +80,26 @@ def _show(value):
     return json.dumps(text, ensure_ascii=False)
 
 
+def _span(record):
+    """The time range the original actually writes, on the record's comparison clock."""
+    stamp = record.time
+    if record.day_only:
+        return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
+    if record.minute_only:
+        return stamp, stamp.replace(second=59, microsecond=999_999)
+    return stamp, stamp if stamp.microsecond else stamp.replace(microsecond=999_999)
+
+
+def _clock_text(stamp, minute_only):
+    if minute_only:
+        return stamp.isoformat(sep=" ", timespec="minutes") + "（仅分钟）"
+    return stamp.isoformat(sep=" ")
+
+
 def _when(record):
     if record.day_only:
         return f"{record.time.date().isoformat()}（仅日期）"
-    return record.time.strftime("%Y-%m-%d %H:%M:%S") + ("（UTC）" if record.utc else "")
+    return _clock_text(record.time, record.minute_only) + ("（UTC）" if record.utc else "")
 
 
 def _fit(head, parts, tail, limit):
@@ -105,7 +123,7 @@ def _line(record):
 
 
 def _instant(record):
-    return (record.utc, record.time.date()) if record.day_only else (record.utc, record.time.replace(microsecond=0))
+    return record.utc, _span(record)
 
 
 def _tie(records, index):
@@ -119,7 +137,8 @@ def _tie(records, index):
                 break
             continue
         if other.account == own.account:
-            return f"（与#{earlier + 1}同{'日' if own.day_only else '刻'}，按原件位置排在后）"
+            precision = "日" if own.day_only else "一分钟，先后不定" if own.minute_only else "刻"
+            return f"（与#{earlier + 1}同{precision}，按原件位置排在后）"
     return ""
 
 
@@ -151,7 +170,7 @@ def _written(record):
     """The time an offset row writes before it is read as UTC, so it can be set beside a plain wall clock."""
     if record.wall is None or not record.utc or record.day_only:
         return ""
-    return f"（原件写{record.wall.strftime('%Y-%m-%d %H:%M:%S')}）"
+    return f"（原件写{_clock_text(record.wall, record.minute_only)}）"
 
 
 def _record(group, number):
@@ -172,7 +191,8 @@ def same_time(group, record):
     alike = [item for item in outside if item.amount == own.amount and item.currency == own.currency
              and item.way == own.way]
     others = [item for item in outside if item not in alike]
-    span = "同一天" if own.day_only else "同一时刻（含只写日期的同日行）"
+    span = ("同一天" if own.day_only else "时间范围重叠（先后不定）" if own.minute_only or any(
+        item.minute_only for item in around) else "同一时刻（含只写日期的同日行）")
     head = (f"#{record}（{_SIDE[own.side]}，{_when(own)}{_written(own) if apart else ''}）本账本{span}另有{len(around)}笔"
             + (f"：组内{'、'.join(f'#{number}' for number in inside)}" if inside else "")
             + (f"；同日另有{len(apart)}笔时间基准不同（{'不带' if own.utc else '带'}时区），先后不可比" if apart else ""))
@@ -336,12 +356,15 @@ _AROUND_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.am
     from effective_flows f where f.case_id=? and f.self_account=?
       and (cast(coalesce(f.trade_time_utc,f.trade_time) as date) = ? or cast(f.trade_time as date) = ?)"""
 
-_SOURCE_SQL = """select fs.flow_id,fs.source_id,fs.source_row
+_SOURCE_SQL = """select fs.flow_id,fs.source_id,fs.source_row,r.member_path
     from flow_sources fs
     join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
     join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+    left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-    where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
+    where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+      and r.disposition in ('imported','duplicate') and op.active is distinct from false
     qualify row_number() over (partition by fs.flow_id order by
         (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1"""
 
@@ -353,12 +376,17 @@ def _money(value):
     return None if value is None else format(value, "f")
 
 
-def _records(case_id, rows, ends_of):
-    from ... import db, time_precision
+def _sources(case_id, ids):
+    from ... import db
+    return {int(row["flow_id"]): (str(row["source_id"]), int(row["source_row"]), row["member_path"])
+            for row in db.q_raw(_SOURCE_SQL, [case_id, ids])} if ids else {}
 
-    ids = [int(row["id"]) for row in rows]
-    sources = {int(row["flow_id"]): (str(row["source_id"]), int(row["source_row"]))
-               for row in db.q_raw(_SOURCE_SQL, [case_id, ids])} if ids else {}
+
+def _records(case_id, rows, ends_of):
+    from ... import time_precision
+
+    sources = _sources(case_id, [int(row["id"]) for row in rows])
+    minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for row in rows})
     dated = time_precision.day_only(case_id, {str(row["id"]): row["trade_time"] for row in rows
                                               if row["trade_time_utc"] is None and row["trade_time"] is not None})
     found = []
@@ -366,6 +394,7 @@ def _records(case_id, rows, ends_of):
         own = row["self_account"]
         side = "payer" if own == row["payer_account"] else "payee" if own == row["payee_account"] else None
         utc = row["trade_time_utc"] is not None
+        source = sources.get(int(row["id"]))
         found.append(Record(
             id=str(row["id"]), side=side,
             way="out" if side == "payer" else "in" if side == "payee" else None,
@@ -373,8 +402,9 @@ def _records(case_id, rows, ends_of):
             time=row["trade_time_utc"] if utc else row["trade_time"], day_only=str(row["id"]) in dated, utc=utc,
             amount=_money(row["amount"]), currency=row["currency"] or "", balance=_money(row["balance"]),
             trade_no=row["trade_no"] or None, summary=row["summary"] or "",
-            source=sources.get(int(row["id"])), ends=tuple(row.get(column) or "" for column in ends_of),
-            wall=row["trade_time"] or row["trade_time_utc"]))
+            source=source[:2] if source else None, member=source[2] if source else None,
+            ends=tuple(row.get(column) or "" for column in ends_of),
+            wall=row["trade_time"] or row["trade_time_utc"], minute_only=row["id"] in minutes))
     return found
 
 
@@ -382,7 +412,7 @@ def _order(record):
     return record.time, record.source or ("", 0), record.id
 
 
-def load(case_id, member_ids):
+def load(case_id, member_ids, *, neighbours=True):
     """The group of these stored records, with each record's same-instant rows in its own ledger."""
     from ... import db
 
@@ -391,36 +421,44 @@ def load(case_id, member_ids):
                                                for row in rows):
         raise Unavailable("stale")
     records = sorted(_records(case_id, rows, _ENDS), key=_order)
+    if not neighbours:
+        return Group(tuple(records))
     around, apart, read = {}, {}, {}
     for index, own in enumerate(records):
         key = (own.account, own.time.date(), own.wall.date())
         if key not in read:
             read[key] = _records(case_id, db.q_raw(_AROUND_SQL, [case_id, *key]), _ENDS)
         ledger = [item for item in read[key] if item.id != own.id]
-        around[index] = tuple(sorted(
-            (item for item in ledger if item.utc == own.utc and (
-                own.day_only or item.day_only or item.time.replace(microsecond=0) == own.time.replace(microsecond=0))
-             and (not (own.day_only or item.day_only) or item.time.date() == own.time.date())),
-            key=_order))
+        low, high = _span(own)
+        around[index] = tuple(sorted((item for item in ledger if item.utc == own.utc
+                                      and _span(item)[0] <= high and low <= _span(item)[1]), key=_order))
         # The other basis: an offset beside a plain wall clock on the same written day.
         apart[index] = tuple(sorted((item for item in ledger if item.utc != own.utc
                                      and item.wall.date() == own.wall.date()), key=_order))
     return Group(tuple(records), around, apart)
 
 
-def _read(binding):
+def _valid_id(value):
+    return (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value) is not None
+            and int(value) < 2 ** 63)
+
+
+def _read(binding, *, neighbours=True):
+    if not isinstance(binding, Mapping):
+        raise Unavailable("binding_invalid")
     for name, kind in _BOUND.items():
         if not isinstance(binding.get(name), kind) or kind is int and isinstance(binding.get(name), bool):
             raise Unavailable("binding_invalid")
     members = binding["member_ids"]
-    if not members or not all(isinstance(item, str) and item.isascii() and item.isdigit() for item in members):
+    if (not members or not all(_valid_id(item) for item in members) or len(set(members)) != len(members)
+            or not 0 < binding["case_id"] < 2 ** 63):
         raise Unavailable("binding_invalid")
     from ... import mirror_pairs
 
     if mirror_pairs.group_key(members) != binding["group_key"]:
         raise Unavailable("binding_invalid")
     _current(binding)
-    group = load(binding["case_id"], members)
+    group = load(binding["case_id"], members, neighbours=neighbours)
     _current(binding)
     return group
 
@@ -434,10 +472,68 @@ def _current(binding):
         raise Unavailable("stale")
 
 
+def interval_closure(case_id, group, record, other):
+    """Check W5 on both ledgers. Closure alone says nothing about whether these are the same payment."""
+    from ... import balance_chain, mirror_pairs
+
+    left, right = (group.records[_record(group, number)] for number in (record, other))
+    if (not left.account or not right.account or left.account == right.account
+            or {left.side, right.side} != {"payer", "payee"} or left.counterpart != right.account
+            or right.counterpart != left.account or not left.currency or left.currency != right.currency
+            or not left.amount or left.amount != right.amount):
+        raise ArgumentError("请选择相互对应、同币种同金额的付方和收方账本记录。")
+    if not left.source or not right.source:
+        raise Unavailable("source_unavailable")
+    if left.utc != right.utc:
+        return Finding(f"#{record}与#{other}时间基准不同，不能确定共同核对区间。", {},
+                       (left.source, right.source), False)
+    # Include the whole written minute or second before applying the two clocks' tolerance.
+    # A date-only record already spans its entire day.
+    bounds = []
+    for item in (left, right):
+        low, high = _span(item)
+        if not item.day_only:
+            low = mirror_pairs._clamped(low, -mirror_pairs.TOLERANCE)
+            high = mirror_pairs._clamped(high, mirror_pairs.TOLERANCE)
+        bounds.append((low, high))
+    low, high = min(start for start, _ in bounds), max(end for _, end in bounds)
+    spans, ids, details = [], set(), []
+    for number, item in ((record, left), (other, right)):
+        offset = item.wall - item.time
+        span = item.account, item.currency, mirror_pairs._clamped(low, offset), mirror_pairs._clamped(high, offset)
+        spans.append(span)
+        rows = balance_chain._span_rows(case_id, *span, whole=False)
+        ids.update(rows)
+        clocks = [row["trade_time"] for row in rows.values()]
+        missing = sum(row["balance"] is None for row in rows.values())
+        detail = f"#{number}账本窗内{sum(span[2] <= stamp <= span[3] for stamp in clocks)}笔"
+        if not clocks or min(clocks) >= span[2] or max(clocks) <= span[3]:
+            detail += "，缺窗前或窗后记录"
+        if missing:
+            detail += f"，含相邻记录有{missing}笔余额缺失"
+        details.append(detail)
+    sources = _sources(case_id, sorted(ids))
+    if ids != sources.keys():
+        raise Unavailable("source_unavailable")
+    closed = balance_chain.closed_by_time(case_id, spans)
+    summary = ("两侧余额链均闭合" if all(closed) else "两侧余额链均未证闭合" if not any(closed) else
+               f"仅#{record if closed[0] else other}所在账本闭合，另一侧未证闭合")
+    text = (f"#{record}与#{other}的核对区间内，{summary}。核对{left.currency}余额，"
+            f"{low.isoformat(sep=' ')}至{high.isoformat(sep=' ')}{'（UTC）' if left.utc else ''}。"
+            + "。".join(details) + "。")
+    cited = tuple(dict.fromkeys((left.source, right.source, *(sources[key][:2] for key in sorted(ids)))))
+    if len(cited) > MAX_ITEMS:
+        text += f"另有{len(cited) - MAX_ITEMS}处引文未列。"
+    text, cut = render(text, SHORT)
+    return Finding(text, {"closed_ledgers": sum(closed)}, cited[:MAX_ITEMS], cut or len(cited) > MAX_ITEMS)
+
+
 # --- the two exits: the product's stepwise scheduler and the MCP tool list ---
 
-_TARGETS = {"group_list": (), "same_time": ("record",), "compare_numbers": ("record", "other")}
+_TARGETS = {"group_list": (), "same_time": ("record",), "compare_numbers": ("record", "other"),
+            "interval_closure": ("record", "other")}
 DESCRIPTIONS = {
+    "interval_closure": "选组内一付一收两条记录，核对该区间两侧同币种账本的余额链是否闭合。",
     "group_list": "列出待判组各笔记录（按时间编号 #1…）：哪个账本、时间、出入、金额、余额、流水号、摘要。",
     "same_time": "某条记录所在账本在同一时刻（只有日期的取同一天）另记的各笔：组内的、组外同额同向的、其它的。",
     "compare_numbers": "比对两条记录写的流水号和摘要里的号码（日期、金额、账号不算）：共同号码、同前缀同长不同值、只有一方有。",
@@ -477,6 +573,13 @@ _RUN = {"group_list": group_list, "same_time": same_time, "compare_numbers": com
 
 def _run(name):
     def run(binding, target):
+        if name == "interval_closure":
+            from ... import db
+            with db.read_lock():
+                group = _read(binding, neighbours=False)
+                result = interval_closure(binding["case_id"], group, **check(name, target, len(group.records)))
+                _current(binding)
+                return result
         group = _read(binding)
         return _RUN[name](group, **check(name, target, len(group.records)))
     return run
@@ -488,7 +591,7 @@ def _target_schema(name):
             "properties": {field: {"type": "integer", "minimum": 1} for field in _TARGETS[name]}}
 
 
-TOOLS = {name: Tool(SHORT if name == "compare_numbers" else LIST, _run(name), DESCRIPTIONS[name],
+TOOLS = {name: Tool(SHORT if name in ("compare_numbers", "interval_closure") else LIST, _run(name), DESCRIPTIONS[name],
                     _target_schema(name)) for name in _TARGETS}
 
 
