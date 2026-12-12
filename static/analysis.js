@@ -176,7 +176,8 @@ function selectAnalysisCase(id) {
   draftBaseline = draftFingerprint(); setAnalysisPhase(caseId ? 'ready' : 'empty'); renderResultTabs(); syncAlgorithmFields();
   $('#resultScope').textContent = '本地分析 · 全部导入流水';
   if (caseId) {
-    preferenceStorage.setItem('fund_case', String(caseId));
+    // Only the host may change the saved case while an embedded view is loading.
+    if (!embeddedAnalysis()) preferenceStorage.setItem('fund_case', String(caseId));
     const url = new URL(window.location.href); url.searchParams.set('case_id', String(caseId)); window.history.replaceState(null, '', url);
   }
   $('#backToGraph').href = caseId ? `/?case_id=${encodeURIComponent(caseId)}` : '/';
