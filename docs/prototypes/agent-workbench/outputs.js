@@ -744,7 +744,9 @@
         }
       }
       if (data.request) {
-        frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-result',request:data.request,context:target.context,ok},location.origin);
+        const stale = !ok && data.type === 'fundstrace-preview:annotation-change' &&
+          !target.draft.items().some(item=>item.id===data.id && item.comment===data.previous);
+        frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-result',request:data.request,context:target.context,ok,stale},location.origin);
       }
       if (!ok && !data.request) window.FundsFeedback?.notify?.({scope:caseContext(),title:'当前会话无法添加或打开这条注释',severity:'warning'});
       return;

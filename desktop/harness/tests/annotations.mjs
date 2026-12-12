@@ -114,6 +114,22 @@ try {
   await preview.getByRole('button',{name:'取消',exact:true}).click();
   await pin.click();
   assert.equal(await field.inputValue(),'这是改动的演示');
+  // A newer edit can arrive while this preview is waiting for the owner.
+  // The stale write must not invite a retry that could replace the new text.
+  await page.evaluate(()=>{
+    const draft=window.agentPreviewDock.annotationTarget().draft;
+    const change=draft.change;
+    draft.change=(id,previous,comment)=>{
+      draft.change=change;
+      change(id,previous,'版本更新');
+      return change(id,previous,comment);
+    };
+  });
+  await field.fill('过期修改');
+  await field.press('Enter');
+  await preview.getByRole('tooltip').filter({hasText:'注释已变化，请重新打开'}).waitFor({timeout:4000});
+  await pin.click();
+  assert.equal(await field.inputValue(),'版本更新');
   await field.fill('第二处评论');
   await field.press('Enter');
   await field.waitFor({state:'hidden'});

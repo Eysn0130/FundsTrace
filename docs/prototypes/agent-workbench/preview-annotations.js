@@ -466,7 +466,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     const item=pin?.ftItem;
     if (!item || !shown() || !items.includes(item) || pin.hidden) return;
     dismissTip(); hideMenu();
-    pending={root:active.root,context,pin,original:item};
+    pending={root:active.root,context,pin,original:item,rect:rectOf(pin)};
     writeComment();
   }
   cancel.addEventListener('click',hideMenu,{signal});
@@ -1084,9 +1084,12 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (event.data?.type==='fundstrace-preview:annotation-result') {
       if (!pending?.writing || !pending.request || pending.request!==event.data.request) return;
       if (event.data.ok || event.data.context!==context) hideMenu();
-      else {
-        retryComment('草稿暂时无法接收，请重试。');
-      }
+      else if (event.data.stale && pending.pin) {
+        const rect=pending.rect;
+        hideMenu();dismissTip();
+        tip.textContent='注释已变化，请重新打开。';
+        tip.hidden=false;beside(tip,rect);
+      } else retryComment('草稿暂时无法接收，请重试。');
       return;
     }
     if (event.data?.type==='fundstrace-preview:annotation-reveal') {void reveal(event.data.id,event.data.context);return;}
