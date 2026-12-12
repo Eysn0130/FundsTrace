@@ -473,6 +473,21 @@
       if(live)return [];
       const frame=frameFor(sender);return previewRows().filter(r=>r.key===frame.dataset.key);
     },
+    async removedLiveSessions(sender) {
+      const {caseId} = frameFor(sender).dataset;
+      const {historyRequest} = await import('/static/session-history.js');
+      const {ids} = await historyRequest({op:'removedLive',caseId,created:caseStamp(caseId)});
+      return ids;
+    },
+    async prepareLiveRemoval(sender, sessionId) {
+      if (!searchAvailable(sender)) throw Error('案件已切换');
+      const {caseId} = frameFor(sender).dataset, created = caseStamp(caseId);
+      const {historyRequest} = await import('/static/session-history.js');
+      const scope = {caseId,created};
+      const {ids} = await historyRequest({op:'removedLive',...scope});
+      if (!searchAvailable(sender) || caseStamp(caseId) !== created) throw Error('案件已切换');
+      return ids.includes(sessionId) ? null : () => historyRequest({op:'removeLive',...scope,sessionId});
+    },
     async updateChat(sender,session,status){
       if(!searchAvailable(sender))throw Error('案件已切换');
       if(live){archivalEvent();return}

@@ -188,7 +188,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (assets.has(target) && req.method === 'GET') {
       try {
         const bytes = await readFile(assets.get(target));
-        res.writeHead(200,{'content-type':target.endsWith('.js') ? 'application/javascript':'text/css','cache-control':'no-store'}).end(bytes);
+        // Ship the approved renderer in the workbench entry as well. A frame can
+        // use the same implementation if its standalone UI module fails to load.
+        const orb = await uiAsset(uiPrefix + 'navigation/matrix-orb.js', uiRoot);
+        res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'})
+          .end(orb ? Buffer.concat([orb.bytes, Buffer.from('\n'), bytes]) : bytes);
       } catch { res.writeHead(500).end(); }
       return;
     }

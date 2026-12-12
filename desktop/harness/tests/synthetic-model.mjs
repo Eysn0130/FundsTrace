@@ -54,13 +54,20 @@ export function apply(ctx) {
     async *stream(options) {
       const blocks = options.messages.filter(message => message.role === 'user')
         .flatMap(message => message.content);
-      const input = blocks.findLast(block => block.type === 'text' && /^FT164-[a-f0-9]{12}$/u.test(block.text))?.text;
+      const input = blocks.findLast(block => block.type === 'text' && /^(?:FT164|FT-ORB|FT-BASH)-[a-f0-9]{12}$/u.test(block.text))?.text;
       if (options.purpose) {
         yield* textAnswer('Synthetic session title');
         return;
       }
       // File-access check: "FT-WRITE <absolute path>" asks upstream's write tool to create that file, then reports.
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
+      // Fixed test-only loopback links render through the ordinary Markdown delegate.
+      const probeInput = blocks.findLast(block => block.type === 'text' && block.text.startsWith('FT'))?.text;
+      if (/^FT-BROWSER-LINK http:\/\/127\.0\.0\.1:\d+\/article$/u.test(probeInput)) {
+        const url = probeInput.slice('FT-BROWSER-LINK '.length);
+        yield* textAnswer('[合成网页](' + url + ') · [不允许嵌入](' + new URL('/no-embed', url).href + ')');
+        return;
+      }
       // "FT-PROBE" writes an HTML page into the case folder that tries to read the app's API when previewed.
       const probe = lastUser.some(block => block.type === 'text' && block.text === 'FT-PROBE');
       const writeAsk = probe ? 'FT-WRITE probe.html'
@@ -84,6 +91,44 @@ export function apply(ctx) {
         return;
       }
       assert.ok(input, 'Expected a generated acceptance message');
+      if (input.startsWith('FT-BASH-')) {
+        if (options.messages.some(m => m.role === 'tool' && m.toolCallId === input)) {
+          yield* textAnswer('complete-' + input);
+          return;
+        }
+        const args = JSON.stringify({command: 'echo synthetic-command-output', description: '合成命令输出'});
+        yield {type: 'block-start', index: 0, blockType: 'tool-call'};
+        yield {type: 'tool-call-delta', index: 0, id: input, name: 'bash', argumentsDelta: args};
+        yield {type: 'block-end', index: 0, block: {type: 'tool-call', id: input, name: 'bash', arguments: args}};
+        yield {type: 'finish', reason: {kind: 'tool-calls'}};
+        return;
+      }
+      // The icon regression observes quiet thinking, streamed tool arguments,
+      // a real pending question and streamed text through the same composer.
+      if (input.startsWith('FT-ORB-')) {
+        const id = 'question-' + input;
+        if (options.messages.some(m => m.role === 'tool' && m.toolCallId === id)) {
+          for (const chunk of textAnswer('已收到合成答复')) {
+            if (chunk.type === 'text-delta') {
+              yield {...chunk, text: '已收到'};
+              await hold(gateDir, input, 'composing', options.signal);
+              yield {...chunk, text: '合成答复'};
+              await hold(gateDir, input, 'composing-tail', options.signal);
+            } else yield chunk;
+          }
+          return;
+        }
+        await hold(gateDir, input, 'thinking', options.signal);
+        const name = 'ask_user_question';
+        const args = JSON.stringify({questions: [{id: 'choice', question: '选择一个合成验收选项',
+          options: [{label: '合成选项甲'}, {label: '合成选项乙'}]}]});
+        yield {type: 'block-start', index: 0, blockType: 'tool-call'};
+        yield {type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args};
+        await hold(gateDir, input, 'searching', options.signal);
+        yield {type: 'block-end', index: 0, block: {type: 'tool-call', id, name, arguments: args}};
+        yield {type: 'finish', reason: {kind: 'tool-calls'}};
+        return;
+      }
       const callId = 'todo-' + input;
       const result = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === callId);
       if (result) {

@@ -3,6 +3,37 @@ import {seedMessages} from '../dsh/seed-copy.js';
 import {extraChatNames} from './session-seeds.js';
 import {installLayout} from './layout.js';
 
+let mountMatrixOrb=null,orbLoading=null,orbRetryAt=0,orbAttempts=0,orbRetryTimer=0;
+function ensureMatrixOrb(onLoaded){
+  if(mountMatrixOrb)return;
+  if(orbLoading)return;
+  const now=Date.now();
+  if(now<orbRetryAt){
+    if(onLoaded&&!orbRetryTimer){
+      orbRetryTimer=setTimeout(()=>{orbRetryTimer=0;ensureMatrixOrb(onLoaded)},orbRetryAt-now+50);
+    }
+    return;
+  }
+  const spec=orbAttempts===0?'./matrix-orb.js':'./matrix-orb.js?retry='+orbAttempts;
+  orbAttempts++;
+  const sources=[import(spec)];
+  if(window.parent.agentPreviewDock?.harness)sources.push(import('/__agent/loader.js'));
+  orbLoading=Promise.any(sources.map(async source=>{
+    const mod=await source;
+    if(typeof mod.mountMatrixOrb!=='function')throw Error('Missing point matrix renderer');
+    return mod;
+  })).then(mod=>{
+    orbLoading=null;
+    mountMatrixOrb=mod.mountMatrixOrb;onLoaded?.();return true;
+  },()=>{
+    orbLoading=null;orbRetryAt=Date.now()+1500;
+    if(onLoaded&&!orbRetryTimer){
+      orbRetryTimer=setTimeout(()=>{orbRetryTimer=0;ensureMatrixOrb(onLoaded)},1550);
+    }
+    return false;
+  });
+}
+
 const destinations={plugins:['layers','插件'],tasks:['calendar','自动化']};
 function el(tag,cls,text){
   const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;
@@ -21,6 +52,23 @@ function button(label,glyph,action,cls='',text=true){
   const b=el('button',cls);b.type='button';b.title=label;b.setAttribute('aria-label',label);
   if(glyph)b.append(icon(glyph));if(text)b.append(el('span','nav-label',label));b.onclick=action;return b;
 }
+// Leave unchanged rows connected while Harness publishes streaming snapshots.
+function syncChildren(parent, nodes) {
+  const keep = new Set(nodes);
+  let changed = false;
+  for (const child of Array.from(parent.children)) if (!keep.has(child)) { child.remove(); changed = true; }
+  let cursor = parent.firstElementChild;
+  for (const node of nodes) {
+    if (node !== cursor) {
+      if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, cursor);
+      else parent.insertBefore(node, cursor);
+      changed = true;
+    }
+    cursor = node.nextElementSibling;
+  }
+  return changed;
+}
+
 export function mountNavigation({work,panel,sessions,createSession,activate,current,demo,startOpen,hasSdk,bots,live}){
   const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href=new URL('navigation.css?v=workbench-navigation-2',import.meta.url);document.head.append(sheet);
   const trigger=panel.querySelector('#history');
@@ -42,10 +90,18 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   order.forEach((s,i)=>s.touched??=Date.now()-i*60000);
   let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null;
-  const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
+  const rows = new Map();
+  function clearRows() {
+    if (orbRetryTimer) { clearTimeout(orbRetryTimer); orbRetryTimer = 0; }
+    for (const view of rows.values()) view.destroy();
+    rows.clear();
+    body.replaceChildren();
+  }
   function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
-  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close()});
+  const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close();clearRows()});
+  window.addEventListener('pagehide',clearRows);
+  ensureMatrixOrb(render);
   const collapse=button('收起会话侧栏','fold',()=>layout.close(true),'nav-icon-btn nav-collapse',false);
   collapse.setAttribute('aria-controls',drawer.id);
   function open(focus=false){
@@ -71,10 +127,13 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       pop.append(b);
     }
     pop.showPopover({source:anchor});
+    positionMenu(anchor);
+    pop.querySelector('button:enabled')?.focus();
+  }
+  function positionMenu(anchor){
     const a=anchor.getBoundingClientRect(),w=pop.offsetWidth,h=pop.offsetHeight;
     pop.style.left=Math.max(6,Math.min(a.right-w,innerWidth-w-6))+'px';
     pop.style.top=Math.max(6,Math.min(a.bottom+3+h<=innerHeight?a.bottom+3:a.top-h-3,innerHeight-h-6))+'px';
-    pop.querySelector('button:enabled')?.focus();
   }
   pop.addEventListener('beforetoggle',e=>{if(e.newState==='closed')menuOwner?.setAttribute('aria-expanded','false')});
   pop.addEventListener('toggle',()=>{if(!pop.matches(':popover-open'))menuOwner?.setAttribute('aria-expanded','false')});
@@ -124,19 +183,22 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
         if(next)activate(next);else{const blank=createSession('新会话','新会话');order.unshift(blank);activate(blank)}
       }
     }
-    if(status==='removed'){s.frame?.remove();s.files.forEach(discardAttachment)}
+    if(status==='removed'){if(!live)s.frame?.remove();s.files.forEach(discardAttachment)}
     render();
   }
   async function changeChat(s,status){
     if(s.historyPending||s.submitting||s.changing||!sessions.has(s.id))return;
     s.changing=true;
     try{
-      // Live sessions archive through Harness; FundsTrace deletion is an archive that stops any work.
-      if(live&&(s.harnessId||status!=='restored'))await live.archive(s,status!=='restored',status==='removed');
-      await dock.updateChat(window,s,status);applyArchive(s.id,status);
+      if (live && status === 'removed') await live.remove(s);
+      else {
+        if(live&&(s.harnessId||status!=='restored'))await live.archive(s,status!=='restored',false);
+        await dock.updateChat(window,s,status);
+      }
+      applyArchive(s.id,status);
       if(status==='archived')notify('会话已归档','success',()=>s.archived&&changeChat(s,'restored'));
       else if(status==='restored')notify('已取消归档','success');
-    }catch{notify('会话未更新，请重试','error')}finally{s.changing=false}
+    }catch(error){notify(error?.code==='ARCHIVED_ONLY'?error.message:'会话未更新，请重试','error')}finally{s.changing=false}
   }
   const archive=s=>changeChat(s,s.archived?'restored':'archived');
   async function removeChat(s){
@@ -195,60 +257,144 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       ['删除','trash',()=>removeChat(s),undefined,s.submitting||s.historyPending||s.botRow?.running]);
     menu(b,items);
   }
-  function row(s){
-    const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
-    const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
-    if(s===current())pick.setAttribute('aria-current','true');if(s.unread)pick.prepend(el('i','nav-unread'));
-    const more=button(s.name+'的操作','dots',e=>rowMenu(s,e.currentTarget),'nav-ellipsis',false);more.setAttribute('aria-haspopup','true');
+  function createRow(s) {
+    const r = el('div', 'nav-thread');
+    const pick = button(s.name, null, () => select(s), 'nav-thread-pick');
+    const label = pick.querySelector('.nav-label');
+    const unread = el('i', 'nav-unread'), folder = icon('folder');
+    const work = el('span', 'nav-working');
+    work.setAttribute('aria-hidden', 'true');
+    const more = button(s.name+'的操作', 'dots', e => rowMenu(s, e.currentTarget), 'nav-ellipsis', false);
+    more.setAttribute('aria-haspopup', 'true');
+    const unpin = button('取消置顶聊天', 'pinned', async () => {
+      await togglePin(s);
+      if (pick.isConnected) pick.focus({preventScroll:true});
+    }, 'nav-unpin', false);
+    let orb = null;
+    function destroy() {
+      orb?.destroy();
+      orb = null;
+    }
     r.oncontextmenu=e=>{e.preventDefault();rowMenu(s,more)};
     r.ondragstart=e=>{dragged=s;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',s.id)};
     r.ondragover=e=>{if(dragged)e.preventDefault()};r.ondrop=e=>{e.preventDefault();if(dragged)move(dragged,s);dragged=null};r.ondragend=()=>dragged=null;
-    pick.dataset.focusKey='thread-'+s.id;more.dataset.focusKey='actions-'+s.id;
-    r.append(pick);
-    if(s.pinned){
-      const unpin=button('取消置顶聊天','pinned',async()=>{
-        await togglePin(s);
-        body.querySelector('[data-focus-key="'+CSS.escape(pick.dataset.focusKey)+'"]')?.focus({preventScroll:true});
-      },'nav-unpin',false);
-      r.append(unpin);
+    function update() {
+      const running = Boolean(!s.archived && s.botRow?.running);
+      if (menuOwner === more && pop.matches(':popover-open') &&
+          (running !== (work.parentNode === pick) || !!s.pinned !== (unpin.parentNode === r) ||
+           !!s.archived !== (folder.parentNode === pick) || !!s.unread !== (unread.parentNode === pick))) {
+        // The available actions changed. An unchanged stream keeps the menu and its focus.
+        closePop();
+        more.focus({preventScroll:true});
+      }
+      r.dataset.active = String(s === current());
+      r.draggable = sort === 'manual' && !s.archived;
+      if (s === current()) pick.setAttribute('aria-current', 'true');
+      else pick.removeAttribute('aria-current');
+      pick.dataset.focusKey = 'thread-' + s.id;
+      more.dataset.focusKey = 'actions-' + s.id;
+      if (label.textContent !== s.name) {
+        label.textContent = s.name;
+        pick.setAttribute('aria-label', pick.title = s.name);
+        more.setAttribute('aria-label', more.title = s.name + '的操作');
+      }
+      const children = [];
+      if (s.unread) children.push(unread);
+      if (running) children.push(work);
+      if (s.archived) children.push(folder);
+      syncChildren(pick, [...children, label]);
+      syncChildren(r, s.pinned ? [pick, unpin, more] : [pick, more]);
+      if (running) {
+        const act = s.botRow.activity || {state:'thinking', density:3};
+        pick.setAttribute('aria-description', act.label || '循迹思考中');
+        work.dataset.activity = act.state;
+        work.style.setProperty('--ft-orb-pitch', (100 / Math.min(4, act.density)) + '%');
+        if (orb) orb.set(act);
+        else if (mountMatrixOrb) {
+          try { orb = mountMatrixOrb(work, {size:16, maxDensity:4, state:act.state, density:act.density}); }
+          catch { /* The CSS dots remain visible. */ }
+        } else ensureMatrixOrb(render);
+      } else {
+        pick.removeAttribute('aria-description');
+        destroy();
+      }
+      return r;
     }
-    r.append(more);return r;
+    return {element:r, update, destroy};
+  }
+  function row(s) {
+    if (!rows.has(s)) rows.set(s, createRow(s));
+    return rows.get(s).update();
   }
   async function togglePin(s){
     const next=!s.pinned;
     if(live){try{await live.pin(s,next)}catch{notify('会话未更新，请重试');return}}
     s.pinned=next;render();
   }
-  function sectionLabel(label){const n=el('div','nav-group',label);return n}
+  const groupLabels = [];
+  let rangeButton;
+  const empty = el('p','nav-empty');
   function threads(){
+    const nodes = [];
     const filtered=order.filter(s=>filter==='all'||(filter==='archived')===!!s.archived);
     if(sort==='recent')filtered.sort((a,b)=>b.touched-a.touched);
     const pins=filtered.filter(s=>s.pinned),rest=filtered.filter(s=>!s.pinned);
-    tools.querySelector('.nav-caption').textContent=filter==='archived'?'归档会话':pins.length?'已置顶':'最近会话';
-    if(pins.length)body.append(...pins.map(row));
+    const caption = filter==='archived'?'归档会话':pins.length?'已置顶':'最近会话';
+    if (label.textContent !== caption) label.textContent = caption;
+    if(pins.length)nodes.push(...pins.map(row));
     if(rest.length){
       const attention=rest.findLastIndex((s,i)=>i<50&&(s===current()||s.unread||s.botRow?.running));
       visibleLimit=Math.max(visibleLimit,attention+1);
       const visible=rest.slice(0,visibleLimit);
       const today=new Date(),yesterday=new Date(today);
       yesterday.setDate(today.getDate()-1);
-      let previousGroup;
+      let previousGroup, groupIndex = 0;
       for(const session of visible){
         const date=new Date(session.touched).toDateString();
         const group=filter==='archived'?'已归档':sort==='manual'?'本案会话':
           date===today.toDateString()?'今天':date===yesterday.toDateString()?'昨天':'更早';
-        if(group!==previousGroup)body.append(sectionLabel(group));
+        if(group!==previousGroup) {
+          const heading = groupLabels[groupIndex] ??= el('div','nav-group');
+          if (heading.textContent !== group) heading.textContent = group;
+          nodes.push(heading);
+          groupIndex++;
+        }
         previousGroup=group;
-        body.append(row(session));
+        nodes.push(row(session));
       }
-      if(rest.length>visibleLimit)body.append(button('展开其余 '+(rest.length-visibleLimit)+' 个会话','chevron-down',()=>{visibleLimit+=5;refreshBody()},'nav-expand'));
-      else if(visibleLimit>Math.max(5,attention+1))body.append(button('收起','chevron-up',()=>{visibleLimit=5;refreshBody()},'nav-expand'));
+      const expand = rest.length > visibleLimit;
+      if (expand || visibleLimit > Math.max(5,attention+1)) {
+        const text = expand ? '展开其余 '+(rest.length-visibleLimit)+' 个会话' : '收起';
+        if (rangeButton?.title !== text) {
+          rangeButton = button(text, expand ? 'chevron-down' : 'chevron-up', () => {
+            visibleLimit = expand ? visibleLimit + 5 : 5;
+            render();
+          }, 'nav-expand');
+        }
+        nodes.push(rangeButton);
+      }
     }
-    if(!filtered.length)body.append(el('p','nav-empty',filter==='archived'?'暂无已归档会话':'暂无会话'));
+    if (!filtered.length) {
+      empty.textContent = filter === 'archived' ? '暂无已归档会话' : '暂无会话';
+      nodes.push(empty);
+    }
+    const reordered = syncChildren(body, nodes);
+    for (const [session, view] of rows) {
+      if (view.element.parentNode === body) continue;
+      if (view.element.contains(menuOwner)) closePop();
+      view.destroy();
+      rows.delete(session);
+    }
+    if (reordered && body.contains(menuOwner) && pop.matches(':popover-open')) positionMenu(menuOwner);
   }
   function views(anchor){menu(anchor,[
     ['最近更新','import-clock',()=>{sort='recent';render()},sort==='recent'],['手动排序','grip-vertical',()=>{sort='manual';render()},sort==='manual'],
-    ...[['active','隐藏已归档'],['all','全部对话'],['archived','仅已归档']].map(([key,label])=>[label,'folder',()=>{filter=key;render()},filter===key])
+    ...[['active','隐藏已归档'],['all','全部对话'],['archived','仅已归档']].map(([key,label])=>[label,'folder',async()=>{
+      filter=key;render();
+      if(live && key!=='active'){
+        try{await live.prepareArchiveList()}catch{if(filter===key)notify('归档会话尚未就绪，请重试')}
+      }
+    },filter===key])
   ])}
   function openSearch(){window.parent.agentPreviewDock.openSearch(window)}
   function searchRecords(){
@@ -263,20 +409,17 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     for(const s of sessions.values())if(!order.includes(s)){s.touched??=Date.now();order.unshift(s)}
     for(let i=order.length-1;i>=0;i--)if(sessions.get(order[i].id)!==order[i])order.splice(i,1);
   }
-  function refreshBody(){adopt();body.replaceChildren();threads()}
+  const newButton=button('新建会话','new-chat',newThread,'nav-new');
+  head.append(newButton,collapse);
+  tabs.append(...Object.keys(destinations).map(navButton));
+  const actions=el('div','nav-actions'), label=el('span','nav-caption');
+  actions.append(label,
+    button('全局搜索','search',openSearch,'nav-icon-btn',false),
+    button('视图选项','filter',e=>views(e.currentTarget),'nav-icon-btn',false));
+  tools.append(actions);
   function render(){
-    const focused=drawer.contains(document.activeElement)?keyOf(document.activeElement):null;
-    const newButton=button('新建会话','new-chat',newThread,'nav-new');
-    head.replaceChildren(newButton,collapse);
-    tabs.replaceChildren(...Object.keys(destinations).map(navButton));
-    const actions=el('div','nav-actions');
-    const label=el('span','nav-caption');
-    actions.append(label,
-      button('全局搜索','search',openSearch,'nav-icon-btn',false),
-      button('视图选项','filter',e=>views(e.currentTarget),'nav-icon-btn',false));
-    tools.replaceChildren(actions);
-    refreshBody();
-    if(focused&&!dialog.open)[...drawer.querySelectorAll('button,input')].find(n=>keyOf(n)===focused)?.focus({preventScroll:true});
+    adopt();
+    if(layout.open)threads();
   }
   document.addEventListener('pointerdown',e=>{if(!drawer.contains(e.target)&&!trigger.contains(e.target)&&e.target!==grip&&!dialog.contains(e.target))outside()},true);
   drawer.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!pop.matches(':popover-open')){layout.close(true);e.preventDefault();e.stopPropagation()}});
@@ -335,5 +478,5 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       return true;
     },
     focusSearch(){(drawer.hidden?trigger:tools.querySelector('[aria-label="全局搜索"]'))?.focus()},
-    refresh(){adopt();if(layout.open)render()}};
+    refresh:render};
 }

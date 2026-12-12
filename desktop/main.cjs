@@ -740,7 +740,7 @@ else {
           if (!harnessSettings) throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
           if(action==='history'){
             // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
-            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived','removedLive','removeLive']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
             if(!ops.includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
               const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
