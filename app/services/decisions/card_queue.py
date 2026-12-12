@@ -57,10 +57,16 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         deadline=getattr(provider, "deadline", None), max_chars=6000)
     if not active():
         return "stale"
-    checked = (gates.Gate(False, None, result.reason) if result.reason else
-               gates.review_vote(first, result.answer, threshold=_THRESHOLD, abstain=(_ABSTAIN,)))
-    if checked.passed and verify(checked.choice) != "supported":
+    # After seeing the competing claims the reviewer may identify a
+    # different original. A third option needs the same independent proof.
+    if result.reason:
+        checked = gates.Gate(False, None, result.reason)
+    elif result.answer == _ABSTAIN:
+        checked = gates.Gate(False, None, "review_abstained")
+    elif result.answer not in options or verify(result.answer) != "supported":
         checked = gates.Gate(False, None, "proof_failed")
+    else:
+        checked = gates.Gate(True, result.answer, None)
     return replace(decision, review=result.answer, review_gate=checked,
                    counts={**decision.counts, "review_steps": len(result.steps)})
 
@@ -71,7 +77,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     text = _json(material)
     options = {**options, _ABSTAIN: "证据不足，保留待核"}
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
-    version = policy + ":card-v2"
+    version = policy + ":card-v3"
     binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
                "packet_version": version, "question_version": version, "threshold": str(_THRESHOLD),
                "review": review.binding(model_runtime.current(app))}

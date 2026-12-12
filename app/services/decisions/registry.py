@@ -29,9 +29,8 @@ _REASONS = {
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
 # settle it, or it has no unique answer) and unfinished (models unavailable, out of
 # time or budget, or not yet investigated to the end). Every reason is unfinished
-# unless its domain registers it otherwise: while the review's investigation is not
-# on the product path, two first answers that disagree or abstain were not
-# investigated to the end.
+# unless its domain registers it otherwise. Disagreement or
+# abstention alone never proves that no original can settle the question.
 CLASSES = ("improvable", "undecidable", "unfinished")
 _CLASS: dict[str, str] = dict.fromkeys(_REASONS, "unfinished")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")

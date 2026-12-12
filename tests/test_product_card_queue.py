@@ -206,3 +206,32 @@ def test_revocation_before_split_prevents_all_further_calls(client, make_case, l
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "stale"
     assert calls == ["d1-2b"]
+
+
+@pytest.mark.parametrize("final,adopted", [("account4", True), ("card4", False), ("DEFER", False)])
+def test_final_review_may_find_another_column_only_if_proved(client, make_case, local, final, adopted):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
+    runtime.single_choice = lambda tag, *_: Choice("account2" if tag == "d1-2b" else "card2", .99)
+    calls = []
+
+    def judge(text, *_, **kwargs):
+        calls.append(text)
+        return {"choice": "account4"} if len(calls) == 1 else {"answer": final}
+
+    runtime.review_counterparty = judge
+    _, token, _ = record(client, cid, anchor, target)
+    outcome = _settled(client, cid, "trace")
+    assert outcome["outcome"] == ("adopted" if adopted else "undecided")
+    assert len(calls) == 2 and "首判候选" not in calls[0] and "首判候选" in calls[1]
+    refreshed = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid},
+                           headers={"X-FundsTrace-Review": token}).json()
+    receipt = refreshed.get("verification")
+    if adopted:
+        assert receipt["citation"]["column"] == 4 and receipt["business_status"] == "verified"
+    else:
+        assert not receipt
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
