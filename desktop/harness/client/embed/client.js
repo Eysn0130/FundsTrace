@@ -80,6 +80,9 @@ window.__ModuleLoader__.load({
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
         // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
+        if (previewing) ctx.inject(['sidebarRightTabs'], scope => {
+          scope.effect(() => retainToolTabs(scope), 'fundstrace: keep visited tool tabs');
+        });
         if (previewing) ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
@@ -101,6 +104,8 @@ window.__ModuleLoader__.load({
           '',
           // The left main area shows only the native file preview and diff column.
           'html[data-ft-embed=preview] [data-conversation-content]{display:none!important}',
+          // Keep the already visited web viewport sized during tab switches.
+          'html[data-ft-embed=preview] [data-dockkit-host=dock][hidden]:has(iframe[data-sidebar-browser-frame]){display:flex!important;visibility:hidden;pointer-events:none}',
           // Docked or in upstream's full screen, the document column is the whole frame (the frame itself is the left area).
           'html[data-ft-embed=preview] :has(> [data-rightbar-col]){grid-template-columns:0 0 minmax(0,1fr)!important}',
           'html[data-ft-embed=preview] :has(> [data-rightbar-col])>:not([data-rightbar-col],[data-shell-overlay]){visibility:hidden;overflow:hidden}',
@@ -995,15 +1000,41 @@ function attachmentTiles() {
 const WORDING = new Map([
   ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
 ]);
+// SidebarRight consumes this reference-stable type snapshot when deciding
+// which visited bodies to retain. Preserve registration, commands and cleanup.
+function retainToolTabs({sidebarRightTabs: types}) {
+  const entries=types.entries;
+  if (typeof entries!=='function') return;
+  const local=Object.hasOwn(types,'entries');
+  const keep=new Set(['browser','terminal','files','text','changes-review']);
+  let last, projected;
+  const snapshot=function() {
+    const current=entries.call(this);
+    if (last!==current) {
+      last=current;
+      projected=current.map(t=>keep.has(t.kind) && !t.keepMounted ? {...t,keepMounted:true} : t);
+    }
+    return projected;
+  };
+  try { types.entries=snapshot; }
+  catch { return; } // A sealed registry retains its upstream policy.
+  return ()=>{
+    if (types.entries===snapshot) {
+      if (local) types.entries=entries;
+      else delete types.entries;
+    }
+    projected=last=null;
+  };
+}
+
 // Dragging a tab in upstream's dock (dockkit): a layer of motion over upstream's own gesture. Upstream still decides
 // where the tab goes (a hit test of the pointer against the tabs' boxes, shown by its caret, data-dockkit-caret) and
 // moves it on release; this only draws: the pressed tab comes away as a translucent copy that trails the pointer, and
 // on release the copy is drawn into the tab's new place. In its own row the lifted tab keeps its place in the layout,
 // and the gap is upstream's own answer worked out here the way upstream works it out (insertion before the first tab
 // whose middle is right of the pointer, nothing for a drop that changes nothing) but over the tabs' laid-out boxes,
-// without this layer's shifts: the tabs between the lifted tab and that place slide over by one place. Arranged that
-// way, what upstream measures over the drawn tabs gives the same answer, at every pointer position and whatever path
-// the pointer took, so the gap is where the tab lands. Once the pointer leaves the row the row closes. Rows of other
+// without this layer's shifts: the tabs between the lifted tab and that place slide over by one place. At release we
+// remove the visual offsets before the upstream hit test, so the gap is where the tab lands. Once the pointer leaves the row the row closes. Rows of other
 // panes keep upstream's own caret line. Off when the person prefers reduced motion (upstream's own drag as before).
 function tabMotion() {
   const style = document.createElement('style');
@@ -1083,7 +1114,7 @@ function tabMotion() {
     return {left: box.left - shift, width: box.width};
   };
   function arrange() {
-    if (!drag || drag.landing) return;
+    if (!drag || drag.landing || drag.releasing) return;
     drag.inside = inRow();
     const items = children(drag.strip), from = items.indexOf(drag.chip);
     const tabs = items.filter(isTab), source = tabs.indexOf(drag.chip);
@@ -1109,12 +1140,6 @@ function tabMotion() {
       node.setAttribute('data-ft-tab-shift', '');
       node.style.transform = next;
     });
-  }
-  // On release upstream measures once more: the row is shown where it is going, not mid-slide.
-  function snap() {
-    const moving = [...document.querySelectorAll('[data-ft-tab-shift]')];
-    for (const node of moving) node.style.transition = 'none';
-    if (moving.length) void moving[0].offsetWidth;
   }
   // Back to rest: the row this layer arranged.
   function rest(instant) {
@@ -1163,12 +1188,15 @@ function tabMotion() {
   watch.observe(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-dockkit-caret']});
   addEventListener('pointerdown', onDown, true);
   addEventListener('pointermove', onMove, {capture: true, passive: true});
-  // Before upstream's own release handling (capture): the row as it is going. Afterwards (its change is applied by then),
+  // Before upstream's own release handling (capture), restore the measured boxes. Afterwards,
   // settle in case the end of upstream's drag was not seen on the tab itself.
   const end = () => {
     if (!drag || drag.landing) return;
     const current = drag;
-    arrange(); snap();
+    // A transition can still be halfway across a neighbour (including
+    // when the pointer has already returned to its original position).
+    current.releasing = true;
+    rest(true);
     setTimeout(() => { if (drag === current) settle(); }, 0);
   };
   addEventListener('pointerup', end, true);

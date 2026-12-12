@@ -493,9 +493,13 @@
   });
 
   // ---- file view ---------------------------------------------------------
+  // Mounting a preview client can announce a newer blank session. The file
+  // strip still belongs to its current case session, not that new timestamp.
+  let fileSession = null;
   function sessionFor(id) {
     const src = id && meta.src[id]?.sessionId;
     if (src && sessions.some(s => s.id === src)) return src;
+    if (fileSession && sessions.some(s => s.id === fileSession)) return fileSession;
     return [...sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]?.id || src || null;
   }
   function enter(focus) {
@@ -528,6 +532,7 @@
     if (view !== shown) return;
     if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '案件对话还没准备好，请稍后再试。')); return; }
     body.hidden = false; gone.hidden = true;
+    fileSession = sessionId;
     const target = view.tab ? {tab: view.tab, sessionId, ...(view.url ? {url: view.url} : {})}
       : view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
     // Upstream's own collapse button is 返回 and names where it goes.
@@ -635,7 +640,7 @@
   function sync() {
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
-    generation++; caseId = next; files = []; loaded = false; sessions = [];
+    generation++; caseId = next; files = []; loaded = false; sessions = []; fileSession = null;
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
     caseFrame.removeAttribute('src');
     // 浏览器 and 终端 are not the case's: they stay open; anything of the old case closes.
