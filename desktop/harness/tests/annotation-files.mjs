@@ -17,7 +17,7 @@ try {
 app=await electron.launch({args:[desktop,'--synthetic','--agent-workbench','--agent-workbench-acceptance'],executablePath:createRequire(path.join(desktop,'package.json'))('electron'),env});
 const page=await until(()=>app.context().pages().find(p=>p.url().includes('case_id=')),'canvas');
 await page.waitForFunction(()=>window.FundsAgentPanel?.toggle); await page.evaluate(()=>{if (document.getElementById("agentPreviewDock")?.hidden) window.FundsAgentPanel.toggle();}); await page.waitForFunction(()=>window.agentPreviewDock);
-const sessionId=await page.evaluate(()=>window.agentPreviewDock.previewSession());
+const sessionId=await until(()=>page.evaluate(()=>window.agentPreviewDock.previewSession()),'case session');
 const work = await caseWorkspace(app);
 await mkdir(work,{recursive:true});await writeFile(path.join(work,'quote.md'),'# 选区\n\nA distinct synthetic sentence in the current file.\n');await writeFile(path.join(work,'grid.csv'),'城市,数值\n成都,120\n武汉,345\n');
 execFileSync(process.env.FUNDS_TRACE_PYTHON, ['-c', `
@@ -67,7 +67,9 @@ const f=await until(()=>page.frames().find(f=>f.url().includes('ft-preview')),'p
 await f.locator('[data-textpreview-url$="'+name+'"]:visible').waitFor();return f;}
 let frame=await open('quote.md');
 const para=frame.locator('[data-document-markdown] p:visible').first();await para.waitFor();
-await delay(200);
+await page.locator('.op-frame:not(.op-tools)').waitFor({state:'visible'});
+await page.waitForFunction(()=>!!window.agentPreviewDock.annotationTarget());
+await frame.evaluate(()=>document.fonts.ready.then(()=>true));
 const textBounds=await para.evaluate(p=>{const t=p.firstChild,r=new Range();r.setStart(t,0);r.setEnd(t,20);return r.getBoundingClientRect().toJSON();});
 const fb=await (await frame.frameElement()).boundingBox();
 await page.mouse.move(fb.x+textBounds.x+0.5,fb.y+textBounds.y+4);

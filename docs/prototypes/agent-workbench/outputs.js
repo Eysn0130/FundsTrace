@@ -621,7 +621,7 @@
     frame = next;
     caseFrame.hidden = next !== caseFrame; toolsFrame.hidden = next !== toolsFrame;
   }
-  async function load(target, force = false) {
+  async function load(target) {
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
     const n = ++loads;
@@ -642,7 +642,7 @@
     // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
     let live = false;
     try { live = Boolean(nextFrame.contentDocument?.body?.childElementCount); } catch { live = false; }
-    if (!force && live && nextFrame.getAttribute('src')?.startsWith(path)) { nextFrame.contentWindow.location.hash = hash; return; }
+    if (live && nextFrame.getAttribute('src')?.startsWith(path)) { nextFrame.contentWindow.location.hash = hash; return; }
     nextFrame.removeAttribute('data-presented');
     preparing(nextFrame, target.tab);
     nextFrame.src = path + hash;
@@ -654,13 +654,6 @@
       try { empty = nextFrame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
       if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
-  }
-  function reloadFrame() {
-    if (!view || !frameTarget) return;
-    frame.removeAttribute('data-presented');
-    preparing(frame, frameTarget.tab);
-    frame.removeAttribute('src');
-    load(frameTarget, true);
   }
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
   let foldedForFull = false;
@@ -850,10 +843,9 @@
         }
         for (const key of ['unread', 'seen', 'src', 'diff']) for (const id of Object.keys(meta[key])) if (!next.some(f => f.id === id)) delete meta[key][id];
         meta.initialized = true; saveMeta();
-        const before = view?.id && fileById(view.id)?.mtime;
         files = next; loaded = true;
-        // A board saves itself while shown: never reload it under the user's hands.
-        if (view?.id && !/\.canvas$/i.test(view.id) && before !== undefined && fileById(view.id)?.mtime !== before && !running()) reloadFrame();
+        // Open documents follow the upstream per-tab resource version.
+        // A listing refresh must not navigate the whole preview or steal focus.
         paintDot();
         if (menu.matches(':popover-open')) draw();
       } catch { if (stamp === generation) loaded = true; }
@@ -921,7 +913,7 @@
     if (now && !was) runStart = Date.now();
     clearInterval(pollTimer); pollTimer = 0;
     if (now) pollTimer = setInterval(refresh, 2000);
-    if (was && !now) refresh().then(() => { if (view?.id && fileById(view.id)?.mtime >= runStart - 1000) reloadFrame(); });
+    if (was && !now) void refresh(true);
     // The glyphs come from the live conversation frame; draw them once it is there.
     if (!railButton.querySelector('use')) { paintRailIcon(); paintDot(); drawPins(); }
   }

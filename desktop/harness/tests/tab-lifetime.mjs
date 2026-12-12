@@ -142,6 +142,27 @@ try {
   await switchTab(file,csv); await grid.waitFor();
   assert.ok(await sheet.evaluate(el=>el.isConnected && el.checkVisibility()),'spreadsheet was recreated');
   await switchTab(file,files); await file.locator('[data-files-page]:visible').waitFor();
+  // A file written by a tool changes its resource version. The hosting
+  // document and sibling tabs must survive both foreground and background edits.
+  await openFile('说明.md');
+  await markdown.waitFor();
+  const host = await file.locator('body').elementHandle();
+  const save = async text => {
+    await writeFile(path.join(work,'说明.md'), '# ' + text + '\n');
+    await page.evaluate(() => window.FundsAgentOutputs.refresh(true));
+  };
+  await save('已更新的说明');
+  await markdown.getByText('已更新的说明',{exact:true}).waitFor();
+  assert.ok(await host.evaluate(body=>body.isConnected),'file save reloaded the preview host');
+  assert.equal(await selected.getAttribute('data-dockkit-tab'),md);
+  await switchTab(file,csv);
+  await grid.waitFor();
+  await save('后台更新的说明');
+  await file.locator('[data-document-markdown]').getByText('后台更新的说明',{exact:true}).waitFor({state:'attached',timeout:5000});
+  assert.equal(await selected.getAttribute('data-dockkit-tab'),csv,'background edit stole focus');
+  assert.ok(await sheet.evaluate(el=>el.isConnected && el.checkVisibility()),'background edit discarded the spreadsheet');
+  await switchTab(file,md);
+  await markdown.getByText('后台更新的说明',{exact:true}).waitFor();
   console.log('terminal, markdown, CSV and file tree switched and closed correctly');
   assert.deepEqual(errors,[]);
 } finally {
