@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 
 from ..desktop_model_trial import ProviderError
 from ..model_runtime import Unavailable
-from . import registry
+from . import registry, review
 from .evidence import Unavailable as EvidenceUnavailable
 
 
@@ -38,7 +38,7 @@ VERSION = "investigate-v1"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_unserved", "investigation_timeout",
-                     "investigation_tool_failed", "input_over_budget", "stale"})
+                     "investigation_interrupted", "investigation_tool_failed", "input_over_budget", "stale"})
 registry.register_reasons(REASONS)
 
 
@@ -224,11 +224,11 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             reply = provider.review_counterparty(text, {}, None, None, None, answer_schema=schema)
         except Unavailable:
             raise
-        except ProviderError:
+        except (ProviderError, TimeoutError, InterruptedError) as error:
             receipt["reply"] = "unserved"
-            if getattr(provider, "last_review_stage", None) == "prompt_over_budget":
-                return ended("input_over_budget")
-            return ended("investigation_unserved")
+            reason = review.failure_reason(provider, error)
+            return ended({"review_timeout": "investigation_timeout", "review_interrupted": "investigation_interrupted",
+                          "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
                 and reply["answer"] in held
                 and receipt["may_answer"]):
@@ -245,6 +245,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             if active is not None and not active():
                 return ended("stale")
             finding = tools[name].run(binding, target)
+        except (TimeoutError, InterruptedError) as error:
+            return ended("investigation_timeout" if isinstance(error, TimeoutError) else "investigation_interrupted")
         except EvidenceUnavailable as exc:
             receipt["tool_failure"] = exc.args[0] if exc.args else "unavailable"
             return ended("stale" if receipt["tool_failure"] == "stale" else "investigation_tool_failed")

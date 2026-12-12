@@ -12,6 +12,7 @@ machine nothing is asked, and the item's binding says so (`binding`), so that
 the same question is asked again once it is.
 """
 from dataclasses import replace
+from time import monotonic
 
 from ..desktop_model_trial import ProviderError
 from ..model_runtime import Unavailable
@@ -47,6 +48,22 @@ def binding(runtime, *, measured=False, agree=None):
 
 
 UNAVAILABLE = "review_isolation_unavailable"
+UNSERVED = frozenset({UNAVAILABLE, "review_timeout", "review_interrupted", "input_over_budget"})
+
+
+def failure_reason(provider, error):
+    """A stopped host reports a stage, not a vote. Cancellation alone does not prove a timeout."""
+    stage = getattr(provider, "last_review_stage", None)
+    if stage in {"prompt_over_budget", "witness_over_budget", "tool_budget_exceeded"}:
+        return "input_over_budget"
+    deadline = getattr(provider, "deadline", None)
+    if (isinstance(error, TimeoutError) or error.args == ("model deadline reached",)
+            or deadline is not None and monotonic() >= deadline):
+        return "review_timeout"
+    if (isinstance(error, InterruptedError) or stage == "review_interrupted"
+            or getattr(error, "stage", None) == "review_interrupted"):
+        return "review_interrupted"
+    return UNAVAILABLE
 
 
 class _Unserved(Exception):
@@ -67,8 +84,8 @@ def choice(provider, text, question, options):
         answer = provider.review_counterparty(prompt, {}, None, None, None, answer_schema=schema)
     except Unavailable:
         raise
-    except ProviderError:
-        raise _Unserved() from None
+    except (ProviderError, TimeoutError, InterruptedError) as error:
+        raise _Unserved(failure_reason(provider, error)) from None
     value = answer.get("choice") if isinstance(answer, dict) else None
     return value if value in codes else None
 
@@ -100,13 +117,12 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         return decision
     # The binding expected a review: a host that cannot serve now leaves the
     # item open (failed), never settled on the first answers alone.
-    unserved = replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
     if not ready(provider):
-        return unserved
+        return replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
     try:
         named = choice(provider, asked_text, question, options)
-    except _Unserved:
-        return unserved
+    except _Unserved as failure:
+        return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
     vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
     if vote.passed and not measured:
         vote = gates.Gate(False, None, "review_vote_unmeasured")

@@ -110,7 +110,7 @@ def runtime_revision(runtime):
     return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
 
 
-def _binding_sha256(item, evidence, revision):
+def binding_sha256(item, evidence, revision):
     return sha256(json.dumps({"domain": item.domain, "position": item.position, "binding": dict(evidence.binding),
                               "digest": evidence.digest, "runtime": revision},
                              sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
@@ -118,6 +118,10 @@ def _binding_sha256(item, evidence, revision):
 
 _OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_error": "failed",
              "runtime_failed": "failed", "review_isolation_unavailable": "failed",
+             "model_timeout": "failed", "model_interrupted": "failed",
+             "review_timeout": "failed", "review_interrupted": "failed",
+             "investigation_timeout": "failed", "investigation_interrupted": "failed",
+             "investigation_unserved": "failed",
              "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
              "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed"}
 
@@ -170,7 +174,7 @@ class DecisionQueue:
                             binding_sha256=sha256(f"{item.domain}:{item.position}:{reason}".encode()).hexdigest(),
                             outcome=outcome, reason=reason, runtime_revision=revision)
             return False
-        binding = _binding_sha256(item, evidence, revision)
+        binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
         if settled is not None and (settled["outcome"] in registry.SETTLED
                                     or settled["outcome"] == "failed" and not front):
@@ -306,11 +310,23 @@ class DecisionQueue:
         if item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
         # One lease per item: the provider's time limit starts when its models are ready.
+        provider = None
         try:
             with runtime.lease(item.roles) as provider:
                 decision = item.answer(provider, item.snapshot)
-        except ProviderError as error:
+        except (ProviderError, TimeoutError, InterruptedError) as error:
             reason = getattr(error, "reason", None)
+            # The native loopback provider signals its deadline with this fixed
+            # exception, not a structured stage. Never store the exception text.
+            deadline = getattr(provider, "deadline", None)
+            if (isinstance(error, TimeoutError) or error.args == ("model deadline reached",)
+                    or error.args == ("model transport or response failed",) and deadline is not None
+                    and time.monotonic() >= deadline):
+                reason = "model_timeout"
+            elif isinstance(error, InterruptedError) or error.args == ("model lease ended",):
+                reason = "model_interrupted"
+            elif error.args == ("model input too large",):
+                reason = OVER_BUDGET
             if reason in _NOT_ENABLED:
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
             return self._record(item, *_outcome(reason if reason in _OUTCOMES else "model_error"), revision=revision)

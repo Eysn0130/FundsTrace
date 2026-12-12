@@ -235,3 +235,133 @@ def test_final_review_may_find_another_column_only_if_proved(client, make_case, 
     else:
         assert not receipt
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("failure,reason,timed_out", [
+    ("first", "model_timeout", True),
+    ("blind", "review_interrupted", False),
+    ("investigation_deadline", "investigation_timeout", True),
+    ("investigation_interrupted", "investigation_interrupted", False),
+])
+def test_card_failure_readback_is_passive_and_reopening_can_verify(client, make_case, local, failure, reason, timed_out):
+    from app.services.desktop_model_trial import ProviderError
+    from app.services.official_review_host import ReviewEnded
+
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
+    first = runtime.single_choice
+    calls = []
+
+    def choose(tag, *_):
+        calls.append(tag)
+        if failure == "first":
+            raise ProviderError("model deadline reached")
+        return Choice("account4" if tag == "d1-2b" else "account2", .98)
+
+    def judge(*_, **kwargs):
+        calls.append("review")
+        if failure == "blind" or failure == "investigation_interrupted" and calls.count("review") > 1:
+            runtime.last_review_stage = "review_interrupted"
+            raise ReviewEnded("review_interrupted")
+        return {"choice": "DEFER"}
+
+    runtime.single_choice = choose
+    runtime.review_counterparty = judge
+    if failure == "investigation_deadline":
+        runtime.deadline = 0
+    opened, token, _ = record(client, cid, anchor, target)
+    settled = _settled(client, cid, "trace")
+    assert (settled["outcome"], settled["reason"]) == ("failed", reason)
+    assert calls.count("review") == {"first": 0, "blind": 1, "investigation_deadline": 1, "investigation_interrupted": 2}[failure]
+    status = client.get(f"/api/v1/cases/{cid}/decisions/status").raise_for_status().json()
+    [ended] = [row for row in status["ended"] if row["position"] == opened["model_check"]["position"]]
+    assert ended["reason_class"] == "unfinished"
+    runtime.single_choice = first
+    if hasattr(runtime, "deadline"):
+        del runtime.deadline
+    for _ in range(2):
+        check = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
+                           headers={"X-FundsTrace-Review": token}).raise_for_status().json()["model_check"]
+        assert check["state"] == "unavailable" and check["retryable"] is True
+        assert check.get("timed_out", False) is timed_out
+    assert queue.for_app(client.app).wait_idle(10) and not runtime.seen
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    again, new_token, _ = record(client, cid, anchor, target)
+    assert again["model_check"]["state"] == "pending"
+    assert _settled(client, cid, "trace")["outcome"] == "adopted"
+    assert [request[0] for request in runtime.seen] == ["d1-2b", "d3-nano"]
+    read = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
+                      headers={"X-FundsTrace-Review": new_token}).raise_for_status().json()
+    assert read["verification"]["business_status"] == "verified"
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+
+
+def test_pair_timeout_retry_never_runs_from_an_old_card_readback(client, make_case, local, monkeypatch):
+    from app.services import trial_pair_decision
+
+    cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
+    plan, witness = trial_pair_decision.explicit_claim(cid, body, offer["scope_sha256"])
+    runtime = local()
+    choose = runtime.single_choice
+
+    def timeout(*_):
+        raise TimeoutError
+
+    runtime.single_choice = timeout
+    with monkeypatch.context() as patch:
+        patch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
+        opened = review(client, cid, body.anchor_id, x=30)
+    assert _settled(client, cid, "pair")["outcome"] == "failed"
+    runtime.single_choice = choose
+    runtime.response = plan + witness
+    # The ordinary rule could now prove the pair. Neither that rule nor the
+    # model may run while polling or after the original ticket is revoked.
+    url = f"/api/context/{body.anchor_id}"
+    params = {"case_id": cid, "review": True, "x": 30}
+    headers = {"X-FundsTrace-Review": opened["review"]["token"]}
+    refreshed = client.get(url, params=params, headers=headers).raise_for_status().json()
+    assert refreshed["analysis_revision"] == opened["analysis_revision"]
+    assert refreshed["review"]["model_check"]["timed_out"] is True
+    client.delete("/api/context/review", params={"case_id": cid}, headers=headers).raise_for_status()
+    assert client.get(url, params=params, headers=headers).status_code == 409
+    assert queue.for_app(client.app).wait_idle(10) and not runtime.seen
+    monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
+    current = review(client, cid, body.anchor_id, x=30)
+    assert current["review"]["model_check"]["state"] == "pending"
+    assert _settled(client, cid, "pair")["outcome"] == "adopted"
+    assert len(runtime.seen) == 2
+    confirmed = client.get(url, params=params, headers={"X-FundsTrace-Review": current["review"]["token"]}).json()
+    assert confirmed["review"]["pair_check_receipt"]["prior_revision"] == current["analysis_revision"]
+
+
+@pytest.mark.parametrize("reason,retryable", [
+    ("investigation_timeout", True),
+    ("investigation_unserved", True),
+    ("proof_failed", False),
+    ("investigation_reply_invalid", False),
+    ("input_over_budget", False),
+])
+def test_older_incomplete_attempts_can_resume_but_reopening_never_overrides_a_refusal(
+        client, make_case, local, reason, retryable):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    runtime.response = "account2"
+    _, token, _ = record(client, cid, anchor, target)
+    assert _settled(client, cid, "trace")["reason"] == "proof_failed"
+    # Model the pre-fix receipt on the actual card's binding. The user has
+    # not asked for another attempt yet, so reading leaves the row untouched.
+    original = "over_budget" if reason == "input_over_budget" else "undecided"
+    db.x("update model_attempts set outcome=?, reason=? where case_id=? and domain='trace'", [original, reason, cid])
+    runtime.response = "account4"
+    read = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
+                      headers={"X-FundsTrace-Review": token}).raise_for_status().json()
+    assert read["model_check"].get("retryable", False) is retryable
+    assert _settled(client, cid, "trace")["outcome"] == original
+    assert len(runtime.seen) == 2
+    record(client, cid, anchor, target)
+    assert _settled(client, cid, "trace")["outcome"] == ("adopted" if retryable else original)
+    assert len(runtime.seen) == (4 if retryable else 2)
+    assert bool(db.q_raw("select 1 from trace_verifications where case_id=?", [cid])) is retryable
