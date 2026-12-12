@@ -3,14 +3,9 @@
 A pays B 100.00 at 10:00:00 and 50.00 at 11:00:00; B's ledger books each 30 seconds later. Four records,
 two transfers: the 120-second rule folds each pair, 2 payments, 150.00 (with the four 1.00 records that
 open and close the ledgers: 6 payments, 154.00), no dot, in every carrier and order.
-Uploaded alone or in a ZIP this holds. Through the directory entry it does not (main cec2120 and 30eec68):
-a directory source reads typed endpoints, and without a declared bank each account becomes an entity scoped
-to its own source ("unscoped:<source>", evidence_resolution._compute), so SYN-A-0001 in A's ledger and in
-B's are two entities and the two ledgers never meet: 4 payments, 300.00, no dot. Strict xfail until ruled.
+Each directory member can give an unscoped account its own ID. Exact reciprocal account declarations
+allow the ledgers to meet for comparison without changing any of the source-local nodes.
 """
-import io
-import zipfile
-
 import pytest
 
 from test_cross_source_support import register
@@ -31,7 +26,9 @@ PAYEE = ("payee.csv", (HEAD + "2026-01-01 09:00:00,SYN-B-0002,乙,SYN-C-0003,丙
 
 def _folder(client, cid, *books, zipped=False):
     view = folder_preview(client, cid, list(books), zipped=zipped, scope_bank=None)
-    assert folder_complete(client, cid, view)["stage"] == "done"
+    job = folder_complete(client, cid, view)
+    assert job["stage"] == "done", job
+    return job["result"]
 
 
 CARRIERS = {
@@ -41,13 +38,10 @@ CARRIERS = {
     "directory_twice": lambda client, cid, x, y: (_folder(client, cid, x), _folder(client, cid, y)),
     "directory_then_single": lambda client, cid, x, y: (_folder(client, cid, x), register(client, cid, y)),
 }
-BROKEN = {"directory_once", "directory_twice", "directory_then_single"}
 
 
 @pytest.mark.parametrize("payee_first", [False, True])
-@pytest.mark.parametrize("carrier", [
-    pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="F78: directory entities are scoped per source"))
-    if name in BROKEN else name for name in CARRIERS])
+@pytest.mark.parametrize("carrier", CARRIERS)
 def test_two_ledgers_of_one_transfer_count_once_in_every_carrier(client, make_case, carrier, payee_first):
     cid = make_case(f"Synthetic F78 {carrier} {payee_first}")
     x, y = (PAYEE, PAYER) if payee_first else (PAYER, PAYEE)
@@ -59,3 +53,222 @@ def test_two_ledgers_of_one_transfer_count_once_in_every_carrier(client, make_ca
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     assert (len(ids), stats["funds"]["count"]["upper"], stats["amount_totals"][0]["amount"], len(graph["mirror_pending"])) == (
         8, 6, "154.00", 0)
+    assert graph["funds"] == stats["funds"]
+    assert sorted(graph["tracked_ids"]) == sorted(ids)
+    assert sum(edge["cnt"] for edge in graph["edges"]) == 6
+    if carrier.startswith("directory"):
+        [other] = [edge for edge in graph["edges"] if edge.get("counted_elsewhere")]
+        assert (other["cnt"], other["total"], other["counted_elsewhere"]) == (0, "0.00", 2)
+        [payment] = [edge for edge in graph["edges"] if edge["cnt"] == 2]
+        assert payment["amount_totals"] == [{"currency": "CNY", "amount": "150.00"}]
+        assert other["counted_on"] == [{"source": payment["source"], "target": payment["target"]}]
+
+
+NUMBERED = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,交易币种,交易流水号,本方开户银行,对方开户银行\n"
+PAY = "2026-01-02 10:00:05,SYN-A-0001,甲,SYN-B-0002,乙,借,100.01,CNY,SYN-XFER-001"
+RECEIVE = "2026-01-02 10:00:35,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.01,CNY,SYN-XFER-001"
+
+
+def _book(name, *rows, header=NUMBERED):
+    return name, (header + "\n".join(rows) + "\n").encode()
+
+
+def _graph(client, cid):
+    return client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+
+
+def test_reciprocal_books_keep_each_edge_and_its_own_physical_rows(client, make_case):
+    """Earlier side alternates. CNY belongs to the payer's edge, USD to the payee's."""
+    from test_folder_evidence import assert_unresolved_funds
+    from test_ledger_mirror_pairs import listing, track_all
+
+    cid = make_case("Synthetic crossed directory edges")
+    _folder(client, cid,
+            _book("payer.csv", PAY + ",,", "2026-01-02 11:00:30,SYN-A-0001,甲,SYN-B-0002,乙,借,0.07,USD,SYN-XFER-002,,"),
+            _book("payee.csv", RECEIVE + ",,", "2026-01-02 11:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,0.07,USD,SYN-XFER-002,,"))
+    track_all(client, cid)
+    graph = _graph(client, cid)
+    assert_unresolved_funds(graph["funds"], 4, [("CNY", "100.01"), ("USD", "0.07")], folded=2)
+    rows = listing(client, cid)["items"]
+    assert len(rows) == 4 and len(graph["edges"]) == 2 and len(graph["nodes"]) == 4
+    assert {node["account"] for node in graph["nodes"]} == {
+        row[field] for row in rows for field in ("payer_account", "payee_account")}
+    for row in rows:
+        payer = row["raw_self_account"] == "SYN-A-0001"
+        assert row["mirror_role"] == ("kept" if payer == (row["currency"] == "CNY") else "folded")
+        [cell] = client.get(f"/api/v1/cases/{cid}/flows/{row['id']}/sources").raise_for_status().json()["items"]
+        assert (cell["member_path"], cell["member_row"], cell["observation_flow_id"]) == (
+            "payer.csv" if payer else "payee.csv", 2 if row["currency"] == "CNY" else 3, row["id"])
+        assert (cell["observation_currency"], cell["observation_amount"]) == (row["currency"], row["amount"])
+    for edge, other in (graph["edges"], graph["edges"][::-1]):
+        own = [row for row in rows if (row["payer_account"], row["payee_account"]) == (edge["source"], edge["target"])]
+        assert len(own) == 2 and set(map(str, edge["ids"])) == {row["id"] for row in own}
+        kept = ("CNY", "100.01") if own[0]["raw_self_account"] == "SYN-A-0001" else ("USD", "0.07")
+        assert (edge["cnt"], edge["total"], edge["currencies"], edge["counted_elsewhere"]) == (1, kept[1], [kept[0]], 1)
+        assert edge["counted_on"] == [{"source": other["source"], "target": other["target"]}]
+        # A visible edge alone counts both of its rows, never an unselected representative.
+        view = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
+            "visible_accounts": [edge["source"], edge["target"]],
+            "visible_edges": [{"source": edge["source"], "target": edge["target"]}]}).raise_for_status().json()
+        [visible] = view["edges"]
+        assert visible["cnt"] == 2 and not visible.get("counted_elsewhere")
+        assert_unresolved_funds(view["funds"], 2, [("CNY", "100.01"), ("USD", "0.07")])
+
+
+@pytest.mark.parametrize("variant", ["different_bank", "different_name", "other_account", "unknown_name",
+                                     "no_serial", "unclosed", "masked_x"])
+def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_case, variant):
+    from test_ledger_mirror_pairs import counted, track_all
+
+    cid = make_case("Synthetic F78 guard " + variant)
+    a, b = PAY + ",,", RECEIVE + ",,"
+    if variant == "different_bank":
+        a, b = PAY + ",SYN Bank A,", RECEIVE + ",SYN Bank B,SYN Bank X"
+    elif variant == "different_name":
+        b = b.replace("甲", "丙")
+    elif variant == "other_account":
+        b = b.replace("SYN-A-0001", "SYN-A-0004")
+    elif variant == "unknown_name":
+        b = b.replace("甲", "不详")
+    elif variant == "masked_x":
+        a, b = (text.replace("SYN-A-0001", "6222XXXX4444") for text in (a, b))
+    elif variant == "no_serial":
+        b = b.replace("SYN-XFER-001", "SYN-LOCAL-002")
+    elif variant == "unclosed":
+        a, b = a.replace("SYN-XFER-001", ""), b.replace("SYN-XFER-001", "")
+    _folder(client, cid, _book("payer.csv", a))
+    _folder(client, cid, _book("payee.csv", b))
+    track_all(client, cid)
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.02"}], 0)
+    graph = _graph(client, cid)
+    assert sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]) == [(1, "100.01")] * 2
+    if variant in {"no_serial", "unclosed"}:
+        [group] = graph["mirror_pending"]
+        assert set(map(int, group["member_ids"])) == set(graph["tracked_ids"])
+
+
+@pytest.mark.parametrize("heading", ["对方卡号", "交易对手账卡号"])
+def test_a_plain_card_column_never_supplies_the_counter_account(client, make_case, heading):
+    from test_ledger_mirror_pairs import counted, listing, track_all
+
+    cid = make_case("Synthetic F78 instrument role " + heading)
+    _folder(client, cid, PAYER)
+    register(client, cid, (PAYEE[0], PAYEE[1].replace("对方账号".encode(), heading.encode())))
+    track_all(client, cid)
+    rows = [row for row in listing(client, cid)["items"] if row["amount"] in {"100.00", "50.00"}]
+    # The registered raw text is reciprocal, but the original heading on the
+    # receiving statement makes no claim that this is the payer's account.
+    assert len(rows) == 4 and {row["raw_payer_account"] for row in rows} == {"SYN-A-0001"}
+    assert counted(client, cid) == (8, [{"currency": "CNY", "amount": "304.00"}], 0)
+    edges = [edge for edge in _graph(client, cid)["edges"] if edge["cnt"] == 2]
+    assert [edge["total"] for edge in edges] == ["150.00", "150.00"]
+
+
+def test_a_competing_own_book_revokes_the_fold_until_withdrawn(client, make_case):
+    from test_cross_source_support import withdraw
+    from test_ledger_mirror_pairs import counted, track_all
+
+    cid = make_case("Synthetic competing directory ledger")
+    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE + ",,"))
+    track_all(client, cid)
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+    before = _graph(client, cid)
+    # A different member claims B as its own account, even though the amount differs.
+    other = _folder(client, cid, _book("other.csv", "2026-02-03 12:00:00,SYN-B-0002,乙,SYN-C-0003,丙,贷,3.00,CNY,SYN-OTHER,,"))
+    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "203.02"}], 0)
+    assert _graph(client, cid)["transaction_count"] == 2
+    assert withdraw(client, cid, other) == 200
+    after = _graph(client, cid)
+    assert before["funds"] == after["funds"] and before["analysis_revision"] != after["analysis_revision"]
+    assert {node["account"] for node in after["nodes"]} == {node["account"] for node in before["nodes"]}
+
+
+def test_directory_verdict_survives_reopen_and_package_without_migrating_nodes(client, database, make_case):
+    from app import analysis_snapshot, mirror_pairs
+    from test_canvas_management import create_canvas
+    from test_ledger_mirror_pairs import counted, track_all
+    from test_mirror_pending_groups import decide, export_import
+
+    cid = make_case("Synthetic v21 directory upgrade")
+    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE + ",,"))
+    ids = track_all(client, cid)
+    original = _graph(client, cid)
+    [node, *others] = sorted(row["account"] for row in original["nodes"])
+    assert len(others) == 3
+    create_canvas(client, cid, "Pinned", {"nodes": [{"id": node, "x": 17, "y": 41}], "edges": []})
+    database.x("insert into main_accounts(case_id,account,name) values (?,?,'Synthetic')", [cid, node])
+    database.x("insert into focus_nodes(case_id,account) values (?,?)", [cid, node])
+    database.x("insert into account_ids(case_id,account,id_no) values (?,?,'SYN-DOC-001')", [cid, node])
+
+    def preserved():
+        return [database.q_raw(f"select * from {table} where case_id=? order by all", [cid])
+                for table in ("flows", "flow_sources", "resolved_endpoints", "resolution_entities", "tracked_flows",
+                              "focus_nodes", "main_accounts", "account_ids", "canvases")]
+
+    frozen = preserved()
+    database.x("delete from mirror_pairs where case_id=?", [cid])
+    database.x("update mirror_state set policy='ledger-mirror-pairs-v21' where case_id=?", [cid])
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.02"}], 0)
+    old = analysis_snapshot.revision(cid)
+    with database._lock:
+        database._con.close()
+        database._con = None
+        database.con()
+    assert analysis_snapshot.revision(cid) != old and preserved() == frozen
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+    [group] = mirror_pairs.rule_groups(cid, ids)
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.02"}], 0)
+    [group] = mirror_pairs.groups_for_rows(cid, ids)
+    assert decide(client, cid, group, "same").status_code == 200
+    assert preserved() == frozen
+    _, restored = export_import(client, cid)
+    for case in (cid, restored):
+        assert counted(client, case) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+        assert _graph(client, case)["funds"] == original["funds"]
+        assert database.q_raw("select verdict from mirror_decisions where case_id=? order by seq desc limit 1",
+                              [case]) == [{"verdict": "same"}]
+
+
+
+def test_a_directory_answer_that_lost_its_account_basis_is_shown_as_dormant(client, make_case):
+    from test_cross_source_support import withdraw
+    from test_ledger_mirror_pairs import counted, track_all
+    from test_mirror_pending_groups import decide
+
+    cid = make_case("Synthetic directory verdict with a new competing ledger")
+    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE.replace("SYN-XFER-001", "") + ",,"))
+    ids = track_all(client, cid)
+    [pending] = _graph(client, cid)["mirror_pending"]
+    assert decide(client, cid, pending, "same").status_code == 200
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+    other = _folder(client, cid, _book("other.csv", "2026-02-03 12:00:00,SYN-B-0002,乙,SYN-C-0003,丙,贷,3.00,CNY,SYN-OTHER,,"))
+    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "203.02"}], 0)
+
+    def answer():
+        [group] = client.get(f"/api/context/{ids[0]}", params={"case_id": cid, "review": True}).raise_for_status().json()["mirror_groups"]
+        assert group["verdict"] == "same" and set(group["member_ids"]) == set(ids)
+        return group["facts"]
+
+    assert "账号" in answer()["dormant"]
+    assert withdraw(client, cid, other) == 200
+    assert not answer().get("dormant")
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+
+
+@pytest.mark.parametrize("serial,expected", [("SYN-XFER-001", (5, "104.01", 1)), ("SYN-LOCAL-002", (6, "204.02", 0))])
+def test_directory_comparison_keeps_the_three_day_proof_requirements(client, make_case, serial, expected):
+    from test_ledger_mirror_pairs import counted, track_all
+
+    cid = make_case("Synthetic F78 two-day payment " + serial)
+    header = NUMBERED.rstrip() + ",余额\n"
+    _folder(client, cid,
+            _book("payer.csv", "2026-01-01 09:00:00,SYN-A-0001,甲,SYN-C-0003,丙,贷,1.00,CNY,,,,1000.00",
+                  PAY + ",,,899.99", "2026-01-05 11:00:00,SYN-A-0001,甲,SYN-C-0003,丙,借,1.00,CNY,,,,898.99", header=header),
+            _book("payee.csv", "2026-01-01 09:00:00,SYN-B-0002,乙,SYN-C-0003,丙,贷,1.00,CNY,,,,500.00",
+                  RECEIVE.replace("01-02", "01-04").replace("SYN-XFER-001", serial) + ",,,600.01",
+                  "2026-01-05 11:00:00,SYN-B-0002,乙,SYN-C-0003,丙,借,1.00,CNY,,,,599.01", header=header))
+    track_all(client, cid)
+    count, amount, folded = expected
+    assert counted(client, cid) == (count, [{"currency": "CNY", "amount": amount}], folded)
+    assert len(_graph(client, cid)["mirror_pending"]) == 1 - folded

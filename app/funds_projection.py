@@ -542,13 +542,10 @@ def observation_edges(case_id, source_sql, params):
     """Records whose endpoints differ from their fact's: ``[{fact_id, payer_account, payee_account,
     rep_payer, rep_payee}]``.
 
-    A fact is counted once, on its representative's relation; a same-side
-    payment judged one may hold records that resolve to other endpoints (an
-    evidence record on typed entities, a table row on raw accounts). Their
-    relations stay real connections of the fact (ruling on 4e3a1a2). Only a
-    same-side fold joins records of two relations, so without one nothing is
-    read."""
-    if not db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id limit 1", [case_id]):
+    Same-side judgments and reciprocal directory ledgers can both join records
+    on different edges. Count each fact only on its representative's edge and
+    retain the other connections, including in a partial selection."""
+    if not db.q_raw("select 1 from fact_fold_members where case_id=? and flow_id<>kept_id limit 1", [case_id]):
         return []
     return db.q_raw(cte(source_sql) + """, _funds_edge_reps as (
             select payer_account,payee_account,first_value(id) over w fact_id,

@@ -18,8 +18,7 @@ record counts on its own and the set waits for judgment with a yellow dot. Worke
 - monthly: A 2 March and 2 April 08:00:09, B each 30 seconds later. Two windows of one each: 2 payments,
   40.00, no dot.
 
-Carriers: each ledger alone, both in one ZIP, both in one directory; either ledger first. The directory
-entry does not meet two ledgers until F78 lands: the scenes that need them to meet are strict xfail there.
+Carriers: each ledger alone, both in one ZIP or both in a directory, in either import order.
 """
 import pytest
 
@@ -60,8 +59,6 @@ SCENES = {
     "monthly": (_books([("2041-03-02 08:00:09", "100.00"), ("2041-04-02 08:00:09", "80.00")],
                        [("2041-03-02 08:00:39", "120.00"), ("2041-04-02 08:00:39", "140.00")]), (2, "40.00", 0)),
 }
-F78 = pytest.mark.xfail(strict=True, reason="F78: directory entities are scoped per source; the ledgers never meet")
-MEETING = {"one_one", "two_two", "one_two", "two_one", "same_time", "monthly"}
 
 
 def _carry(client, cid, carrier, first, second):
@@ -82,9 +79,8 @@ def _state(client, cid):
 
 
 @pytest.mark.parametrize("b_first", [False, True])
-@pytest.mark.parametrize("carrier,scene", [
-    pytest.param(carrier, scene, marks=F78) if carrier == "directory" and scene in MEETING else (carrier, scene)
-    for carrier in ("single", "zip", "directory") for scene in SCENES])
+@pytest.mark.parametrize("carrier", ["single", "zip", "directory"])
+@pytest.mark.parametrize("scene", SCENES)
 def test_a_window_of_unequal_counts_waits_and_equal_counts_fold(client, make_case, carrier, scene, b_first):
     (a, b), expected = SCENES[scene]
     cid = make_case(f"Synthetic unequal window {scene} {carrier} {b_first}")
