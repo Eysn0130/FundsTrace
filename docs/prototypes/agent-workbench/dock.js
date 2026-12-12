@@ -437,10 +437,22 @@
     // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
     startupReport(name, reason) {
       if (!live) return;
-      window.FundsAgentStartup?.report(name, reason);
-      // Warm only the window's tools service. Do not restore a webpage or
-      // start a terminal before the user asks. A failed warmup is retried on demand.
-      if (name === 'session-bound') void this.toolsPath().catch(() => {});
+      const startup = window.FundsAgentStartup;
+      const accepted = startup?.report(name, reason);
+      if (name !== 'input-ready' || !startup?.prewarm || !harnessPath) return;
+      // Main admits only the first window's initial input-ready. Reuse the
+      // existing binding without asking for a new Host or a Session.
+      const claim = harnessPath, owner = current;
+      void Promise.resolve(accepted).then(async allowed => {
+        if (allowed !== true) return;
+        let ready = false;
+        try {
+          const path = await claim;
+          if (claim === harnessPath && owner === current && harnessCase === scope().caseId) {
+            ready = await window.FundsAgentOutputs?.prewarm(path);
+          }
+        } finally { void startup.report(ready ? 'files-ready' : 'files-failed'); }
+      }).catch(() => {});
     },
     // The gateway owns reuse and revocation. Never cache a retired path here.
     toolsPath: () => live ? runtimeReady().then(() => window.FundsAgentWorkbench.tools()) : null,

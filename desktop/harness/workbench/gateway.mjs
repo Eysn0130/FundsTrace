@@ -66,8 +66,10 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (!selected || !selected.created_at) throw Error('Case unavailable');
     return caseId+'-'+selected.created_at;
   }
-  async function acquireHost(key, start) {
+  async function acquireHost(key, start, request) {
     for (;;) {
+      // The last owner may have navigated away while a former Host stopped.
+      request?.throwIfAborted();
       const entry = hosts.get(key);
       if (!entry) break;
       if (!entry.stopping) { entry.refs++; return entry; }
@@ -319,7 +321,8 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
         if (view.opening!==binding) throw Error('Superseded');
         // The new reference is taken before the old one goes: reopening the same case keeps its Host.
-        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal,onPhase:casePhase}), abort.signal);
+        abort.signal.throwIfAborted();
         // The first open takes over from a Host started ahead (the same case shares it; another case lets it go).
         if (!opened) { opened = true; releaseWarm(); }
         binding.host=await binding.entry.opening;
@@ -355,22 +358,26 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // reused until the window navigates away.
     async openTools(id) {
       const view=acquireView(id);
-      if (view.tools) { await view.tools.opening; return view.tools.path; }
+      // Share the whole binding check, not just the Host promise. A waiter
+      // on a revoked binding must never receive a later navigation's path.
+      if (view.tools) return view.tools.opening;
       const used=new Set([...owners.values()].map(v=>v.toolsSlot).filter(slot=>slot!==null));
       let slot=0; while (used.has(slot)) slot++;
       view.toolsSlot=slot;
       const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null};
       view.tools=binding;
       binding.opening=(async()=>{
-        binding.entry=await acquireHost('tools:'+slot, signal=>startHost({caseId:'tools',caseKey:'fundstrace-tools',identity:'tools-'+slot,role:'tools',signal}));
-        return binding.entry.opening;
+        try {
+          binding.entry=await acquireHost('tools:'+slot, signal=>startHost({
+            caseId:'tools',caseKey:'fundstrace-tools',identity:'tools-'+slot,role:'tools',signal}), abort.signal);
+          abort.signal.throwIfAborted();
+          binding.host=await binding.entry.opening;
+          if (binding.entry.stopping) throw Error('Tools ended');
+          if (view.tools!==binding || binding.retired || owners.get(id)!==view) throw Error('Superseded');
+          return binding.path;
+        } catch(error) { if(view.tools===binding) closeBinding(view,'tools'); else retire(binding); throw error; }
       })();
-      try {
-        binding.host=await binding.opening;
-        if (binding.entry.stopping) throw Error('Tools ended');
-        if (view.tools!==binding) throw Error('Superseded');
-        return binding.path;
-      } catch(error) { if(view.tools===binding) closeBinding(view,'tools'); else retire(binding); throw error; }
+      return binding.opening;
     },
     // The case changed: its binding goes, the tools stay.
     close(id) {const v=owners.get(id);abandon(v);closeBinding(v);},

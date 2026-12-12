@@ -351,9 +351,9 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = os.totalmem(), updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
   const app = new EventEmitter();
-  const state = { windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
+  const state = { startupTimes: [], windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
   const nativeTheme = new EventEmitter(); nativeTheme.shouldUseDarkColors = false;
   const screen = new EventEmitter();
@@ -497,6 +497,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
   const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
   vm.runInNewContext(source, { require: name => {
     if (name === 'electron') return electron;
+    if (name === 'node:os') return { ...os, totalmem: () => totalMemory };
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
@@ -530,9 +531,31 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     } };
     if (name === './runtime-unpack.cjs' && runtimeUnpack) return { runtimeUnpack };
     return require(name);
-  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
+  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'),
+    console: { ...console, info: (tag, value) => { if (tag === '[startup]') state.startupTimes.push(JSON.parse(value)); } },
+    process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
+
+test('only the first window on the 16 GB tier receives optional startup work, with numeric timing only', async () => {
+  for (const gb of [8, 13, 14, 16]) {
+    const harness = mainHarness({ totalMemory: gb * 1024 ** 3 });
+    await harness.flush();
+    harness.ready.resolve({ origin, token: 'synthetic-never-log' });
+    await harness.flush();
+    const [primary] = harness.state.windows;
+    const opts = win => win.businessView.options.webPreferences.additionalArguments;
+    assert.equal(opts(primary).includes('--fundstrace-startup-prewarm'), gb >= 14);
+    assert.ok(!opts(primary).includes('--fundstrace-agent-preview'), 'no change to the Agent opt-in');
+    primary.businessView.popup({ url: origin + '/analysis?case_id=1' });
+    await harness.flush();
+    const secondary = harness.state.windows[1];
+    assert.ok(!opts(secondary).includes('--fundstrace-startup-prewarm'));
+    assert.deepEqual(harness.state.startupTimes, ['backend-ready', 'workbench-ready', 'entered']
+      .map(phase => ({phase, sinceLaunchMs:1234})));
+    secondary.close(); primary.close(); await harness.flush();
+  }
+});
 
 test('the Harness unpacking: older trees are cleared with the panel off, and quitting stops it before anything else', async () => {
   const calls = [];
