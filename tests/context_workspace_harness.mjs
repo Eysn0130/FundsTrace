@@ -1044,3 +1044,90 @@ test('a different flow or analysis revision cannot prove the displayed original 
     assert.ok(h.element('ctxVerifyField').disabled);
   }
 });
+
+function adoptedPair() {
+  const previous = result(), card = result();
+  previous.review.model_check = pairCheck;
+  previous.review.pair = { status: 'conflict', reason: 'reference_reused', candidate_ids: ['11', '13', '14'] };
+  const event = 'ftev_synthetic';
+  card.analysis_revision = 'd'.repeat(32);
+  card.review.token = 'e'.repeat(32);
+  card.review.pair_check_receipt = { position: pairCheck.position, prior_revision: previous.analysis_revision,
+    analysis_revision: card.analysis_revision, anchor_id: '12', event_id: event, member_ids: ['13', '12'] };
+  card.review.pair = { status: 'confirmed', reason: 'scoped_settlement_and_opposite_ledgers',
+    candidate_ids: ['12', '13'], more: false, proof: { policy: 'registered-pair-decision-v1',
+      sides: [{ flow_id: '12', clock_kind: 'initiation', source_row: 2 }, { flow_id: '13', clock_kind: 'credit_posting', source_row: 3 }] } };
+  for (const row of card.rows) {
+    row.id = String(row.id);
+    row.event_state = 'confirmed';
+    row.event_id = ['12', '13'].includes(row.id) ? event : 'ftev_other';
+    if (row.id === '13') row.context_relation = 'same_transaction';
+  }
+  return { previous, card };
+}
+
+test('a confirmed pair is read in place on its new revision without a model_check or a new user submission', async () => {
+  const h = harness(), { previous, card } = adoptedPair(), status = deferred(), read = deferred();
+  let reads = 0;
+  h.network(async path => path === checksPath ? status.promise : ++reads === 1 ? previous : read.promise);
+  await h.open();
+  const input = h.box(11);
+  await h.check(11, true);
+  status.resolve({ ...checkStatus(), analysis_revision: card.analysis_revision }); await flush();
+  assert.equal(reads, 2);
+  const reread = h.requests.at(-1);
+  assert.equal(reread.path, '/api/context/12?review=true&x=5&case_id=1&canvas_id=0');
+  assert.equal(reread.options.headers['X-FundsTrace-Review'], previous.review.token);
+  assert.ok(input.disabled && h.element('ctxTrack').disabled);
+  read.resolve(card); await flush();
+  assert.equal(h.element('ctxPairCheck').dataset.state, 'verified');
+  assert.match(h.element('ctxPairCheck').textContent, /同一笔.*付款.*第 2 行.*收款.*第 3 行/);
+  assert.equal(h.box(11), input); assert.ok(input.checked && input.disabled);
+  assert.equal(h.box(13).checked, false);
+  assert.equal(h.state.ctx.data.review.token, previous.review.token);
+  await h.submit(); assert.equal(h.trackCalls.length, 0);
+  assert.equal(h.requests.filter(call => call.options?.method === 'DELETE'
+    && call.options.headers['X-FundsTrace-Review'] === card.review.token).length, 1);
+});
+
+test('a new revision is not a same-pair result unless its receipt, original scope and event members match', async () => {
+  for (const mutate of [
+    (_old, card) => { delete card.review.pair_check_receipt; },
+    (_old, card) => { card.review.pair_check_receipt.position = 'group:other'; },
+    (_old, card) => { card.review.pair_check_receipt.prior_revision = 'c'.repeat(32); },
+    (_old, card) => { card.review.pair_check_receipt.analysis_revision = 'c'.repeat(32); },
+    (_old, card) => { card.review.pair_check_receipt.anchor_id = '13'; },
+    (_old, card) => { card.review.pair_check_receipt.member_ids = ['12', '14']; },
+    (_old, card) => { card.review.pair_check_receipt.event_id = 'ftev_other'; },
+    (_old, card) => { card.rows.find(row => row.id === '13').event_id = 'ftev_other'; },
+    (_old, card) => { card.review.pair.proof.sides[1].flow_id = '11'; },
+    (_old, card) => { card.review.pair.status = 'conflict'; },
+    (old) => { old.review.pair.candidate_ids = ['11', '14']; },
+    (_old, card) => { card.anchor.id = '14'; },
+  ]) {
+    const h = harness(), { previous, card } = adoptedPair();
+    mutate(previous, card);
+    let reads = 0;
+    h.network(async path => path === checksPath ? { ...checkStatus(), analysis_revision: card.analysis_revision }
+      : ++reads === 1 ? previous : card);
+    await h.open(); await flush();
+    assert.equal(h.element('ctxPairCheck').dataset.state, 'stale', String(mutate));
+    assert.doesNotMatch(h.element('ctxPairCheck').textContent, /同一笔/);
+    assert.ok(h.element('ctxTrack').disabled);
+  }
+});
+
+test('a late successful pair cannot paint on a reopened case with the same anchor', async () => {
+  const h = harness(), { previous, card } = adoptedPair(), read = deferred();
+  let reads = 0;
+  h.network(async path => path === checksPath ? { ...checkStatus(), analysis_revision: card.analysis_revision }
+    : ++reads === 1 ? previous : read.promise);
+  await h.open(); await flush();
+  assert.equal(reads, 2);
+  await h.selectCase(2); await h.selectCase(1);
+  await opened(h, result('SYN-REBOUND'));
+  read.resolve(card); await flush();
+  assert.equal(h.element('ctxPairCheck'), null);
+  assert.equal(h.state.ctx.data.account, 'SYN-REBOUND');
+  assert.equal(h.state.ctx.phase, 'ready');
+});

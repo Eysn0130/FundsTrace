@@ -6366,6 +6366,29 @@ function bindTrialLedgerLookup() {
   };
 }
 
+// A successful settlement check replaces a competing group with a two-member
+// event. Only the receipt issued for this card can link the two revisions.
+function confirmedContextPair(previous, card, position) {
+  const anchor = String(previous.anchor.id), receipt = card.review?.pair_check_receipt;
+  const pair = card.review?.pair, sides = pair?.proof?.sides;
+  if (previous.review.pair?.reason !== 'reference_reused' || receipt?.position !== position
+    || receipt.prior_revision !== previous.analysis_revision || receipt.analysis_revision !== card.analysis_revision
+    || receipt.anchor_id !== anchor || !receipt.event_id || receipt.event_id !== card.anchor?.event_id
+    || card.anchor.event_state !== 'confirmed' || pair?.status !== 'confirmed' || pair.more
+    || pair.proof?.policy !== 'registered-pair-decision-v1' || !Array.isArray(sides) || sides.length !== 2
+    || !Array.isArray(receipt.member_ids) || receipt.member_ids.length !== 2) return;
+  const peer = receipt.member_ids.find(id => id !== anchor);
+  if (!receipt.member_ids.includes(anchor) || !previous.review.pair.candidate_ids?.includes(peer)
+    || !previous.rows.some(row => String(row.id) === peer) || pair.candidate_ids?.length !== 2
+    || !receipt.member_ids.every(id => pair.candidate_ids.includes(id) && sides.some(side => side.flow_id === id)
+      && card.rows?.some(row => row.id === id && row.event_state === 'confirmed' && row.event_id === receipt.event_id))) return;
+  const payer = sides.find(side => side.clock_kind === 'initiation');
+  const payee = sides.find(side => side.clock_kind === 'credit_posting');
+  if (payer?.source_row && payee?.source_row) {
+    return `原件已核为同一笔 · 付款原第 ${payer.source_row} 行、收款原第 ${payee.source_row} 行。`;
+  }
+}
+
 // Follow just the question shown in this view. A queue ending is not a
 // verification: read the result at its original business endpoint once.
 function watchContextCheck(selection, check, detail = null) {
@@ -6389,14 +6412,18 @@ function watchContextCheck(selection, check, detail = null) {
     && contextEdgeIsCurrent(selection) && selection.load === load && selection.detail === detail
     && selection.data === data && data.review.token === token && selection.checkWatch === controller;
   const same = row => row?.domain === check.domain && row.position === check.position;
-  function stale() {
+  function lockPrevious() {
+    if (selection.phase === 'stale') return;
     selection.phase = 'stale';
     stopContextExplanations(selection);
     selection.modelTrialRequest?.abort();
-    output.dataset.state = 'stale';
-    output.textContent = '核对范围已更新，请重新打开追踪核对。';
     syncContextSelection();
     $$('#ctxDetailContent button, #ctxDetailContent select').forEach(control => { control.disabled = true; });
+  }
+  function stale() {
+    lockPrevious();
+    output.dataset.state = 'stale';
+    output.textContent = '核对范围已更新，请重新打开追踪核对。';
   }
   let timer, attempts = 0;
   const unfinished = () => { output.textContent = subject + '尚未查完，请稍后重新打开。'; };
@@ -6412,8 +6439,12 @@ function watchContextCheck(selection, check, detail = null) {
       const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, { signal });
       if (!current()) return;
       if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
-      if (status.analysis_revision !== data.analysis_revision) return stale();
-      if (status.pending.some(same)) return schedule();
+      const changed = status.analysis_revision !== data.analysis_revision;
+      if (changed) {
+        if (detail || !status.analysis_revision || data.review.pair?.reason !== 'reference_reused') return stale();
+        // The old ticket can identify the check but can no longer authorize edits.
+        lockPrevious();
+      } else if (status.pending.some(same)) return schedule();
       const ended = status.ended?.find(same);
       if (detail) {
         const record = await readContextRecord(selection, detail.id, signal);
@@ -6432,19 +6463,30 @@ function watchContextCheck(selection, check, detail = null) {
         if (record.model_check?.state === 'pending') return unfinished();
         show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class);
       } else {
-        const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`, { signal });
+        const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
+          { signal, headers: { 'X-FundsTrace-Review': token } });
         // The fresh card issues a separate review. Keep the user's original token, filters and selections.
         if (card.review?.token !== token) revokeContext(context, card.review?.token);
         if (!current()) return;
+        if (String(card.anchor?.id) !== String(flowId) || String(data.anchor.id) !== String(flowId)) return stale();
+        if (changed || card.analysis_revision !== data.analysis_revision) {
+          if (changed && status.analysis_revision !== card.analysis_revision) return stale();
+          const confirmed = confirmedContextPair(data, card, check.position);
+          if (!confirmed) return stale();
+          lockPrevious();
+          output.dataset.state = 'verified';
+          output.textContent = confirmed + '原勾选已保留，继续操作请重新打开核对。';
+          return;
+        }
         const next = card.review?.model_check;
-        if (String(card.anchor?.id) !== String(flowId) || card.analysis_revision !== data.analysis_revision || !same(next)) return stale();
+        if (!same(next)) return stale();
         data.review.model_check = next;
         if (next.state === 'pending') return unfinished();
         show(next.state, ended?.reason_class);
       }
     } catch (error) {
       if (!current()) return;
-      if (error.status === 409) return stale();
+      if (selection.phase === 'stale' || error.status === 409) return stale();
       show('unavailable');
     }
   }
