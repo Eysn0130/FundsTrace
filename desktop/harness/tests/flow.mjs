@@ -4,6 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {access, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {verifyWorkRow} from './work-icons.mjs';
 
 async function until(check, failure) {
   const deadline = Date.now() + 25_000;
@@ -127,6 +128,7 @@ export async function verifyNoTrajectory(frame) {
   for (const group of await groups.all()) if (await group.isVisible()) await group.click();
   const card = chat.locator('[data-chat-call-id="' + input + '"] [data-sample="bash"][data-state="ok"]');
   const disclosure = card.locator('[data-disclosure-row]');
+  await verifyWorkRow(disclosure, 'command');
   if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   await card.getByText('synthetic-command-output', {exact: true}).waitFor({state: 'visible'});
   await card.hover();
@@ -144,5 +146,6 @@ export async function verifyNoTrajectory(frame) {
   ]);
   await answer.waitFor({state: 'visible'});
   assert.equal(await chat.getAttribute('data-conversation-session'), sessionId);
+  await disclosure.locator('[data-ft-work="action"][data-ft-glyph="command"]').waitFor({state:'attached'});
   await composer.waitFor({state: 'visible'});
 }

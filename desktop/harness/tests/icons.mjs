@@ -27,6 +27,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {verifyWorkIconInventory, verifyWorkVariants} from './work-icons.mjs';
+
+await verifyWorkIconInventory(process.env.FT_HARNESS_STAGE);
 
 const require = createRequire(import.meta.url);
 const {_electron: electron} = process.env.FT_PLAYWRIGHT_MODULE
@@ -82,6 +85,12 @@ try {
   const blockedLog = [];
   const allowedLog = [];
   let blockingOrb = false;
+  let blockedWorkIcons = 0;
+  await app.context().route('**/work-icons.js*', route => {
+    if (!blockingOrb) return route.continue();
+    blockedWorkIcons++;
+    return route.abort();
+  });
 
   await app.context().route('**/matrix-orb.js*', route => {
     const info = {frameUrl: route.request().frame()?.url() || '', url: route.request().url()};
@@ -143,6 +152,8 @@ try {
   //    dark/light/reduced-motion, wording + live timer, draft safety, navigation
   // =========================================================================
   await setTheme('dark');
+
+  await verifyWorkVariants(conv);
 
   // Install per-frame rAF + MutationObserver watchdog BEFORE sending.
   // Any visible upstream whale or blank running icon on ANY frame is a style regression failure.
@@ -378,6 +389,7 @@ try {
   // Finish turn 1 cleanly
   await writeFile(gate1Open + '.release', '', {flag: 'wx'});
   const gate1Tool = await waitGate(msg1 + '.tool-result');
+  await conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').first().waitFor({state:'visible'});
   await writeFile(gate1Tool + '.release', '', {flag: 'wx'});
   await until(() => conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 1 ended', 25000);
   await delay(200);
@@ -663,6 +675,8 @@ try {
   // Finish turn 2 cleanly
   await writeFile(gate2Open + '.release', '', {flag: 'wx'});
   const gate2Tool = await waitGate(msg2 + '.tool-result');
+  assert.ok(blockedWorkIcons > 0, 'the independent D icon module was blocked');
+  await blocked.conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').first().waitFor({state:'visible'});
   await writeFile(gate2Tool + '.release', '', {flag: 'wx'});
   await until(() => blocked.conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 2 ended', 25000);
 

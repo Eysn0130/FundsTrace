@@ -14,17 +14,21 @@ function orbActivity(state, density) {
   return {state, density, label: ACTIVITY_LABELS[state]};
 }
 const RUNNING_ICON = 'html[data-ft-embed=""] [data-chat-running] > :last-child > [aria-hidden="true"]:first-child';
-function loadOrbRenderer(spec) {
+function loadRenderer(spec, entry) {
   return Promise.any([import(spec), import('/__agent/loader.js')].map(async source => {
     const mod = await source;
-    if (typeof mod.mountMatrixOrb !== 'function') throw Error('Missing point matrix renderer');
+    if (typeof mod[entry] !== 'function') throw Error('Missing FundsTrace renderer: ' + entry);
     return mod;
   }));
 }
-const PREWARM_ORB = !location.hash.startsWith('#ft-preview=')
+const conversationFrame = !location.hash.startsWith('#ft-preview=')
   && location.hash !== '#fundstrace-plugins'
-  && location.hash !== '#fundstrace-schedules'
-  ? loadOrbRenderer('/__agent/ui/navigation/matrix-orb.js').catch(() => null)
+  && location.hash !== '#fundstrace-schedules';
+const PREWARM_ORB = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/matrix-orb.js', 'mountMatrixOrb').catch(() => null)
+  : null;
+const workIcons = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/work-icons.js', 'mountWorkIcons').catch(() => null)
   : null;
 window.__ModuleLoader__.load({
   id: '@fundstrace/embed',
@@ -79,6 +83,15 @@ window.__ModuleLoader__.load({
         }
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        if (!previewing) ctx.effect(() => {
+          let disposed = false, stop;
+          workIcons.then(renderer => {
+            if (disposed) return;
+            if (renderer) stop = renderer.mountWorkIcons();
+            else console.error('[fundstrace] work icons unavailable');
+          });
+          return () => { disposed = true; stop?.(); };
+        }, 'fundstrace: work icons');
         // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
         if (previewing) ctx.inject(['sidebarRightTabs'], scope => {
           scope.effect(() => retainToolTabs(scope), 'fundstrace: keep visited tool tabs');
@@ -1335,7 +1348,7 @@ function runningOrb(getActivity) {
     loading = true;
     const req = attempts === 0 && PREWARM_ORB
       ? PREWARM_ORB
-      : loadOrbRenderer(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts);
+      : loadRenderer(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts, 'mountMatrixOrb');
     attempts++;
     req.then(mod => {
       loading = false;
