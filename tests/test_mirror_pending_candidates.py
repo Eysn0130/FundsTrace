@@ -1,0 +1,58 @@
+"""The records two own ledgers may hold of one transfer (mirror_pairs._pending_candidates), fixed.
+
+The reading was rewritten to read narrow first and the chosen records whole
+last (RR, 2026-12-11): its rows, their columns in order, their types and the
+order by trade_time and id must stay what the one-query reading gave.
+Every row is synthetic (SYN-).
+"""
+from decimal import Decimal
+
+from app import db, mirror_pairs
+from test_cross_source_support import register
+
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额"
+
+COLUMNS = ["id", "payer_account", "payee_account", "self_account", "amount", "currency", "trade_time", "trade_time_utc",
+           "summary", "trade_no", "payer_name", "payee_name", "raw_payer_account", "raw_payee_account",
+           "raw_self_account", "payer_card", "payee_card", "self_card", "self_source_card", "payer_display_account",
+           "payee_display_account", "self_display_account", "basis", "event_conflict", "link_payer", "link_payee",
+           "ambiguous_partners", "ambiguous", "reversal"]
+
+
+def _ledger(name, rows):
+    return name, (HEAD + "\n" + "\n".join(rows) + "\n").encode()
+
+
+def test_the_candidates_of_two_own_ledgers_are_read_as_before(client, make_case):
+    cid = make_case("Synthetic pending candidates")
+    # A pays B twice; B books both. A pays C's card, naming C's own name: the
+    # record waits under C's key (F34). A pays an outsider: no candidate.
+    register(client, cid, _ledger("SYN-A.csv", [
+        "2026-03-02 10:00:00,SYN-A-0001,SYN甲,SYN-B-0002,SYN乙,借,100.00",
+        "2026-03-03 11:00:00,SYN-A-0001,SYN甲,SYN-B-0002,SYN乙,借,100.00",
+        "2026-03-04 12:00:00,SYN-A-0001,SYN甲,SYN-CARD-9,SYN丙,借,30.00",
+        "2026-03-05 13:00:00,SYN-A-0001,SYN甲,SYN-OUT-7,SYN外,借,5.00"]))
+    register(client, cid, _ledger("SYN-B.csv", [
+        "2026-03-02 10:00:30,SYN-B-0002,SYN乙,SYN-A-0001,SYN甲,贷,100.00",
+        "2026-03-07 11:00:00,SYN-B-0002,SYN乙,SYN-A-0001,SYN甲,贷,100.00"]))
+    register(client, cid, _ledger("SYN-C.csv", [
+        "2026-03-04 12:00:10,SYN-C-0003,SYN丙,SYN-A-0001,SYN甲,贷,30.00"]))
+    with db.transaction():
+        rows = mirror_pairs._pending_candidates(int(cid), set())
+    assert [list(row) for row in rows] == [COLUMNS] * len(rows)
+    found = [(row["raw_self_account"], row["raw_payer_account"], row["raw_payee_account"], row["amount"],
+              str(row["trade_time"]), row["basis"], row["event_conflict"], row["link_payer"], row["link_payee"],
+              row["ambiguous_partners"], row["ambiguous"], row["reversal"]) for row in rows]
+    assert found == [
+        ("SYN-A-0001", "SYN-A-0001", "SYN-B-0002", Decimal("100.00"), "2026-03-02 10:00:00", "unqualified", False, None, None, None, False, False),
+        ("SYN-B-0002", "SYN-A-0001", "SYN-B-0002", Decimal("100.00"), "2026-03-02 10:00:30", "unqualified", False, None, None, None, False, False),
+        ("SYN-A-0001", "SYN-A-0001", "SYN-B-0002", Decimal("100.00"), "2026-03-03 11:00:00", "unqualified", False, None, None, None, False, False),
+        ("SYN-A-0001", "SYN-A-0001", "SYN-CARD-9", Decimal("30.00"), "2026-03-04 12:00:00", "unqualified", False, None, "SYN-C-0003", None, False, False),
+        ("SYN-C-0003", "SYN-A-0001", "SYN-C-0003", Decimal("30.00"), "2026-03-04 12:00:10", "unqualified", False, None, None, None, False, False),
+        ("SYN-B-0002", "SYN-A-0001", "SYN-B-0002", Decimal("100.00"), "2026-03-07 11:00:00", "unqualified", False, None, None, None, False, False),
+    ]
+    # Ordered by time, then id; a record already used is left out.
+    assert [row["trade_time"] for row in rows] == sorted(row["trade_time"] for row in rows)
+    with db.transaction():
+        assert [row["id"] for row in mirror_pairs._pending_candidates(int(cid), {rows[0]["id"]})] == [
+            row["id"] for row in rows[1:]]
