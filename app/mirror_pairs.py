@@ -309,7 +309,7 @@ def _precision(case_id, rows):
                 if row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
                 and row["trade_time"].microsecond == 0 and opposite_near(row)]
     whole = [row["id"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
-             and (row["trade_time"].hour or row["trade_time"].minute)]
+             and (row["trade_time"].hour or row["trade_time"].minute or row.get("trade_time_utc") is not None)]
     evidence = time_precision.evidence(case_id, {*midnight, *whole})
     dated = _Dated()
     for row in timed:
@@ -1847,7 +1847,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             found.extend(chosen)
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
-                  _closed_between(case_id, [pair for _, presumed, _ in unclosed for pair in presumed], dated)}
+                  _closed_between(case_id, [pair for _, presumed, _ in unclosed for pair in presumed], dated,
+                                  account_claims=classes.ledger_claims[1])}
         for chosen, presumed, rest in unclosed:
             if all((payer["id"], payee["id"]) in closed for payer, payee in presumed):
                 found.extend(chosen + presumed)
@@ -1889,12 +1890,21 @@ def proof_census(case_id):
     return tally, Counter(reason for reason, _ in reasons)
 
 
-def _span_of(pair, dated):
-    low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
-              else row["trade_time"] - TOLERANCE for row in pair)
-    high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
-               else row["trade_time"] + TOLERANCE for row in pair)
-    return low, high
+def proof_window(intervals):
+    """The envelope of both written intervals on their common comparison clock."""
+    bounds = [(low, high) if day_only else (_clamped(low, -TOLERANCE), _clamped(high, TOLERANCE))
+              for (low, high), day_only in intervals]
+    return min(low for low, _ in bounds), max(high for _, high in bounds)
+
+
+def _ledger_spans(pairs, dated):
+    for pair in pairs:
+        low, high = proof_window((_reach(row, dated), row["id"] in dated) for row in pair)
+        for row in pair:
+            # Balance ledgers use their own wall clock. The comparison clock
+            # is UTC when the two records state offsets, which may differ.
+            offset = row["trade_time"] - _clock(row)
+            yield row, (_clamped(low, offset), _clamped(high, offset))
 
 
 def _chain_by_time(rows):
@@ -1945,7 +1955,7 @@ def unclosed_census(case_id, pairs, dated):
     order: the chain evidence alone says otherwise), broken (a true break). Keys (side, reason)."""
     from . import balance_chain
     tally = Counter()
-    spans = [(row, _span_of(pair, dated)) for pair in pairs for row in pair]
+    spans = list(_ledger_spans(pairs, dated))
     closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], low, high)
                                                     for row, (low, high) in spans])
     reasons = [["closed", "closed"] for _ in pairs]
@@ -2286,20 +2296,15 @@ def _three_day(buckets, rules, boundary, spans=None):
     return pairs
 
 
-def _closed_between(case_id, pairs, dated):
+def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
     the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
     its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
     W5, closed in time order). A ledger with no balance chain there is not closed: the pair then waits."""
     from . import balance_chain
-    spans = []
-    for pair in pairs:
-        low = min(datetime.combine(row["trade_time"].date(), time.min) if row["id"] in dated
-                  else row["trade_time"] - TOLERANCE for row in pair)
-        high = max(datetime.combine(row["trade_time"].date(), time.max) if row["id"] in dated
-                   else row["trade_time"] + TOLERANCE for row in pair)
-        spans.extend((row["self_account"], row["currency"], low, high) for row in pair)
-    closed = balance_chain.closed_by_time(case_id, spans) if spans else []
+    spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in _ledger_spans(pairs, dated)]
+    identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
+    closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified) if spans else []
     return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
 
@@ -2734,7 +2739,15 @@ def _note_serials(case_id, groups, serials):
                 break
 
 
-def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset()):
+def named_three_day_pair(case_id, ids):
+    """Read the independent three-day witnesses for a closure check, without assuming any fold."""
+    classes = _Classes(case_id)
+    serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
+    named = _pending(case_id, set(), set(), classes=classes, serials=serials, names_only=True)
+    return frozenset(ids) in named
+
+
+def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset(), *, names_only=False):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
     ``pairs`` are given as _keeping takes them. The pairs _three_day folds
@@ -2744,14 +2757,15 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     user already judged separate has nothing left to ask and carries the
     verdict "separate". A same-side payment judged one is asked about
     through one record on each of its relations; ``used`` and ``apart`` name
-    kept records."""
+    kept records. With names_only, return just the original ID pairs independently
+    qualified by the three-day rule before checking their balance chains."""
     classes = classes or _Classes(case_id)
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
     every = classes.distinct(_pending_candidates(case_id, set(), classes.books), _pending_key)
     rows = [row for row in every if row["cls"] not in used]
     apart = classes.expand(apart)
     if not rows:
-        return [], []
+        return set() if names_only else ([], [])
     dated = _precision(case_id, rows)
     dated |= dated_hint
     from . import event_resolution
@@ -2837,10 +2851,12 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     pairs = [(payer, payee) for payer, payee in pairs if named(payer, payee)]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
+    if names_only:
+        return {frozenset((payer["id"], payee["id"])) for payer, payee in pairs}
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = _closed_between(case_id, pairs, dated)
+    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
     folds =[("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
@@ -3057,8 +3073,12 @@ class _Classes:
         self.stable(set(self.kept) | set(self.kept.values()))
 
     @cached_property
+    def ledger_claims(self):
+        return mirror_relations.ledger_claims(self.case_id)
+
+    @property
     def books(self):
-        return mirror_relations.reciprocal_books(self.case_id)
+        return self.ledger_claims[0]
 
     def stable(self, flow_ids):
         """``same_side_pairs.stable_keys`` of these records (and of any read before), each read once."""

@@ -731,7 +731,7 @@ def closed_span(case_id, account, currency, start, end):
 TIE_ORDERS = 6
 
 
-def closed_by_time(case_id, spans):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -748,11 +748,24 @@ def closed_by_time(case_id, spans):
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
     accounts = sorted({account for account, _ in by_ledger})
-    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
-            select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency
-            from effective_flows where case_id=? and trade_time is not null and
-            (self_account in (select account from wanted) or payer_account in (select account from wanted)
-             or payee_account in (select account from wanted))""", [accounts, case_id]):
+    records = db.q_raw("""with wanted as (select unnest(?::varchar[]) account), ledger as (
+            select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
+                   raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
+            from effective_flows where case_id=? and trade_time is not null
+        ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
+        select * from ledger where self_account in (select account from wanted)
+             or payer_account in (select account from wanted) or payee_account in (select account from wanted)
+             or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)""",
+        [accounts, case_id])
+    if account_claims is None and any(row["resolution_policy"] for row in records):
+        from . import mirror_relations
+        account_claims = mirror_relations.ledger_claims(case_id)[1]
+    for row in records:
+        # Compare both ends of each movement on the verified ledger coordinates,
+        # including a third book that writes only one of the accounts under review.
+        if account_claims:
+            for side in ("payer_account", "payee_account"):
+                row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
         if (own, currency) in by_ledger:
             books[(own, currency), "own"].append(row)
@@ -784,13 +797,13 @@ def closed_by_time(case_id, spans):
             low, high = reach(row)
             stamp = row["trade_time_utc"] if basis == "utc" else low
             movement = row["payer_account"], row["payee_account"], row["amount"]
-            intervals[key, basis][high - low].append((stamp, movement))
+            intervals[key, basis][high - low].append((stamp, movement, row["id"]))
         if basis != "own":
             for entries in intervals[key, basis].values():
                 entries.sort(key=lambda entry: entry[0])
 
     answers = []
-    for account, currency, start, end in spans:
+    for index, (account, currency, start, end) in enumerate(spans):
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
@@ -800,12 +813,16 @@ def closed_by_time(case_id, spans):
         before = bisect_left(clocks, clocks[first - 1])
         beyond = bisect_right(clocks, clocks[last])
         rows = ordered[before:beyond]
+        # The three-day rule has separately verified the two original IDs by
+        # number. Reserve both slots for this span only: neither can cover
+        # another movement. Both remain in the balance chain.
+        reserved = named_pairs[index // 2] if named_pairs else ()
         answers.append(_chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
-                       and not _missing_movements(key, start, end, rows, intervals))
+                       and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
 
-def _missing_movements(key, start, end, rows, intervals):
+def _missing_movements(key, start, end, rows, intervals, reserved):
     """Other books recording a movement in the proof window need a possible booking here.
     The window already includes W3's tolerance. Its two neighbours test the balance links only:
     a later gap beyond this window may affect a subsequent trace but not this pair."""
@@ -817,8 +834,9 @@ def _missing_movements(key, start, end, rows, intervals):
         for width, entries in intervals.get((key, basis), {}).items():
             first = bisect_left(entries, _clamped(lower, -width), key=lambda entry: entry[0])
             last = bisect_right(entries, upper, key=lambda entry: entry[0])
-            for stamp, movement in entries[first:last]:
-                yield stamp, stamp + width, movement
+            for stamp, movement, flow_id in entries[first:last]:
+                if flow_id not in reserved:
+                    yield stamp, stamp + width, movement
 
     # Bring each book's clock to this ledger's wall time, allowing all supported offsets
     # when just one side has an explicit zone. Do not infer an order across mixed clocks.

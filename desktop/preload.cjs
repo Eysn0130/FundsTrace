@@ -109,13 +109,15 @@ ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
 });
 // The first window's conversation tells the startup page once it is bound and its own input shows (Main keeps only
 // the first of each, and only while starting).
-const STARTUP_EVENTS = ['session-bound', 'input-ready', 'failed'];
+const STARTUP_EVENTS = ['session-bound', 'input-ready', 'failed', 'files-ready', 'files-failed'];
 const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
 contextBridge.exposeInMainWorld('FundsAgentStartup', Object.freeze({
-  report: (name, reason) => {
-    if (!STARTUP_EVENTS.includes(name)) return;
-    if (name === 'failed') ipcRenderer.send('funds-trace:startup-agent', name, STARTUP_REASONS.includes(reason) ? reason : 'session_failed');
-    else ipcRenderer.send('funds-trace:startup-agent', name);
+  prewarm: typeof process !== 'undefined' && process.isMainFrame === true && process.argv?.includes('--fundstrace-startup-prewarm') === true,
+  report: async (name, reason) => {
+    if (!STARTUP_EVENTS.includes(name)) return false;
+    const code = name === 'failed' ? (STARTUP_REASONS.includes(reason) ? reason : 'session_failed') : undefined;
+    try { return await ipcRenderer.invoke('funds-trace:startup-agent', name, code) === true; }
+    catch { return false; }
   },
 }));
 contextBridge.exposeInMainWorld('FundsRuntimeState', Object.freeze({
