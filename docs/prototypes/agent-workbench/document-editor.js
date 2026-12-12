@@ -190,6 +190,13 @@ function officeView({initial,area,actions,bottom,extent,signal,call,changed,fail
     });
   }
   function command(name){if(name!=='SelectAll')changed();send({op:'command',command:name});focus();}
+  // Reject just this insertion, before the worker queue. A failed worker
+  // request would otherwise prevent saving the draft that preceded it.
+  function fits(length){
+    if(length<=65536)return true;
+    notify('本次输入过长，请分段粘贴。原有内容已保留。');
+    return false;
+  }
   const paste=text=>({op:'paste',text});
   const key=(name,modifiers=0)=>({op:'key',key:keys[name],modifiers});
   function commitCell(){
@@ -284,7 +291,15 @@ function officeView({initial,area,actions,bottom,extent,signal,call,changed,fail
       const text=location.value.toUpperCase().trim();
       if(/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(text)){commitCell();send({op:'cell',text});focus();}
     };
-    formula.oninput=()=>{cellDraft=true;changed();};
+    let lastDraft='';
+    formula.onpaste=e=>{
+      const selected=formula.selectionEnd-formula.selectionStart;
+      if(!fits(formula.value.length-selected+e.clipboardData.getData('text/plain').length))e.preventDefault();
+    };
+    formula.oninput=()=>{
+      if(!fits(formula.value.length)){formula.value=cellDraft?lastDraft:marks.formula||'';return;}
+      lastDraft=formula.value;cellDraft=true;changed();
+    };
     formula.onkeydown=e=>{
       if(e.isComposing)return;
       if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();commitCell();focus();}
@@ -343,7 +358,8 @@ function officeView({initial,area,actions,bottom,extent,signal,call,changed,fail
   input.oninput=e=>{
     if(e.isComposing || !input.value)return;
     const text=input.value;input.value='';
-    if(sheet){formula.value=text;cellDraft=true;formula.focus();formula.setSelectionRange(text.length,text.length);}
+    if(!fits(text.length))return;
+    if(sheet){formula.value=text;formula.oninput();formula.focus();formula.setSelectionRange(text.length,text.length);}
     else send(paste(text));
     changed();
   };
@@ -351,7 +367,7 @@ function officeView({initial,area,actions,bottom,extent,signal,call,changed,fail
   input.onpaste=e=>{
     e.preventDefault();
     const text=e.clipboardData.getData('text/plain');
-    if(text){send(paste(text));changed();}
+    if(text && fits(text.length)){send(paste(text));changed();}
   };
   const observer=new ResizeObserver(schedule);
   observer.observe(scroll);

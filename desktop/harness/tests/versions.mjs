@@ -185,7 +185,15 @@ book.save(sys.argv[1])
   const studio=grid.locator('.ft-document-editor');
   await studio.locator('.ft-row-labels span').nth(10).waitFor({timeout:10000});
   const field=studio.getByLabel('单元格内容'),address=studio.getByLabel('单元格地址');
+  // Synthetic clipboard events keep the system clipboard untouched.
+  const oversized=element=>element.evaluate(input=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain','甲'.repeat(65537));
+    return !input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  });
   await field.fill('新说明');
+  assert.ok(await oversized(field));
+  assert.equal(await field.inputValue(),'新说明');
   await address.fill('B1');
   await address.press('Enter');
   await until(async()=>await field.inputValue()==='untouched');
@@ -233,6 +241,22 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
   await footer.getByRole('button',{name:'分页视图'}).click();
   assert.ok(await gap()>0);
   console.log('Word page counter, whole-body character count and both layouts passed.');
+  await doc.getByRole('button',{name:'编辑文件'}).click();
+  const input=doc.getByRole('textbox',{name:'编辑文档'});
+  await input.waitFor();
+  await input.press('Control+End');
+  await page.keyboard.insertText('保留草稿');
+  assert.ok(await oversized(input));
+  await doc.getByRole('button',{name:'保存修改'}).click();
+  await page.locator('dialog.feedback-confirm:modal').getByText('替换并保存').click({timeout:8000});
+  await input.waitFor({state:'hidden'});
+  execFileSync(process.env.FUNDS_TRACE_PYTHON,['-c',`
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    text=''.join(ET.fromstring(z.read('word/document.xml')).itertext())
+assert '保留草稿' in text and len(text)<100
+`,word]);
+  console.log('Rejected oversized paste retained the previous Word and spreadsheet edits.');
 } catch(error) {
   await app?.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});
   throw error;
