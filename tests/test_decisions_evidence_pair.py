@@ -129,7 +129,7 @@ def test_a_long_group_is_cut_whole_records_and_marked():
     ("same_time", {"record": 4}, "record 须是 1 到 3 之间的记录号（见组内清单的 #号）。"),
     ("compare_numbers", {"record": 1, "other": True}, "other 须是 1 到 3 之间的记录号（见组内清单的 #号）。"),
     ("group_list", {"record": 1}, "group_list 的参数须正好是：（不带参数）。"),
-    ("unknown", {}, "没有工具 unknown，可用：group_list、same_time、compare_numbers。"),
+    ("unknown", {}, "没有工具 unknown，可用：group_list、same_time、compare_numbers、interval_closure。"),
 ])
 def test_a_wrong_argument_gets_one_actionable_line(name, target, message):
     with pytest.raises(evidence_pair.ArgumentError) as raised:
@@ -197,7 +197,7 @@ def test_each_tool_carries_its_description_and_target_schema():
     for module in (evidence_pair, evidence_trace):
         for name, tool in module.TOOLS.items():
             assert tool.description == module.DESCRIPTIONS[name]
-            assert tool.limit == (300 if name == "compare_numbers" else 1_500)
+            assert tool.limit == (300 if name in ("compare_numbers", "interval_closure") else 1_500)
             assert tool.target_schema["additionalProperties"] is False
 
 
