@@ -106,6 +106,10 @@ try {
   await page.locator('#appRail .op-rail').click();
   await page.locator('#caseFilesMenu [data-kind="browser"] .cf-label').click();
   await page.locator('.op-tools').waitFor({state:'visible'});
+  assert.ok(await page.locator('.op-tools').evaluate(frame => {
+    const area = frame.parentElement.getBoundingClientRect();
+    return Math.abs(frame.clientWidth - area.width) <= 1 && Math.abs(frame.clientHeight - area.height) <= 1;
+  }), 'the preview fills the entire left area after the mark disappears');
   const address = page.frameLocator('.op-tools').locator('input[aria-label="输入 HTTP(S) 地址"]:visible').first();
   await address.fill('https://example.invalid/');
   assert.equal(await address.inputValue(), 'https://example.invalid/');

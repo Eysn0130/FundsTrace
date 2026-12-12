@@ -20,6 +20,7 @@
 .op-opening {display:none}
 .outputs-page[data-opening-browser] .op-opening {position:absolute;inset-block-start:8px;inset-inline-end:8px;display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-raised);pointer-events:auto}
 .op-body {flex:1;min-height:0;display:flex;position:relative}
+.op-frame {flex:1;width:100%;border:0;background:var(--surface)}
 .op-frame:not([data-presented]) {visibility:hidden}
 .op-loading {display:none}
 .outputs-page:not([data-opening-browser]) .op-body:has(> .op-frame:not([hidden],[data-presented])) .op-loading {
