@@ -20,6 +20,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
+from .models import DecisionReasonClasses
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
                      ImportReadyVerdict, ImportReadyVerifyRequest)
@@ -646,15 +647,28 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     """Background 2+1 decisions of one case: whether models can answer, what is
     still being decided and the analysis revision to reload the graph on."""
     from app import analysis_snapshot, db
-    from app.services.decisions import queue
+    from app.services.decisions import queue, registry
 
     response.headers["Cache-Control"] = "no-store"
     with db._lock:
         revision = analysis_snapshot.revision(cases.require_case(case_id))
     runtime = getattr(request.app.state, "model_runtime", None)
     models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
+    state = queue.for_app(request.app).state(case_id)
+    asking = {(item["domain"], item["position"]) for item in state["pending"]}
+    ended = [item for item in registry.ended(case_id, ("pair", "trace"))
+             if (item["domain"], item["position"]) not in asking]
     return {"analysis_revision": revision, "models": {"state": models["state"], "reason": models["reason"]},
-            **queue.for_app(request.app).state(case_id)}
+            **state, "ended": ended}
+
+
+@router.get("/decisions/reason-classes", response_model=DecisionReasonClasses,
+            operation_id="v1_decision_reason_classes")
+def decision_reason_classes():
+    """The class of every program reason code, for the yellow dots and red cells to count by."""
+    from app.services.decisions import registry
+
+    return {"classes": registry.classes()}
 
 
 @router.get("/model-trial/status", response_model=ModelTrialStatus, operation_id="v1_model_trial_status")
