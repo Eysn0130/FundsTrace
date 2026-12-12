@@ -147,5 +147,12 @@ export async function verifyNoTrajectory(frame) {
   await answer.waitFor({state: 'visible'});
   assert.equal(await chat.getAttribute('data-conversation-session'), sessionId);
   await disclosure.locator('[data-ft-work="action"][data-ft-glyph="command"]').waitFor({state:'attached'});
+  // The reloaded frame must still update both the D rows and the output card.
+  const firstTheme = await frame.evaluate(() => document.documentElement.dataset.ftTheme);
+  for (const theme of [firstTheme === 'light' ? 'dark' : 'light', firstTheme]) {
+    await frame.page().evaluate(value => window.FundsAppearance.save({...window.FundsAppearance.get(), theme:value}), theme);
+    await frame.waitForFunction(value => document.documentElement.dataset.ftTheme === value
+      && document.documentElement.style.colorScheme === value, theme, {timeout: 5000});
+  }
   await composer.waitFor({state: 'visible'});
 }

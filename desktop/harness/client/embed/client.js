@@ -951,14 +951,22 @@ function composerSkin(ctx, getActivity) {
     `${RUNNING_ICON} > [data-ft-matrix-orb-host]{display:inline-grid;place-items:center;width:20px;height:20px}`,
   ].join('\n');
   document.head.append(style);
-  mirrorAppearance();
+  // After a conversation-only reload, the dock's original appearance callback
+  // belongs to the previous frame. Keep the output cards and work rows on the
+  // same palette using this frame's theme service and the live panel setting.
+  const syncPalette = () => {
+    mirrorAppearance();
+    const theme = document.documentElement.dataset.ftTheme;
+    if (theme === 'light' || theme === 'dark') ctx.theme.setTheme(theme);
+  };
+  syncPalette();
   const stopTiles = tileProgress();
   const stopWording = plainWording();
   const orb = runningOrb(getActivity);
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
-    themeWatch = new MutationObserver(() => { mirrorAppearance(); orb.sync(); });
+    themeWatch = new MutationObserver(() => { syncPalette(); orb.sync(); });
     themeWatch.observe(window.parent.document.documentElement, {attributes: true, attributeFilter: ['style', 'class', 'data-ft-theme', 'data-ft-accent', 'data-ft-translucency']});
   } catch { /* Not inside the FundsTrace panel. */ }
   // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.

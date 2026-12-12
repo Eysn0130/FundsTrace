@@ -101,6 +101,7 @@ try {
   assert.equal(await color(drawer),palette['surface-rail']);
   await drawer.getByRole('button',{name:'插件',exact:true}).click();
   const manager=await until(()=>page.frames().find(f=>f.url().includes('#fundstrace-plugins')),'plugins');
+  await manager.locator('body').waitFor({state:'attached'});
   for (const accent of ['blue','violet']) {
     const next=await colors('light',accent);
     await until(async()=>await token(manager,'alias-button-primary-fill')===next['action-fill'],'plugin '+accent);
