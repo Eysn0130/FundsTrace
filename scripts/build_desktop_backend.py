@@ -42,7 +42,7 @@ UI_ICON_NAMES = (
 STATIC_NAMES = (
     "navigation.css", "appearance.css", "appearance.js", "conversation-settings.css", "conversation-settings.js", "provider-options.js", "conversation-shortcuts.js", "agent-global-search.js", "session-history.js", "session-history-entry.js", "archived-conversations.js", "session-history.css", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
     "workspace-drafts.js", "workspace-session.js", "account-workspace.js", "app-navigation.js",
-    "feedback-core.mjs", "feedback-ui.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
+    "feedback-core.mjs", "feedback-ui.mjs", "feedback-viewport.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",
     "analysis.js", "analysis.css", "principal-analysis.js", "case-workspace.js", "table-scroll.js", "style.css", "money.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-routing.js", "graph-route-quality.js",
     "graph-labels.js", "graph-viewport.js", "graph-minimap.js", "minimap-navigation.js", "graph-selection.js", "logo.png", "favicon.ico", "favicon-32.png",
