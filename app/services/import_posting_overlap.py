@@ -1034,13 +1034,21 @@ def _isolated_edge_positions(plan, by_position, incoming):
     a minute, a second or a precise instant. Count finer and coarser clocks
     in one pass, retaining counters only for candidate prefixes.
     """
-    def path(row):
+    # A wall clock and a UTC instant have no proved order. Group by
+    # member, account and currency before asking whether clocks are comparable.
+    domains = defaultdict(set)
+
+    def path(row, *, candidate=False):
         record = plan["records"][row["_source_row"] - 1]
+        ledger = record["member_path"], row["self_account"], row.get("currency")
+        if not candidate and ledger not in domains:
+            return ()
         when = same_ledger_repeat.moment(row)
+        domains[ledger].add(when[0][0] if when else None)
         if not when:
             return ()
         basis, stamp = when[0]
-        day = (record["member_path"], row["self_account"], row.get("currency"), basis, stamp.date())
+        day = (ledger, stamp.date())
         if when[1]:
             return (day,)
         minute = (day, stamp.hour, stamp.minute)
@@ -1050,7 +1058,7 @@ def _isolated_edge_positions(plan, by_position, incoming):
         second = (minute, stamp.second)
         return (day, minute, second) if end != stamp else (day, minute, second, (second, stamp.microsecond))
 
-    clocks = {row["_source_row"]: path(row) for group in incoming.values() if len(group) > 1
+    clocks = {row["_source_row"]: path(row, candidate=True) for group in incoming.values() if len(group) > 1
               for row in group if row.get("self_account") and row.get("balance") not in (None, "")}
     watched = {key for clock in clocks.values() for key in clock}
     if not watched:
@@ -1065,7 +1073,7 @@ def _isolated_edge_positions(plan, by_position, incoming):
                 contained[key] += 1
         if clock and clock[-1] in watched:
             exact[clock[-1]] += 1
-    return {pos for pos, clock in clocks.items() if clock and
+    return {pos for pos, clock in clocks.items() if clock and len(domains[clock[0][0]]) == 1 and
             contained[clock[-1]] + sum(exact[key] for key in clock[:-1]) == 2}
 
 
