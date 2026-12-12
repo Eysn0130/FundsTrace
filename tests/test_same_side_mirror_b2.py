@@ -28,9 +28,11 @@ def _paid(client, cid):
 
 
 def _separate_rule_pair(client, cid, payee):
-    """Answer "two transfers" for the pair the two-ledger rule folded with the payee's record."""
+    """Answer "two transfers" for the pair the two-ledger rule folded with the payee's record or, where the
+    rule folds none (the payer's two rows against the payee's one, P0-M), for the payee's record and the
+    first payer record of its pending group."""
     from app import mirror_pairs
-    [group] = mirror_pairs.rule_groups(cid, [int(payee)])
+    [group] = mirror_pairs.rule_groups(cid, [int(payee)]) or mirror_pairs.groups_for_rows(cid, [int(payee)])
     payer = next(flow_id for flow_id in group["member_ids"] if flow_id in group["payer_ids"])
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
     response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
@@ -108,7 +110,9 @@ def test_one_payment_cannot_be_the_same_transfer_as_two_payee_rows(client, make_
 
 
 def test_a_folded_same_side_record_is_no_two_ledger_candidate(client, make_case):
-    """After K≡F only the kept record K meets the payee's rows; F leaves the two-ledger group."""
+    """After K≡F only the kept record K meets the payee's rows; F leaves the two-ledger group. One payment
+    then stands against two receipts in one window: the rule folds neither (P0-M, v19), three records
+    counted, waiting with a dot (v18 folded K with one: 2 笔 200.00)."""
     cid = make_case("Synthetic B2 candidates")
     register(client, cid, PAYER)
     register(client, cid, PAYEE_TWO)
@@ -116,7 +120,9 @@ def test_a_folded_same_side_record_is_no_two_ledger_candidate(client, make_case)
     assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
     from app import db
     assert db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id=?", [cid, int(later)]) == []
-    assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
+    assert _paid(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}])
+    assert _mirror_shape(cid) == [(1, [["payee.csv"], ["payee.csv"]], None)]
+    assert db.q_raw("select 1 from mirror_group_members where case_id=? and flow_id=?", [cid, int(later)]) == []
 
 
 

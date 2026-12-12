@@ -90,7 +90,9 @@ def test_a_burst_of_equal_transfers_pairs_one_to_one_in_time_order(client, make_
 def test_three_against_two_shows_three(client, make_case):
     payer = ["2026-01-02 10:00:00", "2026-01-02 10:00:10", "2026-01-02 10:00:20"]
     cid, _ = pair_case(client, make_case, payer, payer[:2])
-    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}], 2)
+    # Three payments and two receipts in one 120-second window: which payment has no receipt is no rule's to
+    # say (P0-M, v19), so all five wait with a dot, each counted as recorded (v18 folded two: 3 笔 300.00).
+    assert counted(client, cid) == (5, [{"currency": "CNY", "amount": "500.00"}], 0)
 
 
 def test_records_within_one_ledger_never_fold(client, make_case):

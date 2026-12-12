@@ -271,16 +271,18 @@ def _pending_pair(client, cid, names):
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
-def test_a_payment_meeting_payee_records_on_two_relations_pairs_the_one_the_ranking_prefers(client, database, make_case, kept):
-    """R2 10 seconds after the payment, Q1 40: the least squared seconds pair it with R2 (Q1 alone), 200.
-
-    On 479c9dd the raw relation came first in a fixed order and took Q1."""
+def test_a_payment_meeting_payee_records_on_two_relations_waits_with_both(client, database, make_case, kept):
+    """R2 10 seconds after the payment, Q1 40: one payment (its two records judged one) against two payee
+    records across its relations. The payment counts once, the payee records twice: unequal counts fold
+    nothing (P0-M, v19), so both pairs wait, 300. Through v18 the least squared seconds paired it with R2
+    (Q1 alone, 200); on 479c9dd the raw relation came first in a fixed order and took Q1."""
     files = _two_payees(("10:00:10", "SYN-Q-2"), ("10:00:40", "SYN-Q-1"))
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept)
         _judge(client, cid)
         assert _two_state(client, database, cid) == {
-            "count": 2, "totals": TOTAL(2), "paired": ["ledger.csv#3"], "mirror_dots": [], "same_side_dots": []}, (order, kept)
+            "count": 3, "totals": TOTAL(3), "paired": [],
+            "mirror_dots": [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], "same_side_dots": []}, (order, kept)
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
@@ -316,15 +318,17 @@ def _payee_pair_files():
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
 def test_the_payees_two_records_judged_one_as_well_end_at_one_payment_paired(client, database, make_case, kept):
-    """E≡P, then R2≡Q1: one transfer of 100, paired, nothing open."""
+    """E≡P, then R2≡Q1. Through v19 one transfer of 100, paired. From v20 both payments are judged one
+    across two relations (joint payments), and no rule folds a window holding one: two records, 200, each
+    relation's window waits for the user."""
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, _payee_pair_files(), order, kept)
         _judge_rows(client, cid, PAYER)
         assert _two_state(client, database, cid)["count"] == 3, (order, kept)
         _judge_rows(client, cid, {"ledger.csv#3", "payee.csv#2"})
         state = _two_state(client, database, cid)
-        assert (state["count"], state["totals"], state["mirror_dots"], state["same_side_dots"]) == (1, TOTAL(1), [], []), state
-        assert len(state["paired"]) == 1 and state["paired"][0] in {"ledger.csv#3", "payee.csv#2"}, state
+        assert (state["count"], state["totals"], state["paired"], state["same_side_dots"]) == (2, TOTAL(2), [], []), state
+        assert state["mirror_dots"] == [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], state
 
 
 def _judge_rows(client, cid, names):
@@ -443,7 +447,9 @@ def _recurring_state(client, database, cid):
 # component limit; a longer run adds time, not coverage.
 @pytest.mark.parametrize("days", [20])
 def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, database, make_case, days, kept):
-    """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); now 60 → 59."""
+    """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); v19 60 → 59. From v20
+    day 7's payment, judged one across two relations, leaves only day 7's window waiting: 60 → 60, the
+    other 19 days stay folded."""
     files = _recurring(days)
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
@@ -453,8 +459,11 @@ def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, 
                           "same_side_dots": days}, (order, kept)
         _judge_day(client, cid, 7)
         assert _kept(client, database, cid, kept), (order, kept)
-        assert _recurring_state(client, database, cid) == {**before, "count": 3 * days - 1, "totals": TOTAL(3 * days - 1),
-                                                           "same_side_dots": days - 1}, (order, kept)
+        after = _recurring_state(client, database, cid)
+        assert (after["count"], after["totals"], after["same_side_dots"]) == (3 * days, TOTAL(3 * days), days - 1), (order, kept)
+        assert after["paired"] == [name for name in before["paired"] if name != "payee.csv#9"], (order, kept)
+        assert len(after["mirror_dots"]) >= 1 and all("payee.csv#9" in dot or "ledger.csv#16" in dot or "ledger.csv#17" in dot
+                                                       or "payer.csv#9" in dot for dot in after["mirror_dots"]), (order, kept)
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
@@ -494,8 +503,9 @@ def _crowded(count):
 @pytest.mark.parametrize("kept", sorted(KEPT))
 def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinary_one(client, database, make_case, kept):
     """40 payments and 40 receipts at one second (80 records): the rule folds them along the posting
-    order, as for any plain oversized component. After E≡P_0 the component holds the payment instead of
-    P_0 and folds the same 40 pairs: 42 → 41 (on 4ef2fc7, 82 records past the limit: 81)."""
+    order. Through v19, after E≡P_0 the component held the payment instead of P_0 and folded the same 40
+    pairs (42 → 41). From v20 the payment judged one across two relations leaves its whole window waiting
+    (no rule folds a joint payment): 42 → 81, as on 4ef2fc7; a cost to measure, the user answers it."""
     files = _crowded(40)
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
@@ -504,4 +514,4 @@ def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinar
         _judge_day(client, cid, 0)
         assert _kept(client, database, cid, kept), (order, kept)
         after = _recurring_state(client, database, cid)
-        assert (after["count"], after["paired"], after["mirror_dots"]) == (41, before["paired"], []), (order, kept)
+        assert (after["count"], after["paired"]) == (81, []) and after["mirror_dots"], (order, kept)
