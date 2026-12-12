@@ -144,10 +144,13 @@
   // Navigation, case binding and requests still belong to the new page.
   const surfaceOf = name => name === 'home' ? graphPage : name === 'analysis' ? analysisFrame
     : name === 'cases' || name === 'accounts' ? frame : extraPages.get(name)?.element;
+  const opening = document.querySelector('#pageOpening');
   let handoff;
   function finishHandoff(previous = handoff) {
     if (!previous || previous !== handoff) return;
     clearTimeout(previous.timer);
+    opening.hidden = true;
+    opening.removeAttribute('data-slow');
     previous.from.classList.toggle('page-outgoing', false);
     previous.to.classList.toggle('page-incoming', false);
     if (previous.from !== graphPage) previous.from.inert = previous.wasInert;
@@ -164,8 +167,12 @@
     from.inert = true;
     from.classList.toggle('page-outgoing', true);
     to.classList.toggle('page-incoming', true);
-    // Expose a failed document too if its bridge never starts.
-    pending.timer = setTimeout(() => finishHandoff(pending), 1500);
+    // Brief loads need no intermediate screen. For slow loads keep the
+    // document covered until its own ready event, even after the warning.
+    opening.hidden = false;
+    pending.timer = setTimeout(() => {
+      if (pending === handoff) opening.setAttribute('data-slow', '');
+    }, 12000);
   }
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;

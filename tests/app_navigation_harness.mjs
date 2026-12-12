@@ -55,7 +55,7 @@ function harness() {
     querySelectorAll: selector => selector === '[data-nav-page]' ? nav : [],
   };
   const location = { origin, href: origin + '/' };
-  const sandbox = { state, document, location, URL, setTimeout, clearTimeout, requestAnimationFrame: callback => callback(),
+  const sandbox = { state, document, location, URL, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout, requestAnimationFrame: callback => callback(),
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     history: { replaceState(_state, _unused, url) { location.href = String(url); } },
     window: { addEventListener(type, callback) { const list = callbacks.get(type) || []; list.push(callback); callbacks.set(type, list); },
@@ -219,6 +219,24 @@ test('case changes and rapid returns release the old surface while a frame loads
   h.navigation.show('home');
   await h.ready('analysis-document-1',h.analysis);
   assert.ok(!h.graph.inert && h.analysis.hidden);
+});
+
+test('a slow first page stays covered until its own ready or a return home', async () => {
+  const h = harness(), status = h.element('pageOpening');
+  let expire;
+  h.sandbox.setTimeout = fn => { expire = fn; };
+  h.navigation.show('analysis');
+  expire();
+  assert.equal(status.hidden, false);
+  assert.equal(status.getAttribute('data-slow'), '');
+  assert.ok(h.analysis.classList.contains('page-incoming'));
+  h.navigation.show('home');
+  assert.equal(status.hidden, true);
+  assert.equal(h.graph.inert, false);
+  h.navigation.show('cases');
+  await h.ready();
+  assert.equal(status.hidden, true);
+  assert.equal(status.getAttribute('data-slow'), null);
 });
 
 test('only explicit supported case actions reach the existing action UI', async () => {
