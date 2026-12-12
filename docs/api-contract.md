@@ -73,6 +73,10 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 已入账来源采用晚到建议（0.2.1，“确认后直接采用”）：`POST /api/v1/cases/{case_id}/imports/{import_id}/column-decisions/apply`（`ColumnApplyRequest`：一至 64 条 `column_decisions`，同重预览；`ColumnApplyResult`）。只收该导入已提交预览修订上仍为 `suggested` 的建议，整批全有或全无：须带 `confirmed_by_user`（三票自动采用的除外），不收 `rejected_by_user`（422 `column_decision_invalid`）；未确认 422 `column_decision_unproven`；建议已不在 409 `column_apply_stale`。来源须仍有效、原件留存（否则 404 `column_apply_source_missing`），是按普通上传预览的 v1 来源（否则 409 `column_apply_unsupported`），且已按本程序读法读过（待升级重读的 409 `column_apply_reread_first`）。导入请求含用户手动决定（原列用途改选、版式确认、引用策略、手动映射、入账行选择、收支方向确认等）时 409 `column_apply_needs_review`，同一来源已有替换在解析或导入中时 409 `column_apply_in_progress`，均零写入、不留会话。入口按升级重读核对的替换路径把留存原件当作替换该登记的新上传预览：须与入账时同方式且无须用户确认；先把该导入自带的冻结列原样重放，此时映射须与入账时相同，否则 409 `column_apply_needs_review`、零写入、不留会话；再把本批建议暂存到新预览修订，经写回入口冻结（全部护栏同上）。本批只有用户本人的确认、且新预览可准备行数与入账时相同时，服务端直接提交（`committed` 为真，用户点一次即完成），新登记在导入自身的写入事务里替换旧登记（画布引用、同侧认定随原行跟过去），失败时旧登记原样保留；含三票自动采用的列，或行数与入账时不同（`changed` 为 `rows_changed`）时不提交，返回新预览等用户点“导入”。提交前任何一步失败都撤掉新会话与原件副本。旧登记被撤回或替换后不再接收、也不再显示晚到建议（`GET .../column-decisions` 409 `ready_evidence_stale`）。撤销按同一机制反向办理（撤回该来源后重导，或日后的反向入口）。
 
+桌面导入入口在申请晚到建议时传入原有 `ready_revision` 和 `preview_only=true`。服务复核该来源已提交的修订，过期返回 409。即使没有行差异，也只返回替换预览，沿用宿主自己的导入写入授权，用户确认前不替换旧批次。导入记录对已完成的 v1 表格在 `request.ready_revision` 返回已保存的修订，未完成的替换任务通过 `replaces_source_id` 保留原来源，重新打开后仍显示替换风险。
+
+案件核对卡只在有本机运行时且符合核证条件时附带 `model_check`，含 `domain`、`position` 和 `state`。核对窗口使用已有的状态查询按位置回读。独立清算说明须经当前原件、证据范围和竞争方案核证，原行的对方账号或卡号列由原件回读判定。后者只对所引列有效，不改变去向或本金归属。核对窗口失效、案件或分析修订变化后拒绝旧结果。
+
 ## 错误与生成
 
 JSON 错误统一为 `{"error":{"code":"...","message":"..."}}`。400 表示文件或请求不能处理，403 未激活，404 案件／会话／来源不存在或不属于当前范围，405 方法不支持，409 状态冲突（案件重名、原文件缺失／变化、已开始会话重新预览等），422 参数或映射无效，500 内部失败。界面可显示 `message` 并根据 `code` 决定恢复动作。响应和任务轮询不返回服务器路径、异常原文或 traceback。应用组装时同时挂载 `router` 并调用 `install_error_handlers(app)`，覆盖 v1 路由级 404／405；旧路径沿用兼容异常格式。

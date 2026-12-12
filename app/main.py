@@ -1462,6 +1462,10 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
         from .services import tracing
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+    if decisions.runtime_present(app.state):
+        from .services.decisions import card_queue
+        if check := card_queue.pairing(app, case_id, canvas_id, flow_id, card):
+            card["review"]["model_check"] = check
     scope = getattr(app.state, "desktop_official_trace_scope", None)
     if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
         card["review"]["local_next_outflow_trial"] = trial
@@ -1507,6 +1511,10 @@ def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
+    if decisions.runtime_present(app.state):
+        from .services.decisions import card_queue
+        if check := card_queue.counterparty(app, case_id, canvas_id, anchor_id, flow_id, review_token, result):
+            result["model_check"] = check
     from . import source_ledger
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)
