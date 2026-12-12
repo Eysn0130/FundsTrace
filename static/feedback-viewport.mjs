@@ -70,6 +70,7 @@ function createViewport(document) {
 
   function removeRow() {
     if (!row) return;
+    row.focusWatch.abort();
     row.node.remove();
     row = null;
     hovered = false;
@@ -113,11 +114,30 @@ function createViewport(document) {
     x.setAttribute('d', 'M6 6l12 12M18 6L6 18');
     icon.append(x);
     close.append(icon); node.append(title, action, close);
-    const entry = { ...candidate, node, title, action, close, trigger: document.activeElement };
+    const entry = { ...candidate, node, title, action, close, focusWatch: new AbortController() };
+    // A message can outlive its triggering control. Remember the actual last
+    // focus, including the nested conversation editor, only while it is shown.
+    function watchFocus(doc) {
+      doc.addEventListener('focusout', event => {
+        const target = event.target;
+        if (!node.contains(target) && target !== doc.body && target.tagName !== 'IFRAME') entry.trigger = target;
+      }, {capture:true, signal:entry.focusWatch.signal});
+      for (const frame of doc.querySelectorAll('iframe')) {
+        if (frame.contentDocument) watchFocus(frame.contentDocument);
+      }
+    }
+    watchFocus(document);
     const usable = () => row === entry && connected(node) && !entry.leaving && !blocked() && current(entry);
+    close.onmousedown = event => {
+      if (event.button === 0) event.preventDefault();
+    };
     close.onclick = () => {
       if (!usable()) return;
-      if (node.contains(document.activeElement) && entry.trigger?.isConnected) entry.trigger.focus?.({ preventScroll: true });
+      const target = entry.trigger;
+      if (node.contains(document.activeElement) && target?.isConnected &&
+          target.ownerDocument?.defaultView?.top === window.top && !target.closest('[inert],[hidden]')) {
+        target.focus({preventScroll:true});
+      }
       entry.source.store.dismiss(entry.item.id);
     };
     action.onclick = () => {

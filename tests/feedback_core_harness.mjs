@@ -279,6 +279,31 @@ test('static renderer is Toast-only, never adds layout controls, and keeps tasks
   });
 });
 
+test('closing a Toast returns keyboard focus to the most recent editor in a nested panel', async () => {
+  await withRenderer('nested-toast-focus', async (h, feedback) => {
+    const panel = new EventTarget(), chat = new EventTarget();
+    const list = h.document.querySelectorAll;
+    h.document.querySelectorAll = selector => selector === 'iframe' ? [{contentDocument:panel}] : list(selector);
+    panel.querySelectorAll = () => [{contentDocument:chat}];
+    chat.querySelectorAll = () => [];
+    const old = h.document.createElement('button');
+    const draft = h.document.createElement('textarea');
+    h.document.body.append(old, draft);
+    old.focus();
+    feedback.notify({severity:'success', title:'已归档'});
+    const close = h.document.body.querySelector('.ff-close');
+    let cancelled = false;
+    close.onmousedown({button:0, preventDefault() { cancelled = true; }});
+    assert.equal(cancelled, true);
+    const leave = new Event('focusout');
+    Object.defineProperty(leave, 'target', {value:draft});
+    chat.dispatchEvent(leave);
+    close.focus();
+    close.click();
+    assert.equal(h.document.activeElement, draft);
+  });
+});
+
 test('Toast actions recheck scope after A-B-A and cannot execute while a local or external modal blocks feedback', async () => {
   await withRenderer('synthetic-toast-actions', async (h, feedback) => {
     const root = h.document.body.querySelector('.ff-root'), stack = root.querySelector('.ff-toast-stack');
