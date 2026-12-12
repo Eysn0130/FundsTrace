@@ -15,7 +15,7 @@ const RUNTIME_REASONS = {
 export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate, onReady}) {
   const host = document.querySelector('#transcripts');
   const frame = document.createElement('iframe');
-  frame.title = '循迹会话 · DeepSeek Harness';
+  frame.title = '循迹会话';
   frame.className = 'harness-live';
   host.append(frame);
   let embed = null, workspaceId = null, active = null, visible = true, state = null, epoch = 0, creating = 0;

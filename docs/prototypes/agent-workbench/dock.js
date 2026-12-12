@@ -5,7 +5,7 @@
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
-  let harnessCase = null, harnessPath = null, stopFonts = () => {}, toolsPathPromise = null;
+  let harnessCase = null, harnessPath = null, stopFonts = () => {};
   // One Harness binding per window: the case's conversation, file view and managers share it.
   // The installed app may still be unpacking the Harness (first use): everything that opens one waits for it here.
   // onProgress sees {state:'preparing'|'idle', done, total}; a failure rejects with its reason code.
@@ -71,7 +71,7 @@
     const opening=live?harnessFor(scope().caseId):Promise.resolve(settingsOrigin+'/');
     const status=owner.createElement('p');
     status.className='fta-description';status.setAttribute('role','status');
-    status.hidden=true;
+    status.textContent='循迹正在打开'+sectionNames[mode]+'…';
     let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
     opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false});
     function appearance(){
@@ -428,8 +428,15 @@
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
     runtimeReady,
     // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
-    startupReport: (name, reason) => { if (live) window.FundsAgentStartup?.report(name, reason); },
-    toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
+    startupReport(name, reason) {
+      if (!live) return;
+      window.FundsAgentStartup?.report(name, reason);
+      // Warm only the window's tools service. Do not restore a webpage or
+      // start a terminal before the user asks. A failed warmup is retried on demand.
+      if (name === 'session-bound') void this.toolsPath().catch(() => {});
+    },
+    // The gateway owns reuse and revocation. Never cache a retired path here.
+    toolsPath: () => live ? runtimeReady().then(() => window.FundsAgentWorkbench.tools()) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),

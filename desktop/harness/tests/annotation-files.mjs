@@ -1,8 +1,9 @@
 // Real file viewers, the ordinary session composer and the accepted model request share one synthetic case.
+import {caseWorkspace} from './case-workspace.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
-import {mkdtemp,readdir,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -17,9 +18,7 @@ app=await electron.launch({args:[desktop,'--synthetic','--agent-workbench','--ag
 const page=await until(()=>app.context().pages().find(p=>p.url().includes('case_id=')),'canvas');
 await page.waitForFunction(()=>window.FundsAgentPanel?.toggle); await page.evaluate(()=>{if (document.getElementById("agentPreviewDock")?.hidden) window.FundsAgentPanel.toggle();}); await page.waitForFunction(()=>window.agentPreviewDock);
 const sessionId=await page.evaluate(()=>window.agentPreviewDock.previewSession());
-const run=await until(async()=>(await readdir(tmp)).find(n=>n.startsWith('funds-trace-agent-')),'run');
-const caseDir=await until(async()=>(await readdir(path.join(tmp,run))).find(n=>n.startsWith('agent-case-')),'case');
-const work=path.join(tmp,run,caseDir,'workspace');
+const work = await caseWorkspace(app);
 await mkdir(work,{recursive:true});await writeFile(path.join(work,'quote.md'),'# 选区\n\nA distinct synthetic sentence in the current file.\n');await writeFile(path.join(work,'grid.csv'),'城市,数值\n成都,120\n武汉,345\n');
 execFileSync(process.env.FUNDS_TRACE_PYTHON, ['-c', `
 import openpyxl, sys

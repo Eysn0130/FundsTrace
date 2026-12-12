@@ -126,14 +126,50 @@
   body.append(caseFrame, toolsFrame); page.append(body, gone);
 
   const opening = el('div', 'op-opening');
-  const openingStatus = el('span', '', '正在打开网页…');
+  const openingStatus = el('span', '', '循迹正在打开网页…');
   openingStatus.setAttribute('role', 'status');
   const cancelOpening = el('button', 'btn small', '取消切换');
   cancelOpening.type = 'button';
   opening.append(openingStatus, cancelOpening); page.append(opening);
 
+  // A fresh preview document boots its own UI before the requested tab exists.
+  // Keep that document laid out, but off screen readers and out of the paint.
+  const loading = el('div', 'op-loading');
+  const status = el('span');
+  status.setAttribute('role', 'status');
+  const back = el('button', 'btn small', '返回画布');
+  back.type = 'button';
+  back.onclick = leave;
+  loading.append(el('strong', '', '循迹 FundsTrace'), status, back);
+  body.append(loading);
+  let deadline;
+  function preparing(next, tab) {
+    clearTimeout(deadline);
+    const pending = view;
+    status.textContent = '正在打开' + (KINDS[tab]?.name || '文件预览') + '…';
+    deadline = setTimeout(() => {
+      if (pending !== view) return;
+      if (page.hasAttribute('data-opening-browser')) unavailable('browser');
+      else if (nav.page === 'outputs' && frame === next && !next.hasAttribute('data-presented')) {
+        frameTarget = null;
+        view = null;
+        status.textContent = '打开时间过长，请返回后重试。';
+        next.removeAttribute('src');
+      }
+    }, 90000);
+  }
+
   let previousFile;
   function finishOpening(ready = false) {
+    clearTimeout(deadline);
+    if (!ready && page.hasAttribute('data-opening-browser')) {
+      // Invalidate a pending path lookup and any late ready message. A warm
+      // tools document may hold other tabs, so leave it mounted.
+      loads++;
+      frameTarget = null;
+      view = null;
+      if (!toolsFrame.hasAttribute('data-presented')) toolsFrame.removeAttribute('src');
+    }
     if (previousFile) {
       if (ready) presentFrame(toolsFrame);
       else { view = previousFile.view; frameTarget = previousFile.target; toolsFrame.hidden = true; }
@@ -555,6 +591,9 @@
   async function show() {
     if (!view) return;
     const shown = view, d = view.id && meta.diff[view.id];
+    const next = TOOL_TABS.has(view.tab) ? toolsFrame : caseFrame;
+    if (!page.hasAttribute('data-opening-browser')) presentFrame(next);
+    if (page.hasAttribute('data-opening-browser') || !next.hasAttribute('data-presented')) preparing(next, view.tab);
     if (TOOL_TABS.has(view.tab)) {
       body.hidden = false; gone.hidden = true;
       load({tab: view.tab, ...(view.url ? {url: view.url} : {}), back: '返回画布'});
@@ -582,24 +621,27 @@
   async function load(target, force = false) {
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
+    const n = ++loads;
     const tools = TOOL_TABS.has(target.tab);
     let path;
     try { path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.()); }
-    catch (error) { if (!tools) throw error; }
-    if (!view || frameTarget !== target) return;
+    catch { path = null; }
+    if (!view || frameTarget !== target || loads !== n) return;
     if (!path) {
-      if (tools && (nav.page === 'outputs' || page.hasAttribute('data-opening-browser'))) unavailable(target.tab);
+      if (nav.page === 'outputs' || page.hasAttribute('data-opening-browser')) unavailable(target.tab);
       return;
     }
     const nextFrame = tools ? toolsFrame : caseFrame;
     if (previousFile && tools) toolsFrame.hidden = false;
     else presentFrame(nextFrame);
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
-    const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
+    const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n}));
     // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
     let live = false;
     try { live = Boolean(nextFrame.contentDocument?.body?.childElementCount); } catch { live = false; }
     if (!force && live && nextFrame.getAttribute('src')?.startsWith(path)) { nextFrame.contentWindow.location.hash = hash; return; }
+    nextFrame.removeAttribute('data-presented');
+    preparing(nextFrame, target.tab);
     nextFrame.src = path + hash;
     // A load cancelled under way (the page moving the frame while it switches) leaves an empty document behind the
     // same src: give it one more start.
@@ -610,7 +652,13 @@
       if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
   }
-  function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
+  function reloadFrame() {
+    if (!view || !frameTarget) return;
+    frame.removeAttribute('data-presented');
+    preparing(frame, frameTarget.tab);
+    frame.removeAttribute('src');
+    load(frameTarget, true);
+  }
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
   let foldedForFull = false;
   function fullScreen(on) {
@@ -628,6 +676,11 @@
   });
   // 返回 leaves the page; upstream keeps the open tabs for the next visit.
   function leave() {
+    if (!frame.hasAttribute('data-presented')) {
+      loads++;
+      view = frameTarget = null;
+      frame.removeAttribute('src');
+    }
     closeMenu();
     fullScreen(false);
     const focus = returnFocus; returnFocus = null;
@@ -705,6 +758,10 @@
   window.addEventListener('funds:annotations-changed',updateAnnotations);
   window.addEventListener('funds:feedback-binding',updateAnnotations);
   function unavailable(tab) {
+    if (!page.hasAttribute('data-opening-browser') && !frame.hasAttribute('data-presented')) {
+      status.textContent = '暂时无法打开，请返回后重试。';
+      frame.removeAttribute('src');
+    }
     finishOpening();
     window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
   }
@@ -765,7 +822,7 @@
     // A board's web card: the page opens in the window's 浏览器.
     else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
     else if (event.data?.type === 'fundstrace-preview:toggle-fullscreen') fullScreen(!frame.hasAttribute('data-ft-fullscreen'));
-    else if (event.data?.type === 'fundstrace-preview:unavailable') unavailable(event.data.tab);
+    else if (data?.type === 'fundstrace-preview:unavailable' && data.n === loads) unavailable(data.tab);
   });
 
   // ---- data --------------------------------------------------------------
@@ -819,6 +876,7 @@
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
     pendingLocate = null;
     annotationPages.delete(caseFrame);
+    caseFrame.removeAttribute('data-presented');
     caseFrame.removeAttribute('src');
     // 浏览器 and 终端 are not the case's: they stay open; anything of the old case closes.
     if (!TOOL_TABS.has(view?.tab)) {

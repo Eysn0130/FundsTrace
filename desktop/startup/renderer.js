@@ -82,7 +82,7 @@
   const STAGES = Object.freeze({
     start: { mark: 0.06, text: '正在启动' },
     backend: { mark: 0.2, text: '正在启动数据服务' },
-    database: { mark: 0.4, text: '正在准备案件库，升级后首次可能需几分钟' },
+    database: { mark: 0.4, text: '正在准备案件库' },
     workbench: { mark: 0.65, text: '正在打开工作台' },
     data: { mark: 0.85, text: '正在加载案件数据' },
   });
@@ -92,11 +92,11 @@
   // The Agent's real steps after the data line (desktop/startup.cjs AGENT_KEYS and AGENT_REASONS; a source test keeps them
   // the same). Main sends each step's position; the text names what is being done.
   const AGENT_TEXT = Object.freeze({
-    'agent-unpack': view => '首次启动，正在准备 Agent 组件（只在这一次）' + (view.n === undefined ? '' : view.n + '%'),
-    'agent-check': view => '首次启动，正在校验 Agent 组件' + (view.n === undefined ? '' : ' ' + view.n + '%'),
-    'agent-settings': () => '正在准备 Agent 设置',
-    'agent-host': () => '正在启动 Agent',
-    'agent-session': () => '正在打开 Agent 会话',
+    'agent-unpack': () => '正在准备智能助手',
+    'agent-check': () => '正在校验组件',
+    'agent-settings': () => '正在应用设置',
+    'agent-host': () => '正在启动智能助手',
+    'agent-session': () => '正在打开会话',
     'agent-failed': view => 'Agent 暂不可用：' + AGENT_REASONS[view.reason] + '。其余功能可以正常使用',
   });
   const AGENT_REASONS = Object.freeze({
@@ -466,6 +466,10 @@
   // Font resolution may change intrinsic height without changing the viewport.
   observer.observe(brand);
 
+  // Keep the optical track, CSS rail and number on the same five-decimal
+  // value, including frames just below a half-percent rounding boundary.
+  const trackValue = value => Number(value.toFixed(5));
+
   function renderTelemetry(elapsed, progress, isReady) {
     const pctText = `${String(Math.round(progress * 100)).padStart(2, '0')}%`;
     if (statusPct && statusPct.textContent !== pctText) statusPct.textContent = pctText;
@@ -488,7 +492,7 @@
     lastElapsed = elapsed;
     lastHandoffP = 0;
     lastIsReady = false;
-    currentProgress = waitingProgress(elapsed);
+    currentProgress = trackValue(waitingProgress(elapsed));
     property('backdrop-opacity', 1);
     setRaw('veil-mask', 'none');
     property('content-opacity', 1);
@@ -516,7 +520,7 @@
       return handoffElapsed >= finishDuration;
     }
 
-    currentProgress = handoffStartProgress + (1 - handoffStartProgress) * ease(clamp(handoffElapsed / 260));
+    currentProgress = trackValue(handoffStartProgress + (1 - handoffStartProgress) * ease(clamp(handoffElapsed / 260)));
     lastIsReady = currentProgress >= 0.995;
     property('progress', currentProgress);
     property('backdrop-opacity', 1);
@@ -625,7 +629,8 @@
   const unsubscribeAgent = bridge.onAgent?.(view => {
     if (phase !== 'waiting' || !view || !Object.hasOwn(AGENT_TEXT, view.key) || (agentView && view.at < agentView.at)) return;
     if (view.key === 'agent-failed' && !Object.hasOwn(AGENT_REASONS, view.reason)) return;
-    restart();
+    // A stream of count updates must not keep restarting the ease from zero.
+    if (view.key !== agentView?.key || view.n === undefined) restart();
     agentView = view;
   }) || (() => {});
   const unsubscribeReady = bridge.onReady(beginHandoff);

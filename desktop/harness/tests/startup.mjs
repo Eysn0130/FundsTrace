@@ -26,8 +26,14 @@ try {
     const page = startupPage();
     if (!page) { entered = Date.now(); break; }
     const seen = await page.evaluate(() => ({label: document.querySelector('.startup-wait-label')?.textContent || '',
+      telemetry:document.querySelector('.startup-wait-telemetry')?.textContent || '',
       bar: Number.parseFloat(getComputedStyle(document.querySelector('#startup-surface')).getPropertyValue('--progress')) || 0})).catch(() => null);
-    if (seen) { if (labels.at(-1) !== seen.label) labels.push(seen.label); bars.push(seen.bar); }
+    if (seen) {
+      assert.deepEqual(seen.telemetry.match(/\d+%/g), [String(Math.round(seen.bar * 100)).padStart(2, '0') + '%'],
+        'one overall percentage, matching the bar: ' + seen.telemetry);
+      if (labels.at(-1) !== seen.label) labels.push(seen.label);
+      bars.push(seen.bar);
+    }
     await delay(100);
   }
   assert.ok(entered, 'the startup page ends');
@@ -44,10 +50,58 @@ try {
   const notes = await page.evaluate(() => [...document.querySelectorAll('#agentPreviewDock iframe')].map(f => f.contentDocument?.querySelector('.harness-preparing')?.textContent || '').join(''));
   assert.equal(notes, '', 'no preparing note in the panel at entry');
   // The text followed the real steps of a first start.
-  assert.ok(labels.some(label => /^首次启动，正在准备 Agent 组件（只在这一次）\d+%$/.test(label)), 'unpacking shown with its count: ' + labels.join(' | '));
-  assert.ok(labels.some(label => label === '正在启动 Agent' || label === '正在打开 Agent 会话' || label === '正在准备 Agent 设置'), 'the Host and Session steps shown: ' + labels.join(' | '));
+  assert.ok(labels.includes('正在准备智能助手'), 'unpacking stage missing: ' + labels.join(' | '));
+  assert.ok(labels.some(label => label === '正在启动智能助手' || label === '正在打开会话' || label === '正在应用设置'), 'the Host and Session steps shown: ' + labels.join(' | '));
   for (let i = 1; i < bars.length; i++) assert.ok(bars[i] >= bars[i - 1] - 1e-6, 'the bar never goes back');
   assert.ok(labels.every(label => label && !/undefined|NaN/.test(label)), 'every text is complete: ' + labels.join(' | '));
+  // Cancel before the tools path resolves. A late result cannot revive the
+  // cancelled browser, even when its service has already been warmed.
+  await page.evaluate(() => {
+    const dock = window.agentPreviewDock;
+    const original = dock.toolsPath;
+    dock.toolsPath = () => new Promise(resolve => {
+      window.resumeTools = () => { dock.toolsPath = original; resolve(original()); };
+    });
+  });
+  await page.locator('#appRail .op-rail').click();
+  await page.locator('#caseFilesMenu [data-kind="browser"] .cf-label').click();
+  await page.locator('.op-loading button').click();
+  await page.evaluate(async () => {
+    window.resumeTools();
+    await window.agentPreviewDock.toolsPath();
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await page.locator('.op-tools').getAttribute('src'), null);
+  assert.ok(await page.locator('#graphPage').isVisible());
+  // Cold menu entry: unlike a reply link there is no destination article
+  // to wait for. Sample the actual outer frame, including the plugin boot.
+  await page.evaluate(() => {
+    const frame = document.querySelector('.op-tools');
+    const loading = document.querySelector('.op-loading');
+    const stats = window.bootSamples = {loading:0, exposed:0};
+    const sample = () => {
+      if (loading.checkVisibility() && loading.textContent.includes('循迹') && loading.textContent.includes('浏览器')) stats.loading++;
+      if (frame.checkVisibility({visibilityProperty:true}) &&
+          !frame.contentDocument?.querySelector('[data-dockkit-host]:not([hidden]) input[aria-label="输入 HTTP(S) 地址"]')) stats.exposed++;
+      stats.handle = requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await page.locator('#appRail .op-rail').click();
+  await page.locator('#caseFilesMenu [data-kind="browser"] .cf-label').click();
+  await page.locator('.op-tools').waitFor({state:'visible'});
+  const address = page.frameLocator('.op-tools').locator('input[aria-label="输入 HTTP(S) 地址"]:visible').first();
+  await address.fill('https://example.invalid/');
+  assert.equal(await address.inputValue(), 'https://example.invalid/');
+  const samples = await page.evaluate(() => {
+    cancelAnimationFrame(window.bootSamples.handle);
+    return window.bootSamples;
+  });
+  assert.ok(samples.loading > 0, 'cold browser displays FundsTrace status');
+  assert.equal(samples.exposed, 0, 'an unready preview document was visible');
+  assert.equal(await page.locator('.op-loading').isVisible(),false);
+  assert.equal(await input.innerText(),'启动后立即输入');
+  console.log('browser boot',samples);
   console.log('startup: ' + labels.length + ' texts (' + labels.join(' → ') + '), entry with the conversation taking input');
 } finally {
   await app?.close().catch(() => {});

@@ -18,7 +18,16 @@
 .outputs-page[data-opening-browser] .op-tools {position:absolute;inset:0;height:100%;opacity:0;pointer-events:none}
 .op-opening {display:none}
 .outputs-page[data-opening-browser] .op-opening {position:absolute;inset-block-start:8px;inset-inline-end:8px;display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-raised);pointer-events:auto}
-.op-body {flex:1;min-height:0;display:flex}
+.op-body {flex:1;min-height:0;display:flex;position:relative}
+.op-frame:not([data-presented]) {visibility:hidden}
+.op-loading {display:none}
+.outputs-page:not([data-opening-browser]) .op-body:has(> .op-frame:not([hidden],[data-presented])) .op-loading {
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;color:var(--muted);background:var(--surface);
+}
+.op-loading strong {font-size:16px;letter-spacing:.02em;color:var(--text-primary)}
+.op-loading strong::before {content:'';display:inline-block;width:8px;height:8px;margin:0 10px 2px 0;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--selection-surface)}
+.op-loading button {margin-top:8px}
 .op-frame {flex:1;width:100%;border:0;background:var(--surface)}
 .op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
 .op-gone p {margin:0}

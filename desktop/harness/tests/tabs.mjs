@@ -3,9 +3,10 @@
 // With the layer: a tab lifted and let go in place stays; within its row it lands where the gap was shown; in another
 // pane's row upstream's caret stays visible and no tab is pushed out of sight; nothing is left behind.
 // Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node> FUNDS_TRACE_PYTHON=<python> node desktop/harness/tests/tabs.mjs
+import {caseWorkspace} from './case-workspace.mjs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {readdir, writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -36,10 +37,7 @@ async function scenario(reduced) {
     if (reduced) await page.emulateMedia({reducedMotion: 'reduce'});
     for (let i = 0; i < 120 && !page.frames().some(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url())); i++) await delay(500);
     // Each launch has a fresh synthetic home, even with other Electron tests running.
-    const root=path.dirname(await app.evaluate(({app})=>app.getPath('userData')));
-    const cases=(await readdir(root)).filter(name=>name.startsWith('agent-case-'));
-    assert.equal(cases.length,1);
-    const work=path.join(root,cases[0],'workspace');
+    const work = await caseWorkspace(app);
     for (const name of NAMES) await writeFile(path.join(work, name), '# ' + name + '\n\n合成内容。\n');
     await page.evaluate(() => window.FundsAgentOutputs.refresh(true)); await delay(1500);
     for (const name of NAMES) { await page.evaluate(n => window.FundsAgentOutputs.openTarget({address: 'dsh-resource://file/session/x/' + encodeURIComponent(n)}), name); await delay(2000); }

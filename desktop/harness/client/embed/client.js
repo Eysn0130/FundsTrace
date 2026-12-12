@@ -480,7 +480,7 @@ window.__ModuleLoader__.load({
           const followTimer = setInterval(follow, 2000);
           ctx.effect(() => () => { clearInterval(followTimer); for (const w of watching.values()) w.stop(); }, 'fundstrace: produced files');
         } else {
-          let openingBrowser;
+          let openingBrowser, requestedTab;
           const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
@@ -511,9 +511,15 @@ window.__ModuleLoader__.load({
               if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
-            window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
+            // Opening or focusing commits the active record synchronously.
+            const active = ctx.sidebarRight.active();
+            requestedTab = active && ctx.sidebarRight.tabsIn(target.sessionId).some(tab => tab.id === active.id)
+              ? {id:active.id, hash} : null;
+            name();
             await wait(100);
+            if (location.hash !== hash) return;
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+            name();
           };
           // Esc returns to where the file was opened from; the light or dark theme follows FundsTrace.
           // Upstream's collapse button stays as is and works as 返回: it closes the file area back to the canvas or the
@@ -553,6 +559,14 @@ window.__ModuleLoader__.load({
           const t = ctx.locale.bind('sidebarRight');
           const browserLabel = ctx.locale.bind('sidebarBrowser');
           const name = () => {
+            // A restored tab in another pane cannot release the boot cover.
+            if (frameElement && requestedTab?.hash === location.hash && !frameElement.hasAttribute('data-presented')) {
+              const id = CSS.escape(requestedTab.id);
+              const panel = document.querySelector('[data-dockkit-content="' + id + '"]:not([aria-hidden=true])');
+              if (panel?.getClientRects().length && document.querySelector('[data-dockkit-tab="' + id + '"][aria-selected=true]')) {
+                frameElement.setAttribute('data-presented', '');
+              }
+            }
             // Upstream clears aria-busy when its web frame finishes. A refused address
             // has an inline alert instead. Neither requires reading a site's document.
             if (openingBrowser) {
@@ -605,7 +619,7 @@ window.__ModuleLoader__.load({
           };
           if (frameElement) right.toggleFullscreen = toggle;
           const naming = new MutationObserver(name);
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-busy', 'data-sidebar-right-mode']});
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-selected', 'aria-hidden', 'aria-busy', 'data-sidebar-right-mode']});
           if (frameElement) naming.observe(frameElement, {attributes: true, attributeFilter: ['data-ft-fullscreen']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
@@ -674,6 +688,7 @@ window.__ModuleLoader__.load({
               window.parent.postMessage({type: 'fundstrace-preview:unavailable', tab: target.tab, n: target.n}, location.origin);
             });
           };
+          window.addEventListener('pagehide', () => frameElement?.removeAttribute('data-presented'), {once:true});
           window.addEventListener('hashchange', openCurrent);
           ctx.effect(() => () => window.removeEventListener('hashchange', openCurrent), 'fundstrace: preview target');
           openCurrent();
