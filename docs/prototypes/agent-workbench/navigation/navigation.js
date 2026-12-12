@@ -98,7 +98,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null;
   const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
-  function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
+  function notify(text,severity){dock.chatNotice(window,text,severity)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
   const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close();clearRows()});
   window.addEventListener('pagehide',clearRows);
@@ -199,7 +199,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       }
       if(live&&(s.harnessId||status!=='restored'))await live.archive(s,status!=='restored',false);
       await dock.updateChat(window,s,status);applyArchive(s.id,status);
-      if(status==='archived')notify('会话已归档','success',()=>s.archived&&changeChat(s,'restored'));
+      if(status==='archived')notify('会话已归档','success');
       else if(status==='restored')notify('已取消归档','success');
     }catch(error){notify(error?.code==='ARCHIVED_ONLY'?error.message:'会话未更新，请重试','error')}finally{s.changing=false}
   }

@@ -1137,15 +1137,6 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 
 .el-ck input { margin: 0; width: 16px; height: 16px; padding: 0; }
 
-/* ---------- Toast ---------- */
-#toasts { display: none; }
-.toast {
-  background: var(--state-success-surface); color: var(--state-success); border: 1px solid var(--state-success-border);
-  padding: 9px 14px; border-radius: 8px; max-width: 380px;
-  box-shadow: 0 4px 16px var(--shadow-color); transition: opacity .5s;
-}
-.toast.err { background: var(--state-danger-surface); border-color: var(--state-danger-border); color: var(--state-danger); }
-.toast.fade { opacity: 0; }
 .feedback-confirm h2 { font-size: 16px; line-height: 1.5; }
 .feedback-confirm p { margin-top: 14px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary); font-size: 14px; line-height: 1.7; }
 .feedback-confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
@@ -1202,8 +1193,6 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
   #emptyHint .card { padding: 20px 14px; }
   .flow-overview { padding: 10px; }
   .flow-overview-box { padding: 12px; height: calc(100dvh - 20px); }
-  #toasts { left: 12px; right: 12px; }
-  .toast { max-width: 100%; }
 }
 @media (hover: none), (pointer: coarse) {
   .workspace-collapse { opacity: 1; }
@@ -1212,7 +1201,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
   .sidebar-collapsed #workspaceSidebarEdge { width: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #left, #workspaceSidebarEdge, .workspace-toolbar, .workspace-collapse, #drawer, .pbar .pfill, .toast, .query-disclosure, .btn { transition: none; }
+  #left, #workspaceSidebarEdge, .workspace-toolbar, .workspace-collapse, #drawer, .pbar .pfill, .query-disclosure, .btn { transition: none; }
   .pbar.indeterminate .pfill { animation: none; }
 }
 

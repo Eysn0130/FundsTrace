@@ -1,8 +1,24 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const offsetArgument = '--funds-trace-content-offset=';
+const contentOffset = typeof process === 'undefined' ? NaN : Number(
+  process.argv?.find(argument => argument.startsWith(offsetArgument))?.slice(offsetArgument.length)
+);
 // The browser version retains its own brand; the desktop host already owns it.
 window.addEventListener('DOMContentLoaded', () => {
-  document.documentElement.dataset.fundsDesktopShell = 'true';
+  const root = document.documentElement;
+  root.dataset.fundsDesktopShell = 'true';
+  if (!Number.isInteger(contentOffset) || contentOffset <= 0) return;
+  // The status surface uses window DIPs, while the business view may be zoomed.
+  root.style.setProperty('--funds-window-content-offset', contentOffset + 'px');
+  let previous;
+  const syncZoom = () => {
+    const zoom = webFrame.getZoomFactor();
+    if (zoom !== previous) root.style.setProperty('--funds-window-page-zoom', String(zoom));
+    previous = zoom;
+  };
+  syncZoom();
+  window.addEventListener('resize', syncZoom);
 }, { once: true });
 // Readiness is a one-way signal from the initialized main workbench, with no data.
 window.addEventListener('funds-trace:workbench', event => {
