@@ -54,6 +54,48 @@ let harnessUnpack;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
+// Ask the owning document while its gateway is still live. A normal close
+// without a document frame stays synchronous, including startup and recovery.
+const checkingFiles = new WeakMap();
+let checkingQuit = false, quitApproved = false;
+function previewFrame(win) {
+  const contents = shells.get(win)?.contents;
+  if (!agentGateway || !contents || contents.isDestroyed()) return;
+  return contents.mainFrame.frames?.find(frame =>
+    frame.url.startsWith(agentGateway.origin + '/__agent/') && frame.url.includes('#ft-preview=') &&
+    !frame.isDestroyed() && frame.name === 'fundstrace-case-preview');
+}
+function confirmFiles(win,frame) {
+  if (!checkingFiles.has(win)) {
+    const pending = frame.executeJavaScript('window.FundsConfirmFileClose?.() ?? true')
+      .catch(() => frame.isDestroyed() || !previewFrame(win))
+      .finally(() => checkingFiles.delete(win));
+    checkingFiles.set(win,pending);
+  }
+  return checkingFiles.get(win);
+}
+
+async function confirmAllFileWindows() {
+  if (checkingQuit) return false;
+  checkingQuit = true;
+  try {
+    for (const win of windows) {
+      const frame = previewFrame(win);
+      if (frame && !await confirmFiles(win,frame)) return false;
+    }
+    // Another window could have selected an earlier revision while the
+    // user was deciding in the last window. Never discard it on this quit.
+    if (windows.size > 1) {
+      const pending = await Promise.all([...windows].map(win => {
+        const frame = previewFrame(win);
+        return frame?.executeJavaScript('window.FundsPendingFileVersion?.() ?? false').catch(() => !frame.isDestroyed());
+      }));
+      if (pending.some(Boolean)) return false;
+    }
+    quitApproved = true;
+    return true;
+  } finally { checkingQuit = false; }
+}
 
 async function fail(message) {
   if (quitting || fatalShown) return;
@@ -69,7 +111,13 @@ else {
   });
   app.on('before-quit', event => {
     if (shutdownComplete) return;
-    event.preventDefault(); if (quitting) return; quitting = true;
+    event.preventDefault();
+    if (quitting || checkingQuit) return;
+    if (!quitApproved && [...windows].some(previewFrame)) {
+      void confirmAllFileWindows().then(ok => { if (ok) app.quit(); });
+      return;
+    }
+    quitting = true;
     clearInterval(updateTimer);
     void (async () => {
       // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
@@ -289,7 +337,18 @@ else {
         };
         const rememberMaximized = () => { maximized = true; saveWindow(); };
         const rememberRestored = () => { maximized = false; saveWindow(); };
-        const closeWindow = () => { rememberBounds(); saveWindow(); };
+        let approved = false;
+        const closeWindow = event => {
+          const frame = !quitting && !approved && previewFrame(win);
+          if (frame) {
+            event.preventDefault();
+            if (!checkingFiles.has(win) && !checkingQuit) void confirmFiles(win,frame).then(ok => {
+              if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); }
+            });
+            return;
+          }
+          rememberBounds(); saveWindow();
+        };
         win.on('will-move', beginMove); win.on('will-resize', beginResize);
         win.on('resized', rememberBounds); win.on('moved', rememberBounds);
         win.on('maximize', rememberMaximized); win.on('unmaximize', rememberRestored);
@@ -515,6 +574,28 @@ else {
           const startHost = async options => (await hostsReady)(options);
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
+            async confirmVersion(id, file, backup, closing) {
+              const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
+              const contents = owner && windowContents(owner);
+              if (!contents || quitting || !pageAllowed(contents.getURL(),origin)) return false;
+              const options = {
+                title: closing ? '关闭前保存所选版本？' : '保存所选版本？',
+                message: backup ? '将替换「' + file + '」，原文件会备份到同一文件夹。'
+                  : '「' + file + '」已发生变化，无法覆盖。请取消并核对最新内容，或不保存直接关闭。',
+                accept: closing ? '保存' : '替换并保存', discard: closing ? '不保存' : null,
+                acceptDisabled: !backup, trusted: true,
+              };
+              if (owner.isMinimized()) owner.restore();
+              owner.focus();
+              // Use the workbench's modal, including its current case scope and
+              // focus restoration. File names only enter as JSON string values.
+              const result = await contents.executeJavaScript(
+                'window.FundsFeedbackDialogs?.confirm({...'+JSON.stringify(options)+',scope:window.caseContext()}) ?? false'
+              );
+              if (quitting || owner.isDestroyed() || contents.isDestroyed()) return false;
+              if (closing && result === 'discard') return 'discard';
+              return !!backup && result === true;
+            },
             onHostPhase: name => agentStart?.hostPhase(name)});
           // Main's own requests keep going to the data service; the windows load through the gateway.
           backendOrigin = origin;
@@ -617,6 +698,8 @@ else {
             buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true };
           const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
           if (result.response !== 1 || quitting) return false;
+          // A cancelled document close must leave the updater in its ready state.
+          if (!await confirmAllFileWindows()) return false;
           installUpdate = true;
           setImmediate(() => app.quit());
           return true;

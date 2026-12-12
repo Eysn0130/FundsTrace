@@ -1,3 +1,4 @@
+import {versionViews} from './preview-versions.js';
 // References belong to the displayed document occurrence. The parent owns the
 // conversation draft and assigns its numbers; this surface owns only anchors.
 const FILE = '[data-textpreview-state=text][data-textpreview-url^="dsh-resource://file/session/"]';
@@ -194,7 +195,8 @@ function webResource(frame) {
   } catch { return null; }
 }
 
-export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
+export function mountPreviewAnnotations(ctx, React) {
+  const {createElement,useMemo}=React;
   if (window.parent === window || window.parent.location.origin !== location.origin) return () => {};
   const send = (type, data) => window.parent.postMessage({type:'fundstrace-preview:' + type,...data}, location.origin);
   const life = new AbortController(), signal = life.signal;
@@ -277,6 +279,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   // Built-in binary previews supply the very bytes they render. A
   // higher-priority entry delegates to that same registered component, with
   // its locale and limits, retaining the bytes only for its mounted occurrence.
+  const wrap=versionViews(ctx,React,signal,explain);
   const previewBytes=new WeakMap(), previewVersions=new WeakMap(), slotDisposers=[];
   // Only the case preview has the built-in dsh-excel worker. Bind the
   // existing display result to the mounted document before its copy transfers.
@@ -327,6 +330,10 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   }
   const viewer='@deepseek-ai/dsh-client-ui-sidebar-documentpreview/';
   for (const [seat,key,locale] of [
+    ['sidebar.right.tab.document',viewer+'markdown','documentMarkdown'],
+    ['sidebar.right.tab.document',viewer+'html','documentHtml'],
+    ['sidebar.right.tab.document',viewer+'text',undefined],
+    ['sidebar.right.tab.document',viewer+'code','sidebarCodePreview'],
     ['sidebar.right.tab.document',viewer+'excel','sidebarExcel'],
     ['sidebar.right.tab.document.office.spreadsheet',viewer+'office','sidebarExcel'],
     ['sidebar.right.tab.document',viewer+'pdf','sidebarPdf'],
@@ -337,9 +344,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     const install=() => {
       const upstream=ctx.slots.entries(seat).find(item => item.options.key===key && item.locale===locale);
       if (!upstream || dispose) return;
-      const Body=props=>createElement('div',{style:{display:'contents'},'data-ft-byte-body':'',ref:node=>{
-        if (node && props.content.kind==='bytes') previewBytes.set(node,props.content.data);
-      }},createElement(upstream.component,props));
+      const Body=wrap(upstream,key,previewBytes);
       dispose=()=>{};
       dispose=ctx.slots.register({name:seat,key,priority:-1,locale:upstream.locale,store:upstream.store,inject:upstream.inject},Body);
     };
@@ -431,7 +436,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     hideMenu(); stopPicker(); resetMarks(); context='';
     active={root,source}; send('annotations-request',{kind:source.kind,resource:source.resource});
   }
-  function shown() { return visible(active?.root) && visible(window.frameElement) && (!active.root.matches(FILE) || active.root.dataset.textpreviewUrl===active.source.resource); }
+  function shown() { return !active?.root.hasAttribute('data-ft-earlier') && visible(active?.root) && visible(window.frameElement) && (!active.root.matches(FILE) || active.root.dataset.textpreviewUrl===active.source.resource); }
   function start(root) {
     if (root.matches(FILE)) {
       const source = fileSource(root);
@@ -664,7 +669,9 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     cover(highlight,new DOMRect(x,y,w,h));
   }
   function describe(button) {
-    if (!shown() || button.hidden || picking || pending) return;
+    const versionTip=button.dataset.versionTip;
+    if (versionTip && pending && !pending.writing) hideMenu();
+    if ((!versionTip && !shown()) || button.hidden || picking || pending) return;
     dismissTip();tipOwner=button;
     const item=button.ftItem;
     if (item) {
@@ -672,6 +679,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       tip.dataset.comment='';
       tip.textContent=item.comment || item.source.excerpt || item.source.location;
     }
+    else if (versionTip) tip.textContent=versionTip;
     else tip.replaceChildren('指向网页元素检查样式，拖动框选截图',el('kbd','',/Mac/.test(navigator.platform)?'⇧⌘.':'Ctrl Shift .'));
     if (!tip.textContent) return;
     tip.hidden=false; beside(tip,rectOf(button),'center',item ? 10 : 5);
@@ -687,6 +695,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   tip.addEventListener('click',event=>{if (event.isTrusted) editPin(tipOwner);},{signal});
   function explain(button) {
     button.addEventListener('pointerenter',()=>describe(button),{signal});
+    button.addEventListener('click',()=>{if (button.dataset.versionTip) dismissTip();},{signal});
     button.addEventListener('focus',()=>describe(button),{signal});
     const hide=()=>{if (tipOwner===button) button.ftItem ? leaveBubble() : dismissTip();};
     button.addEventListener('pointerleave',hide,{signal});button.addEventListener('blur',hide,{signal});
@@ -835,7 +844,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const watch=new MutationObserver(records => {
     if (records.some(r => !layer.contains(r.target))) scheduleSweep();
   });
-  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-textpreview-url','data-textpreview-state','aria-selected','data-document-zoom-mode']});
+  watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-ft-earlier','data-textpreview-url','data-textpreview-state','aria-selected','data-document-zoom-mode']});
   watch.observe(window.frameElement,{attributes:true,attributeFilter:['hidden']});
   function atPoint(root,x,y) {
     return [...root.querySelectorAll(AREA)].find(target => {
