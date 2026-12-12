@@ -1561,7 +1561,18 @@ def _same_facts(left, right):
             and all((left.get(name) or "") == (right.get(name) or "") for name in ("self_account", "self_name")))
 
 
-def _one_posting(item, peer, original, other, same_region, evidence, container, twins, reprint):
+# Before summary and remark were read separately (tables 39–41, archives 30–32).
+_JOINED_TEXT_PROFILES = table.SOURCE_CONTRACT_PROFILES - table.SOURCE_TEXT_PROFILES
+
+
+def _leaf_profile(plan, position):
+    """A trial archive can also hold ordinary members. Only the tagged leaf is a trial table."""
+    if plan["profile"] == table_archive.TRIAL_MEMBER_PROFILE:
+        return plan["records"][position - 1]["details"].get(table.TRIAL_MEMBER_PROFILE_FIELD)
+    return plan["profile"]
+
+
+def _one_posting(item, peer, original, other, same_region, evidence, container, twins, reprint, *, profile):
     """Two rows of this upload with equal facts that are recorded as one posting.
 
     The writer folds them: one occurrence identity, one source-posting key of
@@ -1573,7 +1584,8 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
     number shared with a reversal or another leg proves nothing. A standalone
     table asks this only when its unmapped cells do not tell the rows apart:
     a differing issued number or row ordinal outweighs one running balance.
-    ``reprint()`` asks the balance (``_balance_proves_one_posting``).
+    Frozen source and trial leaves keep their transaction-number proof. Other rows
+    ask the ledger through ``reprint()`` (``_balance_proves_one_posting``).
     """
     if evidence:
         folded = (item.get("_occurrence_key") and item["_occurrence_key"] == peer.get("_occurrence_key")
@@ -1587,8 +1599,18 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
         return False
     if original and other and original[2] is not None and original[2] == other[2]:
         return True
-    if (not stated_trade_no(item) or not original or len(original) < 10 or original[9] is None
-            or not reprint()):
+    if not stated_trade_no(item) or not original or len(original) < 10 or original[9] is None:
+        return False
+    # The frozen trial writer keys a posting by its facts within one
+    # original leaf. The old joined-text reader also recognised a 31-column
+    # print differing only in the branch label (the parser's original-cell
+    # key). Both still require the region's exclusive transaction number below.
+    if profile in table.TRIAL_TABLE_PROFILES or (
+            profile in _JOINED_TEXT_PROFILES and item.get("_source_posting_repeat_key")
+            and item["_source_posting_repeat_key"] == peer.get("_source_posting_repeat_key")):
+        if not same_region or item.get("balance") in (None, "") or not Decimal(item["amount"]):
+            return False
+    elif not reprint():
         return False
     region, column, literal = original[9]
     return literal == item["trade_no"] and set(region.positions.get((column, literal), ())) <= twins()
@@ -1909,7 +1931,8 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
             pos = item["_source_row"]
             collided.add(pos)
             record = plan["records"][pos - 1]
-            if pos in held or pos in copies or not item.get("self_account"):
+            if (pos in held or pos in copies or not item.get("self_account")
+                    or _leaf_profile(plan, pos) in table.TRIAL_TABLE_PROFILES):
                 continue
             original = actual.get((record["member_path"], record["source_row"]))
             cells = _repeat_cells(original)
@@ -2884,7 +2907,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                         item, peer, original, other,
                         bool(original and other and member == peer_member and original[0] == other[0]),
                         evidence, container, lambda: twins(item, member),
-                        lambda: reprint(pos, peer["_source_row"])):
+                        lambda: reprint(pos, peer["_source_row"]), profile=_leaf_profile(plan, pos)):
                     continue
                 if relation is not None:
                     cells = "、".join(f"R{number}C{column}「{name}」" for name, column in relation[1][:8])
