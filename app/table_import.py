@@ -7235,6 +7235,14 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         candidates = tiered
         proved_columns = {index: field for index, field, *_ in table_tiered_headers.candidate_columns(tiered_proof)}
         if tiered_proof["version"] == 2:
+            # A grouped amount is bound only now. An independent direction
+            # heading outside the physical merges can refute, never supply, it.
+            movements = candidates.get("income_amt") or candidates.get("expense_amt")
+            if movements and unit_statement_reading.active():
+                checks = tuple((index, _norm(_text(cell))) for index, cell in enumerate(headers)
+                               if index not in proved_columns and _ORDINARY_ROLES.get(_norm(_text(cell))) == "direction")
+                if checks:
+                    movements[0]["ordinary_direction_checks"] = checks
             proved_columns.update({column - 1: role for column, _, _, role, _ in tiered_proof["columns"]
                                    if role == "available_balance"})
     if reported_bank_name_roles and profile != COUNTER_BANK_NAME_TAB_PROFILE:
