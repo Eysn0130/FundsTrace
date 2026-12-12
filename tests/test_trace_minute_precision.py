@@ -8,6 +8,10 @@ from test_proven_destinations import A, B, C, D, imported, statement, rows_by, t
     ("10:00:20", "10:00", False),
     ("10:00:00", "10:00:20", True),
     ("10:00", "10:01:20", True),
+    ("10:00:07", "10:00:07.200", False),
+    ("10:00:07.200", "10:00:07", False),
+    ("10:00:07.100", "10:00:07.200", True),
+    ("10:00:07", "10:00:08", True),
 ])
 def test_minute_bounds_in_both_directions(client, make_case, credit, debit, ordered):
     cid = make_case("SYN minute precision")

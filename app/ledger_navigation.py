@@ -687,13 +687,11 @@ def _sum_verdict(case_id, window, amounts, amount, dated):
     nobody stated (B2, Mid 1), or None past a budget (L4)."""
     timed = [index for index, row in enumerate(window) if int(row["id"]) not in dated]
     minutes = _minutes(case_id, [window[index] for index in timed])
-    if minutes:
-        for i in timed:
-            if int(window[i]["id"]) in minutes and any(
-                    transaction_time.clock(window[i]) != transaction_time.clock(window[j])
-                    and _overlap(_clock_span(window[i], dated, minutes), _clock_span(window[j], dated, minutes))
-                    for j in timed):
-                return "order_unknown"
+    spans = sorted({_clock_span(window[i], dated, minutes) for i in timed})
+    # Exact ties continue through the posting-order solver. A wider
+    # timestamp may also overlap the next, more precise, stored clock.
+    if any(left[0] != right[0] and _overlap(left, right) for left, right in zip(spans, spans[1:])):
+        return "order_unknown"
     groups = _unordered_groups(case_id, [window[index] for index in timed])
     group_of = {timed[position]: number for number, group in enumerate(groups) for position in group}
     timed_set = set(timed)
@@ -789,7 +787,9 @@ def _clock_span(row, dated, minutes):
         return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
     if int(row["id"]) in minutes:
         return stamp, stamp.replace(second=59, microsecond=999999)
-    return stamp, stamp
+    # A displayed second is truncated. Only a retained subsecond
+    # distinguishes postings within that second.
+    return stamp, stamp if stamp.microsecond else stamp.replace(microsecond=999999)
 
 
 def _overlap(left, right):
