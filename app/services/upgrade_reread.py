@@ -12,6 +12,7 @@ not been written since. Originals and receipts are never changed. See
 docs/import-lifecycle.md「升级后自动重读」.
 """
 import datetime as dt
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -421,13 +422,34 @@ def _drop_temp():
 
 def _release(error=None):
     """Drop the comparison tables. A failure to drop them never hides the error that ended
-    the write (an aborted transaction refuses every statement): it is recorded on its own."""
+    the write. When that error aborted the write's transaction (an engine error such as an
+    out-of-memory inside a query), the transaction refuses every statement: the tables are
+    then dropped after its rollback (``_after_rollback``), never recorded as a second failure."""
     try:
         _drop_temp()
-    except Exception as cleanup:
+    except Exception:
         if error is None:
             raise
+
+
+def _after_rollback():
+    """After a failed write rolled back: drop what the aborted transaction could not.
+    A failure here is a real second failure and is recorded on its own."""
+    try:
+        with db._lock:
+            _drop_temp()
+    except Exception as cleanup:
         diagnostics.record("import_failed", error=cleanup, code="upgrade_reread_cleanup_failed")
+
+
+@contextlib.contextmanager
+def _rolled_back_cleanly():
+    """Around a write transaction: once it has rolled back on an error, its comparison tables go."""
+    try:
+        yield
+    except BaseException:
+        _after_rollback()
+        raise
 
 
 def _fact_of(row):
@@ -944,7 +966,9 @@ def reread_case(case_id):
             staging = directory
             with db.transaction():
                 _set(case_id, staging_dir=str(staging))
-        with db.import_transaction():
+        # The write keeps the case's new and withdrawn rows in one transaction: it runs under
+        # the memory headroom (db.memory_headroom), reset whichever way it ends.
+        with db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(), db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
@@ -1390,7 +1414,7 @@ def _summary_text(summary):
 def revert(case_id):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
-    with db.import_transaction():
+    with db.memory_headroom("upgrade_reread_revert"), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:
@@ -1407,30 +1431,30 @@ def revert(case_id):
         mapping = _quoted(directory / (row.get("mapping_file") or "mapping.parquet"))
         db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
              [case_id])
-        try:
-            for table in manifest["tables"]:
-                if table == "tracked_flows":
-                    continue
-                db.x(f'delete from "{table}" where case_id=?', [case_id])
-                db.con().execute(f'insert into "{table}" by name select * from read_parquet({_quoted(directory / (table + ".parquet"))})')
-            # Canvas references: the snapshot's, and those added since on the restored flows;
-            # never onto a canvas deleted since. The layout itself stays.
-            db.x("delete from tracked_flows where case_id=?", [case_id])
-            db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
-                select ?, t.flow_id, t.canvas_id, t.tracked_at from read_parquet({_quoted(directory / 'tracked_flows.parquet')}) t
-                where exists (select 1 from flows f where f.case_id=? and f.id=t.flow_id)
-                  and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
-                 [case_id, case_id, case_id])
-            db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
-                select ?, coalesce(m.old_id, t.flow_id), t.canvas_id, t.tracked_at
-                from reread_tracked t left join read_parquet({mapping}) m on m.new_id=t.flow_id
-                where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
-                  and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
-                 [case_id, case_id, case_id])
-            _remap_canvases(case_id, lambda ids: {row["new_id"]: row["old_id"] for row in db.q_raw(
-                f"select new_id,old_id from read_parquet({mapping}) where new_id in (select unnest(?::bigint[]))", [ids])})
-        finally:
-            db.con().execute("drop table if exists reread_tracked")
+        # A failure leaves reread_tracked to the rollback's cleanup (_rolled_back_cleanly):
+        # dropping it inside an aborted transaction would hide the error that ended the write.
+        for table in manifest["tables"]:
+            if table == "tracked_flows":
+                continue
+            db.x(f'delete from "{table}" where case_id=?', [case_id])
+            db.con().execute(f'insert into "{table}" by name select * from read_parquet({_quoted(directory / (table + ".parquet"))})')
+        # Canvas references: the snapshot's, and those added since on the restored flows;
+        # never onto a canvas deleted since. The layout itself stays.
+        db.x("delete from tracked_flows where case_id=?", [case_id])
+        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
+            select ?, t.flow_id, t.canvas_id, t.tracked_at from read_parquet({_quoted(directory / 'tracked_flows.parquet')}) t
+            where exists (select 1 from flows f where f.case_id=? and f.id=t.flow_id)
+              and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
+             [case_id, case_id, case_id])
+        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
+            select ?, coalesce(m.old_id, t.flow_id), t.canvas_id, t.tracked_at
+            from reread_tracked t left join read_parquet({mapping}) m on m.new_id=t.flow_id
+            where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
+              and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
+             [case_id, case_id, case_id])
+        _remap_canvases(case_id, lambda ids: {row["new_id"]: row["old_id"] for row in db.q_raw(
+            f"select new_id,old_id from read_parquet({mapping}) where new_id in (select unnest(?::bigint[]))", [ids])})
+        db.con().execute("drop table if exists reread_tracked")
         summary = json.loads(row["summary_json"])
         for session in db.q_raw("select import_id,request_json from import_sessions where case_id=? and import_id in "
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
