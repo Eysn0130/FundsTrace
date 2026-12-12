@@ -8,7 +8,7 @@ import time
 import pytest
 
 from app import db
-from app.services.decisions import import_columns, import_queue, queue as decision_queue, registry
+from app.services.decisions import import_agreement, import_columns, import_queue, queue as decision_queue, registry
 from test_automatic_table_import import preview
 
 model_runtime = pytest.importorskip("app.services.model_runtime")
@@ -388,3 +388,95 @@ def test_another_case_or_revision_has_no_questions(client, make_case, models):
     assert import_queue.cells(client.app, case, view["import_id"], "0" * 64) == []
     assert import_queue.cells(client.app, make_case("Synthetic other"), view["import_id"],
                               view["ready_evidence"]["revision"]) == []
+
+
+def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_offered(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.95)})
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    # Three written rows cannot tell the shape: the answer is not staged.
+    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_UNTOLD)
+    assert attempts(case)["direction"] == ("adopted", None)
+    assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
+             for item in staged(client, case, view).json()["questions"]}
+    assert shown["counter_account"] == ("undecided", "answer_shape_undecidable", "undecidable")
+
+
+def test_an_account_answer_whose_column_has_another_shape_is_not_offered_and_can_be_improved(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+    rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,SYN-{n}\n" for n in range(1, 9))
+    case = make_case()
+    view = preview(client, case, ("交易时间,交易金额,标记,账号,对方\n" + rows).encode())
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"] == ("undecided", import_queue.SHAPE_VETO)
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
+             for item in staged(client, case, view).json()["questions"]}
+    assert shown["counter_account"] == ("undecided", "answer_shape_mismatch", "improvable")
+
+
+def test_an_account_answer_is_judged_on_the_whole_column_and_stays_a_suggestion(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+    rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,62220000111{n:05d}\n" for n in range(1, 9))
+    case = make_case()
+    view = preview(client, case, ("交易时间,交易金额,标记,账号,对方\n" + rows).encode())
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"] == ("adopted", None)
+    [decision] = [item for item in staged(client, case, view).json()["decisions"]
+                  if item["field"] == "counter_account"]
+    # Fewer rows were sampled than the five the shape needs: the whole column was read back.
+    assert len(decision["material_counts"]["sampled_rows"]) < import_agreement.SHAPE_ROWS
+    assert decision["column"] == 5 and decision["admission"] == "confirm_required"
+
+
+ACCOUNTS = ("交易时间,交易金额,标记,账号,对方\n" + "".join(
+    f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,62220000111{n:05d}\n" for n in range(1, 9))).encode()
+
+
+def test_the_whole_column_is_read_back_outside_the_adoption_lock(client, make_case, models, monkeypatch):
+    from app.services.decisions import evidence_import
+
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+    depths, read = [], evidence_import._read
+
+    def watched(binding):
+        depths.append(getattr(db._transaction_state, "depth", 0))
+        return read(binding)
+
+    monkeypatch.setattr(evidence_import, "_read", watched)
+    case = make_case()
+    preview(client, case, ACCOUNTS)
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"] == ("adopted", None)
+    assert depths == [0]
+
+
+@pytest.mark.parametrize("refusal, outcome", [("outside_limits", ("undecided", "answer_shape_undecidable")),
+                                              ("source_unreadable", ("undecided", "answer_shape_undecidable")),
+                                              ("stale", ("stale", "stale"))])
+def test_a_column_that_cannot_be_read_whole_is_not_offered(client, make_case, models, monkeypatch, refusal, outcome):
+    from app.services.decisions import evidence_import
+
+    _, rule = models
+    rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
+
+    def refused(binding):
+        raise evidence_import.Unavailable(refusal)
+
+    monkeypatch.setattr(evidence_import, "_read", refused)
+    case = make_case()
+    view = preview(client, case, ACCOUNTS)
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["counter_account"][0] == outcome[0]
+    if outcome[0] == "undecided":
+        assert attempts(case)["counter_account"] == outcome
+    assert not [item for item in staged(client, case, view).json()["decisions"] if item["field"] == "counter_account"]
+
+
+def test_a_region_without_a_known_last_row_is_not_offered():
+    assert import_queue._whole_column(1, "x", {"region_last_row": None}, 5) == ()
