@@ -118,13 +118,19 @@ def _fits(value, schema):
     return True
 
 
-def _instruction(step, offered, descriptions, options):
+def _instruction(step, offered, descriptions, options, narrowed):
+    listed = "\n".join(f"{code}：{label}" for code, label in options.items())
     if not offered:
-        return "现在作答，只回答一个选项代号：\n" + "\n".join(f"{code}：{label}" for code, label in options.items())
+        return ("现在作答，只能在下列选项里选，只回答一个选项代号：\n" if narrowed
+                else "现在作答，只回答一个选项代号：\n") + listed
     lines = ["这一步" + ("可以查一项证据，或者直接作答：" if step.may_answer else "先查一项证据：")]
     lines += [f"- {name}：{descriptions[name]}" for name in offered]
-    lines.append("查证据就给出 tool 和 target；" + ("证据已足够时给出 answer（选项代号）。" if step.may_answer
-                                                 else "这一步不能作答。"))
+    if not step.may_answer:
+        lines.append("查证据就给出 tool 和 target；这一步不能作答。")
+    elif narrowed:
+        lines.append("查证据就给出 tool 和 target；证据已足够时给出 answer，只能是下列选项代号之一：\n" + listed)
+    else:
+        lines.append("查证据就给出 tool 和 target；证据已足够时给出 answer（选项代号）。")
     return "\n".join(lines)
 
 
@@ -138,7 +144,7 @@ def _cited(finding):
 
 
 def investigate(provider, *, prompt, options, tools, schemas, binding, steps, deadline=None, max_chars=None,
-                errors=None):
+                errors=None, enough=None, narrow=None):
     """Run `steps` on one question.
 
     `prompt` is the round's fixed text (question, first-round material, the
@@ -150,7 +156,21 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
     already asked runs to the provider's own time limit. `max_chars` bounds a
     step's text.
     `errors` are the argument errors a tool raises for a target it refuses
-    (by default the evidence modules' own). A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
+    (by default the evidence modules' own).
+
+    `enough(name, target, finding)`, when given, is the program's own reading
+    of each finding: True ends the looks and asks for the answer next, False
+    takes the answer away from the next look (it must look), None leaves the
+    step as planned; only the booleans count. The model is never trusted to
+    judge on its own whether it has seen enough. When the looks run out the
+    last step answers even after a False: the receipt of that look says so.
+
+    `narrow`, with `enough`, are the option codes the answer is held to unless
+    the program's last reading was True (the abstention and the first answers'
+    choices): where the program could not tell whether the evidence settles
+    the question, the review may side with a first answer or abstain, never
+    bring a new answer. The caller includes the abstention code in `narrow`.
+    A runtime that cannot serve (`model_runtime.Unavailable`) is raised.
     """
     if not steps or steps[-1].tools:
         raise ValueError("an investigation ends with a step that answers")
@@ -158,22 +178,42 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         raise ValueError("a step names a tool the domain does not have")
     errors = _argument_errors() if errors is None else tuple(errors)
     descriptions = {name: tool.description for name, tool in tools.items()}
+    if narrow is not None:
+        if isinstance(narrow, str):
+            raise ValueError("narrow is a collection of option codes")
+        narrow = [code for code in options if code in set(narrow)]
+        if enough is None or not narrow:
+            raise ValueError("narrowing needs the program's reading and at least one option")
     found, receipts, cited = [], [], []
+    must_look = False
+    settled = False
 
     def ended(reason, answer=None):
         return Investigation(answer, reason, tuple(receipts), tuple(dict.fromkeys(cited)))
 
-    for number, step in enumerate(steps, 1):
+    steps = list(steps)
+    number = 0
+    while steps:
+        step = steps.pop(0)
+        number += 1
+        if must_look and step.tools:
+            step = step._replace(may_answer=False)
         if deadline is not None and time.monotonic() >= deadline:
             return ended("investigation_timeout")
-        schema, offered = _schema(step, schemas, options)
+        held = options
+        if narrow is not None and not settled:
+            held = {code: options[code] for code in narrow}
+        schema, offered = _schema(step, schemas, held)
         if step.tools and not offered:
             # None of the step's tools applies to this question: the step is passed, the next one runs.
             receipts.append({"step": number, "offered": [], "reply": "skipped"})
             continue
-        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, options)])
+        must_look = False
+        text = "\n\n".join([prompt, *found, _instruction(step, offered, descriptions, held, held is not options)])
         receipt = {"step": number, "offered": list(offered), "may_answer": not offered or step.may_answer,
                    "prompt_sha256": _digest(text), "prompt_chars": len(text)}
+        if held is not options and receipt["may_answer"]:
+            receipt["narrowed"] = list(held)
         receipts.append(receipt)
         if max_chars is not None and len(text) > max_chars:
             receipt["reply"] = "not_asked"
@@ -188,7 +228,7 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
                 return ended("input_over_budget")
             return ended("investigation_unserved")
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
-                and reply["answer"] in options
+                and reply["answer"] in held
                 and receipt["may_answer"]):
             receipt["reply"] = "answer"
             receipt["answer"] = reply["answer"]
@@ -213,6 +253,14 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
                        cited=[list(place) if isinstance(place, tuple) else place for place in places],
                        truncated=finding.truncated)
         found.append(f"第{number}步查证 {name} {_json(target)}：{finding.text}")
+        verdict = None if enough is None else enough(name, target, finding)
+        settled = verdict is True
+        if verdict is True:
+            receipt["enough"] = True
+            steps = [steps[-1]]
+        elif verdict is False:
+            receipt["enough"] = False
+            must_look = True
     return ended("investigation_reply_invalid")  # unreachable: the last step answers or fails above
 
 
@@ -226,6 +274,10 @@ class ReviewTool(NamedTuple):
     input_schema: Mapping[str, Any]
     # run(arguments) -> (text, receipt); raises ReviewToolFailure.
     run: Any
+
+
+# Measured with every non-ASCII character escaped and default separators, the longest way the host may write it.
+SUMMARY_BYTES = 1024
 
 
 class ReviewToolFailure(Exception):
@@ -250,11 +302,17 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             except errors as exc:
                 # The domain's one line on what to send names tools, columns and record numbers only.
                 raise ReviewToolFailure("target_invalid", str(exc)) from None
-            places = _cited(finding)
-            return finding.text, {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
-                                  "numbers": _receipt_numbers(finding.numbers),
-                                  "cited": [list(place) if isinstance(place, tuple) else place for place in places],
-                                  "truncated": finding.truncated}
+            places = [list(place) if isinstance(place, tuple) else place for place in _cited(finding)]
+            summary = {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
+                       "numbers": _receipt_numbers(finding.numbers), "cited": places,
+                       "truncated": finding.truncated}
+            # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
+            while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
+                summary["cited"] = summary["cited"][:-1]
+                summary["cited_total"] = len(places)
+            if len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES:
+                raise ReviewToolFailure("summary_too_large")
+            return finding.text, summary
         return run
 
     return tuple(ReviewTool(name, tool.description, schemas[name], bound(name))

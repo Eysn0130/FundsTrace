@@ -136,6 +136,8 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
   }
   return {
     // The profile a case Host starts from (the settings Host runs once first if the defaults are not written yet).
+    // Whether the defaults are written (a first install's settings Host has not run yet otherwise).
+    seeded: () => seededIn(settingsHome),
     async profile() {
       if (retired) throw Error('Harness stopped');
       // A settings Host still starting may be writing the defaults: wait for it.

@@ -277,7 +277,7 @@ async function verifyWorkspaceToolReachability(read) {
 }
 function assertWorkspaceTools(value,{tab,collapsed}) {
   assert.ok(value.slot&&value.toolbar&&value.slot.width>0&&value.toolbar.width>0,'WORKSPACE_TOOLBAR_SLOT_MISSING');
-  const r=value.toolbar,s=value.slot,narrow=value.slotClientWidth<1200,stacked=value.slotClientWidth<720;
+  const r=value.toolbar,s=value.slot,narrow=value.slotClientWidth<1200,stacked=value.slotClientWidth<560;
   assert.ok(r.left>=s.left-1&&r.right<=s.right+1&&r.top>=s.top-1&&r.bottom<=s.bottom+1
     &&Math.abs(r.left-s.left)<=1&&Math.abs(r.right-s.right)<=1,'WORKSPACE_TOOLBAR_SLOT_CLIPPED');
   assert.ok(value.scale===1&&value.logicalWidth===value.slotClientWidth&&Math.abs(r.width-value.logicalWidth)<=1&&Math.abs(r.height-value.cssHeight)<=1,'WORKSPACE_TOOLBAR_SCALE');
@@ -1056,9 +1056,9 @@ async function restorePresentationPreferences(snapshot) {
           value=await evaluate(`(${readWorkspaceTools.toString()})()`);
           return value.collapsed===expected.collapsed&&value.compactVisible===expected.collapsed
             &&value.panels.join(',')===(expected.collapsed?'':`ribbonPanel-${expected.tab}`)
-            &&Math.abs(value.cssHeight-(expected.collapsed?(value.slotClientWidth<720?115:87):(value.slotClientWidth<720?145:value.slotClientWidth<1200?117:137)))<.05
+            &&Math.abs(value.cssHeight-(expected.collapsed?(value.slotClientWidth<560?115:87):(value.slotClientWidth<560?145:value.slotClientWidth<1200?117:137)))<.05
             &&value.slotClientWidth>0&&value.logicalWidth===value.slotClientWidth
-            &&value.layout===(value.slotClientWidth<720?'stacked':value.slotClientWidth<1200?'narrow':'wide')&&value.scale===1;
+            &&value.layout===(value.slotClientWidth<560?'stacked':value.slotClientWidth<1200?'narrow':'wide')&&value.scale===1;
         },5000);
         if(value.scrollCandidates.length)value.reachability=await evaluate(`(${verifyWorkspaceToolReachability.toString()})(${readWorkspaceTools.toString()})`);
       } finally { if(value)samples.push({label,...value}); }

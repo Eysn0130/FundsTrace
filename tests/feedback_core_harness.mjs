@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createFeedbackStore } from '../static/feedback-core.mjs';
+import { mountFeedbackViewport } from '../static/feedback-viewport.mjs';
 
 function clock() {
   let time = 0, next = 0;
@@ -36,17 +37,20 @@ test('snapshots stay stable between mutations and item actions expose no executa
   unsubscribe(); store.dismiss(id); assert.equal(changes, 1);
 });
 
-test('three visible messages, bounded queue, and dedupe update through the public notification API', () => {
+test('one visible message, bounded queue, and dedupe update through the public notification API', () => {
   const { store, tick } = clock();
   const id = store.notify({ severity: 'success', title: '已保存', dedupeKey: 'save' });
   assert.equal(store.notify({ severity: 'success', title: '再次保存', dedupeKey: 'save' }), id);
   assert.equal(store.snapshot().toasts.length, 1); assert.equal(store.snapshot().toasts[0].count, 2);
   for (let i = 0; i < 30; i++) store.notify({ id: `n-${i}`, severity: 'info', title: `通知${i}` });
-  assert.equal(store.snapshot().toasts.length, 3);
+  assert.deepEqual(store.snapshot().toasts.map(item => item.id), [id]);
   tick(4000);
-  // The oldest ten queued messages were replaced; visible messages were never displaced.
-  assert.deepEqual(store.snapshot().toasts.map(item => item.id), ['n-10', 'n-11', 'n-12']);
-  tick(32000); assert.equal(store.snapshot().toasts.length, 0);
+  // The oldest ten queued messages were replaced; the visible message was never displaced.
+  for (let i = 10; i < 30; i++) {
+    assert.deepEqual(store.snapshot().toasts.map(item => item.id), [`n-${i}`]);
+    tick(4000);
+  }
+  assert.equal(store.snapshot().toasts.length, 0);
 });
 
 test('hover, focus, hidden documents and modal pauses preserve the remaining four seconds', () => {
@@ -164,6 +168,7 @@ function domHarness() {
     get inert() { return this._inert ?? false; }
     set inert(value) { this._inert = Boolean(value); changed(this, 'inert'); }
     get isConnected() { return this === document.body || !!this.parentElement?.isConnected; }
+    get ownerDocument() { return document; }
     set textContent(value) { this._text = String(value); this.children = []; }
     append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
     insertBefore(node, before) {
@@ -188,7 +193,7 @@ function domHarness() {
   }
   document = new EventTarget();
   Object.assign(document, { body: new Element('body'), hidden: false, readyState: 'complete', modal: false, legacyModal: null,
-    createElement: tag => new Element(tag), querySelector: () => document.modal ? {} : null,
+    createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), querySelector: () => document.modal ? {} : null,
     querySelectorAll: () => document.legacyModal ? [document.legacyModal] : [] });
   document.activeElement = document.body;
   const window = new EventTarget();
@@ -200,6 +205,9 @@ function domHarness() {
     observe(target, options) { this.target = target; this.options = options; }
     disconnect() { this.target = null; pendingMutations.delete(this); }
   }
+  document.defaultView = window;
+  window.parent = window;
+  window.MutationObserver = MutationObserver;
   return { window, document, MutationObserver, observers, timers,
     flushMutations(limit = 20) {
       let batches = 0;
@@ -271,6 +279,31 @@ test('static renderer is Toast-only, never adds layout controls, and keeps tasks
   });
 });
 
+test('closing a Toast returns keyboard focus to the most recent editor in a nested panel', async () => {
+  await withRenderer('nested-toast-focus', async (h, feedback) => {
+    const panel = new EventTarget(), chat = new EventTarget();
+    const list = h.document.querySelectorAll;
+    h.document.querySelectorAll = selector => selector === 'iframe' ? [{contentDocument:panel}] : list(selector);
+    panel.querySelectorAll = () => [{contentDocument:chat}];
+    chat.querySelectorAll = () => [];
+    const old = h.document.createElement('button');
+    const draft = h.document.createElement('textarea');
+    h.document.body.append(old, draft);
+    old.focus();
+    feedback.notify({severity:'success', title:'已归档'});
+    const close = h.document.body.querySelector('.ff-close');
+    let cancelled = false;
+    close.onmousedown({button:0, preventDefault() { cancelled = true; }});
+    assert.equal(cancelled, true);
+    const leave = new Event('focusout');
+    Object.defineProperty(leave, 'target', {value:draft});
+    chat.dispatchEvent(leave);
+    close.focus();
+    close.click();
+    assert.equal(h.document.activeElement, draft);
+  });
+});
+
 test('Toast actions recheck scope after A-B-A and cannot execute while a local or external modal blocks feedback', async () => {
   await withRenderer('synthetic-toast-actions', async (h, feedback) => {
     const root = h.document.body.querySelector('.ff-root'), stack = root.querySelector('.ff-toast-stack');
@@ -302,7 +335,117 @@ test('embedded analysis retains feedback state without mounting duplicate global
     feedback.task({ id: 'internal', status: 'unknown', title: '原功能核对' });
     assert.equal(h.window.FundsFeedback, feedback); assert.equal(feedback.snapshot().tasks.length, 1);
     assert.equal(h.document.body.children.length, 0); assertToastOnly(h.document);
+  }, h => { h.window.location.search = '?embedded=1'; h.window.parent = {}; });
+});
+
+test('direct analysis entry mounts even when an embedded query parameter is present', async () => {
+  await withRenderer('synthetic-toast-direct', (h, feedback) => {
+    feedback.notify({ severity: 'info', title: '独立窗口短提示' });
+    assert.equal(h.document.body.querySelector('.ff-title').textContent, '独立窗口短提示');
   }, h => { h.window.location.search = '?embedded=1'; });
+});
+
+test('outgoing card owns the single slot until it fades and scope revocation removes its announcements immediately', async () => {
+  await withRenderer('synthetic-toast-serial-fade', async (h, feedback) => {
+    const view = h.document.body.querySelector('.ff-root');
+    feedback.bind({ caseId: 'first', generation: 1 });
+    feedback.notify({ severity: 'error', title: '第一条合成提示' });
+    feedback.notify({ severity: 'warning', title: '第二条合成提示' });
+    let finish;
+    const exit = new Promise(resolve => { finish = resolve; });
+    const first = view.querySelector('.ff-toast');
+    first.getAnimations = () => [{ finished: exit }];
+    first.querySelector('.ff-close').click();
+    assert.deepEqual(view.querySelectorAll('.ff-toast'), [first]);
+    assert.equal(first.inert, true);
+    assert.equal(h.timers.size, 0);
+    assert.equal(view.querySelectorAll('.ff-sr')[1].textContent, '');
+    finish();
+    await exit;
+    await Promise.resolve();
+    assert.equal(view.querySelectorAll('.ff-toast').length, 1);
+    assert.equal(view.querySelector('.ff-title').textContent, '第二条合成提示');
+    assert.equal(h.timers.size, 1);
+
+    let end;
+    const pendingExit = new Promise(resolve => { end = resolve; });
+    const second = view.querySelector('.ff-toast');
+    second.getAnimations = () => [{ finished: pendingExit }];
+    second.querySelector('.ff-close').click();
+    feedback.bind({ caseId: 'second', generation: 2 });
+    assert.equal(view.querySelectorAll('.ff-toast').length, 0);
+    assert.ok(view.querySelectorAll('.ff-sr').every(node => node.textContent === ''));
+    feedback.notify({ severity: 'success', title: '本案新提示' });
+    end();
+    await pendingExit;
+    await Promise.resolve();
+    assert.equal(view.querySelector('.ff-title').textContent, '本案新提示');
+  });
+});
+
+test('a detached slot cannot keep or open the window Toast when a connected publisher remains', async () => {
+  await withRenderer('synthetic-toast-detached-slot', (h, feedback) => {
+    const store = createFeedbackStore();
+    const host = h.document.createElement('section'), other = h.document.createElement('section');
+    h.document.body.append(host, other);
+    const first = mountFeedbackViewport(h.document, store, { host });
+    const second = mountFeedbackViewport(h.document, store, { host: other });
+    try {
+      store.notify({ severity: 'info', title: '合成面板提示' });
+      assert.equal(host.querySelector('.ff-title').textContent, '合成面板提示');
+      first.setModalBlocked(true);
+      host.remove();
+      h.observers.forEach(observer => observer.fn());
+      assert.equal(other.querySelector('.ff-title').textContent, '合成面板提示');
+      assert.equal(other.querySelector('.ff-toast-stack').hidden, false);
+      other.remove();
+      store.notify({ severity: 'warning', title: '脱离面板后的合成回调' });
+      feedback.notify({ severity: 'success', title: '合成整窗提示' });
+      assert.equal(h.document.body.querySelector('.ff-title').textContent, '合成整窗提示');
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+    } finally { first.dispose(); second.dispose(); store.dispose(); }
+  });
+});
+
+test('a pending publisher becomes visible when its slot is connected beside an idle window root', async () => {
+  await withRenderer('synthetic-toast-reconnected-slot', (h) => {
+    const store = createFeedbackStore(), host = h.document.createElement('section');
+    const viewport = mountFeedbackViewport(h.document, store, { host });
+    try {
+      store.notify({ severity: 'info', title: '新面板的合成提示' });
+      assert.equal(h.document.body.querySelector('.ff-toast'), null);
+      h.document.body.append(host);
+      h.observers.forEach(observer => observer.fn());
+      assert.equal(host.querySelector('.ff-title').textContent, '新面板的合成提示');
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+    } finally { viewport.dispose(); store.dispose(); }
+  });
+});
+
+test('separate module copies share the same live slot and pause a newly attached publisher during exit', async () => {
+  const bundled = await import('../static/feedback-viewport.mjs?synthetic-bundle-copy');
+  await withRenderer('synthetic-toast-two-module-copies', async (h, feedback) => {
+    feedback.notify({ severity: 'success', title: '静态宿主提示' });
+    const card = h.document.body.querySelector('.ff-toast');
+    let finish;
+    const exit = new Promise(resolve => { finish = resolve; });
+    card.getAnimations = () => [{ finished: exit }];
+    card.querySelector('.ff-close').click();
+    const { store, tick, timers } = clock();
+    store.notify({ severity: 'info', title: '打包面板提示' });
+    const panel = bundled.mountFeedbackViewport(h.document, store);
+    try {
+      assert.equal(h.document.body.querySelectorAll('.ff-root').length, 1);
+      assert.equal(timers.size, 0);
+      tick(10000);
+      assert.equal(store.snapshot().toasts.length, 1);
+      finish();
+      await exit;
+      await Promise.resolve();
+      assert.equal(h.document.body.querySelector('.ff-title').textContent, '打包面板提示');
+      assert.equal(timers.size, 1);
+    } finally { panel.dispose(); store.dispose(); }
+  });
 });
 
 test('external modal state can pause before mounting and combines with native and legacy modal state', async () => {

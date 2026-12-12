@@ -2084,11 +2084,35 @@ class ColumnApplyResult(ContractModel):
     changed: list[Literal["rows_changed"]]
 
 
+class ColumnQuestionState(ContractModel):
+    """Where one planned background question of this preview stands, for its
+    original mapping cell: `deciding` (queued, running or not yet answered;
+    the cell shows the busy hint), `decided` (an answer is staged or frozen)
+    or `undecided` (the attempt ended without one). An undecided cell stays a
+    red choice for the user and carries the program's reason code and its
+    class: `improvable` (a rule, tool or material is missing), `undecidable`
+    (the original cannot settle it) or `unfinished` (models unavailable, out
+    of time or budget, or not investigated to the end). Cells past the
+    question limit are listed (`question_limit`) and cannot be asked again in
+    0.2.1; cells offered from the user's confirmed memory are not listed. A
+    question that failed or went stale while queued is `undecided` until the
+    cell asks again; any other undecided cell is the user's own choice."""
+    position: str
+    member_path: str
+    header_row: int
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    state: Literal["deciding", "decided", "undecided"]
+    reason: str | None = None
+    reason_class: Literal["improvable", "undecidable", "unfinished"] | None = None
+
+
 class ColumnUseDecisions(ContractModel):
     revision: str
     decisions: list[ColumnUseDecision]
     # Planned questions of this revision with no answer yet.
     pending: int = 0
+    # Each planned question of this revision (empty after a restart or once the preview moved on).
+    questions: list[ColumnQuestionState] = Field(default_factory=list)
 
 
 class ColumnMemoryEntry(ContractModel):

@@ -9,6 +9,8 @@
 // failing the first two is deleted and unpacked again before use; one failing the background read may serve until
 // then, is marked for a fresh unpack at the next start and reported now. The background review's tree is unpacked
 // by the data service itself (app/services), not here.
+// ready() names how the tree was checked when this start prepared it (once per process): verified 'full' (just
+// unpacked) or 'quick' (reused); the unchecked tree of other platforms carries no verified, so callers check it.
 // State crossing IPC carries only state, counts and a reason code: no path, archive name or exception text.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -55,13 +57,20 @@ function shortPath(folder) {
 }
 
 // The verifier ships outside app.asar, with the adapter (electron-builder.cjs: harness-adapter/runtime/verify.cjs).
-async function verifyInWorker(dir, resourcesPath, mode = 'full', track = () => {}) {
+// progress(checked, total) follows the files read back, at most once per percent; a verifier without onProgress
+// reports nothing.
+async function verifyInWorker(dir, resourcesPath, mode = 'full', track = () => {}, progress = () => {}) {
   const { Worker } = require('node:worker_threads');
   const verifier = path.join(resourcesPath, 'harness-adapter', 'runtime', 'verify.cjs');
   await new Promise((resolve, reject) => {
-    const worker = new Worker(`require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)} })
+    const worker = new Worker(`const { parentPort } = require('node:worker_threads'); let last = -1;
+      const onProgress = (checked, total) => {
+        if (checked === total || checked - last >= total / 100) { last = checked; parentPort.postMessage([checked, total]); }
+      };
+      require(${JSON.stringify(verifier)}).verifyStage(${JSON.stringify(dir)}, { mode: ${JSON.stringify(mode)}, onProgress })
       .then(() => process.exit(0), () => process.exit(1))`, { eval: true });
     track(worker);
+    worker.on('message', ([checked, total]) => progress(checked, total));
     worker.once('error', reject);
     worker.once('exit', code => (code === 0 ? resolve() : reject(new UnpackError('verify_failed'))));
   });
@@ -158,7 +167,7 @@ function runtimeUnpack({
           set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
           await verify(dir, resourcesPath, 'quick');
           recheck = { dir, marker };
-          return { runtimeDir: dir };
+          return { runtimeDir: dir, verified: 'quick' };
         }
         await fsp.rm(marker, REMOVE);
         await fsp.rm(dir, REMOVE);
@@ -167,10 +176,15 @@ function runtimeUnpack({
         await fsp.mkdir(dir);
         set({ state: 'preparing', done: 0, total: receipt.entries });
         await unpack(archive, receipt, dir);
-        await verify(dir, resourcesPath, 'full');
+        // tar's listing need not reach the receipt's count: the unpack part is done, so the count shows full while
+        // the check runs (done === total), and the files read back so far follow as checked of checkTotal.
+        set({ state: 'preparing', done: receipt.entries, total: receipt.entries });
+        await verify(dir, resourcesPath, 'full', () => {}, (checked, checkTotal) => {
+          if (!closed) set({ state: 'preparing', done: receipt.entries, total: receipt.entries, checked, checkTotal });
+        });
         // Main only creates the marker after a full check; a folder without one is unfinished.
         await fsp.writeFile(marker, receipt.id);
-        return { runtimeDir: dir };
+        return { runtimeDir: dir, verified: 'full' };
       } catch (error) {
         reason = REASONS.includes(error?.code) ? error.code : 'unpack_failed';
         if (reason === 'disk_full') break;
@@ -181,8 +195,8 @@ function runtimeUnpack({
     throw new UnpackError(reason);
   }
 
-  // A difference found in the background: the tree is not used again. Its marker goes, so the next start unpacks
-  // it afresh, and the panel shows the reason now.
+  // A difference found in the background: the next start does not reuse the tree. Its marker goes, so it is unpacked
+  // afresh then, and the panel shows the reason now.
   // A read that fails once may be a file held for a moment (an antivirus scan): one more try before deciding.
   async function checkInBackground({ dir, marker }) {
     for (let attempt = 0; attempt < 2; attempt++) {

@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { cp, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -45,12 +45,65 @@ async function availablePort() {
 // caseRoot (the installed app): case and tools homes persist there, owned through registry.mjs, and homes of deleted
 // cases go to the Recycle Bin (trash) after dataDir is confirmed. Without it (development) they live under
 // temporaryRoot for the run.
+// The local model's relay listens on a new loopback port at every data-service start, and upstream takes a provider's
+// address only as written (no environment lookup). Its place in the checked patch is kept as a fixed mark that is not
+// an address, and the current address is put back on reuse; the port changes nothing the composition check looks at.
+const LOCAL_ENTRY='fundstrace-local-model', ORIGIN_MARK='"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
+const loopbackModel=value=>{
+  if (typeof value!=='string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/.test(value)) throw Error('Invalid local model address');
+  return '"baseURL":'+JSON.stringify(value);
+};
+const count=(text,part)=>text.split(part).length-1;
+// patch -> the form kept for reuse, or null when it cannot be kept (address is the local entry's, or none).
+export function patchTemplate(patch,address) {
+  if (address===null) return count(patch,ORIGIN_MARK)===0 ? patch : null;
+  const literal=loopbackModel(address);
+  return count(patch,literal)===1 && count(patch,ORIGIN_MARK)===0 ? patch.replace(literal,()=>ORIGIN_MARK) : null;
+}
+// The kept form -> the patch for this start, or null when it does not fit (then the check runs again).
+export function patchFromTemplate(template,address) {
+  if (address===null) return count(template,ORIGIN_MARK)===0 ? template : null;
+  const literal=loopbackModel(address);
+  return count(template,ORIGIN_MARK)===1 ? template.replace(ORIGIN_MARK,()=>literal) : null;
+}
+const localAddress=entries=>entries.find(entry=>entry.id===LOCAL_ENTRY)?.config?.baseURL ?? null;
+
+// What the composition check depends on: the reviewed runtime, Node, FundsTrace's policy code and this module (which
+// writes the patch), the command, the plug-ins and model route, upstream's home layer (dsh/cordis.patch.yml, applied
+// before the profile) and the profile the Host starts from (every file of dsh/profiles/web by name and digest, a link
+// by its target). Credentials are not part of it.
+async function compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture,model}) {
+  const hash=createHash('sha256');
+  // The local model entry counts with its address left out (see ORIGIN_MARK): whether it is there and all else of it.
+  const keyed=entries.map(entry=>entry.id===LOCAL_ENTRY && entry.config ? {...entry,config:{...entry.config,baseURL:'FT_LOCAL_MODEL_ADDRESS'}} : entry);
+  hash.update(JSON.stringify({version:2,manifestSha256,policyDigest,node,args,role,home,entries:keyed,overlay,fixture,model}));
+  const walk=async (folder,prefix)=>{
+    const items=await readdir(folder,{withFileTypes:true}).catch(error=>{ if(error?.code==='ENOENT') return []; throw error; });
+    for (const item of items.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
+      const relative=prefix+item.name, full=path.join(folder,item.name);
+      if (item.isDirectory()) { hash.update('d:'+relative+'\0'); await walk(full,relative+'/'); }
+      else if (item.isFile()) hash.update('f:'+relative+'\0'+createHash('sha256').update(await readFile(full)).digest('hex')+'\0');
+      else if (item.isSymbolicLink()) hash.update('l:'+relative+'\0'+await readlink(full)+'\0');
+      else hash.update('o:'+relative+'\0');
+    }
+  };
+  const homePatch=await readFile(path.join(home,'dsh','cordis.patch.yml')).catch(error=>{ if(error?.code==='ENOENT') return null; throw error; });
+  hash.update('home:'+(homePatch===null?'absent':createHash('sha256').update(homePatch).digest('hex'))+'\0');
+  await walk(path.join(home,'dsh','profiles','web'),'');
+  return hash.digest('hex');
+}
+
 export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick',
   caseRoot,dataDir,trash}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
-  const {cliPath}=await verifyStage(runtimeDir,{mode:verify});
+  const {cliPath,manifestSha256}=await verifyStage(runtimeDir,{mode:verify});
+  // FundsTrace's own policy code (a new version of it invalidates every reused composition check).
+  const policyHash=createHash('sha256'), policyRoot=path.join(adapterRoot,'policy');
+  for (const name of (await readdir(policyRoot)).sort()) if (name.endsWith('.mjs')) policyHash.update(name+'\0').update(await readFile(path.join(policyRoot,name)));
+  policyHash.update('host.mjs\0').update(await readFile(fileURLToPath(import.meta.url)));
+  const policyDigest=policyHash.digest('hex');
   const {stdout}=await run(node,['--version']);
   if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');
   const extraEntries=[
@@ -105,7 +158,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // role 'settings' starts the one settings Host: same runtime and composition, plus the settings bridge plugin.
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
-  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
+  // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
@@ -184,23 +238,43 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const command=node, args=[cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
-    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);return performance.now();};
+    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
+    const patch=path.join(home,'workbench.yml');
+    // The composition check runs the CLI twice (upstream's defaults, then merged with the policy). Its result depends
+    // only on these inputs: a repeated start with the same ones reuses the checked policy and skips both runs. The
+    // running Host still reads its policy back (fundstrace-policy-ready) before it is used.
+    const checkKey=await compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture:Boolean(fixture),
+      model:env.FT_HARNESS_TEST_MODEL||env.FT_HARNESS_LOCAL_MODEL||''});
+    const checked=path.join(home,'composition-check.json');
+    const cached=await readFile(checked,'utf8').then(JSON.parse).catch(()=>null);
+    const address=localAddress(entries);
+    const reused=cached?.key===checkKey && typeof cached.patch==='string' ? patchFromTemplate(cached.patch,address) : null;
+    if (reused!==null) {
+      await writeFile(patch,reused,{mode:0o600});
+      args.push('--patch',patch);
+      timings.reused=1;
+      phase=mark('compositionReused',phase);
+    } else {
+    await rm(checked,{force:true});
     const base=await run(command,[...args,'--dump-default-config'],options);
     phase=mark('defaultDump',phase);
-    const patch=path.join(home,'workbench.yml');
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     // The local model is the default only until the user picks another in settings (their choice is in the profile).
     const profilePatch=await readFile(path.join(home,'dsh','profiles','web','cordis.patch.yml'),'utf8').catch(()=>'');
     const defaultModel=fixture || !/^- id: agent-default-model$/m.test(profilePatch) ? overlay : '';
-    await writeFile(patch,yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n',{mode:0o600});
+    const content=yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n';
+    await writeFile(patch,content,{mode:0o600});
     args.push('--patch',patch);
     phase=performance.now();
     const merged=await run(command,[...args,'--dump-config'],options);
     phase=mark('mergedDump',phase);
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
     phase=mark('policyCheck',phase);
+    const template=patchTemplate(content,address);
+    if (template!==null) await writeFile(checked,JSON.stringify({key:checkKey,patch:template}),{mode:0o600});
+    }
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
@@ -231,7 +305,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
       mark('hostReady',phase);
-      console.log('[agent-workbench] '+role+' Host started', JSON.stringify(timings));
+      // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
+      console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
       return {timings,port,peer,work,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
     } catch(error) { release(); throw error; }
@@ -261,11 +336,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
         // A registered home already gone (removed by hand) only loses its entry.
         if (!await lstat(home).then(()=>true,error=>{ if(error?.code==='ENOENT') return false; throw error; })) { delete registry.homes[name]; continue; }
         try {
-          // What a start rebuilds goes first (keys, profile copy, policy patch): the Recycle Bin gets the conversations
+          // What a start rebuilds goes first (keys, profile copy, policy patch and its check): the Recycle Bin gets the conversations
           // and files, with shorter paths.
           await dropKeys(home);
           await rm(path.join(home,'dsh','profiles'),{recursive:true,force:true});
           await rm(path.join(home,'workbench.yml'),{force:true});
+          await rm(path.join(home,'composition-check.json'),{force:true});
           await trash(home);
           delete registry.homes[name];
           homes.delete(home);

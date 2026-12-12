@@ -140,11 +140,46 @@
   let homeRefresh;
   // Optional host pages (the desktop Agent workbench's 成果) register their own element and hooks.
   const extraPages = new Map();
+  // During the first document load keep the last painted surface in place.
+  // Navigation, case binding and requests still belong to the new page.
+  const surfaceOf = name => name === 'home' ? graphPage : name === 'analysis' ? analysisFrame
+    : name === 'cases' || name === 'accounts' ? frame : extraPages.get(name)?.element;
+  const opening = document.querySelector('#pageOpening');
+  let handoff;
+  function finishHandoff(previous = handoff) {
+    if (!previous || previous !== handoff) return;
+    clearTimeout(previous.timer);
+    opening.hidden = true;
+    opening.removeAttribute('data-slow');
+    previous.from.classList.toggle('page-outgoing', false);
+    previous.to.classList.toggle('page-incoming', false);
+    if (previous.from !== graphPage) previous.from.inert = previous.wasInert;
+    handoff = null;
+  }
+  function prepareSurface(next) {
+    const to = surfaceOf(next);
+    if (handoff?.to === to) return;
+    const from = handoff?.from || surfaceOf(page);
+    finishHandoff();
+    if (!from || from === to || !state.caseId || !state.cases.length ||
+        !((to === frame && !loaded) || (to === analysisFrame && !analysisLoaded))) return;
+    const pending = handoff = {from, to, wasInert:from.inert};
+    from.inert = true;
+    from.classList.toggle('page-outgoing', true);
+    to.classList.toggle('page-incoming', true);
+    // Brief loads need no intermediate screen. For slow loads keep the
+    // document covered until its own ready event, even after the warning.
+    opening.hidden = false;
+    pending.timer = setTimeout(() => {
+      if (pending === handoff) opening.setAttribute('data-slow', '');
+    }, 12000);
+  }
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
     if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
+    prepareSurface(next);
     page = next;
     applyFeedbackModal();
     graphPage.classList.toggle('page-inactive',page !== 'home'); graphPage.inert = page !== 'home';
@@ -156,7 +191,6 @@
       if (item.dataset.navPage === page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
     }
     sync();
-    window.dispatchEvent(new CustomEvent('funds:feedback-layout', { detail: null }));
     const url = new URL(location.href);
     if (page === 'home') url.searchParams.delete('page'); else url.searchParams.set('page',page);
     history.replaceState(null,'',url);
@@ -195,7 +229,7 @@
     },
   });
   const syncFeedback = () => feedbackObserver?.sync();
-  window.addEventListener('funds:feedback-binding', () => { pendingImportOpen = null; layoutFeedback = null; feedbackModals.workspace = feedbackModals.analysis = false; applyFeedbackModal(); syncFeedback(); });
+  window.addEventListener('funds:feedback-binding', () => { finishHandoff(); pendingImportOpen = null; layoutFeedback = null; feedbackModals.workspace = feedbackModals.analysis = false; applyFeedbackModal(); syncFeedback(); });
   window.addEventListener('funds:feedback-ready', () => { window.FundsFeedback?.bind(caseContext()); syncFeedback(); });
   window.addEventListener('funds:import-state', syncFeedback);
   window.addEventListener('funds:operation-state', syncOperationFeedback);
@@ -239,7 +273,13 @@
         if (feedbackInstances[key] && feedbackInstances[key] !== message.instanceId) detachFeedbackInstance(key);
         feedbackInstances[key] = message.instanceId;
       }
-      if(fromAnalysis) analysisLoaded=true; else loaded=true; sync(); flushImportOpen(); return;
+      if(fromAnalysis) analysisLoaded=true; else loaded=true;
+      sync(); flushImportOpen();
+      const pending = handoff;
+      if (pending && pending.to.contentWindow === event.source) {
+        requestAnimationFrame(() => requestAnimationFrame(() => finishHandoff(pending)));
+      }
+      return;
     }
     if (message.type!=='request' || typeof message.requestId!=='string' || message.requestId.length>160 || handled.has(message.requestId)) return;
     const owner = {};
@@ -377,20 +417,6 @@
     accountsChanged:()=>{sync();post({type:'accounts-changed',caseId:String(state.caseId),generation:state.caseGeneration});}});
   window.addEventListener('DOMContentLoaded',()=>{
     syncFeedback();
-    const positionFeedback = () => {
-      const host = document.querySelector('[data-feedback-host="static"]');
-      if (!host) return;
-      const top = page === 'home' ? document.querySelector('#editorToolbar') : document.querySelector('#browserCaption');
-      const bottom = top?.getBoundingClientRect().bottom || 32;
-      host.style.setProperty('--feedback-top', Math.max(16, bottom + 16) + 'px');
-    };
-    window.addEventListener('resize', positionFeedback);
-    window.addEventListener('funds:feedback-layout', positionFeedback);
-    if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(positionFeedback);
-      for (const node of [document.querySelector('#editorToolbar'), document.querySelector('#browserCaption')]) if (node) observer.observe(node);
-    }
-    positionFeedback();
     for (const item of document.querySelectorAll('[data-nav-page]')) item.onclick=()=>show(item.dataset.navPage);
     document.querySelector('#fAccount').addEventListener('input',event=>{delete event.currentTarget.dataset.exactAccount;});
     document.querySelector('#navAnalysis').onclick=()=>show('analysis');

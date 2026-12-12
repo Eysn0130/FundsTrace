@@ -82,9 +82,26 @@
   const STAGES = Object.freeze({
     start: { mark: 0.06, text: '正在启动' },
     backend: { mark: 0.2, text: '正在启动数据服务' },
-    database: { mark: 0.4, text: '正在准备案件库，升级后首次可能需几分钟' },
+    database: { mark: 0.4, text: '正在准备案件库' },
     workbench: { mark: 0.65, text: '正在打开工作台' },
     data: { mark: 0.85, text: '正在加载案件数据' },
+  });
+  // A first start (the Agent's runtime is unpacked and checked once after an install or upgrade) gives the data line
+  // the first third of the bar and the Agent the rest, so minutes of real unpacking keep the bar moving.
+  const FIRST_MARKS = Object.freeze({ start: 0.02, backend: 0.06, database: 0.12, workbench: 0.2, data: 0.3 });
+  // The Agent's real steps after the data line (desktop/startup.cjs AGENT_KEYS and AGENT_REASONS; a source test keeps them
+  // the same). Main sends each step's position; the text names what is being done.
+  const AGENT_TEXT = Object.freeze({
+    'agent-unpack': () => '正在准备智能助手',
+    'agent-check': () => '正在校验组件',
+    'agent-settings': () => '正在应用设置',
+    'agent-host': () => '正在启动智能助手',
+    'agent-session': () => '正在打开会话',
+    'agent-failed': view => 'Agent 暂不可用：' + AGENT_REASONS[view.reason] + '。其余功能可以正常使用',
+  });
+  const AGENT_REASONS = Object.freeze({
+    tar_missing: '系统缺少解压组件', disk_full: '磁盘空间不足', verify_failed: '组件校验未通过', unpack_failed: '组件解包失败',
+    path_too_long: '用户目录路径过长', harness_start_failed: 'Agent 组件未能启动', session_failed: '会话未能启动', timeout: '准备时间过长',
   });
   const STAGE_EASE_MS = 600;
   const startedAt = performance.now();
@@ -102,6 +119,8 @@
 
   let phase = 'waiting';
   let stage = 'start';
+  let firstStart = false;
+  let agentView = null;
   let stageFrom = 0;
   let stageAt = 0;
   let opticalDrawnAt = -Infinity;
@@ -133,14 +152,18 @@
     setRaw(name, `${value.toFixed(5)}${unit}`);
   }
 
+  // Where the bar heads now: the Agent's step once Main sends it, otherwise the data line's stage on the current scale.
+  // It never heads below where it already is.
+  function stageMark(name) { return firstStart ? FIRST_MARKS[name] : STAGES[name].mark; }
+  function targetMark() { return Math.max(stageFrom, agentView ? agentView.at : stageMark(stage)); }
   function waitingProgress(elapsed) {
-    const mark = STAGES[stage].mark;
+    const mark = targetMark();
     if (reduced) return mark;
     return clamp(stageFrom + (mark - stageFrom) * ease((elapsed - stageAt) / STAGE_EASE_MS));
   }
 
   function statusFor(isReady) {
-    return isReady ? '工作区准备就绪' : STAGES[stage].text;
+    return isReady ? '工作区准备就绪' : agentView ? AGENT_TEXT[agentView.key](agentView) : STAGES[stage].text;
   }
 
   function drawPsfStar(c, x, y, intensity, amberBias, isLight, wingScale = 1) {
@@ -443,6 +466,10 @@
   // Font resolution may change intrinsic height without changing the viewport.
   observer.observe(brand);
 
+  // Keep the optical track, CSS rail and number on the same five-decimal
+  // value, including frames just below a half-percent rounding boundary.
+  const trackValue = value => Number(value.toFixed(5));
+
   function renderTelemetry(elapsed, progress, isReady) {
     const pctText = `${String(Math.round(progress * 100)).padStart(2, '0')}%`;
     if (statusPct && statusPct.textContent !== pctText) statusPct.textContent = pctText;
@@ -465,7 +492,7 @@
     lastElapsed = elapsed;
     lastHandoffP = 0;
     lastIsReady = false;
-    currentProgress = waitingProgress(elapsed);
+    currentProgress = trackValue(waitingProgress(elapsed));
     property('backdrop-opacity', 1);
     setRaw('veil-mask', 'none');
     property('content-opacity', 1);
@@ -493,7 +520,7 @@
       return handoffElapsed >= finishDuration;
     }
 
-    currentProgress = handoffStartProgress + (1 - handoffStartProgress) * ease(clamp(handoffElapsed / 260));
+    currentProgress = trackValue(handoffStartProgress + (1 - handoffStartProgress) * ease(clamp(handoffElapsed / 260)));
     lastIsReady = currentProgress >= 0.995;
     property('progress', currentProgress);
     property('backdrop-opacity', 1);
@@ -588,15 +615,26 @@
   renderWaiting(startedAt);
   renderVisuals(startedAt);
   media.addEventListener('change', motionChanged);
+  const restart = () => { stageFrom = currentProgress; stageAt = Math.max(0, performance.now() - startedAt); };
   const unsubscribeStage = bridge.onStage?.(name => {
     if (phase !== 'waiting' || !Object.hasOwn(STAGES, name) || STAGES[name].mark <= STAGES[stage].mark) return;
-    const now = performance.now();
-    stageFrom = currentProgress;
-    stageAt = Math.max(0, now - startedAt);
+    restart();
     stage = name;
   }) || (() => {});
+  const unsubscribeScale = bridge.onScale?.(name => {
+    if (phase !== 'waiting' || name !== 'first' || firstStart) return;
+    restart();
+    firstStart = true;
+  }) || (() => {});
+  const unsubscribeAgent = bridge.onAgent?.(view => {
+    if (phase !== 'waiting' || !view || !Object.hasOwn(AGENT_TEXT, view.key) || (agentView && view.at < agentView.at)) return;
+    if (view.key === 'agent-failed' && !Object.hasOwn(AGENT_REASONS, view.reason)) return;
+    // A stream of count updates must not keep restarting the ease from zero.
+    if (view.key !== agentView?.key || view.n === undefined) restart();
+    agentView = view;
+  }) || (() => {});
   const unsubscribeReady = bridge.onReady(beginHandoff);
-  unsubscribe = () => { unsubscribeStage(); unsubscribeReady(); };
+  unsubscribe = () => { unsubscribeStage(); unsubscribeScale(); unsubscribeAgent(); unsubscribeReady(); };
   window.addEventListener('pagehide', () => {
     if (phase === 'complete' || phase === 'disposed') return;
     phase = 'disposed';

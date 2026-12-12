@@ -5,7 +5,7 @@
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
-  let harnessCase = null, harnessPath = null, stopFonts = () => {}, toolsPathPromise = null;
+  let harnessCase = null, harnessPath = null, stopFonts = () => {};
   // One Harness binding per window: the case's conversation, file view and managers share it.
   // The installed app may still be unpacking the Harness (first use): everything that opens one waits for it here.
   // onProgress sees {state:'preparing'|'idle', done, total}; a failure rejects with its reason code.
@@ -23,6 +23,22 @@
       stop = api.subscribe(look);
       api.get().then(look, () => { if (!settled) { settled = true; stop(); resolve(); } });
     });
+  }
+  // A tree in use can still fail its background full check (runtime-unpack.cjs, a later start): the open
+  // conversation keeps working, new opens are refused, and the next start unpacks it afresh. Said once, in the app's
+  // own notice; nothing else changes on screen.
+  if (live && window.FundsRuntimeState?.subscribe) {
+    let wasReady = false, told = false;
+    window.FundsRuntimeState.subscribe(state => {
+      if (state?.state === 'ready') wasReady = true;
+      else if (state?.state === 'failed' && wasReady && !told) {
+        told = true;
+        window.FundsFeedback?.notify({scope: caseContext(), severity: 'warning', title: 'Agent 组件校验未通过',
+          detail: '当前对话可继续使用；重新打开应用会自动修复。', dedupeKey: 'agent-runtime-recheck'});
+      }
+    });
+    // Main sends only changes: a window that opens (or reloads) after the tree became ready learns it here.
+    window.FundsRuntimeState.get().then(state => { if (state?.state === 'ready') wasReady = true; }, () => {});
   }
   function harnessFor(caseId) {
     // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
@@ -54,10 +70,17 @@
     frame.sandbox='allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';
     const opening=live?harnessFor(scope().caseId):Promise.resolve(settingsOrigin+'/');
     const status=owner.createElement('p');
-    status.className='fta-description';status.setAttribute('role','status');
-    status.hidden=true;
-    let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
-    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false});
+    status.className='ft-loading-mark';status.setAttribute('role','status');
+    const label=owner.createElement('span');
+    label.textContent='循迹正在打开'+sectionNames[mode]+'…';
+    status.append(label);
+    const unavailable=()=>{
+      status.className='fta-description';
+      status.textContent=sectionNames[mode]+'暂时不可用。';
+      status.hidden=false;
+    };
+    const timeout=setTimeout(unavailable,9000);
+    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},unavailable);
     function appearance(){
       const probe=owner.createElement('span');probe.hidden=true;container.append(probe);
       const colors={};
@@ -72,7 +95,7 @@
       if(event.origin!==frameOrigin||event.source!==frame.contentWindow)return;
       switch(event.data?.type){
         case 'fundstrace-settings:ready':clearTimeout(timeout);status.hidden=true;frame.inert=false;frame.style.visibility='visible';appearance();break;
-        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false;break;
+        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';clearTimeout(timeout);unavailable();break;
         case 'fundstrace-settings:close':onClose();break;
         case 'fundstrace-settings:plugins':onPlugins();break;
       }
@@ -411,10 +434,35 @@
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
     // The window's tools Host (浏览器, 终端), started once and kept across cases.
     runtimeReady,
-    toolsPath: () => live ? (toolsPathPromise ||= runtimeReady().then(() => window.FundsAgentWorkbench.tools()).catch(error => { toolsPathPromise = null; throw error; })) : null,
+    // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
+    startupReport(name, reason) {
+      if (!live) return;
+      window.FundsAgentStartup?.report(name, reason);
+      // Warm only the window's tools service. Do not restore a webpage or
+      // start a terminal before the user asks. A failed warmup is retried on demand.
+      if (name === 'session-bound') void this.toolsPath().catch(() => {});
+    },
+    // The gateway owns reuse and revocation. Never cache a retired path here.
+    toolsPath: () => live ? runtimeReady().then(() => window.FundsAgentWorkbench.tools()) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
     previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
+    annotationTarget(reveal = false) {
+      if (!live || !current || current.hidden || current.dataset.key !== frameKey(scope())) return null;
+      if (reveal && dock.hidden) reopen.click();
+      const target = current.contentWindow?.FundsLiveAnnotationTarget?.();
+      if (!target) return null;
+      const context = JSON.stringify([this.caseOf(current.contentWindow), scope().canvasId, target.id]);
+      return {context, draft:target.draft};
+    },
+    annotationsChanged(sender) {
+      if (current?.contentWindow === sender) window.dispatchEvent(new Event('funds:annotations-changed'));
+    },
+    locateAnnotation(sender,id) {
+      const target = this.annotationTarget();
+      const item = sender === current?.contentWindow && target?.draft.items().find(a => a.id === id);
+      return !!item && window.FundsAgentOutputs?.locateAnnotation(target.context,item);
+    },
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {
       if (dock.hidden) return false;
@@ -446,14 +494,28 @@
       if(!searchAvailable(sender))return false;
       return window.FundsFeedbackDialogs.confirm({...options,scope:caseContext()});
     },
-    chatNotice(sender,title,severity='info',undo){
+    chatNotice(sender,title,severity='info'){
       if(!searchAvailable(sender))return;
-      window.FundsFeedback.notify({scope:caseContext(),title,severity,
-        actions:undo?[{id:'undo',label:'撤销',run:()=>{if(searchAvailable(sender))return undo()}}]:[]});
+      window.FundsFeedback.notify({scope:caseContext(),title,severity});
     },
     previewConversationRows(sender){
       if(live)return [];
       const frame=frameFor(sender);return previewRows().filter(r=>r.key===frame.dataset.key);
+    },
+    async removedLiveSessions(sender) {
+      const {caseId} = frameFor(sender).dataset;
+      const {historyRequest} = await import('/static/session-history.js');
+      const {ids} = await historyRequest({op:'removedLive',caseId,created:caseStamp(caseId)});
+      return ids;
+    },
+    async prepareLiveRemoval(sender, sessionId) {
+      if (!searchAvailable(sender)) throw Error('案件已切换');
+      const {caseId} = frameFor(sender).dataset, created = caseStamp(caseId);
+      const {historyRequest} = await import('/static/session-history.js');
+      const scope = {caseId,created};
+      const {ids} = await historyRequest({op:'removedLive',...scope});
+      if (!searchAvailable(sender) || caseStamp(caseId) !== created) throw Error('案件已切换');
+      return ids.includes(sessionId) ? null : () => historyRequest({op:'removeLive',...scope,sessionId});
     },
     async updateChat(sender,session,status){
       if(!searchAvailable(sender))throw Error('案件已切换');

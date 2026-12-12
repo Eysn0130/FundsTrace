@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell, webFrameMain } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -11,7 +11,7 @@ const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigi
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
-const { createStartup, waitForWorkbench } = require('./startup.cjs');
+const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs');
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
@@ -54,6 +54,48 @@ let harnessUnpack;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
+// Ask the owning document while its gateway is still live. A normal close
+// without a document frame stays synchronous, including startup and recovery.
+const checkingFiles = new WeakMap();
+let checkingQuit = false, quitApproved = false;
+function previewFrame(win) {
+  const contents = shells.get(win)?.contents;
+  if (!agentGateway || !contents || contents.isDestroyed()) return;
+  return contents.mainFrame.frames?.find(frame =>
+    frame.url.startsWith(agentGateway.origin + '/__agent/') && frame.url.includes('#ft-preview=') &&
+    !frame.isDestroyed() && frame.name === 'fundstrace-case-preview');
+}
+function confirmFiles(win,frame) {
+  if (!checkingFiles.has(win)) {
+    const pending = frame.executeJavaScript('window.FundsConfirmFileClose?.() ?? true')
+      .catch(() => frame.isDestroyed() || !previewFrame(win))
+      .finally(() => checkingFiles.delete(win));
+    checkingFiles.set(win,pending);
+  }
+  return checkingFiles.get(win);
+}
+
+async function confirmAllFileWindows() {
+  if (checkingQuit) return false;
+  checkingQuit = true;
+  try {
+    for (const win of windows) {
+      const frame = previewFrame(win);
+      if (frame && !await confirmFiles(win,frame)) return false;
+    }
+    // Another window could have selected an earlier revision while the
+    // user was deciding in the last window. Never discard it on this quit.
+    if (windows.size > 1) {
+      const pending = await Promise.all([...windows].map(win => {
+        const frame = previewFrame(win);
+        return frame?.executeJavaScript('window.FundsPendingFileVersion?.() ?? false').catch(() => !frame.isDestroyed());
+      }));
+      if (pending.some(Boolean)) return false;
+    }
+    quitApproved = true;
+    return true;
+  } finally { checkingQuit = false; }
+}
 
 async function fail(message) {
   if (quitting || fatalShown) return;
@@ -69,7 +111,13 @@ else {
   });
   app.on('before-quit', event => {
     if (shutdownComplete) return;
-    event.preventDefault(); if (quitting) return; quitting = true;
+    event.preventDefault();
+    if (quitting || checkingQuit) return;
+    if (!quitApproved && [...windows].some(previewFrame)) {
+      void confirmAllFileWindows().then(ok => { if (ok) app.quit(); });
+      return;
+    }
+    quitting = true;
     clearInterval(updateTimer);
     void (async () => {
       // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
@@ -236,6 +284,18 @@ else {
         contents.on('did-finish-load', () => sendBusinessAppearance(contents));
         const contentsId = contents.id;
         if (agentWorkbench) {
+          // A focused remote page cannot bubble its shortcut to the toolbar.
+          // Route only the physical key to the owning, same-origin tools frame.
+          contents.on('before-input-event', (event, input) => {
+            if (input.type !== 'keyDown' || input.code !== 'Period' || !input.shift || input.alt
+                || input.isComposing || !(process.platform === 'darwin' ? input.meta : input.control)) return;
+            const target = agentGateway?.focusedBrowserHost(contents);
+            if (!target) return;
+            event.preventDefault();
+            if (!input.isAutoRepeat) void target.executeJavaScript(
+              "window.dispatchEvent(new Event('fundstrace:picker-shortcut'))"
+            ).catch(() => { /* Tab closed during the key event. */ });
+          });
           contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
             if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
           });
@@ -277,7 +337,18 @@ else {
         };
         const rememberMaximized = () => { maximized = true; saveWindow(); };
         const rememberRestored = () => { maximized = false; saveWindow(); };
-        const closeWindow = () => { rememberBounds(); saveWindow(); };
+        let approved = false;
+        const closeWindow = event => {
+          const frame = !quitting && !approved && previewFrame(win);
+          if (frame) {
+            event.preventDefault();
+            if (!checkingFiles.has(win) && !checkingQuit) void confirmFiles(win,frame).then(ok => {
+              if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); }
+            });
+            return;
+          }
+          rememberBounds(); saveWindow();
+        };
         win.on('will-move', beginMove); win.on('will-resize', beginResize);
         win.on('resized', rememberBounds); win.on('moved', rememberBounds);
         win.on('maximize', rememberMaximized); win.on('unmaximize', rememberRestored);
@@ -419,6 +490,30 @@ else {
       // Read once: the download service and the backend's model runtime use the same folder.
       const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
         userData: app.getPath('userData'), appData: app.getPath('appData') });
+      // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
+      let harnessRuntimes = null, hostsFailure = null;
+      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
+      let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
+      // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
+      // and the startup page waits for the first window's conversation to take input (or a reason it cannot).
+      let dataLineDone = false, lastAgentView = null;
+      const agentStart = agentWorkbench ? agentStartup({ send: view => {
+        lastAgentView = view;
+        if (dataLineDone) startup.agent(view);
+      } }) : null;
+      const agentRuntime = state => {
+        if (!agentStart) return;
+        agentStart.runtime(state);
+        if (agentStart.scale === 'first') startup.scale('first');
+      };
+      // The page keeps running while the window is minimized or covered, so the conversation can get ready behind it.
+      primaryContents.setBackgroundThrottling?.(false);
+      if (agentWorkbench) {
+        // The tree starts unpacking (first start) or being checked now, alongside the data service.
+        harnessRuntimes = harnessRuntime();
+        harnessRuntimes.start?.('harness');
+        agentRuntime(harnessRuntimes.state?.()?.harness);
+      }
       preparation = (async () => {
         const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
@@ -437,10 +532,6 @@ else {
       if (quitting || primary.isDestroyed()) return;
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
-      // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
-      let harnessRuntimes = null, hostsFailure = null;
-      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
-      let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       if (agentWorkbench) {
         // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
         // antivirus), the panel is unavailable and everything else carries on.
@@ -465,8 +556,9 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
-          runtimes.start?.('harness');
-          const hostsReady = runtimes.ready('harness').then(({runtimeDir}) => prepareHosts({runtimeDir,
+          // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
+          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
+            verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             nodePath:paths.executable, temporaryRoot,
             // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
@@ -481,7 +573,30 @@ else {
           hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           const startHost = async options => (await hostsReady)(options);
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
-          agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot});
+          agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
+            async confirmVersion(id, file, backup, closing) {
+              const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
+              const contents = owner && windowContents(owner);
+              if (!contents || quitting || !pageAllowed(contents.getURL(),origin)) return false;
+              const options = {
+                title: closing ? '关闭前保存所选版本？' : '保存所选版本？',
+                message: backup ? '将替换「' + file + '」，原文件会备份到同一文件夹。'
+                  : '「' + file + '」已发生变化，无法覆盖。请取消并核对最新内容，或不保存直接关闭。',
+                accept: closing ? '保存' : '替换并保存', discard: closing ? '不保存' : null,
+                acceptDisabled: !backup, trusted: true,
+              };
+              if (owner.isMinimized()) owner.restore();
+              owner.focus();
+              // Use the workbench's modal, including its current case scope and
+              // focus restoration. File names only enter as JSON string values.
+              const result = await contents.executeJavaScript(
+                'window.FundsFeedbackDialogs?.confirm({...'+JSON.stringify(options)+',scope:window.caseContext()}) ?? false'
+              );
+              if (quitting || owner.isDestroyed() || contents.isDestroyed()) return false;
+              if (closing && result === 'discard') return 'discard';
+              return !!backup && result === true;
+            },
+            onHostPhase: name => agentStart?.hostPhase(name)});
           // Main's own requests keep going to the data service; the windows load through the gateway.
           backendOrigin = origin;
           workbenchStartHost = startHost;
@@ -493,11 +608,35 @@ else {
           harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
             settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           origin = agentGateway.origin;
+          // While the workbench loads: a first install's settings Host writes its defaults, then the case the first
+          // window will open (its saved case, or the first one, as the page chooses) gets its Host. Only the startup
+          // page waits on these; any failure is its reason there, and the panel retries on its own later.
+          const gateway = agentGateway, settingsService = workbenchSettingsService;
+          void (async () => {
+            try { await hostsReady; }
+            catch { agentStart?.fail(runtimeState().state === 'failed' ? runtimeState().reason : 'harness_start_failed'); return; }
+            agentStart?.hostStarting();
+            if (!await settingsService.seeded()) {
+              agentStart?.settings('start');
+              await settingsService.profile();
+              agentStart?.settings('ready');
+              agentStart?.hostStarting();
+            }
+            const listed = await fetch(backendOrigin + '/api/cases', {headers:{[HEADER]:token}, redirect:'error', signal:AbortSignal.timeout(30000)});
+            if (!listed.ok) throw Error('Case unavailable');
+            const cases = await listed.json(), saved = preferences.getItem('fund_case');
+            const chosen = (/^[1-9][0-9]*$/.test(saved || '') && cases.some(c => String(c.id) === saved)) ? saved : cases[0] && String(cases[0].id);
+            if (chosen && !quitting) await gateway.prewarm(chosen);
+          })().catch(error => {
+            // Starting ahead is only a head start: the first window's panel opens the case itself.
+            console.warn('[agent-workbench] Host not started ahead:', error?.message);
+          });
         } catch (error) {
           console.error('[agent-workbench] unavailable:', error?.message);
           await agentGateway?.dispose().catch(() => {});
           agentGateway = null; workbenchStartHost = null; harnessSettings = null; agentWorkbench = false;
           harnessUnpack?.close?.();
+          agentStart?.fail('harness_start_failed');
         }
       }
       // No tree is prepared this run (panel off or unavailable), but older versions' unpacked trees still go.
@@ -506,6 +645,10 @@ else {
         catch (error) { console.error('[agent-workbench] old runtime clean-up failed:', error?.message); }
       }
       if (agentGateway) {
+        ipcMain.handle('fundstrace:browser-point', (event, request) => {
+          if (quitting || !updates.allowed(event, origin, owned)) return null;
+          return agentGateway.browserPoint(event.sender, request);
+        });
         ipcMain.handle('fundstrace:agent-tools', event => {
           if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
           if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
@@ -555,6 +698,8 @@ else {
             buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true };
           const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
           if (result.response !== 1 || quitting) return false;
+          // A cancelled document close must leave the updater in its ready state.
+          if (!await confirmAllFileWindows()) return false;
           installUpdate = true;
           setImmediate(() => app.quit());
           return true;
@@ -612,7 +757,7 @@ else {
         // The same Local folder the models use (models.cjs modelDirectory: LocalAppData\FundsTrace\models), so the
         // uninstaller's clean-up of LocalAppData\FundsTrace\r finds it and nothing roams.
         if (unpack) return harnessUnpack = unpack.runtimeUnpack({ resourcesPath: process.resourcesPath,
-          localAppData: path.dirname(path.dirname(modelDirectory)), notify: () => broadcastRuntimeStateSoon() });
+          localAppData: path.dirname(path.dirname(modelDirectory)), notify: state => { agentRuntime(state ?? harnessRuntimes?.state?.()?.harness); broadcastRuntimeStateSoon(); } });
         return { ready: async () => ({ runtimeDir: app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE }),
           state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
       }
@@ -626,12 +771,15 @@ else {
         if (state === 'ready' && !hostsPrepared) state = 'preparing';
         const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
         return { state, done: count(harness.done), total: count(harness.total),
+          // The full check after a fresh unpack counts its files (runtime-unpack.cjs); none otherwise.
+          ...(count(harness.checkTotal) > 0 ? { checked: Math.min(count(harness.checked), count(harness.checkTotal)), checkTotal: count(harness.checkTotal) } : {}),
           ...(state === 'failed' ? { reason: REASONS.includes(harness.reason) ? harness.reason : 'unpack_failed' } : {}) };
       }
       function broadcastRuntimeState() {
         clearTimeout(runtimeStateTimer); runtimeStateTimer = null;
-        // Quitting stops an unpack, which then reports a failure: the closing windows do not show it.
-        if (quitting) return;
+        // Quitting stops an unpack, which then reports a failure: the closing windows do not show it. Before the
+        // workbench has an origin there is no page to tell.
+        if (quitting || !origin) return;
         const snapshot = runtimeState();
         for (const win of windows) {
           const contents = shells.get(win)?.contents;
@@ -691,7 +839,7 @@ else {
           if (!harnessSettings) throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
           if(action==='history'){
             // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
-            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived','removedLive','removeLive']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
             if(!ops.includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
               const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
@@ -714,6 +862,22 @@ else {
           throw Error(publicCodes.includes(error?.code) ? error.code : 'DSH_UNAVAILABLE');
         }
       });
+      // The first window's conversation, for the startup page: its page loading Main sees itself; its Session bound and
+      // its own input showing the page reports, once each, from its main frame only.
+      if (agentStart) {
+        primaryContents.on('did-frame-finish-load', (_event, isMainFrame, frameProcessId, frameRoutingId) => {
+          if (isMainFrame) return;
+          try {
+            const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+            if (frame && /^\/__agent\/[0-9a-f-]{36}\/$/.test(new URL(frame.url).pathname) && pageAllowed(frame.url, origin)) agentStart.session('page-loaded');
+          } catch { /* Not a conversation page. */ }
+        });
+        ipcMain.on('funds-trace:startup-agent', (event, name, reason) => {
+          if (event.sender !== primaryContents || event.senderFrame !== primaryContents.mainFrame || !pageAllowed(primaryContents.getURL(), origin)) return;
+          if (name === 'failed') agentStart.fail(typeof reason === 'string' ? reason : 'session_failed');
+          else if (name === 'session-bound' || name === 'input-ready') agentStart.session(name);
+        });
+      }
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {
         await Promise.all([
@@ -729,10 +893,24 @@ else {
         throw error;
       }
       if (quitting || primary.isDestroyed()) return;
+      // The data line is done: the startup page now shows the Agent's step and waits for the conversation to take input,
+      // or shows why it cannot (two seconds) and enters anyway.
+      dataLineDone = true;
+      if (agentStart) {
+        agentStart.dataLineDone();
+        if (lastAgentView) startup.agent(lastAgentView);
+        const result = await agentStart.done;
+        if (!result.ok) await new Promise(resolve => setTimeout(resolve, 2000));
+        if (quitting || primary.isDestroyed()) return;
+      }
       // Buttons must not appear midway through the reveal.
       clearTimeout(controlsTimer);
       startup.finish();
       const finishedStartup = await startup.finished;
+      agentStart?.dispose();
+      primaryContents.setBackgroundThrottling?.(true);
+      // A Host started ahead that no window took within ten seconds goes.
+      setTimeout(() => agentGateway?.releaseWarm?.(), 10_000).unref?.();
       if (!finishedStartup || quitting || primary.isDestroyed()) return;
       shells.get(primary)?.setChromeVisible(true);
       menuReady = true;

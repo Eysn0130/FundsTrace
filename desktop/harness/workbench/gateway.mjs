@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { fileVersions } from './versions.mjs';
+import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +38,8 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot }) {
+// onHostPhase (optional): each case Host's start phases, for the startup page.
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot, confirmVersion = async () => false, onHostPhase }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -49,6 +52,20 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // not cancel the others), stops when its last binding is released, and a later open waits for that stop. If the
   // Host exits on its own, every binding on it is dropped and the next open starts a new one.
   const hosts = new Map();
+  // A Host started ahead of any window (prewarm): held by one reference until the first open of any case.
+  let warm = null, warming = false, opened = false, letGo = false;
+  // Once let go (an open took over, Main's deadline, quitting), a Host still being started ahead is let go as it arrives.
+  function releaseWarm() { letGo = true; const entry = warm; warm = null; if (entry) releaseHost(entry); }
+  const casePhase = name => { try { onHostPhase?.(name); } catch { /* The startup page only listens. */ } };
+  async function caseKeyOf(caseId, signal) {
+    if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
+    const response=await fetch(backendOrigin+'/api/cases',{headers:{[desktopHeader]:bootstrap},redirect:'error',signal});
+    if (!response.ok) throw Error('Case unavailable');
+    const cases=await response.json();
+    const selected=cases.find(c=>String(c.id)===caseId);
+    if (!selected || !selected.created_at) throw Error('Case unavailable');
+    return caseId+'-'+selected.created_at;
+  }
   async function acquireHost(key, start) {
     for (;;) {
       const entry = hosts.get(key);
@@ -85,7 +102,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   }
   function acquireView(id) {
     if (!owners.has(id)) {
-      const view = { key:randomBytes(32).toString('hex'), binding:null, tools:null, toolsSlot:null };
+      const view = { id, key:randomBytes(32).toString('hex'), binding:null, tools:null, toolsSlot:null };
       owners.set(id,view); keys.set(view.key,view);
     }
     return owners.get(id);
@@ -126,7 +143,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   }
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
-    const host = view.binding?.host;
+    const binding = view.binding, host = binding?.host;
     if (!host?.work) { res.writeHead(410).end(); return; }
     // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
     const caseRelative = id => !path.isAbsolute(id) ? id : id.startsWith(host.work + path.sep) ? id.slice(host.work.length + 1) : '';
@@ -140,7 +157,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       json(200,latest && latest.hash === url.searchParams.get('known') ? {hash:latest.hash} : latest); return;
     }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
-    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create'].includes(action)) {
+    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create','version','restore-version'].includes(action)) {
       // A board can be large; every other action is a few names.
       const limit = action === 'save' ? 9 * 1024 * 1024 : 4096;
       // Bytes first, decoded once: a character split across chunks must not become U+FFFD.
@@ -149,6 +166,13 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
       // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
       if (typeof input?.id === 'string') input.id = caseRelative(input.id);
+      if (action === 'version' || action === 'restore-version') {
+        if (!input || input.binding !== binding.path || binding !== view.binding || binding.retired) return json(410,{error:'expired'});
+        const current = () => view.binding === binding && !binding.retired && !req.aborted && !res.destroyed;
+        const versions = binding.versions ??= fileVersions(host.work, () => view.binding === binding && !binding.retired,
+          (id, backup, closing) => confirmVersion(view.id, id, backup, closing));
+        return json(200,await versions(input,action === 'restore-version',current).catch(()=>({error:'unavailable'})));
+      }
       if (action === 'save') { json(200,await saveCanvas(host.work,input.id,input.text,input.base).catch(() => ({saved:false}))); return; }
       if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }
       if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }
@@ -173,7 +197,13 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (assets.has(target) && req.method === 'GET') {
       try {
         const bytes = await readFile(assets.get(target));
-        res.writeHead(200,{'content-type':target.endsWith('.js') ? 'application/javascript':'text/css','cache-control':'no-store'}).end(bytes);
+        // Ship the approved renderer in the workbench entry as well. A frame can
+        // use the same implementation if its standalone UI module fails to load.
+        const renderers = await Promise.all(['matrix-orb.js', 'work-icons.js'].map(name =>
+          uiAsset(uiPrefix + 'navigation/' + name, uiRoot)));
+        const modules = renderers.filter(Boolean).flatMap(asset => [asset.bytes, Buffer.from('\n')]);
+        res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'})
+          .end(Buffer.concat([...modules, bytes]));
       } catch { res.writeHead(500).end(); }
       return;
     }
@@ -237,6 +267,20 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   origin='http://127.0.0.1:'+server.address().port;
   return {
     origin,
+    focusedBrowserHost(contents) {
+      const tools = owners.get(contents.id)?.tools;
+      const browser = contents.focusedFrame;
+      if (!tools?.host || tools.retired || !browser?.parent || browser.parent.parent !== contents.mainFrame) return null;
+      return browser.parent.url.startsWith(origin + tools.path + '#ft-preview=') ? browser.parent : null;
+    },
+    browserPoint(contents, request) {
+      const owner = owners.get(contents.id);
+      const tools = owner?.tools, binding = owner?.binding;
+      // The tools host lives across case switches, the originating draft does not.
+      const active = () => tools?.host && !tools.retired && owners.get(contents.id) === owner &&
+        owner.tools === tools && owner.binding === binding && !binding?.retired;
+      return active() ? inspectBrowserPoint(contents, origin + tools.path, request, active) : null;
+    },
     headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
     allowsSocket(id,url) {
       const view=owners.get(id);
@@ -265,7 +309,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
         if (view.opening!==binding) throw Error('Superseded');
         // The new reference is taken before the old one goes: reopening the same case keeps its Host.
-        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal}));
+        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        // The first open takes over from a Host started ahead (the same case shares it; another case lets it go).
+        if (!opened) { opened = true; releaseWarm(); }
         binding.host=await binding.entry.opening;
         // A Host that exited as it started is not handed out.
         if (binding.entry.stopping) throw Error('Case conversation ended');
@@ -280,6 +326,21 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         throw error;
       }
     },
+    // Prewarming is speculative. Only a formal open can initiate case-home cleanup.
+    async prewarm(caseId) {
+      if (warm || warming || opened || letGo) return false;
+      warming = true;
+      try {
+        const caseKey=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
+        if (opened || letGo) return false;
+        const entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId:String(caseId),caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        warm = entry;
+        if (opened || letGo) releaseWarm();
+        await entry.opening;
+        return true;
+      } finally { warming = false; }
+    },
+    releaseWarm,
     // The tools binding: one Host per tools slot (the lowest free among open windows), on a workspace of no case,
     // reused until the window navigates away.
     async openTools(id) {
@@ -307,6 +368,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     closeAll(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');},
     forget(id) {const v=owners.get(id);abandon(v);closeBinding(v);closeBinding(v,'tools');if(v)keys.delete(v.key);owners.delete(id);},
     async dispose() {
+      releaseWarm();
       for(const v of owners.values()){abandon(v);closeBinding(v);closeBinding(v,'tools');}
       for(const entry of hosts.values()) retireHost(entry);
       owners.clear();keys.clear();

@@ -88,3 +88,21 @@ def test_a_domain_registers_its_own_pending_reasons(make_case, monkeypatch):
     assert registry.terminal(case, "import", "m1:h2:c5", BINDING)["reason"] == "synthetic_column_proof_failed"
     with pytest.raises(ValueError):
         registry.register_reasons({"Not A Code"})
+
+
+def test_reasons_fall_in_three_classes_and_keep_the_one_they_were_given():
+    assert registry.reason_class("first_disagree") == "unfinished"
+    registry.register_reasons({"synthetic_no_unique_answer"}, kind="undecidable")
+    assert registry.reason_class("synthetic_no_unique_answer") == "undecidable"
+    with pytest.raises(ValueError):
+        registry.register_reasons({"synthetic_no_unique_answer"}, kind="improvable")
+    # A base reason keeps its class too, and a refused registration registers nothing.
+    with pytest.raises(ValueError):
+        registry.register_reasons({"first_disagree", "synthetic_fresh"}, kind="undecidable")
+    assert registry.reason_class("first_disagree") == "unfinished"
+    with pytest.raises(ValueError):
+        registry.reason_class("synthetic_fresh")
+    with pytest.raises(ValueError):
+        registry.register_reasons({"synthetic_other"}, kind="later")
+    with pytest.raises(ValueError):
+        registry.reason_class("never_registered_reason")

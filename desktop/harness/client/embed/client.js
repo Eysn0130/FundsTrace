@@ -5,6 +5,31 @@
 // services (sessions, workspaces, model directories, permission presets,
 // theme, locale) to that panel. Messages, Markdown, streaming events, tool,
 // approval, question, subagent and job views stay upstream.
+const ACTIVITY_LABELS = {
+  thinking: '循迹思考中', searching: '循迹检索查证中', solving: '循迹深度研判中',
+  composing: '循迹整理回复中', waiting: '循迹等待确认',
+};
+const RUNNING_PREFIX = new RegExp('^(?:深度求索中|' + Object.values(ACTIVITY_LABELS).join('|') + ')(?=，用时|$)');
+function orbActivity(state, density) {
+  return {state, density, label: ACTIVITY_LABELS[state]};
+}
+const RUNNING_ICON = 'html[data-ft-embed=""] [data-chat-running] > :last-child > [aria-hidden="true"]:first-child';
+function loadRenderer(spec, entry) {
+  return Promise.any([import(spec), import('/__agent/loader.js')].map(async source => {
+    const mod = await source;
+    if (typeof mod[entry] !== 'function') throw Error('Missing FundsTrace renderer: ' + entry);
+    return mod;
+  }));
+}
+const conversationFrame = !location.hash.startsWith('#ft-preview=')
+  && location.hash !== '#fundstrace-plugins'
+  && location.hash !== '#fundstrace-schedules';
+const PREWARM_ORB = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/matrix-orb.js', 'mountMatrixOrb').catch(() => null)
+  : null;
+const workIcons = conversationFrame
+  ? loadRenderer('/__agent/ui/navigation/work-icons.js', 'mountWorkIcons').catch(() => null)
+  : null;
 window.__ModuleLoader__.load({
   id: '@fundstrace/embed',
   factory(require) {
@@ -58,6 +83,27 @@ window.__ModuleLoader__.load({
         }
         const previewing = location.hash.startsWith('#ft-preview=');
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        if (!previewing) ctx.effect(() => {
+          let disposed = false, stop;
+          workIcons.then(renderer => {
+            if (disposed) return;
+            if (renderer) stop = renderer.mountWorkIcons();
+            else console.error('[fundstrace] work icons unavailable');
+          });
+          return () => { disposed = true; stop?.(); };
+        }, 'fundstrace: work icons');
+        // Tab drags in the file area: the tab tears off and follows, the others make room, and it is drawn into its slot.
+        if (previewing) ctx.inject(['sidebarRightTabs'], scope => {
+          scope.effect(() => retainToolTabs(scope), 'fundstrace: keep visited tool tabs');
+        });
+        if (previewing) ctx.effect(() => tabMotion(), 'fundstrace: tab motion');
+        if (previewing) ctx.effect(() => {
+          let disposed = false, stop;
+          import('/__agent/ui/preview-annotations.js').then(({mountPreviewAnnotations}) => {
+            if (!disposed) stop = mountPreviewAnnotations(ctx, require('react'));
+          }).catch(() => {});
+          return () => { disposed = true; stop?.(); };
+        }, 'fundstrace: document references');
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
@@ -78,9 +124,11 @@ window.__ModuleLoader__.load({
           '',
           // The left main area shows only the native file preview and diff column.
           'html[data-ft-embed=preview] [data-conversation-content]{display:none!important}',
+          // Keep the already visited web viewport sized during tab switches.
+          'html[data-ft-embed=preview] [data-dockkit-host=dock][hidden]:has(iframe[data-sidebar-browser-frame]){display:flex!important;visibility:hidden;pointer-events:none}',
           // Docked or in upstream's full screen, the document column is the whole frame (the frame itself is the left area).
-          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen]){grid-template-columns:0 0 minmax(0,1fr)!important}',
-          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen])>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
+          'html[data-ft-embed=preview] :has(> [data-rightbar-col]){grid-template-columns:0 0 minmax(0,1fr)!important}',
+          'html[data-ft-embed=preview] :has(> [data-rightbar-col])>:not([data-rightbar-col],[data-shell-overlay]){visibility:hidden;overflow:hidden}',
           'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
           // The file view is upstream's desktop document area as is: tab strip with +, split, full screen and the
           // collapse button (which returns to the canvas or 成果 list), path row and file navigator.
@@ -88,19 +136,165 @@ window.__ModuleLoader__.load({
           // The upstream sheet paints a light canvas even in its dark theme; in the dark appearance it is dimmed (no white page).
           'html[data-ft-embed=preview][data-ft-dark] [data-excel-preview]{filter:invert(.88) hue-rotate(180deg)}',
           'html[data-ft-embed=preview] [data-rightbar-col] [style*="--dsh-sidebar-right-panel-width"]{--dsh-sidebar-right-panel-width:100%!important;width:100%!important;left:0!important;inset-inline-start:0!important}',
+          'html[data-ft-embed=preview] [data-ft-icon-host] > :not([data-ft-icon]){display:none!important}',
+          'html[data-ft-embed=preview] [data-ft-icon-host] > svg[data-ft-icon]{display:block;flex:none;pointer-events:none}',
         ].join('\n');
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
         fundstraceLocale(ctx);
-        if (!previewing) composerSkin(ctx);
-
-        const listeners = new Set();
-        let current = null, watched = null, unwatch = () => {}, queued = false;
-        const catalogs = new Map();
+        let current = null, watched = null, unwatch = () => {}, queued = false, disposed = false;
+        let uiSession = null, syncOrb = () => {}, activityTimer;
+        const listeners = new Set(), catalogs = new Map(), runSince = new Map(), eventWatches = new Map(), actKeys = new Map();
         let restoreTokens = () => {};
 
         function binding(id) { return id ? ctx.sessions.binding(id) : undefined; }
+        let annotations;
+        if (!previewing) {
+          void import('/__agent/ui/annotation-draft.js').then(({installAnnotations}) => {
+            if (disposed) return;
+            annotations = installAnnotations(ctx, () => window.parent.FundsLiveAnnotationsChanged?.(window),
+              id => window.parent.FundsLocateAnnotation?.(window,id), require('react'));
+            annotations.select(current, binding(current));
+          }).catch(() => { /* Other composer actions remain available. */ });
+        }
+        function hasPendingInteraction(id) {
+          if (uiSession?.pendingInteractions?.getSnapshot?.()?.get?.(id) !== undefined) return true;
+          const b = binding(id);
+          const qSnap = b?.session?.projections?.faceOf?.('userQuestions')?.getSnapshot?.();
+          if (Array.isArray(qSnap?.active) && qSnap.active.length) {
+            const inbox = b?.session?.projections?.faceOf?.('inbox')?.getSnapshot?.();
+            const queuedIds = new Set();
+            for (const msg of [...(inbox?.['next-step'] || []), ...(inbox?.['next-turn'] || [])]) {
+              if (msg?.source?.kind === 'user-question-reply' && typeof msg.source.callId === 'string') queuedIds.add(msg.source.callId);
+            }
+            if (qSnap.active.some(row => !(row.state === 'continued' && queuedIds.has(row.callId)))) return true;
+          }
+          return false;
+        }
+        // Derive FundsTrace matrix-orb state (3x3..6x6) from live Harness signals without touching upstream code.
+        function activityOf(id, isRunning, clock) {
+          if (!isRunning) { runSince.delete(id); return null; }
+          if (hasPendingInteraction(id)) return orbActivity('waiting', 3);
+          const entries = binding(id)?.session?.eventSource?.getSnapshot?.()?.entries || [];
+          let startIdx = -1, endIdx = -1, turnStartTime = null;
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const entry = entries[i];
+            if (entry?.type !== 'event') continue;
+            const t = entry.event?.type;
+            if (endIdx < 0 && t === 'turn/end') endIdx = i;
+            if (t === 'turn/start') {
+              startIdx = i;
+              if (typeof entry.event?.time === 'number') turnStartTime = entry.event.time;
+              break;
+            }
+          }
+          const turnKey = startIdx >= 0 ? String(entries[startIdx]?.event?.seq ?? startIdx) : 'none:' + endIdx;
+          const tracked = runSince.get(id);
+          const now = clock?.now ?? Date.now();
+          if (!tracked || tracked.key !== turnKey) {
+            runSince.set(id, {key: turnKey, at: turnStartTime || now});
+          }
+          if (endIdx > startIdx) return orbActivity('thinking', 3);
+
+          const toolCalls = new Set(), inFlight = new Set(), waitingCalls = new Set();
+          let phase = 'thinking';
+          for (let i = Math.max(0, startIdx); i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry?.type !== 'event' && entry?.type !== 'transient') continue;
+            const ev = entry.event;
+            const type = ev?.type;
+            if (!type) continue;
+            if (type === 'turn/start' || type === 'step/start' || type === 'llm/retry') {
+              phase = 'thinking';
+            } else if (type === 'request/context') {
+              // Preparing model request context is not assistant output.
+            } else if (type === 'assistant/live-chunk') {
+              const chunk = ev.data?.chunk;
+              const ct = chunk?.type;
+              if (ct === 'reasoning-delta' || (ct === 'block-start' && chunk.blockType === 'reasoning')) {
+                phase = 'thinking';
+              } else if (ct === 'tool-call-delta' || (ct === 'block-start' && chunk.blockType === 'tool-call')) {
+                const cid = chunk.id != null ? String(chunk.id) : '';
+                if (cid) toolCalls.add(cid);
+                phase = 'searching';
+              } else if (ct === 'text-delta') {
+                if (typeof chunk.text === 'string' && (chunk.text.trim() !== '' || phase === 'composing')) phase = 'composing';
+              } else if (ct === 'block-end') {
+                const bt = chunk.block?.type;
+                if (bt === 'tool-call') phase = 'searching';
+                else if (bt === 'text' && String(chunk.block?.text || '').trim() !== '') phase = 'composing';
+                else if (bt === 'reasoning') phase = 'thinking';
+              }
+            } else if (type === 'tool/call' || type === 'tool/ptc-dispatch-start') {
+              const cid = String(ev.data?.callId ?? ev.data?.subCallId ?? ev.seq ?? toolCalls.size);
+              toolCalls.add(cid);
+              inFlight.add(cid);
+              if (ev.data?.name === 'ask_user_question' || ev.data?.name === 'request_user_input') waitingCalls.add(cid);
+              phase = 'searching';
+            } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+              const cid = String(ev.data?.message?.source?.callId ?? ev.data?.callId ?? ev.data?.subCallId ?? '');
+              if (cid) { inFlight.delete(cid); waitingCalls.delete(cid); }
+              phase = inFlight.size > 0 ? 'searching' : 'thinking';
+            } else if (type === 'assistant/message') {
+              const blocks = Array.isArray(ev.data?.message?.content) ? ev.data.message.content : [];
+              for (const block of blocks) {
+                if (block?.type === 'tool-call' || block?.type === 'tool_use') phase = 'searching';
+                else if (block?.type === 'text' && String(block.text || '').trim() !== '') phase = 'composing';
+                else if (block?.type === 'reasoning' && String(block.text || '').trim() !== '') phase = 'thinking';
+              }
+            } else if (type === 'turn/end') {
+              return null;
+            }
+          }
+          if (waitingCalls.size > 0) return orbActivity('waiting', 3);
+          if (phase === 'composing') return orbActivity('composing', 4);
+          if (inFlight.size > 0 || phase === 'searching') {
+            if (toolCalls.size >= 6) return orbActivity('solving', 6);
+            if (toolCalls.size >= 3) return orbActivity('solving', 5);
+            return orbActivity('searching', 4);
+          }
+          const started = runSince.get(id).at;
+          if (now >= started + 25_000 || toolCalls.size >= 6) return orbActivity('solving', 6);
+          const solving = now >= started + 12_000 || toolCalls.size >= 3;
+          if (clock) clock.nextAt = Math.min(clock.nextAt, started + (solving ? 25_000 : 12_000));
+          return solving ? orbActivity('solving', 5) : orbActivity('thinking', 3);
+        }
+        if (!previewing) syncOrb = composerSkin(ctx, () => {
+          const live = binding(current)?.session.getSnapshot();
+          return activityOf(current, Boolean(live?.running)) || orbActivity('thinking', 3);
+        });
+        function syncEventWatches() {
+          const list = ctx.sessions.list.getSnapshot();
+          const activeIds = new Set();
+          for (const id of list.ids) if (list.byId[id]?.running) activeIds.add(id);
+          if (current) activeIds.add(current);
+          for (const [id, entry] of [...eventWatches]) {
+            const b = binding(id);
+            if (!activeIds.has(id) || !b || entry.session !== b.session) {
+              entry.stop(); eventWatches.delete(id); actKeys.delete(id);
+            }
+          }
+          for (const id of activeIds) {
+            const b = binding(id);
+            if (!b || eventWatches.has(id)) continue;
+            const session = b.session;
+            const stop = session.eventSource.subscribe(() => {
+              const run = Boolean(session.getSnapshot()?.running ?? ctx.sessions.list.getSnapshot().byId[id]?.running);
+              const act = activityOf(id, run);
+              const key = act ? act.state + ':' + act.density : '';
+              if (actKeys.get(id) !== key) {
+                actKeys.set(id, key);
+                if (id === current) syncOrb();
+                emit();
+              }
+            });
+            eventWatches.set(id, {session, stop});
+          }
+        }
         function snapshot() {
+          // A quiet turn can change density without another upstream event. Publish again
+          // at the first such deadline across the rows and the open conversation.
+          const clock = {now: Date.now(), nextAt: Infinity};
           const list = ctx.sessions.list.getSnapshot();
           const ws = ctx.workspaces.list.getSnapshot();
           const pinned = new Set(ws.pinnedSessionIds || []), archived = new Set(ws.archivedSessionIds || []);
@@ -108,33 +302,55 @@ window.__ModuleLoader__.load({
           for (const item of ws.items || []) for (const id of item.sessionIds) owner.set(id, item.workspaceId);
           const sessions = list.ids.map(id => list.byId[id]).filter(row => row && !row.parentId).map(row => ({
             id: row.id, title: row.title || '', displayTitle: row.displayTitle, updatedAt: row.updatedAt,
-            running: row.running, blank: row.blank, workspaceId: owner.get(row.id) ?? null,
+            running: row.running, activity: activityOf(row.id, Boolean(row.running), clock),
+            blank: row.blank, workspaceId: owner.get(row.id) ?? null,
             pinned: pinned.has(row.id), archived: archived.has(row.id),
           }));
           const live = binding(current)?.session.getSnapshot();
+          const activity = live ? activityOf(current, Boolean(live.running), clock) : null;
+          clearTimeout(activityTimer);
+          if (!disposed && listeners.size && Number.isFinite(clock.nextAt)) {
+            activityTimer = setTimeout(emit, Math.max(0, clock.nextAt - Date.now()));
+          }
           return {
             phase: list.phase, sessions, current,
             workspaces: (ws.items || []).map(item => ({id: item.workspaceId, path: item.path})),
-            state: live ? {running: live.running, blank: live.blank, awaiting: live.awaitingFirstTurn,
+            state: live ? {running: live.running, activity,
+              blank: live.blank, awaiting: live.awaitingFirstTurn,
               error: live.promptError ? String(live.promptError.message || live.promptError.code || '发送失败') : null,
               agentError: live.lastAgentError || null} : null,
           };
         }
         function emit() {
+          if (disposed) return;
           const b = binding(current);
+          annotations?.select(current, b);
           if (b !== watched) {
             unwatch();
             watched = b;
             unwatch = b ? b.session.subscribe(emit) : () => {};
           }
+          syncEventWatches();
           if (queued) return;
           queued = true;
           queueMicrotask(() => {
             queued = false;
+            if (disposed) return;
             const state = snapshot();
-            for (const listener of listeners) { try { listener(state); } catch { /* One panel cannot stop another. */ } }
+            syncOrb();
+            for (const listener of [...listeners]) {
+              if (!listeners.has(listener)) continue;
+              try { listener(state); } catch { /* One panel cannot stop another. */ }
+            }
           });
         }
+        ctx.inject(['uiSession'], scope => {
+          uiSession = scope.uiSession;
+          scope.effect(() => scope.uiSession.pendingInteractions.subscribe(() => { syncOrb(); emit(); }), 'fundstrace: pending interactions');
+          scope.effect(() => () => { if (uiSession === scope.uiSession) uiSession = null; }, 'fundstrace: uiSession ref');
+          syncOrb();
+          emit();
+        });
         ctx.effect(() => ctx.sessions.list.subscribe(emit), 'fundstrace: session list');
         // Upstream navigation (branching a message, opening a referenced or subagent Session) moves the main view;
         // the panel follows it so its session row, avatar and canvas binding stay with what is shown.
@@ -147,7 +363,18 @@ window.__ModuleLoader__.load({
           ctx.effect(() => () => follow.disconnect(), 'fundstrace: follow navigation');
         }
         ctx.effect(() => ctx.workspaces.list.subscribe(emit), 'fundstrace: workspace list');
-        ctx.effect(() => () => { unwatch(); listeners.clear(); delete window.FundsHarnessEmbed; }, 'fundstrace: bridge');
+        ctx.effect(() => () => {
+          disposed = true;
+          annotations?.destroy();
+          clearTimeout(activityTimer);
+          unwatch();
+          for (const entry of eventWatches.values()) entry.stop();
+          eventWatches.clear();
+          actKeys.clear();
+          runSince.clear();
+          listeners.clear();
+          delete window.FundsHarnessEmbed;
+        }, 'fundstrace: bridge');
 
         async function face(id) {
           for (let i = 0; i < 200; i++) {
@@ -253,9 +480,8 @@ window.__ModuleLoader__.load({
           const followTimer = setInterval(follow, 2000);
           ctx.effect(() => () => { clearInterval(followTimer); for (const w of watching.values()) w.stop(); }, 'fundstrace: produced files');
         } else {
-          const show = async () => {
-            let target;
-            try { target = JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))); } catch { return; }
+          let openingBrowser, requestedTab;
+          const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
             // The tools frame (浏览器, 终端 on a workspace of no case) brings no Session: use its latest, or a new empty one.
@@ -263,7 +489,7 @@ window.__ModuleLoader__.load({
               for (let i = 0; i < 100 && !ctx.workspaces.list.getSnapshot().items?.length; i++) await wait(100);
               target.sessionId = ctx.sessions.list.getSnapshot().ids?.[0] || await ctx.uiWorkspace.connectWorkspace(await workspace());
             }
-            if (!target.sessionId) return;
+            if (!target.sessionId) throw Error('会话尚未就绪');
             // Startup restoration may replace an early navigation; open once the Session is listed.
             for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().ids.includes(target.sessionId); i++) await wait(100);
             for (let i = 0; i < 20 && !binding(target.sessionId); i++) {
@@ -273,6 +499,7 @@ window.__ModuleLoader__.load({
             }
             await face(target.sessionId);
             await wait(100);
+            if (location.hash !== hash) return;
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.
@@ -280,13 +507,19 @@ window.__ModuleLoader__.load({
               // One terminal per visit from 本案文件: an open one is focused rather than another started.
               const open = page === 'terminal' && (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).find(record => record.kind === 'terminal');
               const url = page === 'browser' && typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : null;
-              try { if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined); }
-              catch (error) { window.parent?.postMessage({type: 'fundstrace-preview:unavailable', tab: page}, location.origin); return; }
+              openingBrowser = url ? {url, href: new URL(url).href, n: target.n} : null;
+              if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
-            window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
+            // Opening or focusing commits the active record synchronously.
+            const active = ctx.sidebarRight.active();
+            requestedTab = active && ctx.sidebarRight.tabsIn(target.sessionId).some(tab => tab.id === active.id)
+              ? {id:active.id, hash} : null;
+            name();
             await wait(100);
+            if (location.hash !== hash) return;
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+            name();
           };
           // Esc returns to where the file was opened from; the light or dark theme follows FundsTrace.
           // Upstream's collapse button stays as is and works as 返回: it closes the file area back to the canvas or the
@@ -298,33 +531,96 @@ window.__ModuleLoader__.load({
             event.preventDefault(); event.stopImmediatePropagation();
             window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
           };
+          const SVG_NS = 'http://www.w3.org/2000/svg';
+          const FT_ICONS = '/__agent/ui/navigation/art/icons.svg';
+          const swapIcon = (button, iconId, size = '16') => {
+            if (!button) return;
+            let own = button.querySelector(':scope > svg[data-ft-icon]');
+            if (!own) {
+              if (!button.querySelector('svg')) return;
+              own = document.createElementNS(SVG_NS, 'svg');
+              own.setAttribute('aria-hidden', 'true');
+              own.setAttribute('width', size);
+              own.setAttribute('height', size);
+              const use = document.createElementNS(SVG_NS, 'use');
+              own.append(use);
+              button.append(own);
+              button.setAttribute('data-ft-icon-host', '');
+            }
+            if (own.getAttribute('data-ft-icon') === iconId) return;
+            own.setAttribute('data-ft-icon', iconId);
+            own.firstElementChild?.setAttribute('href', FT_ICONS + '#' + iconId);
+          };
+          const clearIcons = () => {
+            for (const el of document.querySelectorAll('svg[data-ft-icon]')) el.remove();
+            for (const host of document.querySelectorAll('[data-ft-icon-host]')) host.removeAttribute('data-ft-icon-host');
+          };
+          const frameElement = window.frameElement;
+          const t = ctx.locale.bind('sidebarRight');
+          const browserLabel = ctx.locale.bind('sidebarBrowser');
           const name = () => {
+            // A restored tab in another pane cannot release the boot cover.
+            if (frameElement && requestedTab?.hash === location.hash && !frameElement.hasAttribute('data-presented')) {
+              const id = CSS.escape(requestedTab.id);
+              const panel = document.querySelector('[data-dockkit-content="' + id + '"]:not([aria-hidden=true])');
+              if (panel?.getClientRects().length && document.querySelector('[data-dockkit-tab="' + id + '"][aria-selected=true]')) {
+                frameElement.setAttribute('data-presented', '');
+              }
+            }
+            // Upstream clears aria-busy when its web frame finishes. A refused address
+            // has an inline alert instead. Neither requires reading a site's document.
+            if (openingBrowser) {
+              for (const address of document.querySelectorAll('[data-sidebar-right-panel] form input')) {
+                if (address.value !== openingBrowser.url && address.value !== openingBrowser.href) continue;
+                const browser = address.form.parentElement;
+                const web = browser.querySelector('[aria-busy=false] iframe[data-sidebar-browser-frame]');
+                if (address.closest('[data-dockkit-host][hidden]') || !address.getClientRects().length || (web?.src !== openingBrowser.href && !browser.querySelector('[role=alert]'))) continue;
+                window.parent.postMessage({type: 'fundstrace-preview:browser-ready', n: openingBrowser.n, url: openingBrowser.url}, location.origin);
+                openingBrowser = null;
+                break;
+              }
+            }
             const label = backLabel();
+            const full = frameElement ? frameElement.hasAttribute('data-ft-fullscreen') : document.querySelector('[data-sidebar-right-mode]')?.getAttribute('data-sidebar-right-mode') === 'push';
+            const modeLabel = t(full ? 'chrome.exitFullscreen' : 'chrome.toFullscreen');
+            for (const split of document.querySelectorAll('button[data-dockkit-split-button]')) swapIcon(split, 'i-split');
+            for (const mode of document.querySelectorAll('button[data-sidebar-right-mode]')) {
+              if (mode.getAttribute('aria-label') !== modeLabel) mode.setAttribute('aria-label', modeLabel);
+              swapIcon(mode, full ? 'i-exit-fullscreen' : 'i-fullscreen');
+            }
             for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) {
               if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
-              // The only icon not taken from upstream (design v4 §10): the Agent sidebar's own fold glyph, same size and colour.
-              const glyph = toggle.querySelector('svg');
-              if (glyph && !glyph.hasAttribute('data-ft-fold')) {
-                const size = glyph.getAttribute('width') || '16';
-                glyph.outerHTML = '<svg data-ft-fold="" aria-hidden="true" width="' + size + '" height="' + size + '" class="' + (glyph.getAttribute('class') || '') + '"><use href="/__agent/ui/navigation/art/icons.svg#i-fold"></use></svg>';
-              }
+              // Dedicated return-to-canvas glyph (no upstream horizontal flip class).
+              swapIcon(toggle, 'i-return-canvas');
+            }
+            for (const ext of document.querySelectorAll('[class*="_toolbar"] form + button, button:has(svg[data-icon="dsw-icon-right-up-outline-regular"])')) {
+              swapIcon(ext, 'i-external');
+            }
+            for (const shield of document.querySelectorAll('[class*="_toolbar"] button[aria-pressed]')) {
+              const disabled = shield.getAttribute('aria-pressed') === 'true';
+              if (shield.getAttribute('aria-label') !== browserLabel(disabled ? 'sandbox.enable' : 'sandbox.disable')) continue;
+              swapIcon(shield, disabled ? 'i-shield-off' : 'i-shield-check');
             }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {
               const walker = document.createTreeWalker(tip, NodeFilter.SHOW_TEXT);
-              for (let node = walker.nextNode(); node; node = walker.nextNode()) if (/^(收起侧边栏|收起右侧边栏)$/.test(node.data.trim())) node.data = label;
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const text = node.data.trim();
+                if (/^(收起侧边栏|收起右侧边栏)$/.test(text)) node.data = label;
+                else if (text !== modeLabel && (text === t('chrome.toFullscreen') || text === t('chrome.exitFullscreen'))) node.data = modeLabel;
+              }
             }
           };
-          // Full screen means the whole window content area in FundsTrace: the Agent panel steps aside meanwhile.
-          let full = null;
-          const fullscreen = () => {
-            const mode = document.querySelector('[data-sidebar-right-mode]');
-            const on = Boolean(mode) && mode.getAttribute('data-sidebar-right-mode') !== 'fullscreen';
-            if (on === full) return;
-            full = on;
-            window.parent.postMessage({type: 'fundstrace-preview:fullscreen', on}, location.origin);
+          // Dockkit's narrow-viewport presentation is automatic. Only an explicit
+          // fullscreen command (button or configured shortcut) resizes the outer workspace.
+          const right = ctx.sidebarRight, originalToggle = right.toggleFullscreen;
+          const toggle = target => {
+            if (target.host === 'dock' && right.isTargetCurrent(target) && right.isExpanded())
+              window.parent.postMessage({type: 'fundstrace-preview:toggle-fullscreen'}, location.origin);
           };
-          const naming = new MutationObserver(() => { name(); fullscreen(); });
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-sidebar-right-mode']});
+          if (frameElement) right.toggleFullscreen = toggle;
+          const naming = new MutationObserver(name);
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'aria-selected', 'aria-hidden', 'aria-busy', 'data-sidebar-right-mode']});
+          if (frameElement) naming.observe(frameElement, {attributes: true, attributeFilter: ['data-ft-fullscreen']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
           const backKey = event => {
@@ -349,7 +645,7 @@ window.__ModuleLoader__.load({
             }
           };
           window.addEventListener('message', closeFile);
-          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
+          ctx.effect(() => () => { naming.disconnect(); if (right.toggleFullscreen === toggle) right.toggleFullscreen = originalToggle; clearIcons(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).
@@ -366,14 +662,15 @@ window.__ModuleLoader__.load({
               document.documentElement.toggleAttribute('data-ft-dark', t !== 'light');
               probe.hidden = true; doc.body.append(probe);
               const tokens = {};
-              for (const [token, name] of Object.entries(mapping)) {
+              const palette = t === 'light' ? {...mapping, ...lightRoles} : mapping;
+              for (const [token, name] of Object.entries(palette)) {
                 probe.style.color = 'var(--' + name + ')';
                 const value = window.parent.getComputedStyle(probe).color;
                 if (value) tokens[token] = {light: value, dark: value};
               }
-              for (const name of ['state-success-surface', 'state-danger-surface']) {
+              for (const name of ['state-success-surface', 'state-danger-surface','action-on','action-fill','shadow-color']) {
                 probe.style.color = 'var(--' + name + ')';
-                document.documentElement.style.setProperty('--ft-' + name.slice(6), window.parent.getComputedStyle(probe).color);
+                document.documentElement.style.setProperty('--ft-' + name.replace(/^state-/,''), window.parent.getComputedStyle(probe).color);
               }
               probe.remove();
               restoreTheme(); restoreTheme = ctx.theme.overrideTokens('fundstrace-preview', tokens);
@@ -382,16 +679,33 @@ window.__ModuleLoader__.load({
           theme();
           try { window.parent.addEventListener('funds-appearance-change', theme); } catch { /* Not inside FundsTrace. */ }
           ctx.effect(() => () => { window.removeEventListener('keydown', escape); try { window.parent.removeEventListener('funds-appearance-change', theme); } catch { /* Gone. */ } }, 'fundstrace: preview keys and theme');
-          window.addEventListener('hashchange', show);
-          ctx.effect(() => () => window.removeEventListener('hashchange', show), 'fundstrace: preview target');
-          void show();
+          const openCurrent = () => {
+            const hash = location.hash;
+            let target;
+            try { target = JSON.parse(decodeURIComponent(hash.slice('#ft-preview='.length))); } catch { return; }
+            show(target, hash).catch(() => {
+              if (location.hash !== hash) return;
+              window.parent.postMessage({type: 'fundstrace-preview:unavailable', tab: target.tab, n: target.n}, location.origin);
+            });
+          };
+          window.addEventListener('pagehide', () => frameElement?.removeAttribute('data-presented'), {once:true});
+          window.addEventListener('hashchange', openCurrent);
+          ctx.effect(() => () => window.removeEventListener('hashchange', openCurrent), 'fundstrace: preview target');
+          openCurrent();
         }
 
         window.FundsHarnessEmbed = Object.freeze({
+          annotationDraft(id) {
+            return current && id === current && binding(id) ? annotations : null;
+          },
           subscribe(listener) {
             listeners.add(listener);
             listener(snapshot());
-            return () => listeners.delete(listener);
+            return () => {
+              const removed = listeners.delete(listener);
+              if (!listeners.size) clearTimeout(activityTimer);
+              return removed;
+            };
           },
           workspace,
           open(id) { current = id; ctx.uiWorkspace.openSession(id); emit(); },
@@ -420,6 +734,20 @@ window.__ModuleLoader__.load({
             const ok = input.addReferences([{source: 'reference', ref: mention, label: path.split('/').pop(), appearance: 'file', clipboardText: mention}]);
             if (ok) input.focus?.();
             return ok;
+          },
+          // Text written in the panel before this conversation was there goes into its draft (after any text in it).
+          // bound() waits for the Session's binding (opening one is asynchronous upstream); prefill() then writes at
+          // once through upstream's own entry, so the caller can read its text in the same step.
+          async bound(id) {
+            for (let i = 0; i < 200; i++) { if (binding(id)) return true; await wait(50); }
+            return false;
+          },
+          prefill(id, text) {
+            const b = binding(id);
+            if (!b || typeof text !== 'string' || !text.trim()) return false;
+            const applied = ctx.conversation.input.requestDraftInitialization(b, {prompt: text, whenDraftExists: 'append'}) === 'applied';
+            if (applied) ctx.conversation.input.for(b.ctx).focus?.();
+            return applied;
           },
           async stop(id) {
             const result = await (await face(id)).cancel();
@@ -469,6 +797,7 @@ window.__ModuleLoader__.load({
               try { ctx.theme.setFontFamily(role, typeof font.family === 'string' ? font.family : ''); } catch { /* Keep. */ }
             }
             mirrorAppearance();
+            syncOrb();
             if (tokens) {
               restoreTokens();
               restoreTokens = ctx.theme.overrideTokens('fundstrace', tokens);
@@ -485,7 +814,11 @@ window.__ModuleLoader__.load({
 // Chinese with FundsTrace's own wording on top: upstream's 工作区 is one case here (工作区内修改 → 案件内修改). A language
 // that falls back key by key to upstream's zh, so every other text stays upstream's.
 const FT_LOCALE = 'zh-ftrace';
-const FT_WORDS = {'permission': {'preset.workspaceWrite': '案件内修改'}, 'permission.access': {'preset.workspaceWrite': '案件内修改'}};
+const FT_WORDS = {
+  'permission': {'preset.workspaceWrite': '案件内修改'},
+  'permission.access': {'preset.workspaceWrite': '案件内修改'},
+  'chat': {'chat.deepDiving': '循迹思考中', 'chat.deepDivingFor': '循迹思考中，用时 {duration} ···'},
+};
 function fundstraceLocale(ctx) {
   try {
     if (!ctx.locale.getSnapshot().locales?.some?.(l => l.id === FT_LOCALE)) {
@@ -499,12 +832,22 @@ function fundstraceLocale(ctx) {
 // Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.
 const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
+// Map only semantic UI colors, leaving source documents and plugin artwork intact.
+const lightRoles = {
+  '--dsw-alias-label-primary': 'text-primary', '--dsw-alias-label-secondary': 'muted',
+  '--dsw-alias-label-tertiary': 'muted', '--dsw-alias-link': 'accent-link',
+  '--dsw-alias-button-primary-fill': 'action-fill', '--dsw-alias-button-primary-hover': 'action-hover',
+  '--dsw-alias-label-primary-foreground': 'action-on', '--dsw-specific-bubble': 'selection-surface',
+  '--dsw-alias-interactive-bg-hover': 'selection-surface', '--dsw-focus-ring-color': 'focus-ring',
+};
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
   'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease',
-  'scope-face', 'state-danger', 'surface-control', 'border-strong', 'text-subtle'];
+  'scope-face', 'state-danger', 'state-warning', 'state-success', 'surface-control', 'border-strong', 'text-subtle'];
 function mirrorAppearance() {
   try {
+    const parentTheme = window.parent.document.documentElement.dataset.ftTheme;
+    if (parentTheme) document.documentElement.dataset.ftTheme = parentTheme;
     const footer = window.parent.document.querySelector('footer');
     if (!footer) return;
     const style = window.parent.getComputedStyle(footer), root = document.documentElement.style;
@@ -518,11 +861,13 @@ function mirrorAppearance() {
 // The upstream composer keeps every interaction (quotes, @ references, / commands, attachments,
 // drafts, history, queue and steer, stop, context meter); FundsTrace only lays it out as the
 // confirmed capsule and tells the panel where its top edge is, so the case/canvas row sits on it.
-function composerSkin(ctx) {
+function composerSkin(ctx, getActivity) {
   const C = 'html[data-ft-embed=""] [data-composer-card]';
-  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
+  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > :not(.ft-note-seat:empty)),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
   style.textContent = [
+    'html[data-ft-embed=""][data-ft-theme=light] body{' +
+      Object.entries(lightRoles).map(([token,name])=>token+':var(--ft-'+name+')').join(';') + '}',
     // The maintainer dropped upstream's usage row (turns/steps/speed, tokens/cache, context ring) under the capsule
     // on 2026-12-09, so every phase keeps image 1's 12px gap below the capsule.
     'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:12px!important}',
@@ -613,15 +958,30 @@ function composerSkin(ctx) {
     // The capsule's corner change is motion only when the person allows it.
     '@media (prefers-reduced-motion:no-preference){html[data-ft-embed=""] [data-composer-card]{transition:border-radius .18s var(--ft-interaction-ease,ease)}}',
     '@media (forced-colors:active){html[data-ft-embed=""] [data-composer-card]{border-color:CanvasText!important}}',
+    // The decorative seat and the elapsed text are siblings. Match the seat by
+    // its role in the running row, independent of upstream CSS-module class names.
+    `${RUNNING_ICON}{width:20px!important;height:20px!important;contain:none!important;overflow:visible!important;display:inline-grid!important;place-items:center!important;background:none!important;mask:none!important}`,
+    `${RUNNING_ICON} > :not([data-ft-matrix-orb-host]){display:none!important}`,
+    `${RUNNING_ICON}:not([data-ft-orb-active])::before{content:"";width:100%;height:100%;background:radial-gradient(circle,var(--ft-orb-ink,var(--ft-accent,currentColor)) 26%,transparent 30%) 0 0 / var(--ft-orb-pitch,33.3333%) var(--ft-orb-pitch,33.3333%)}`,
+    `${RUNNING_ICON} > [data-ft-matrix-orb-host]{display:inline-grid;place-items:center;width:20px;height:20px}`,
   ].join('\n');
   document.head.append(style);
-  mirrorAppearance();
+  // After a conversation-only reload, the dock's original appearance callback
+  // belongs to the previous frame. Keep the output cards and work rows on the
+  // same palette using this frame's theme service and the live panel setting.
+  const syncPalette = () => {
+    mirrorAppearance();
+    const theme = document.documentElement.dataset.ftTheme;
+    if (theme === 'light' || theme === 'dark') ctx.theme.setTheme(theme);
+  };
+  syncPalette();
   const stopTiles = tileProgress();
   const stopWording = plainWording();
+  const orb = runningOrb(getActivity);
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
-    themeWatch = new MutationObserver(mirrorAppearance);
+    themeWatch = new MutationObserver(() => { syncPalette(); orb.sync(); });
     themeWatch.observe(window.parent.document.documentElement, {attributes: true, attributeFilter: ['style', 'class', 'data-ft-theme', 'data-ft-accent', 'data-ft-translucency']});
   } catch { /* Not inside the FundsTrace panel. */ }
   // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.
@@ -666,7 +1026,8 @@ function composerSkin(ctx) {
   });
   watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { stopTiles(); stopWording(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { stopTiles(); stopWording(); orb.stop(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  return orb.sync;
 }
 
 // Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
@@ -675,7 +1036,12 @@ function composerSkin(ctx) {
 function attachmentTiles() {
   const A = 'html[data-ft-embed=""] [data-composer-card] [data-slot="conversation.input.attachments"]';
   const card = `${A} [class*="_card"]`, image = `${A} [class*="_imageItem"]`;
+  const tile = `${A} :is([class*="_card"],.ft-note-tile)`;
+  const row = `${A}:has(.ft-note-tile)`;
   const rules = [
+    `${A}{--ft-tile-face:color-mix(in srgb,var(--ft-text-primary) 7%,var(--ft-composer-face));--ft-tile-line:color-mix(in srgb,var(--ft-text-primary) 20%,var(--ft-composer-face))}`,
+    `${row}{display:flex!important;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:6px 1px 4px;margin:0 0 0 -6px}`,
+    `${row} > [class*="_rail"],${row} > [class*="_rail"] > [class*="_root"],${row} [role=group][class*="_rail"]{display:contents!important}`,
     '@property --ft-tile{syntax:"<integer>";inherits:true;initial-value:0}',
     '@keyframes ft-tile-read{from{--ft-tile:0}to{--ft-tile:99}}',
     `${A} > [class*="_rail"]{padding:6px 1px 4px!important;margin:0 0 0 -6px!important}`,
@@ -684,8 +1050,8 @@ function attachmentTiles() {
     `${A} [role=group][class*="_rail"]{gap:8px!important;flex-wrap:wrap!important;overflow:visible!important}`,
     `${A} [class*="_arrow"]{display:none!important}`,
     `${A} [class*="_item"]{height:56px!important}`,
-    `${card}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
-      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
+    `${tile}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
+      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);overflow:hidden}',
     // Upstream's own file-type glyph (FileTypeIcon), only sized to the tile.
     `${card} [class*="_icon"]{width:24px!important;height:24px!important}`,
     `${card} [class*="_icon"] > svg{width:24px!important;height:24px!important}`,
@@ -709,15 +1075,15 @@ function attachmentTiles() {
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]) [class*="_remove"]{opacity:0!important;filter:blur(2px)}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within) [class*="_remove"]{opacity:1!important;filter:none}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within)::before{opacity:0}`,
-    `${A} [class*="_remove"]{display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
-    `${A} [class*="_remove"] svg{width:10px!important;height:10px!important}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon){display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon) svg{width:10px!important;height:10px!important}`,
     `${card}:has([class*="_metaFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important}`,
     `${image}{width:56px!important;height:56px!important}`,
-    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-border)}`,
+    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line)}`,
     `${image} [class*="_remove"]{color:#fff!important;background:#222a3580!important}`,
     `${image} [class*="_progressTrack"]{left:6px!important;right:6px!important;bottom:4px!important}`,
     // A failed image looks like a failed file tile: plain tile, red text inside, remove button showing; clicking it still retries.
-    `${image} [class*="_thumbnailFailed"]{position:relative;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);cursor:pointer}`,
+    `${image} [class*="_thumbnailFailed"]{position:relative;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);cursor:pointer}`,
     `${image} [class*="_thumbnailFailed"] :is(img,[class*="_failureGlyph"]){display:none!important}`,
     `${image} [class*="_thumbnailFailed"]::before{content:"读取失败";position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
     `${image}:has([class*="_thumbnailFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important}`,
@@ -731,18 +1097,338 @@ function attachmentTiles() {
 const WORDING = new Map([
   ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
 ]);
+// SidebarRight consumes this reference-stable type snapshot when deciding
+// which visited bodies to retain. Preserve registration, commands and cleanup.
+function retainToolTabs({sidebarRightTabs: types}) {
+  const entries=types.entries;
+  if (typeof entries!=='function') return;
+  const local=Object.hasOwn(types,'entries');
+  const keep=new Set(['browser','terminal','files','text','changes-review']);
+  let last, projected;
+  const snapshot=function() {
+    const current=entries.call(this);
+    if (last!==current) {
+      last=current;
+      projected=current.map(t=>keep.has(t.kind) && !t.keepMounted ? {...t,keepMounted:true} : t);
+    }
+    return projected;
+  };
+  try { types.entries=snapshot; }
+  catch { return; } // A sealed registry retains its upstream policy.
+  return ()=>{
+    if (types.entries===snapshot) {
+      if (local) types.entries=entries;
+      else delete types.entries;
+    }
+    projected=last=null;
+  };
+}
+
+// Dragging a tab in upstream's dock (dockkit): a layer of motion over upstream's own gesture. Upstream still decides
+// where the tab goes (a hit test of the pointer against the tabs' boxes, shown by its caret, data-dockkit-caret) and
+// moves it on release; this only draws: the pressed tab comes away as a translucent copy that trails the pointer, and
+// on release the copy is drawn into the tab's new place. In its own row the lifted tab keeps its place in the layout,
+// and the gap is upstream's own answer worked out here the way upstream works it out (insertion before the first tab
+// whose middle is right of the pointer, nothing for a drop that changes nothing) but over the tabs' laid-out boxes,
+// without this layer's shifts: the tabs between the lifted tab and that place slide over by one place. At release we
+// remove the visual offsets before the upstream hit test, so the gap is where the tab lands. Once the pointer leaves the row the row closes. Rows of other
+// panes keep upstream's own caret line. Off when the person prefers reduced motion (upstream's own drag as before).
+function tabMotion() {
+  const style = document.createElement('style');
+  style.textContent = [
+    // Upstream's caret line gives way to the opened gap, only in the row this layer is arranging.
+    'html[data-ft-tab-drag] [data-ft-tab-strip] [data-dockkit-caret]::before{opacity:0!important}',
+    'html[data-ft-tab-drag] [data-ft-tab-lifted],html[data-ft-tab-drag] [data-ft-tab-landing]{opacity:0!important}',
+    'html[data-ft-tab-drag] [data-ft-tab-shift]{transition:transform .2s cubic-bezier(.2,.8,.2,1)}',
+    '.ft-tab-ghost{position:fixed!important;margin:0!important;z-index:2147483000;pointer-events:none;opacity:.82!important;'
+      + 'border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0 / .28),0 0 0 1px rgb(127 127 127 / .18);transition:scale .12s cubic-bezier(.2,.8,.2,1);will-change:translate}',
+  ].join('\n');
+  document.head.append(style);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let press = null, drag = null, pointer = {x: 0, y: 0};
+  const onDown = event => {
+    const chip = event.target?.closest?.('[data-dockkit-tab]');
+    press = chip && event.button === 0 ? {chip, x: event.clientX, rect: chip.getBoundingClientRect()} : null;
+    pointer = {x: event.clientX, y: event.clientY};
+  };
+  const onMove = event => { pointer = {x: event.clientX, y: event.clientY}; };
+  const dragging = chip => [...chip.classList].some(name => name.endsWith('_tabDragging'));
+  const children = strip => [...strip.children];
+  const isTab = node => node.hasAttribute('data-dockkit-tab');
+  // Upstream's own test for "over this pane's tab row".
+  const inRow = () => {
+    const box = (drag.strip.closest('[data-dockkit-strip]') || drag.strip).getBoundingClientRect();
+    return pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom;
+  };
+  function start(chip) {
+    if (reduced.matches) return;
+    const strip = chip.closest('[data-dockkit-strip-tabs]');
+    if (!strip) return;
+    const rect = chip.getBoundingClientRect();
+    // One place in the row: from this tab's start to the next tab's (or from the previous tab's end, for the last).
+    const items = children(strip), at = items.indexOf(chip);
+    const next = items.slice(at + 1).find(isTab), prev = items.slice(0, at).reverse().find(isTab);
+    const step = next ? next.getBoundingClientRect().left - rect.left : prev ? rect.right - prev.getBoundingClientRect().right : rect.width;
+    const ghost = chip.cloneNode(true);
+    for (const node of [ghost, ...ghost.querySelectorAll('*')]) for (const name of [...node.getAttributeNames()]) if (name.startsWith('data-dockkit') || name === 'id' || name === 'tabindex') node.removeAttribute(name);
+    ghost.setAttribute('aria-hidden', 'true'); ghost.inert = true;
+    // The copy is the tab as it looks at rest (upstream dims the dragged tab itself), on a solid ground.
+    for (const name of [...ghost.classList]) if (name.endsWith('_tabDragging')) ghost.classList.remove(name);
+    ghost.classList.add('ft-tab-ghost');
+    const look = getComputedStyle(chip);
+    let ground = 'Canvas';
+    for (let node = strip; node && node !== document.documentElement; node = node.parentElement) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color && !/rgba\([^)]*,\s*0\)$/.test(color) && color !== 'transparent') { ground = color; break; }
+    }
+    const tint = look.backgroundColor;
+    Object.assign(ghost.style, {left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+      background: 'linear-gradient(' + tint + ',' + tint + '),' + ground, color: look.color, translate: '0px 0px', scale: '1'});
+    document.body.append(ghost);
+    requestAnimationFrame(() => { ghost.style.scale = '1.02'; });
+    chip.setAttribute('data-ft-tab-lifted', '');
+    document.documentElement.setAttribute('data-ft-tab-drag', '');
+    strip.setAttribute('data-ft-tab-strip', '');
+    drag = {chip, id: chip.getAttribute('data-dockkit-tab'), strip, rect, step,
+      offset: press?.chip === chip ? press.x - press.rect.left : rect.width / 2, x: rect.left, y: rect.top, frame: 0, landing: false, inside: true};
+    const follow = () => {
+      if (!drag || drag.landing) return;
+      // Trails the pointer a little (the pull); along the row while near it, free once it leaves the row.
+      const tx = pointer.x - drag.offset, near = Math.abs(pointer.y - (rect.top + rect.height / 2)) < rect.height * 1.5;
+      const ty = near ? rect.top : pointer.y - rect.height / 2;
+      drag.x += (tx - drag.x) * 0.35; drag.y += (ty - drag.y) * 0.35;
+      ghost.style.translate = (drag.x - rect.left) + 'px ' + (drag.y - rect.top - 2) + 'px';
+      arrange();
+      drag.frame = requestAnimationFrame(follow);
+    };
+    drag.ghost = ghost;
+    drag.frame = requestAnimationFrame(follow);
+    arrange();
+  }
+  // Where a tab is laid out: its drawn box less this layer's shift (a translateX only; mid-transition included).
+  const laidOut = node => {
+    const box = node.getBoundingClientRect(), shift = new DOMMatrixReadOnly(getComputedStyle(node).transform).m41 || 0;
+    return {left: box.left - shift, width: box.width};
+  };
+  function arrange() {
+    if (!drag || drag.landing || drag.releasing) return;
+    drag.inside = inRow();
+    const items = children(drag.strip), from = items.indexOf(drag.chip);
+    const tabs = items.filter(isTab), source = tabs.indexOf(drag.chip);
+    // Upstream's answer over the laid-out row (dockkit insertionIndex, and no target for a drop in place).
+    let to = -1;
+    if (drag.inside) {
+      let index = 0;
+      for (const tab of tabs) { const box = laidOut(tab); if (pointer.x < box.left + box.width / 2) break; index++; }
+      if (index !== source && index !== source + 1) to = index;
+    }
+    const first = to < 0 ? -1 : items.indexOf(tabs[Math.min(to, source)]), last = to < 0 ? -1 : items.indexOf(tabs[Math.max(to, source + 1) - 1]);
+    const shiftOf = index => {
+      if (index === from) return 0;
+      // The tabs between the lifted one and its new place move over by one place (with the slots between them).
+      if (to > source) return index > from && index <= last ? -drag.step : 0;
+      if (to >= 0) return index >= first && index < from ? drag.step : 0;
+      // Over the row with nothing to change: the gap stays where the tab was. Off the row it closes.
+      return !drag.inside && index > from ? -drag.step : 0;
+    };
+    items.forEach((node, index) => {
+      const shift = shiftOf(index), next = shift ? 'translateX(' + shift + 'px)' : '';
+      if (node.style.transform === next) return;
+      node.setAttribute('data-ft-tab-shift', '');
+      node.style.transform = next;
+    });
+  }
+  // Back to rest: the row this layer arranged.
+  function rest(instant) {
+    const reset = [...document.querySelectorAll('[data-ft-tab-shift]')];
+    for (const node of reset) { if (instant) node.style.transition = 'none'; node.style.transform = ''; node.removeAttribute('data-ft-tab-shift'); }
+    if (instant) requestAnimationFrame(() => { for (const node of reset) node.style.transition = ''; });
+    for (const node of document.querySelectorAll('[data-ft-tab-strip]')) node.removeAttribute('data-ft-tab-strip');
+  }
+  const unmark = () => { for (const node of document.querySelectorAll('[data-ft-tab-lifted],[data-ft-tab-landing]')) { node.removeAttribute('data-ft-tab-lifted'); node.removeAttribute('data-ft-tab-landing'); } };
+  function settle() {
+    if (!drag || drag.landing) return;
+    const current = drag;
+    current.landing = true;
+    cancelAnimationFrame(current.frame);
+    // Upstream moves the tab on release, in the same change that ends its drag: the row goes back to rest now, and two
+    // frames later the tab's new place is laid out.
+    rest(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const landed = document.querySelector('[data-dockkit-tab="' + CSS.escape(current.id) + '"]');
+      // Unseen where it now is until the copy arrives.
+      landed?.setAttribute('data-ft-tab-landing', '');
+      const at = landed?.getBoundingClientRect();
+      const done = () => {
+        current.ghost.remove();
+        if (drag === current) { drag = null; unmark(); document.documentElement.removeAttribute('data-ft-tab-drag'); }
+      };
+      const now = getComputedStyle(current.ghost).translate;
+      // Drawn in: fast at first, settling without overshoot or change of shape.
+      const motion = at && at.width
+        ? current.ghost.animate([{translate: now === 'none' ? '0px 0px' : now, scale: '1.02'}, {translate: (at.left - current.rect.left) + 'px ' + (at.top - current.rect.top) + 'px', scale: '1'}],
+          {duration: 220, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'forwards'})
+        : current.ghost.animate([{opacity: 0.9}, {opacity: 0}], {duration: 120, fill: 'forwards'});
+      motion.finished.then(done, done);
+    }));
+  }
+  const watch = new MutationObserver(records => {
+    for (const record of records) {
+      const node = record.target;
+      if (record.attributeName === 'class' && node.hasAttribute?.('data-dockkit-tab')) {
+        if (dragging(node) && !drag) start(node);
+        else if (drag && node === drag.chip && !dragging(node)) settle();
+      }
+    }
+    arrange();
+  });
+  watch.observe(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-dockkit-caret']});
+  addEventListener('pointerdown', onDown, true);
+  addEventListener('pointermove', onMove, {capture: true, passive: true});
+  // Before upstream's own release handling (capture), restore the measured boxes. Afterwards,
+  // settle in case the end of upstream's drag was not seen on the tab itself.
+  const end = () => {
+    if (!drag || drag.landing) return;
+    const current = drag;
+    // A transition can still be halfway across a neighbour (including
+    // when the pointer has already returned to its original position).
+    current.releasing = true;
+    rest(true);
+    setTimeout(() => { if (drag === current) settle(); }, 0);
+  };
+  addEventListener('pointerup', end, true);
+  addEventListener('pointercancel', end, true);
+  return () => {
+    watch.disconnect(); style.remove();
+    removeEventListener('pointerdown', onDown, true); removeEventListener('pointermove', onMove, true);
+    removeEventListener('pointerup', end, true); removeEventListener('pointercancel', end, true);
+    if (drag) { cancelAnimationFrame(drag.frame); drag.ghost.remove(); drag = null; }
+    rest(true); unmark();
+    document.documentElement.removeAttribute('data-ft-tab-drag');
+  };
+}
+
 function plainWording() {
+  const inEditableOrContent = el => Boolean(el && (
+    el.isContentEditable
+    || el.closest?.('[data-composer-input],input,textarea,code,pre,blockquote,[data-chat-flow-kind]')
+  ));
+  const rewrite = node => {
+    const parent = node.parentElement;
+    if (!parent) return;
+    const raw = node.data;
+    if (inEditableOrContent(parent)) return;
+    const mapped = WORDING.get(raw.trim());
+    if (mapped && raw !== mapped) node.data = mapped;
+  };
   const swap = root => {
+    if (!root) return;
+    if (root.nodeType === Node.TEXT_NODE) { rewrite(root); return; }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) rewrite(node);
+  };
+  const watch = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'characterData') rewrite(record.target);
+      else for (const node of record.addedNodes) swap(node);
+    }
+  });
+  swap(document.body);
+  watch.observe(document.body, {childList: true, subtree: true, characterData: true});
+  return () => watch.disconnect();
+}
+
+// Upstream owns the timer, its accessible status and the shimmer copy. Replace
+// only the known prefix in this status row, leaving duration and transcript alone.
+function labelRunningStatus(seat, label) {
+  const status = seat.closest('[data-chat-running]').querySelector(':scope > [role=status]');
+  const text = seat.nextElementSibling;
+  for (const root of [status, text]) {
+    if (!root) continue;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = WORDING.get(node.data.trim());
-      if (text) node.data = text;
+      const next = node.data.replace(RUNNING_PREFIX, label);
+      if (node.data !== next) node.data = next;
+    }
+  }
+  for (const copy of text?.querySelectorAll('[data-shimmer-text]') || []) {
+    const raw = copy.getAttribute('data-shimmer-text'), next = raw.replace(RUNNING_PREFIX, label);
+    if (next !== raw) copy.setAttribute('data-shimmer-text', next);
+  }
+}
+
+function runningOrb(getActivity) {
+  let mountFn = null, disposed = false, loading = false, retryAt = 0, attempts = 0;
+  const mounted = new Map();
+  const teardownOne = (host, entry) => {
+    try { entry.ctrl.destroy(); } catch { /* Already torn down. */ }
+    entry.slot.remove();
+    host.removeAttribute('data-ft-orb-active');
+    mounted.delete(host);
+  };
+  const ensureModule = () => {
+    if (disposed || mountFn || loading || Date.now() < retryAt) return;
+    loading = true;
+    const req = attempts === 0 && PREWARM_ORB
+      ? PREWARM_ORB
+      : loadRenderer(attempts === 0 ? '/__agent/ui/navigation/matrix-orb.js' : '/__agent/ui/navigation/matrix-orb.js?retry=' + attempts, 'mountMatrixOrb');
+    attempts++;
+    req.then(mod => {
+      loading = false;
+      if (disposed) return;
+      if (typeof mod?.mountMatrixOrb === 'function') { mountFn = mod.mountMatrixOrb; sync(); }
+      else retryAt = Date.now() + 1500;
+    }, () => {
+      loading = false;
+      retryAt = Date.now() + 1500;
+    });
+  };
+  const sync = () => {
+    if (disposed) return;
+    const hosts = document.querySelectorAll(RUNNING_ICON);
+    const act = getActivity?.() || orbActivity('thinking', 3);
+    for (const [host, entry] of mounted) {
+      if (!host.isConnected || !host.matches(RUNNING_ICON) || entry.slot.parentNode !== host) teardownOne(host, entry);
+      else entry.ctrl.set(act);
+    }
+    if (!mountFn && hosts.length) ensureModule();
+    for (const host of hosts) {
+      labelRunningStatus(host, act.label);
+      if (mounted.has(host)) continue;
+      if (!mountFn) {
+        host.style.setProperty('--ft-orb-pitch', (100 / act.density) + '%');
+        host.style.setProperty('--ft-orb-ink', act.state === 'waiting' ? 'var(--ft-state-warning)' : act.state === 'composing' ? 'var(--ft-state-success)' : 'var(--ft-accent)');
+        continue;
+      }
+      const slot = document.createElement('span');
+      slot.setAttribute('data-ft-matrix-orb-host', '');
+      let ctrl = null;
+      try {
+        ctrl = mountFn(slot, {size: 20, maxDensity: 6, state: act.state, density: act.density, glow: true});
+        if (!slot.querySelector('svg[data-ft-matrix-orb]')) throw Error('matrix orb svg missing');
+        host.append(slot);
+        host.setAttribute('data-ft-orb-active', '');
+        mounted.set(host, {slot, ctrl});
+      } catch {
+        try { ctrl?.destroy?.(); } catch { /* Ignore. */ }
+        slot.remove();
+        host.removeAttribute('data-ft-orb-active');
+      }
     }
   };
-  const watch = new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) swap(node); });
-  swap(document.body);
-  watch.observe(document.body, {childList: true, subtree: true});
-  return () => watch.disconnect();
+  ensureModule();
+  const watch = new MutationObserver(sync);
+  watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-shimmer-text']});
+  const timer = setInterval(sync, 1000);
+  return {
+    sync,
+    stop() {
+      disposed = true;
+      clearInterval(timer);
+      watch.disconnect();
+      for (const [host, entry] of [...mounted]) teardownOne(host, entry);
+    },
+  };
 }
 
 function tileProgress() {
@@ -767,12 +1453,28 @@ function mountManagement(ctx, mode) {
   fundstraceLocale(ctx);
   const tell = type => window.parent.postMessage({type: 'fundstrace-settings:' + type}, parentOrigin);
   const send = (type, payload = {}) => window.parent.postMessage({type: 'fundstrace-schedule:' + type, ...payload}, parentOrigin);
-  function theme(event) {
-    if (event.origin !== parentOrigin || event.source !== window.parent || event.data?.type !== 'fundstrace:surface-theme') return;
-    if (event.data.theme === 'dark' || event.data.theme === 'light') ctx.theme.setTheme(event.data.theme);
+  // In the plugin view the outer dock creates the iframe on behalf of the
+  // feature document. Read that same-origin owner directly, just as in preview.
+  const owner = window.parent;
+  let restoreColors;
+  function theme() {
+    const doc = owner.document;
+    const light = doc.documentElement.dataset.ftTheme === 'light';
+    ctx.theme.setTheme(light ? 'light' : 'dark');
+    restoreColors?.();
+    restoreColors = null;
+    if (!light) return;
+    const style = owner.getComputedStyle(doc.documentElement);
+    const tokens = {};
+    for (const [token,name] of Object.entries(lightRoles)) {
+      const value = style.getPropertyValue('--'+name).trim();
+      if (value && CSS.supports('color',value)) tokens[token]={light:value,dark:value};
+    }
+    restoreColors = ctx.theme.overrideTokens('fundstrace-management',tokens);
   }
-  window.addEventListener('message', theme);
-  ctx.effect(() => () => window.removeEventListener('message', theme), 'fundstrace: manager theme');
+  theme();
+  owner.addEventListener('funds-appearance-change', theme);
+  ctx.effect(() => () => { owner.removeEventListener('funds-appearance-change',theme); restoreColors?.(); }, 'fundstrace: manager theme');
   const shell = document.createElement('style');
   // Only the selected global panel shows; overlays and confirmations stay operable.
   shell.textContent = [
@@ -800,8 +1502,30 @@ function mountManagement(ctx, mode) {
         event.stopImmediatePropagation();
       };
       document.addEventListener('click', guard, true);
-      tell('ready');
-      child.effect(() => () => tell('unavailable'));
+      // Opening the route can precede both the theme presenter and the
+      // plugin inventory. Include the empty and error states, not the skeleton.
+      let paint;
+      const ready = () => {
+        paint = null;
+        const panel = document.querySelector('[data-plugin-panel]');
+        if (!panel || panel.getAttribute('aria-busy') !== 'false' || panel.querySelector('[data-plugin-loading]')) return;
+        const scheme = owner.document.documentElement.dataset.ftTheme;
+        if (scheme && document.documentElement.style.colorScheme !== scheme) return;
+        watch.disconnect();
+        tell('ready');
+      };
+      // The first committed panel can still be idle before the list starts its read.
+      const check = () => { paint ??= requestAnimationFrame(ready); };
+      const watch = new MutationObserver(check);
+      watch.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-busy']});
+      watch.observe(document.documentElement, {attributes:true, attributeFilter:['style']});
+      check();
+      child.effect(() => () => {
+        watch.disconnect();
+        if (paint != null) cancelAnimationFrame(paint);
+        document.removeEventListener('click', guard, true);
+        tell('unavailable');
+      });
     });
     return;
   }

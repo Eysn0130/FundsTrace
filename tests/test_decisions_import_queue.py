@@ -3,11 +3,12 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import time
 
 import pytest
 
 from app import db
-from app.services.decisions import import_columns, import_queue, queue as decision_queue
+from app.services.decisions import import_columns, import_queue, queue as decision_queue, registry
 from test_automatic_table_import import preview
 
 model_runtime = pytest.importorskip("app.services.model_runtime")
@@ -275,8 +276,115 @@ def test_questions_past_the_limit_keep_a_receipt_and_read_nothing(client, make_c
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     monkeypatch.setattr(import_queue, "MAX_ITEMS", 2)
     case = make_case()
-    preview(client, case, NO_DIRECTION)
+    view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
     # One region with three open fields does not fit in two: all three are left out.
     assert attempts(case) == {field: ("undecided", "question_limit")
                               for field in ("direction", "counter_account", "counter_name")}
+    # Their cells show the reason too.
+    assert {(item["field"], item["state"], item["reason"], item["reason_class"])
+            for item in staged(client, case, view).json()["questions"]} == {
+        (field, "undecided", "question_limit", "unfinished") for field in ("direction", "counter_account", "counter_name")}
+
+
+def test_each_planned_question_shows_where_it_stands_with_its_reason_class(client, make_case, models):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    questions = staged(client, case, view).raise_for_status().json()["questions"]
+    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"]) for item in questions}
+    assert shown == {"direction": ("decided", None, None),
+                     "counter_account": ("undecided", "first_abstained", "unfinished"),
+                     "counter_name": ("undecided", "first_abstained", "unfinished")}
+    assert {(item["member_path"], item["header_row"]) for item in questions} == {("table.csv", 1)}
+    # The positions are the ones the receipts and the ask route use.
+    assert {item["position"] for item in questions} == {
+        row["position"] for row in db.q_raw("select position from model_attempts where case_id=?", [case])}
+
+
+def test_a_question_not_yet_answered_is_still_deciding(client, make_case, models, monkeypatch):
+    _, rule = models
+    case = make_case()
+    hold = threading.Event()
+    real = import_columns.answer
+
+    def slow(provider, asked):
+        hold.wait(10)
+        return real(provider, asked)
+
+    monkeypatch.setattr(import_columns, "answer", slow)
+    view = preview(client, case, NO_DIRECTION)
+    try:
+        # The plan is laid out in the background after the preview returns.
+        for _ in range(200):
+            questions = staged(client, case, view).json()["questions"]
+            if questions:
+                break
+            time.sleep(0.05)
+        assert {item["state"] for item in questions} == {"deciding"}
+    finally:
+        hold.set()
+    assert import_queue.settle(client.app, 10)
+    assert {item["state"] for item in staged(client, case, view).json()["questions"]} == {"undecided"}
+
+
+def test_without_a_runtime_there_are_no_questions(client, make_case):
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    assert client.get(url, params={"revision": view["ready_evidence"]["revision"]}).json()["questions"] == []
+
+
+
+def test_a_stale_ending_and_a_failure_show_undecided_until_the_cell_asks_again(client, make_case, models, monkeypatch):
+    _, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    real = import_columns.answer
+    calls = []
+
+    def flaky(provider, asked):
+        calls.append(asked.field)
+        if asked.field == "direction" and len([field for field in calls if field == "direction"]) == 1:
+            raise RuntimeError("synthetic")
+        return real(provider, asked)
+
+    monkeypatch.setattr(import_columns, "answer", flaky)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+
+    def shown():
+        return {item["field"]: (item["state"], item["reason"], item["reason_class"])
+                for item in staged(client, case, view).json()["questions"]}
+    assert shown()["direction"] == ("undecided", "decision_error", "unfinished")
+    # A later binding whose evidence changed while queued ends stale: still the user's ask.
+    [position] = [item["position"] for item in staged(client, case, view).json()["questions"]
+                  if item["field"] == "counter_name"]
+    registry.record(case, "import", position, binding_sha256="f" * 64, outcome="stale", reason="evidence_changed")
+    assert shown()["counter_name"] == ("undecided", "evidence_changed", "unfinished")
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    body = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv", "header_row": 1}
+    assert client.post(url, json={**body, "field": "direction"}).json() == {"queued": True}
+    assert import_queue.settle(client.app, 10)
+    assert shown()["direction"] == ("decided", None, None)
+
+
+def test_import_reasons_keep_their_classes():
+    assert registry.reason_class("heading_not_single_line") == "improvable"
+    assert registry.reason_class("too_many_columns") == "improvable"
+    assert registry.reason_class("no_open_columns") == "undecidable"
+    assert registry.reason_class(import_queue.QUESTION_LIMIT) == "unfinished"
+    assert registry.reason_class("column_already_decided") == "unfinished"
+    assert import_columns.REASONS <= {"heading_not_single_line", "too_many_columns", "no_open_columns",
+                                      "column_already_decided"}
+
+
+def test_another_case_or_revision_has_no_questions(client, make_case, models):
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert import_queue.cells(client.app, case, view["import_id"], "0" * 64) == []
+    assert import_queue.cells(client.app, make_case("Synthetic other"), view["import_id"],
+                              view["ready_evidence"]["revision"]) == []

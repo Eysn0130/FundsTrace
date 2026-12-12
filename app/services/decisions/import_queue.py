@@ -57,11 +57,19 @@ THRESHOLD_BASIS = "bank_bill_template_split_holdout"
 REVIEW_MEASURED = False
 
 QUESTION_LIMIT = "question_limit"
-registry.register_reasons(import_columns.REASONS | {QUESTION_LIMIT})
+# Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
+# heading or that many columns is a missing tool: improvable. A region with no
+# undecided column left has none for the field: the original cannot settle it.
+# The question limit is a budget, and a column decided meanwhile was not asked: unfinished.
+registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
+registry.register_reasons({"no_open_columns"}, kind="undecidable")
+registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
 
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
 _plans: dict[str, tuple[int, str, dict]] = {}
+# The cells of the same preview left out past the question limit: (case, revision, {key: position}).
+_skipped: dict[str, tuple[int, str, dict]] = {}
 _plans_lock = threading.Lock()
 _scheduled: list[threading.Thread] = []
 _scheduled_lock = threading.Lock()
@@ -262,7 +270,8 @@ def plan(case_id, import_id, preview):
         entry = regions[(member, header)]
         if len(asks) + len(fields) > MAX_ITEMS:
             # Past the limit nothing is read; each open field keeps a receipt with its reason.
-            skipped += [f"{revision[:12]}:{members.index(member)}:{header}:{field}" for field in fields]
+            skipped += [(f"{revision[:12]}:{members.index(member)}:{header}:{field}", (member, header, field))
+                        for field in fields]
             continue
         later = [row for (other, row) in regions if other == member and row > header]
         last = min(later) - 1 if later else extent.get(member, max(entry["scope"]["sample_rows"], default=header))
@@ -414,10 +423,14 @@ def enqueue(app, case_id, import_id, preview):
                 _plans[import_id] = (int(case_id), revision, items)
             else:
                 _plans.pop(import_id, None)
+            if skipped:
+                _skipped[import_id] = (int(case_id), revision, {key: position for position, key in skipped})
+            else:
+                _skipped.pop(import_id, None)
     _prune(case_id)
     if not current:
         return 0
-    for position in skipped:
+    for position, _key in skipped:
         registry.record(case_id, DOMAIN, position, outcome="undecided", reason=QUESTION_LIMIT,
                         binding_sha256=sha256(f"{DOMAIN}:{position}:{QUESTION_LIMIT}".encode()).hexdigest())
     return sum(queue.submit(item) for item in items.values())
@@ -470,6 +483,45 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
     if item is None:
         raise ServiceError(404, "column_question_unavailable", "该映射格当前没有待问的原列用途，请重新预览")
     return for_app(app).submit(item, front=True)
+
+
+# How the original mapping cell shows a planned question: still being decided
+# (queued, running or not yet answered), decided (an answer is staged or frozen),
+# or undecided (the attempt ended without one, with its reason and class).
+DECIDING, DECIDED, UNDECIDED = "deciding", "decided", "undecided"
+
+
+def cells(app, case_id, import_id, revision):
+    """The planned questions of this preview revision and where each stands."""
+    with _plans_lock:
+        owner, bound, items = _plans.get(import_id, (None, None, {}))
+        left = _skipped.get(import_id, (None, None, {}))
+    planned = {key: item.position for key, item in items.items()} if (owner, bound) == (int(case_id), revision) else {}
+    if left[:2] == (int(case_id), revision):
+        planned.update(left[2])
+    if not planned:
+        return []
+    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
+    staged = {row["position"] for row in db.q_raw(
+        """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
+        [int(case_id), import_id, revision])}
+    found = registry.latest(case_id, DOMAIN, planned.values())
+    shown = []
+    for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
+        cell = {"position": position, "member_path": member_path, "header_row": header_row, "field": field,
+                "state": DECIDING, "reason": None, "reason_class": None}
+        outcome, reason = found.get(position, (None, None))
+        if position in queued:
+            pass
+        elif position in staged or outcome == "adopted":
+            # A staged answer stands even where a later binding ended without one.
+            cell["state"] = DECIDED
+        elif outcome is not None:
+            # Every other ending: a failed or stale question may be asked again at the cell,
+            # a settled one (or one past the limit) is the user's own choice there.
+            cell.update(state=UNDECIDED, reason=reason, reason_class=registry.reason_class(reason))
+        shown.append(cell)
+    return shown
 
 
 def pending(case_id, import_id, revision):
@@ -535,6 +587,13 @@ def _prune(case_id):
             with _plans_lock:
                 if _plans.get(import_id, (None, None))[1] == bound:
                     del _plans[import_id]
+    with _plans_lock:
+        left = [(import_id, bound) for import_id, (owner, bound, _keys) in _skipped.items() if owner == int(case_id)]
+    for import_id, bound in left:
+        if not _live(case_id, import_id, bound):
+            with _plans_lock:
+                if _skipped.get(import_id, (None, None))[1] == bound:
+                    del _skipped[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
         if not _live(case_id, row["import_id"], row["preview_revision"]):

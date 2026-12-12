@@ -21,7 +21,11 @@ test('opening the Agent removes Harness homes left by deleted or recreated cases
   startHost.purge = async list => { purged.push(list.map(c => c.id + '-' + c.created_at).sort()); };
   const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
   try {
+    assert.equal(await gateway.prewarm('2'),true);
+    assert.deepEqual(purged,[], 'preparing the startup page must not remove any case homes');
     await gateway.open(7, '2');
+    assert.equal(started.length,1,'the first window adopts the prewarmed host');
+    assert.equal(purged.length,1,'only the formal open performs cleanup');
     assert.deepEqual(purged.at(-1), ['1-a', '2-b']);
     assert.equal(started.at(-1).caseKey, '2-b');
     // Case 2 deleted, case 1 recreated with the same id: neither old incarnation stays live.

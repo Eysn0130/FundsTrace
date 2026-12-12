@@ -489,7 +489,9 @@
     <div class="batch-menu node-menu" id="nodeMenu" role="menu" aria-label="账户操作" hidden><button id="ndRemove" type="button" role="menuitem">从图谱移出</button></div>
   </aside>
 </main>
-</div><iframe id="casesFrame" title="案件与导入" hidden></iframe><iframe id="analysisFrame" title="全案分析" hidden></iframe></div></div>
+</div><iframe id="casesFrame" title="案件与导入" hidden></iframe><iframe id="analysisFrame" title="全案分析" hidden></iframe>
+<div id="pageOpening" role="status" hidden><div class="ft-loading-mark"><span>正在打开页面</span></div><span>页面响应较慢，可先返回主页</span></div>
+</div></div>
 <div hidden id="legacyActions">  <nav class="workspace-actions" aria-label="案件数据与分析">
     <button type="button" class="btn small primary" id="btnImport" aria-label="导入流水" title="导入流水"><img class="ui-icon" src="/static/ui-icons/upload.svg" alt=""><span class="header-action-label">导入流水</span></button>
     <button type="button" class="btn small" id="btnExportActions" aria-label="导出" title="导出当前画布或流水" data-action-dialog="exportActions" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/file-export.svg" alt=""><span class="header-action-label">导出</span></button>
@@ -767,7 +769,6 @@
   <button type="button" class="btn small" id="investigationKeep" aria-describedby="investigationFrame">应用此帧</button>
   <button type="button" class="btn small" id="investigationStop">结束预览</button>
 </section>
-<div id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
 <script src="/static/money.js?v=1"></script>
 <script src="/static/graph-layout.js?v=canvas-investigation-1"></script>
 <script src="/static/graph-layout-quality.js?v=canvas-investigation-1"></script>
