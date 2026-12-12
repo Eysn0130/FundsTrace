@@ -166,9 +166,15 @@ def _record_row(row, columns):
     return False
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     if first is None:
         return {}
+    # A verified merged heading such as 收支发生额(分) already binds
+    # its scale to the children inside that physical merge. Never apply it
+    # to the whole worksheet, nor suppress neighbouring unit declarations.
+    bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
+             if proof["version"] == 2 and proof["status"] == "verified"
+             for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
     claims = []
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
@@ -182,7 +188,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos == first + 1 or not row or included is not None and pos not in included:
             continue
         for col, cell in enumerate(row, 1):
-            if col in endpoint_notes.get(pos, ()):
+            if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
                 continue
             value = source._raw(cell)
             # The closed transaction-time statement has its own row consumer.
