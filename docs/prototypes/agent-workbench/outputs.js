@@ -681,9 +681,11 @@
     if (!annotationPage || nav.page !== 'outputs' || frame.hidden) return;
     const {kind,resource} = annotationPage;
     const target = dock().annotationTarget();
-    const items = (target?.draft.items() || []).filter(item => item.source.kind === kind && item.source.resource === resource);
+    const draft = target?.draft.items() || [];
+    const nextNumber = Math.max(0,...draft.map(item=>item.number))+1;
+    const items = draft.filter(item => item.source.kind === kind && item.source.resource === resource);
     frame.contentWindow.postMessage({type:'fundstrace-preview:annotations',kind,resource,
-      context:target?.context || '',items},location.origin);
+      context:target?.context || '',items,nextNumber,atLimit:draft.length>=64},location.origin);
     if (pendingLocate && pendingLocate.context !== target?.context) pendingLocate = null;
     if (pendingLocate?.resource === resource && items.some(item => item.id === pendingLocate.id)) {
       frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-reveal',...pendingLocate},location.origin);
@@ -722,7 +724,7 @@
       return;
     }
     const annotationPage = annotationPages.get(frame);
-    if (data?.type === 'fundstrace-preview:annotate' || data?.type === 'fundstrace-preview:annotation-focus') {
+    if (data?.type === 'fundstrace-preview:annotate' || data?.type === 'fundstrace-preview:annotation-change') {
       const target = dock().annotationTarget();
       if (!target || target.context !== data.context || frame.hidden || !annotationPage) {
         updateAnnotations(); return;
@@ -734,13 +736,17 @@
         const shown = dock().annotationTarget(true);
         const image = (frame === caseFrame && data.source.kind === 'file') ||
           (frame === toolsFrame && data.source.kind === 'web') ? data.image : null;
-        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'comment' && !data.comment,image);
-      } else if (data.type === 'fundstrace-preview:annotation-focus' &&
+        ok = shown?.context === data.context && shown.draft.add(data.source,data.comment || '',data.action === 'quote',image);
+      } else if (data.type === 'fundstrace-preview:annotation-change' &&
           target.draft.items().some(item => item.id === data.id && item.source.resource === annotationPage.resource && item.source.kind === annotationPage.kind)) {
-        const shown = dock().annotationTarget(true);
-        ok = shown?.context === data.context && shown.draft.show(data.id);
+        if ((data.action==='edit' && typeof data.comment==='string') || data.action==='delete') {
+          ok = target.draft.change(data.id,data.previous,data.action==='delete' ? null : data.comment);
+        }
       }
-      if (!ok) window.FundsFeedback?.notify?.({scope:caseContext(),title:'当前会话无法添加或打开这条注释',severity:'warning'});
+      if (data.request) {
+        frame.contentWindow.postMessage({type:'fundstrace-preview:annotation-result',request:data.request,context:target.context,ok},location.origin);
+      }
+      if (!ok && !data.request) window.FundsFeedback?.notify?.({scope:caseContext(),title:'当前会话无法添加或打开这条注释',severity:'warning'});
       return;
     }
     if (event.data?.type === 'fundstrace-preview:escape') leave();

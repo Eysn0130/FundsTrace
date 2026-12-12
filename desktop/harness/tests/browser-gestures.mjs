@@ -74,6 +74,8 @@ try {
   const computed=await inspector.innerText();
   assert.match(computed,/#175CD3/);
   assert.match(computed,/12px 18px/);
+  assert.match(computed,/圆角\s*9px/);
+  assert.match(computed,/字重\s*600/);
   assert.match(await menu.locator('code').innerText(),/button/);
   await menu.getByRole('button',{name:'返回子元素'}).click();
   await inspector.getByText('span',{exact:true}).waitFor();
@@ -81,8 +83,29 @@ try {
   await inspector.getByText('button',{exact:true}).waitFor();
   assert.equal(await web.locator('button').getAttribute('data-clicked'),null);
   await menu.getByRole('button',{name:'写注释'}).click();
-  await detail.getByRole('textbox').fill('请核对这个按钮');
-  await detail.getByRole('button',{name:'保存'}).click();
+  const field=preview.getByRole('textbox',{name:'注释内容'});
+  await field.waitFor({timeout:3000});
+  assert.ok(await field.evaluate(el=>document.hasFocus() && document.activeElement===el));
+  await page.keyboard.insertText('请核对这个按钮');
+  assert.equal(await chat.locator('[data-composer-chip=fundstrace-annotations]').count(),0);
+  // A temporarily busy draft may reject the insertion. Keep the entire
+  // comment for retry without introducing a placeholder in the draft.
+  await page.evaluate(()=>{
+    const draft=window.agentPreviewDock.annotationTarget().draft;
+    const original=draft.add;
+    draft.add=()=>{ draft.add=original; return false; };
+  });
+  await preview.getByRole('button',{name:'确认注释'}).click();
+  await preview.getByText('草稿暂时无法接收，请重试。',{exact:true}).waitFor({timeout:5000});
+  await preview.locator('.ft-ref-editor textarea:read-write').waitFor({timeout:3000});
+  assert.equal(await field.inputValue(),'请核对这个按钮');
+  assert.equal(await chat.locator('[data-composer-chip=fundstrace-annotations]').count(),0);
+  await preview.getByRole('button',{name:'确认注释'}).click();
+  const chip=chat.getByRole('button',{name:'1 条注释',exact:true});
+  await chip.waitFor();
+  assert.equal(await detail.isVisible(),false,'a new comment stays in the preview until the count is opened');
+  await chip.click();
+  await detail.getByText('请核对这个按钮',{exact:true}).waitFor();
   await detail.getByText('元素与样式').click();
   assert.match(await detail.innerText(),/#175CD3/);
   await preview.getByRole('button',{name:'引用 1',exact:true}).waitFor();
@@ -94,6 +117,7 @@ try {
   await preview.locator('.ft-ref-measure:visible').waitFor();
   await page.mouse.up();
   await menu.getByRole('button',{name:'引用到对话'}).click();
+  await chat.getByRole('button',{name:'2 条注释',exact:true}).click();
   const image=detail.getByRole('img',{name:'选区预览'});
   await image.waitFor();
   const pixels=await image.evaluate(async img=>{
@@ -109,6 +133,7 @@ try {
   await detail.getByRole('button',{name:'附上选区图'}).click();
   await detail.getByRole('button',{name:'移除选区图'}).waitFor();
   await composer.focus(); await composer.press('End'); await composer.pressSequentially('FT-WEB-PICK');
+  await chat.locator('[data-conversation-variant=main] [data-composer-card] button[class*="_primary"]:enabled').first().waitFor();
   await composer.press('Enter');
   await chat.getByText('网页检查与框选图均已收到',{exact:true}).waitFor();
   await preview.locator('.ft-ref-pin').first().waitFor({state:'detached'});

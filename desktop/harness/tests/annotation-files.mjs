@@ -52,8 +52,11 @@ data+=b'trailer\\n<< /Size 6 /Root 1 0 R >>\\nstartxref\\n%d\\n%%%%EOF'%start
 const chat = page.frameLocator('#agentPreviewDock iframe:not([hidden])').first().frameLocator('.harness-live');
 const detail=chat.locator('.ft-annotation-detail');
 async function note(text) {
-  await detail.getByRole('textbox',{name:'注释内容'}).fill(text);
-  await detail.getByRole('button',{name:'保存'}).click();
+  const field=frame.getByRole('textbox',{name:'注释内容'});
+  await field.waitFor({timeout:4000});
+  assert.ok(await field.evaluate(el=>document.hasFocus() && document.activeElement===el));
+  await page.keyboard.insertText(text);
+  await frame.getByRole('button',{name:'确认注释'}).click();
 }
 await page.evaluate(()=>window.FundsAgentOutputs.refresh(true));await delay(400);
 async function open(name){await page.evaluate(([n,id])=>window.FundsAgentOutputs.openTarget({address:'dsh-resource://file/session/'+id+'/'+encodeURIComponent(n),sessionId:id}),[name,sessionId]);
@@ -70,9 +73,43 @@ await frame.getByRole('button',{name:'写注释'}).click({timeout:6000});
 await note('来源批注');
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===1);const ref=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items()[0]);
 assert.equal(ref.source.excerpt,'A distinct synthetic');
+// Use the native file input in both themes. A reference must share the file
+// rail, never appear twice or replace unrelated uploaded files.
+const attachments=chat.locator('[data-conversation-variant=main] [data-slot="conversation.input.attachments"]');
+await chat.locator('input[type=file]').first().setInputFiles([path.join(work,'quote.md'),path.join(work,'pages.pdf')]);
+const tiles=attachments.locator('[class*="_card"],.ft-note-tile');
+await tiles.nth(2).waitFor({timeout:10000});
+for (const theme of ['light','dark']) {
+  await page.evaluate(theme=>window.FundsAppearance.save({...window.FundsAppearance.get(),theme}),theme);
+  await chat.locator('html[data-ft-theme="'+theme+'"]').waitFor({state:'attached',timeout:5000});
+  const boxes=await tiles.evaluateAll(nodes=>nodes.map(el=>{
+    const style=getComputedStyle(el), box=el.getBoundingClientRect();
+    return {x:box.x,y:box.y,width:box.width,height:box.height,fill:style.backgroundColor,border:style.boxShadow,
+      face:getComputedStyle(el.closest('[data-composer-card]')).backgroundColor};
+  }));
+  assert.equal(boxes.length,3);
+  for (const [i,box] of boxes.entries()) {
+    assert.equal(box.width,56);assert.equal(box.height,56);
+    assert.equal(box.y,boxes[0].y);assert.equal(box.x,boxes[0].x+i*64);
+    assert.equal(box.fill,boxes[0].fill);assert.equal(box.border,boxes[0].border);
+    assert.notEqual(box.fill,box.face);assert.notEqual(box.border,'none');
+  }
+  assert.equal(await chat.locator('[data-composer-input] [data-composer-chip=fundstrace-annotations]').isVisible(),false);
+}
+await attachments.locator('.ft-note-tile').click({position:{x:3,y:28}});
+await detail.getByRole('button',{name:'编辑注释'}).waitFor({timeout:5000});
+await page.keyboard.press('Escape');
+await attachments.getByRole('button',{name:'移除文件 quote.md'}).click();
+await attachments.getByRole('button',{name:'移除文件 pages.pdf'}).click();
+await attachments.getByRole('button',{name:'1 条注释',exact:true}).waitFor();
 await frame.getByRole('button',{name:'引用 1'}).focus();await frame.getByRole('tooltip').filter({hasText:'来源批注'}).waitFor();
 await frame.getByRole('button',{name:'引用 1'}).click();
-await detail.locator('article[aria-current=true]').getByText('来源批注',{exact:true}).waitFor();
+const inline=frame.getByRole('textbox',{name:'注释内容'});
+assert.equal(await inline.inputValue(),'来源批注');
+await inline.fill('这次修改不保存');
+await inline.press('Escape');
+await attachments.getByRole('button',{name:'1 条注释',exact:true}).click();
+await detail.getByText('来源批注',{exact:true}).waitFor();
 await detail.getByRole('button',{name:'定位',exact:true}).click();
 await frame.waitForFunction(()=>document.activeElement?.matches('.ft-ref-pin'));
 frame=await open('grid.csv');
@@ -110,7 +147,7 @@ for (const [index,expected] of ['37.5%','000042','仅显示标签','2024-01-01']
 }
 await excel.locator('.luckysheet-sheets-item-name').filter({hasText:'乙组'}).click();
 await excel.locator('.luckysheet-sheets-item-active').filter({hasText:'乙组'}).waitFor();
-await chat.getByText('6 条注释',{exact:true}).hover();
+await chat.getByRole('button',{name:'6 条注释',exact:true}).click();
 await detail.locator('article').last().getByRole('button',{name:'定位'}).click();
 await excel.locator('.luckysheet-sheets-item-active').filter({hasText:'甲组'}).waitFor();
 await frame.locator('.ft-ref-pin[aria-label="引用 6"]:focus').waitFor();
@@ -120,6 +157,9 @@ await delay(450);
 const p=await pdf.boundingBox();
 await page.mouse.move(p.x+100,p.y+220);await page.mouse.down();await page.mouse.move(p.x+210,p.y+255,{steps:6});await page.mouse.up();
 await frame.getByRole('button',{name:'写注释'}).click({timeout:7000});
+await note('查看这个区域');
+await chat.getByRole('button',{name:'7 条注释',exact:true}).click();
+await detail.locator('article').last().getByRole('button',{name:'编辑注释'}).click();
 const selectedImage = detail.getByRole('img',{name:'选区预览'});
 await selectedImage.waitFor({timeout:6000});
 assert.ok(await selectedImage.evaluate(async img=>{await img.decode();return img.naturalWidth > 0 && img.naturalHeight > 0;}));
@@ -133,7 +173,8 @@ assert.ok(controlsVisible,'the selected region preview must leave both comment a
 await detail.getByRole('button',{name:'附上选区图'}).click();
 await detail.getByRole('button',{name:'移除选区图'}).click({timeout:6000});
 await detail.getByRole('button',{name:'附上选区图'}).click();
-await note('查看这个区域');
+assert.equal(await detail.getByRole('textbox',{name:'注释内容'}).inputValue(),'查看这个区域');
+await detail.getByRole('button',{name:'保存'}).click();
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1)?.source.resource.endsWith('pages.pdf'));
 const region=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);
 assert.match(region.location,/第 1 页/);assert.equal(JSON.parse(region.locator).type,'region');
@@ -143,7 +184,8 @@ const line=await pdfText.boundingBox();
 await page.mouse.move(line.x+0.4,line.y+line.height/2);await page.mouse.down();
 await page.mouse.move(line.x+line.width-0.2,line.y+line.height/2,{steps:14});await page.mouse.up();
 await frame.getByRole('button',{name:'引用到对话'}).click();
-await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1)?.source.excerpt.startsWith('Synthetic file text'));
+await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===8);
+assert.match(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items().at(-1).source.excerpt),/^Synthetic file text/);
 const composer=chat.locator('[data-conversation-variant=main] [data-composer-input]').first();
 await composer.click();await composer.press('End');await composer.pressSequentially('FT-FILE-ANNOTATION');await composer.press('Enter');
 await chat.getByText('文件选区送达 11111111',{exact:true}).waitFor({timeout:30000});

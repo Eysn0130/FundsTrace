@@ -61,7 +61,8 @@ function hitTest(mode, x, y, path, appOrigin, textNodes, level) {
     result.inspection={tag,box:result.box,level,canAscend:level<4 && !!allowed(element.parentElement),selector,insets,
       color:style.color.slice(0,100),backgroundColor:style.backgroundColor.slice(0,100),
       font:(style.fontSize+' '+style.fontFamily.split(/[?#]/,1)[0]).slice(0,160),
-      padding:style.padding.slice(0,100),margin:style.margin.slice(0,100)};
+      padding:style.padding.slice(0,100),margin:style.margin.slice(0,100),
+      radius:style.borderRadius.slice(0,100),weight:style.fontWeight.slice(0,16)};
     if (mode==='hover') return result;
   }
   globalThis.ftReferenceResize.observe(element);
@@ -115,7 +116,8 @@ function hitTest(mode, x, y, path, appOrigin, textNodes, level) {
     return {...result,clipped:true};
   const excerpt=String((filtered ? displayed.join(' ') : element.innerText) || (element.localName==='img' && element.getAttribute('alt')) || '').trim();
   if (excerpt.length>4000) return {...result,tooLarge:true};
-  return {...result, title, path:indices, excerpt, textNodes:filtered ? included : undefined};
+  const excerptKind = !excerpt ? 'tag' : element.localName==='img' ? 'alt' : 'text';
+  return {...result, title, path:indices, excerpt, excerptKind, textNodes:filtered ? included : undefined};
 }
 
 // Only the two trusted owner documents can supply the offset into the owned
@@ -323,7 +325,7 @@ export async function inspectBrowserPoint(contents, toolsUrl, request, active) {
     }
     if (!validPath(answer.path) || typeof answer.excerpt!=='string' || answer.excerpt.length>4000) return null;
     const fingerprint=createHash('sha256').update(answer.tag+'\n'+answer.excerpt).digest('hex');
-    return {...answer.inspection,title:answer.title || actual.hostname,resource:actual.origin+actual.pathname,documentKey,fingerprint,path:answer.path,excerpt:answer.excerpt,textNodes:answer.textNodes};
+    return {...answer.inspection,title:answer.title || actual.hostname,resource:actual.origin+actual.pathname,documentKey,fingerprint,path:answer.path,excerpt:answer.excerpt,excerptKind:answer.excerptKind,textNodes:answer.textNodes};
   } catch { return null; }
   finally {
     if (session) await debug.sendCommand('Target.detachFromTarget',{sessionId:session}).catch(()=>{});

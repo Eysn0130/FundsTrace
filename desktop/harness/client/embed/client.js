@@ -821,7 +821,7 @@ function mirrorAppearance() {
 // confirmed capsule and tells the panel where its top edge is, so the case/canvas row sits on it.
 function composerSkin(ctx, getActivity) {
   const C = 'html[data-ft-embed=""] [data-composer-card]';
-  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
+  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > :not(.ft-note-seat:empty)),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
   style.textContent = [
     // The maintainer dropped upstream's usage row (turns/steps/speed, tokens/cache, context ring) under the capsule
@@ -984,7 +984,12 @@ function composerSkin(ctx, getActivity) {
 function attachmentTiles() {
   const A = 'html[data-ft-embed=""] [data-composer-card] [data-slot="conversation.input.attachments"]';
   const card = `${A} [class*="_card"]`, image = `${A} [class*="_imageItem"]`;
+  const tile = `${A} :is([class*="_card"],.ft-note-tile)`;
+  const row = `${A}:has(.ft-note-tile)`;
   const rules = [
+    `${A}{--ft-tile-face:color-mix(in srgb,var(--ft-text-primary) 7%,var(--ft-composer-face));--ft-tile-line:color-mix(in srgb,var(--ft-text-primary) 20%,var(--ft-composer-face))}`,
+    `${row}{display:flex!important;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:6px 1px 4px;margin:0 0 0 -6px}`,
+    `${row} > [class*="_rail"],${row} > [class*="_rail"] > [class*="_root"],${row} [role=group][class*="_rail"]{display:contents!important}`,
     '@property --ft-tile{syntax:"<integer>";inherits:true;initial-value:0}',
     '@keyframes ft-tile-read{from{--ft-tile:0}to{--ft-tile:99}}',
     `${A} > [class*="_rail"]{padding:6px 1px 4px!important;margin:0 0 0 -6px!important}`,
@@ -993,8 +998,8 @@ function attachmentTiles() {
     `${A} [role=group][class*="_rail"]{gap:8px!important;flex-wrap:wrap!important;overflow:visible!important}`,
     `${A} [class*="_arrow"]{display:none!important}`,
     `${A} [class*="_item"]{height:56px!important}`,
-    `${card}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
-      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
+    `${tile}{position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
+      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);overflow:hidden}',
     // Upstream's own file-type glyph (FileTypeIcon), only sized to the tile.
     `${card} [class*="_icon"]{width:24px!important;height:24px!important}`,
     `${card} [class*="_icon"] > svg{width:24px!important;height:24px!important}`,
@@ -1018,15 +1023,15 @@ function attachmentTiles() {
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]) [class*="_remove"]{opacity:0!important;filter:blur(2px)}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within) [class*="_remove"]{opacity:1!important;filter:none}`,
     `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within)::before{opacity:0}`,
-    `${A} [class*="_remove"]{display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
-    `${A} [class*="_remove"] svg{width:10px!important;height:10px!important}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon){display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
+    `${A} :is([class*="_remove"],.ft-note-tile .ft-note-icon) svg{width:10px!important;height:10px!important}`,
     `${card}:has([class*="_metaFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important}`,
     `${image}{width:56px!important;height:56px!important}`,
-    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-border)}`,
+    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line)}`,
     `${image} [class*="_remove"]{color:#fff!important;background:#222a3580!important}`,
     `${image} [class*="_progressTrack"]{left:6px!important;right:6px!important;bottom:4px!important}`,
     // A failed image looks like a failed file tile: plain tile, red text inside, remove button showing; clicking it still retries.
-    `${image} [class*="_thumbnailFailed"]{position:relative;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);cursor:pointer}`,
+    `${image} [class*="_thumbnailFailed"]{position:relative;background:var(--ft-tile-face)!important;box-shadow:inset 0 0 0 1px var(--ft-tile-line);cursor:pointer}`,
     `${image} [class*="_thumbnailFailed"] :is(img,[class*="_failureGlyph"]){display:none!important}`,
     `${image} [class*="_thumbnailFailed"]::before{content:"读取失败";position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
     `${image}:has([class*="_thumbnailFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important}`,

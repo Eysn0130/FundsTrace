@@ -171,8 +171,9 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const card=el('div','ft-ref-inspector');
   const tag=el('span',''), size=el('span',''), color=el('span',''), font=el('span','');
   const background=el('span',''), padding=el('span',''), margin=el('span','');
+  const radius=el('span',''), weight=el('span','');
   card.append(tag,size,el('span','','颜色'),color,el('span','','背景'),background,el('span','','字体'),font,
-    el('span','','内边距'),padding,el('span','','外边距'),margin);
+    el('span','','内边距'),padding,el('span','','外边距'),margin,el('span','','圆角'),radius,el('span','','字重'),weight);
   const measure=el('span','ft-ref-measure');
   measure.hidden=true;
   card.hidden=true;
@@ -210,6 +211,35 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   quote.type=comment.type='button'; actions.append(quote,comment);
   menu.append(pathRow,actions);
   menu.setAttribute('role','group');menu.setAttribute('aria-label','选区操作');
+  // Compose locally. Until confirmation there is no draft token, attachment or allocated number.
+  const editor=el('dialog','ft-ref-editor'), field=el('textarea',''), confirm=el('button','');
+  const controlsRow=el('div','ft-ref-edit-actions');
+  const discard=el('button','ft-ref-delete'), cancel=el('button','ft-ref-cancel','取消');
+  discard.type=cancel.type='button';
+  discard.title='删除注释';discard.setAttribute('aria-label','删除注释');
+  const trash=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const glyph=document.createElementNS(trash.namespaceURI,'use');
+  glyph.setAttribute('href','/__agent/ui/navigation/art/icons.svg#i-trash');
+  trash.setAttribute('aria-hidden','true');trash.append(glyph);discard.append(trash);
+  const warning=el('span','ft-ref-warning');
+  warning.setAttribute('role','alert');
+  const previewPin=el('span','ft-ref-pending');
+  previewPin.hidden=true;
+  previewPin.setAttribute('aria-hidden','true');
+  editor.setAttribute('aria-label','写注释');
+  editor.popover='auto';
+  field.rows=1; field.maxLength=4096; field.autofocus=true;
+  field.placeholder='添加可选评论…';
+  field.setAttribute('aria-label','注释内容');
+  confirm.type='button'; confirm.title='确认注释 (Enter)';
+  confirm.setAttribute('aria-label','确认注释');
+  const check=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  check.setAttribute('viewBox','0 0 20 20'); check.setAttribute('aria-hidden','true');
+  const tick=document.createElementNS(check.namespaceURI,'path');
+  tick.setAttribute('d','M4 10.5 8.5 15 16 5');
+  check.append(tick);
+  controlsRow.append(discard,cancel,confirm);
+  editor.append(field,controlsRow,warning);layer.append(previewPin,editor);
   // Built-in binary previews supply the very bytes they render. A
   // higher-priority entry delegates to that same registered component, with
   // its locale and limits, retaining the bytes only for its mounted occurrence.
@@ -288,14 +318,25 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const controls = new Map(), buttons = new Map();
   const webInfo = new WeakMap();
   const bytesOf=root=>previewBytes.get(root.querySelector('[data-ft-byte-body]'));
-  let tipOwner=null;
+  let tipOwner=null, leaveTip;
   function dismissTip() {
+    clearTimeout(leaveTip);
     tipOwner?.removeAttribute('aria-describedby');
+    delete tip.dataset.comment;
     tipOwner=null; tip.hidden=true;
   }
   let active = null, context = '', items = [], pending = null, picking = null, drag = null;
   let renderFrame = 0, sweepFrame = 0, hoverToken = 0, webUpdate = 0, selectionContext = '', held = null;
+  let nextNumber=1, atLimit=false;
   function hideMenu() {
+    if (pending?.writing) {
+      previewPin.hidden=true;
+      CSS.highlights.delete('ft-reference');
+      if (editor.matches(':popover-open')) editor.hidePopover();
+      field.readOnly=discard.disabled=confirm.disabled=false;
+      field.value=warning.textContent='';
+      if (pending.selection) window.getSelection()?.removeAllRanges();
+    }
     pending=null;
     menu.hidden=true;
     if (card.parentElement===menu) layer.append(card);
@@ -354,7 +395,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       beside(tip,rect);
       return;
     }
-    pending={source:{...active.source,title:capture.title || active.source.title,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root,bytes:bytesOf(active.root),selection:capture.loc.type==='text',
+    pending={rect,source:{...active.source,title:capture.title || active.source.title,location:capture.location,excerpt:capture.excerpt,locator:JSON.stringify(capture.loc)},context,root:active.root,bytes:bytesOf(active.root),selection:capture.loc.type==='text',
       element:capture.element, origin:capture.origin, point:capture.point, image:capture.image};
     pathRow.hidden=!capture.element;
     if (capture.element) {
@@ -382,77 +423,189 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       }
     }
   }
-  for (const [button, action] of [[quote,'quote'],[comment,'comment']]) {
+  function positionEditor() {
+    if (!pending?.writing || !editor.matches(':popover-open')) return;
+    if (pending.pin) {
+      beside(editor,rectOf(pending.pin),'center',8);
+      return;
+    }
+    const rect=pending.rect, bounds=rectOf(active.root);
+    const x=Math.max(6,Math.min(innerWidth-previewPin.offsetWidth-6,rect.right));
+    const y=Math.max(bounds.top,rect.top-previewPin.offsetHeight-2);
+    align(previewPin,x,y);
+    const gap=6;
+    const top=y-editor.offsetHeight-gap;
+    const below=rect.bottom+gap;
+    const fitsAbove=top>=bounds.top+gap;
+    const preferTop=fitsAbove || below+editor.offsetHeight>innerHeight-gap;
+    const left=x+(previewPin.offsetWidth-editor.offsetWidth)/2;
+    align(editor,Math.max(gap,Math.min(innerWidth-editor.offsetWidth-gap,left)),
+      Math.max(gap,Math.min(innerHeight-editor.offsetHeight-gap,preferTop ? top : below)));
+  }
+  function writeComment() {
+    pending.writing=true;
+    menu.hidden=true;
+    const item=pending.original;
+    editor.toggleAttribute('data-edit',!!item);
+    editor.setAttribute('aria-label',item ? '编辑注释' : '写注释');
+    discard.hidden=cancel.hidden=!item;
+    confirm.setAttribute('aria-label',item ? '保存' : '确认注释');
+    confirm.title=item ? '保存 (Enter)' : '确认注释 (Enter)';
+    confirm.replaceChildren(item ? '保存' : check);
+    field.value=item?.comment || '';
+    previewPin.textContent=String(nextNumber);
+    previewPin.hidden=!!item;
+    if (pending.selection && window.getSelection()?.rangeCount) {
+      CSS.highlights.set('ft-reference',new Highlight(window.getSelection().getRangeAt(0).cloneRange()));
+    }
+    editor.showPopover();
+    field.setSelectionRange(field.value.length,field.value.length);
+    positionEditor();
+  }
+  function editPin(pin) {
+    const item=pin?.ftItem;
+    if (!item || !shown() || !items.includes(item) || pin.hidden) return;
+    dismissTip(); hideMenu();
+    pending={root:active.root,context,pin,original:item};
+    writeComment();
+  }
+  cancel.addEventListener('click',hideMenu,{signal});
+  discard.addEventListener('click',()=>{
+    if (pending?.pin && validSelection()) void submit('delete',null);
+  },{signal});
+  editor.addEventListener('toggle',()=>{
+    if (!editor.matches(':popover-open') && pending?.writing) hideMenu();
+  },{signal});
+  // The preview, the canvas and the Agent use separate browsing contexts.
+  const cancelOutside=()=>{if (pending?.writing && !pending.request) hideMenu();};
+  window.addEventListener('blur',cancelOutside,{signal});
+  window.parent.document.addEventListener('pointerdown',cancelOutside,{capture:true,signal});
+  field.addEventListener('input',positionEditor,{signal});
+  field.addEventListener('keydown',event=>{
+    if (event.isComposing || event.keyCode===229) return;
+    if (event.key==='Enter' && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) confirm.click();
+    }
+  },{signal});
+  for (const button of [quote,comment]) {
     button.addEventListener('pointerdown', event => event.preventDefault(), {signal});
-    button.addEventListener('click', async event => {
-      if (!event.isTrusted || !pending || !shown() || pending.root !== active.root || pending.context !== context) return;
-      const selected=pending, source={...pending.source};
-      const loc=JSON.parse(source.locator), bytes=selected.bytes;
-      if (selected.root.matches(BROWSER)) {
-        const match=await inspect(selected.root,'locate',loc);
-        if (pending!==selected || selected.context!==context || !shown()) return;
-        if (!match?.box) { unavailablePick('原位置已变化，请重新选择。');return; }
+    button.addEventListener('click',event=>{
+      if (!event.isTrusted || pending?.writing || pending?.saving || !validSelection()) return;
+      if (atLimit) {
+        const rect=rectOf(menu); hideMenu(); tip.textContent='最多可添加 64 条注释，请先移除一条。';
+        tip.hidden=false;beside(tip,rect);return;
       }
-      const singleCell=/^[A-Z]+[1-9][0-9]*$/.test(loc.address);
-      const unavailable=() => {
-        if (pending!==selected || context!==selected.context) return;
-        const at=rectOf(menu);hideMenu();tip.textContent='无法核对这一选区的显示值，请缩小范围或选择单元格。';
-        tip.hidden=false;align(tip,Math.max(4,Math.min(innerWidth-tip.offsetWidth-4,at.x)),Math.max(4,at.y));
-      };
-      if (loc.nativeSelection) {
-        const reader=nativeReaders.get(active.root.querySelector('[data-ft-native-office]'));
-        let text;
-        try {text=await reader?.();} catch { /* the lease may already be gone */ }
-        if (pending!==selected || context!==selected.context) return;
-        if (typeof text==='string' && text.length>LIMIT) {showMenu({tooLarge:true},{x:rectOf(menu).x,y:rectOf(menu).y},context);return;}
-        if (text) source.excerpt=text;
-      }
-      if (loc.type==='sheet' && !singleCell) {
-        if (!bytes || bytes.byteLength>8*1024*1024) {unavailable();return;}
-        menu.inert=true;
-        try {
-          const kind=source.title.split('.').pop().toLowerCase();
-          const body=new Blob([JSON.stringify({kind,sheet:loc.sheet,address:loc.address})+'\n',bytes]);
-          const response=await fetch('fundstrace-sheet-quote',{method:'POST',body,signal});
-          if (response.status===413 && pending===selected && context===selected.context) {
-            showMenu({tooLarge:true},{x:rectOf(menu).x,y:rectOf(menu).y},context); return;
-          }
-          if (response.ok) {
-            const {text}=await response.json();
-            source.excerpt=text || '所选范围无显示值';
-          } else { unavailable();return; }
-        } catch { unavailable();return; }
-        finally {menu.inert=false;}
-      }
-      let image=selected.image;
-      if (bytes && loc.type==='region') {
-        try { image=await cropRegion(selected.root.querySelector(BODY),loc); } catch { /* unreadable surface */ }
-        if (!image) source.excerpt='仅引用位置 · '+source.excerpt;
-      }
-      if (bytes) {
-        loc.version=await version(bytes).ready;
-        source.locator=JSON.stringify(loc);
-      }
-      if (pending!==selected || context!==selected.context || !shown() || active.root!==selected.root ||
-          bytes!==bytesOf(active.root) || (active.root.matches(FILE) && active.root.dataset.textpreviewUrl!==source.resource)) return;
-      send('annotate',{source,action,context,...(image && {image})}); hideMenu();
-      if (selected.selection) window.getSelection()?.removeAllRanges();
+      if (button===comment) writeComment();
+      else void submit('quote','');
     },{signal});
+  }
+  function validSelection() {
+    return pending && shown() && pending.root===active.root && pending.context===context;
+  }
+  confirm.addEventListener('click',()=>{
+    if (pending?.writing && editor.matches(':popover-open') && validSelection()) void submit(pending.pin?'edit':'comment',field.value.trim());
+  },{signal});
+  function retryComment(message) {
+    pending.request=null;
+    pending.saving=field.readOnly=discard.disabled=confirm.disabled=false;
+    warning.textContent=message;
+    positionEditor();
+    field.focus({preventScroll:true});
+  }
+  async function submit(action,text) {
+    if (pending.saving) return;
+    pending.saving=true;
+    if (pending.writing) field.readOnly=discard.disabled=confirm.disabled=true;
+    const selected=pending;
+    if (selected.pin) {
+      const {id,comment:previous}=selected.original;
+      selected.request=crypto.randomUUID();
+      send('annotation-change',{context,id,previous,action,comment:text,request:selected.request});
+      return;
+    }
+    const source={...selected.source};
+    const loc=JSON.parse(source.locator), bytes=selected.bytes;
+    if (selected.root.matches(BROWSER)) {
+      const match=await inspect(selected.root,'locate',loc);
+      if (pending!==selected || selected.context!==context || !shown()) return;
+      if (!match?.box) { unavailablePick('原位置已变化，请重新选择。');return; }
+    }
+    const singleCell=/^[A-Z]+[1-9][0-9]*$/.test(loc.address);
+    const anchor=rectOf(selected.writing ? editor : menu);
+    const unavailable=(message='无法核对这一选区的显示值，请缩小范围或选择单元格。') => {
+      if (pending!==selected || context!==selected.context) return;
+      if (selected.writing) { retryComment(message); return; }
+      hideMenu();tip.textContent=message;
+      tip.hidden=false;align(tip,Math.max(4,Math.min(innerWidth-tip.offsetWidth-4,anchor.x)),Math.max(4,anchor.y));
+    };
+    if (loc.nativeSelection) {
+      const reader=nativeReaders.get(active.root.querySelector('[data-ft-native-office]'));
+      let text;
+      try {text=await reader?.();} catch { /* the lease may already be gone */ }
+      if (pending!==selected || context!==selected.context) return;
+      if (typeof text==='string' && text.length>LIMIT) {unavailable('选区内容超过 4000 字，请缩小选区。');return;}
+      if (text) source.excerpt=text;
+    }
+    if (loc.type==='sheet' && !singleCell) {
+      if (!bytes || bytes.byteLength>8*1024*1024) {unavailable();return;}
+      menu.inert=true;
+      try {
+        const kind=source.title.split('.').pop().toLowerCase();
+        const body=new Blob([JSON.stringify({kind,sheet:loc.sheet,address:loc.address})+'\n',bytes]);
+        const response=await fetch('fundstrace-sheet-quote',{method:'POST',body,signal});
+        if (response.status===413 && pending===selected && context===selected.context) {
+          unavailable('选区内容超过 4000 字，请缩小选区。'); return;
+        }
+        if (response.ok) {
+          const {text}=await response.json();
+          source.excerpt=text || '所选范围无显示值';
+        } else { unavailable();return; }
+      } catch { unavailable();return; }
+      finally {menu.inert=false;}
+    }
+    let image=selected.image;
+    if (bytes && loc.type==='region') {
+      try { image=await cropRegion(selected.root.querySelector(BODY),loc); } catch { /* unreadable surface */ }
+      if (!image) source.excerpt='仅引用位置 · '+source.excerpt;
+    }
+    if (bytes) {
+      loc.version=await version(bytes).ready;
+      source.locator=JSON.stringify(loc);
+    }
+    if (pending!==selected || context!==selected.context || !shown() || active.root!==selected.root ||
+        bytes!==bytesOf(active.root) || (active.root.matches(FILE) && active.root.dataset.textpreviewUrl!==source.resource)) return;
+    if (selected.writing) selected.request=crypto.randomUUID();
+    send('annotate',{source,action,comment:text,context,request:selected.request,...(image && {image})});
+    if (selected.writing) return;
+    hideMenu();
+    if (selected.selection) window.getSelection()?.removeAllRanges();
   }
   function describe(button) {
     if (!shown() || button.hidden || picking || pending) return;
     dismissTip();tipOwner=button;
     const item=button.ftItem;
-    if (item) tip.textContent=item.comment || item.source.excerpt || item.source.location;
+    if (item) {
+      tip.dataset.comment='';
+      tip.textContent=item.comment || item.source.excerpt || item.source.location;
+    }
     else tip.replaceChildren('指向网页元素检查样式，拖动框选截图',el('kbd','',/Mac/.test(navigator.platform)?'⇧⌘.':'Ctrl Shift .'));
     if (!tip.textContent) return;
     tip.hidden=false; beside(tip,rectOf(button),'center',item ? 10 : 5);
     button.setAttribute('aria-describedby',tip.id);
   }
+  function leaveBubble() {
+    clearTimeout(leaveTip);
+    leaveTip=setTimeout(dismissTip,180);
+  }
+  tip.addEventListener('pointerenter',()=>clearTimeout(leaveTip),{signal});
+  tip.addEventListener('pointerleave',leaveBubble,{signal});
+  tip.addEventListener('pointerdown',event=>event.preventDefault(),{signal});
+  tip.addEventListener('click',event=>{if (event.isTrusted) editPin(tipOwner);},{signal});
   function explain(button) {
     button.addEventListener('pointerenter',()=>describe(button),{signal});
     button.addEventListener('focus',()=>describe(button),{signal});
-    const hide=()=>{if (tipOwner===button) dismissTip();};
+    const hide=()=>{if (tipOwner===button) button.ftItem ? leaveBubble() : dismissTip();};
     button.addEventListener('pointerleave',hide,{signal});button.addEventListener('blur',hide,{signal});
   }
   function place(item, rect, boundary, occupied) {
@@ -466,7 +619,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       button=el('button','ft-ref-pin'); button.type='button'; buttons.set(item.id,button); markers.append(button);
       explain(button);
       button.addEventListener('click',event => {
-        if (event.isTrusted && shown() && items.includes(button.ftItem)) send('annotation-focus',{id:button.ftItem.id,context});
+        if (event.isTrusted) editPin(button);
       },{signal});
     }
     button.ftItem=item; button.hidden=false;
@@ -485,6 +638,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
             occupied.some(b=>x<b.right+1 && x+w>b.left-1 && y<b.bottom+1 && y+h>b.top-1)) continue;
         occupied.push(new DOMRect(x,y,w,h));align(button,x,y);
         if (tipOwner===button) describe(button);
+        if (pending?.pin===button) positionEditor();
         return;
       }
     }
@@ -633,15 +787,18 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     font.textContent=result.font;
     padding.textContent=result.padding;
     margin.textContent=result.margin;
+    radius.textContent=result.radius;
+    weight.textContent=result.weight;
     card.hidden=false;
     if (card.parentElement===layer) beside(card,rect,'left',8);
   }
   function webCapture(result,coords,origin=result) {
     const [x,y,w,h]=result.box;
-    const loc={type:'web',path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint,
+    const loc={type:'web',excerptKind:result.excerptKind,path:result.path,tag:result.tag,documentKey:result.documentKey,fingerprint:result.fingerprint,
       textNodes:result.textNodes,u:(coords.x-x)/w,v:(coords.y-y)/h};
     const style=[result.selector,dimensions({width:w,height:h}), '颜色 '+colorText(result.color),
-      '背景 '+colorText(result.backgroundColor), '字体 '+result.font,'内边距 '+result.padding,'外边距 '+result.margin].join(' · ');
+      '背景 '+colorText(result.backgroundColor), '字体 '+result.font,'内边距 '+result.padding,'外边距 '+result.margin,
+      '圆角 '+result.radius,'字重 '+result.weight].join(' · ');
     return {loc,title:result.title,excerpt:result.excerpt || '<'+result.tag+'>',location:style,
       element:result,origin,point:coords,rect:clippedBox(result)};
   }
@@ -772,7 +929,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     }
   },{signal});
   document.addEventListener('pointerdown',event => {
-    if (!event.isTrusted || layer.contains(event.target) || event.target.closest('.ft-ref-tool')) return;
+    if (!event.isTrusted || editor.matches(':popover-open') || layer.contains(event.target) || event.target.closest('.ft-ref-tool')) return;
     hideMenu(); dismissTip(); stopPicker();
     const root=event.target.closest(FILE);
     if (root) start(root);
@@ -817,6 +974,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (event.isTrusted && event.key==='Shift') { selectionContext=context;readFileSelection(event); }
   },{signal});
   function shortcut(event) {
+    if (editor.matches(':popover-open')) return;
     if (event.isTrusted && !event.isComposing && event.code==='Period' && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey &&
         shown() && active.root.matches(BROWSER) && controls.has(active.root)) {
       event.preventDefault(); event.stopImmediatePropagation(); if (!event.repeat) togglePicker(active.root);
@@ -829,18 +987,19 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   },{signal});
   document.addEventListener('keydown',event => {
     shortcut(event);
+    if (event.isComposing || event.keyCode===229) return;
     if (event.key==='Escape' && (picking || pending || !tip.hidden)) {
       event.preventDefault();event.stopImmediatePropagation();dismissTip();stopPicker();hideMenu();window.getSelection()?.removeAllRanges();
     }
   },{capture:true,signal});
   document.addEventListener('selectionchange',()=>{
-    if (pending?.selection && !menu.contains(document.activeElement)) {
+    if (!pending?.writing && pending?.selection && !menu.contains(document.activeElement)) {
       const body=active?.root.querySelector(BODY),selection=body && textAnchor(body,window.getSelection());
       if (JSON.stringify(selection?.loc)!==pending.source.locator) hideMenu();
     }
   },{signal});
   document.addEventListener('scroll',event => {
-    if (menu.contains(event.target)) return;
+    if (menu.contains(event.target) || editor.contains(event.target)) return;
     hideMenu();dismissTip();redraw();
   },{signal,capture:true,passive:true});
   window.addEventListener('resize',()=>{hideMenu();dismissTip();redraw();},{signal});
@@ -922,13 +1081,24 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       redraw(); return;
     }
     if (event.source!==window.parent || event.origin!==location.origin) return;
+    if (event.data?.type==='fundstrace-preview:annotation-result') {
+      if (!pending?.writing || !pending.request || pending.request!==event.data.request) return;
+      if (event.data.ok || event.data.context!==context) hideMenu();
+      else {
+        retryComment('草稿暂时无法接收，请重试。');
+      }
+      return;
+    }
     if (event.data?.type==='fundstrace-preview:annotation-reveal') {void reveal(event.data.id,event.data.context);return;}
     if (event.data?.type!=='fundstrace-preview:annotations') return;
     const {kind,resource,items:rows,context:next}=event.data;
     if (!active || resource!==active.source.resource || kind!==active.source.kind) return;
     if (next!==context) {hideMenu();stopPicker();resetMarks();}
     context=typeof next==='string'?next:'';
+    nextNumber=event.data.nextNumber;atLimit=event.data.atLimit;
+    if (pending?.writing && !pending.saving) previewPin.textContent=String(nextNumber);
     items=context && Array.isArray(rows) ? rows.filter(row => row?.source?.resource===resource && row.source.kind===kind) : [];
+    if (pending?.pin && !pending.saving && !items.some(row=>row.id===pending.original.id && row.comment===pending.original.comment)) hideMenu();
     for (const [id,button] of buttons) if (!items.some(row=>row.id===id)) {if (tipOwner===button) dismissTip();button.remove();buttons.delete(id);}
     if (held?.root===active.root && held.context===context) showMenu(held.capture,held.at,context);
     held=null;redraw();
@@ -938,6 +1108,6 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     for (const dispose of slotDisposers) dispose();
     life.abort();watch.disconnect();zoomWatch.disconnect();cancelAnimationFrame(sweepFrame);cancelAnimationFrame(renderFrame);
     for (const button of controls.values()) button.remove();
-    layer.remove(); stylesheet.remove();
+    dismissTip();hideMenu();layer.remove(); stylesheet.remove();
   };
 }

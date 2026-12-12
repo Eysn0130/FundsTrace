@@ -51,33 +51,75 @@ try {
     await preview.getByRole('button',{name:action,exact:true}).click();
   }
   await pick('合成样本甲为 43','引用到对话');
-  await chat.getByText('1 条注释',{exact:true}).waitFor();
+  await chat.getByRole('button',{name:'1 条注释',exact:true}).waitFor();
   const detail=chat.locator('.ft-annotation-detail');
   const clear=chat.getByRole('button',{name:'移除全部注释'});
-  await chat.getByText('1 条注释',{exact:true}).hover();
+  await chat.getByRole('button',{name:'1 条注释',exact:true}).hover();
   await detail.getByText('合成样本甲为 43',{exact:true}).waitFor();
+  assert.equal(await detail.locator('button,details,header').count(),0,'hover is a quiet preview');
   await clear.click();
   await preview.getByRole('button',{name:'引用 1',exact:true}).waitFor({state:'detached'});
   assert.equal(await chat.locator('[data-composer-chip="reference"]').innerText(),'合成笔记.txt');
   await pick('合成样本甲为 43','引用到对话');
+  const field=preview.getByRole('textbox',{name:'注释内容'});
+  const one=chat.getByRole('button',{name:'1 条注释',exact:true});
+  for (const dismiss of ['escape','outside','chat']) {
+    await pick('合成样本乙为 26','写注释');
+    await field.waitFor({timeout:3000});
+    assert.equal(await field.inputValue(),'');
+    await page.keyboard.insertText('不应保存');
+    if (dismiss==='chat') {
+      const bounds=await composer.boundingBox();
+      await page.mouse.click(bounds.x+bounds.width-5,bounds.y+5);
+    }
+    else if (dismiss==='outside') {
+      const area=await page.locator('.op-tools').boundingBox();
+      await page.mouse.click(area.x+12,area.y+area.height-20);
+    } else await page.keyboard.press('Escape');
+    await field.waitFor({state:'hidden',timeout:3000});
+    await one.waitFor();
+    assert.equal(await preview.locator('.ft-ref-pending:visible').count(),0);
+    assert.equal(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items().length),1);
+  }
   await pick('合成样本乙为 26','写注释');
-  await detail.getByRole('textbox',{name:'注释内容'}).press('Escape');
-  await chat.getByText('1 条注释',{exact:true}).waitFor();
-  await pick('合成样本乙为 26','写注释');
-  await detail.getByRole('textbox',{name:'注释内容'}).fill('编辑前的评论');
-  await detail.getByRole('button',{name:'保存'}).click();
+  await field.fill('编辑前的评论');
+  await field.press('Shift+Enter');
+  await page.keyboard.insertText('第二行');
+  assert.equal(await field.inputValue(),'编辑前的评论\n第二行');
+  await field.press('Enter');
+  const two=chat.getByRole('button',{name:'2 条注释',exact:true});
+  await two.waitFor();
+  assert.equal(await detail.isVisible(),false);
+  await two.click();
+  await detail.getByText('编辑前的评论 第二行',{exact:true}).waitFor();
   await detail.locator('article').last().getByRole('button',{name:'编辑注释'}).click();
   await detail.getByRole('textbox',{name:'注释内容'}).fill('第二处评论');
   await detail.getByRole('textbox',{name:'注释内容'}).press('Enter');
   await detail.getByText('第二处评论',{exact:true}).waitFor();
-  await chat.getByText('2 条注释',{exact:true}).waitFor();
+  await chat.getByRole('button',{name:'2 条注释',exact:true}).waitFor();
   await preview.getByRole('button',{name:'引用 2',exact:true}).hover();
   await preview.getByRole('tooltip').getByText('第二处评论',{exact:true}).waitFor();
-  await preview.getByRole('button',{name:'引用 2',exact:true}).click();
-  assert.match(await detail.innerText(),/合成样本乙为 26/);
+  const pin=preview.getByRole('button',{name:'引用 2',exact:true});
+  await preview.getByRole('tooltip').filter({hasText:'第二处评论'}).click();
+  await field.waitFor({timeout:3000});
+  assert.equal(await field.inputValue(),'第二处评论');
+  assert.equal(await detail.isVisible(),false,'the pin edits in the source frame');
+  await field.fill('这是改动的演示');
+  await preview.getByRole('button',{name:'保存',exact:true}).click();
+  await field.waitFor({state:'hidden'});
+  await pin.hover();
+  await preview.getByRole('tooltip').filter({hasText:'这是改动的演示'}).waitFor();
+  await pin.click();
+  await field.fill('不保存');
+  await preview.getByRole('button',{name:'取消',exact:true}).click();
+  await pin.click();
+  assert.equal(await field.inputValue(),'这是改动的演示');
+  await field.fill('第二处评论');
+  await field.press('Enter');
+  await field.waitFor({state:'hidden'});
   await preview.locator('button[data-sidebar-right-toggle]').last().click();
   await page.waitForFunction(()=>window.FundsAppNavigation.page==='home');
-  await chat.getByText('2 条注释',{exact:true}).hover();
+  await chat.getByRole('button',{name:'2 条注释',exact:true}).click();
   await detail.locator('article').last().getByRole('button',{name:'定位'}).click();
   await preview.getByRole('button',{name:'引用 2',exact:true}).waitFor();
   await preview.locator('.ft-ref-pin[aria-label="引用 2"]:focus').waitFor();
@@ -104,10 +146,17 @@ try {
   // Add and remove a third reference, preserving both existing ones and user-typed draft text.
   // The middle of a short draft can itself be the inline file opener.
   await composer.focus(); await composer.press('End'); await composer.pressSequentially('FT-ANNOTATION-RECEIPT');
+  await pick('合成样本甲为 43','写注释');
+  await preview.getByRole('button',{name:'确认注释'}).click();
+  await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget().draft.items().length===3);
+  assert.equal(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items()[2].comment),'');
+  await preview.getByRole('button',{name:'引用 3',exact:true}).click();
+  await preview.getByRole('button',{name:'删除注释',exact:true}).click();
+  await preview.getByRole('button',{name:'引用 3',exact:true}).waitFor({state:'detached'});
   await pick('合成样本甲为 43','引用到对话');
-  await chat.getByText('3 条注释',{exact:true}).hover();
+  await chat.getByRole('button',{name:'3 条注释',exact:true}).click();
   await detail.locator('article').last().getByRole('button',{name:'移除'}).click();
-  await chat.getByText('2 条注释',{exact:true}).waitFor();
+  await chat.getByRole('button',{name:'2 条注释',exact:true}).waitFor();
   assert.equal(await chat.locator('[data-composer-chip="reference"]').innerText(),'合成笔记.txt');
   await composer.focus(); await composer.press('Enter');
   await chat.getByText('引用到达模型 11111',{exact:true}).waitFor();

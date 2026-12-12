@@ -40,7 +40,17 @@ export function modelText(ref) {
       value && value !== source.excerpt && all.indexOf(value) === index);
     // Line prefixes keep newlines in selected material inside the quotation,
     // including source text that would otherwise look like a user's comment.
-    const quote = [summary.join(' · '),source.excerpt].join('\n').replace(/\r\n?|\n/g,'\n> ');
+    const lines = [summary.join(' · '),source.excerpt];
+    if (source.kind === 'web' && source.locator.includes('"type":"web"')) {
+      // Keep the inspect target first: a page title is not a control label.
+      const {excerptKind} = JSON.parse(source.locator);
+      const label = excerptKind==='text' ? '元素可见文字' : excerptKind==='alt' ? '图片替代文本'
+        : excerptKind==='tag' ? '元素标签' : '元素摘录';
+      lines[0] = label + '：' + source.excerpt;
+      lines[1] = '选择器与样式：' + source.location;
+      lines.push('来源网页：' + source.title, '地址：' + address);
+    }
+    const quote = lines.join('\n').replace(/\r\n?|\n/g,'\n> ');
     return '引用 ' + number + '\n> ' + quote + (comment ? '\n\n用户注释：' + comment : '');
   }).join('\n\n') + '\n';
 }
@@ -106,11 +116,12 @@ function action(label, run, glyph) {
   return button;
 }
 
-const MAIN_CHIP = '[data-conversation-variant=main] [data-composer-input] ' + CHIP;
+const MAIN = '[data-conversation-variant=main] ';
+const TILE = MAIN + '.ft-note-tile';
 
 // Keep image bytes outside serialized references. The attachment slot is the
 // normal size, capability, upload and removal boundary for the active session.
-function attachmentRail(ctx, {createElement,useLayoutEffect}) {
+function attachmentRail(ctx, {createElement,Fragment,useLayoutEffect}, layout) {
   const name = 'conversation.input.attachments';
   let current, dispose;
   function mount() {
@@ -120,9 +131,11 @@ function attachmentRail(ctx, {createElement,useLayoutEffect}) {
     function Rail(props) {
       useLayoutEffect(() => {
         current = props;
+        layout();
         return () => { if (current === props) current = null; };
       },[props]);
-      return createElement(owner.component,props);
+      // The slot owns the seat. File thumbnails and their upload controls stay with Harness.
+      return createElement(Fragment,null,createElement(owner.component,props),createElement('div',{className:'ft-note-seat'}));
     }
     dispose = () => {};
     dispose = ctx.slots.register({name,priority:-1,locale:owner.locale,inject:owner.inject,store:owner.store}, Rail);
@@ -139,7 +152,7 @@ export function installAnnotations(ctx, changed, locate, react) {
   let input, scope, session, unsubscribe, lastRef;
   let edit = null, pinned = false, closeTimer, pendingFrame;
   const life = new AbortController();
-  const rail = attachmentRail(ctx,react);
+  const rail = attachmentRail(ctx,react,scheduleLayout);
   const crops = new WeakMap();
   const thumbnails = new Set();
   function clearThumbnails() {
@@ -158,7 +171,22 @@ export function installAnnotations(ctx, changed, locate, react) {
   document.body.append(pop);
   const isOpen = () => pop.matches(':popover-open');
   const refOf = () => input?.state.getSnapshot().occurrences.find(item => item.source === OWNER)?.ref || null;
-  const chip = () => document.querySelector(MAIN_CHIP);
+  const tile = element('div','ft-note-tile');
+  const trigger = element('button','ft-note-open');
+  trigger.type='button';
+  trigger.setAttribute('aria-controls',pop.id);
+  trigger.setAttribute('aria-expanded','false');
+  const count = element('span','ft-note-count');
+  trigger.append(icon('threads'),count);
+  trigger.onclick = () => {
+    if (isOpen() && pinned) hide();
+    else show(null);
+  };
+  const clear = action('移除全部注释', () => {
+    if (!commit([])) error();
+    else input.focus();
+  },'close');
+  tile.append(trigger,clear);
   function items() {
     const ref = refOf();
     if (!ref) return [];
@@ -172,7 +200,7 @@ export function installAnnotations(ctx, changed, locate, react) {
     if (isOpen()) pop.hidePopover();
     clearThumbnails();
     pop.replaceChildren();
-    chip()?.querySelector('[aria-controls]')?.setAttribute('aria-expanded','false');
+    trigger.setAttribute('aria-expanded','false');
   }
   function sync() {
     const ref = refOf();
@@ -189,7 +217,7 @@ export function installAnnotations(ctx, changed, locate, react) {
         }
       }
     }
-    if (!ref) hide();
+    if (!ref) { tile.remove(); hide(); }
     else if (isOpen()) {
       if (edit && edit.original !== ref) edit = null;
       draw();
@@ -224,22 +252,20 @@ export function installAnnotations(ctx, changed, locate, react) {
   function error() { input?.notify('error','草稿已变化，请重新操作'); }
   function finishEdit(cancel) {
     if (!edit) return true;
-    const {id, fresh, field, original} = edit;
+    const {id, field, original} = edit;
     if (original !== refOf()) { error(); return false; }
     const comment = field.value.trim();
     const all = items();
-    const remove = fresh && (cancel || !comment);
-    const next = remove ? all.filter(a => a.id !== id) : all.map(a => a.id === id ? {...a,comment} : a);
+    const next = all.map(a => a.id === id ? {...a,comment} : a);
     const previous = edit;
     edit = null;
-    if (!remove && (cancel || all.find(a=>a.id===id)?.comment === comment)) {
+    if (cancel || all.find(a=>a.id===id)?.comment === comment) {
       draw();
     } else if (!commit(next)) {
       edit = previous;
       error();
       return false;
     }
-    if (!refOf()) input.focus();
     return true;
   }
   function removeOne(id) {
@@ -306,15 +332,16 @@ export function installAnnotations(ctx, changed, locate, react) {
       row.dataset.annotation = item.id;
       const body = element('div','ft-note-body');
       const isRegion = item.source.locator.includes('"type":"region"');
-      const label = isRegion ? '所选区域' : item.source.kind === 'web' ? '网页元素' : '所选文本';
-      body.append(caption(item),element('span','ft-note-muted',label),element('blockquote','ft-note-excerpt',item.source.excerpt));
-      if (item.source.kind === 'web' && !isRegion && item.source.location?.includes(' · ')) {
+      const label = isRegion ? '所选区域' : item.source.kind === 'web' && pinned ? '网页元素' : '所选文本';
+      if (pinned) body.append(caption(item));
+      body.append(element('span','ft-note-muted',label),element('blockquote','ft-note-excerpt',item.source.excerpt));
+      if (pinned && item.source.kind === 'web' && !isRegion && item.source.location?.includes(' · ')) {
         const properties = element('details','ft-note-properties');
         properties.append(element('summary','','元素与样式'));
         for (const field of item.source.location.split(' · ')) properties.append(element('code','',field));
         body.append(properties);
       }
-      if (isRegion) renderCrop(item,body);
+      if (pinned && isRegion) renderCrop(item,body);
       if (edit?.id === item.id) {
         const done = element('div','ft-note-actions');
         const save = () => {
@@ -335,11 +362,10 @@ export function installAnnotations(ctx, changed, locate, react) {
   }
   function position() {
     if (!isOpen()) return;
-    const target = chip();
+    const target = tile.isConnected ? tile : document.querySelector(MAIN+CHIP);
     if (!target) return;
     const bounds = target.getBoundingClientRect();
-    const scroller = target.closest('[data-input-scroll]')?.getBoundingClientRect();
-    const top = scroller ? Math.max(scroller.top,bounds.top) : bounds.top;
+    const top = bounds.top;
     pop.style.left = Math.max(8, Math.min(innerWidth-pop.offsetWidth-8,bounds.left))+'px';
     pop.style.top = Math.max(8, Math.min(innerHeight-pop.offsetHeight-8,top-pop.offsetHeight-6))+'px';
   }
@@ -347,33 +373,21 @@ export function installAnnotations(ctx, changed, locate, react) {
     if (pendingFrame) return;
     pendingFrame = requestAnimationFrame(() => {
       pendingFrame = 0;
-      const host = chip();
-      if (!host || !refOf()) return;
-      const trigger = host.querySelector(':scope > span');
-      if (trigger && !trigger.hasAttribute('aria-controls')) {
-        trigger.removeAttribute('title');
-        trigger.tabIndex = 0;
-        trigger.setAttribute('role','button');
-        trigger.setAttribute('aria-controls',pop.id);
-        trigger.setAttribute('aria-expanded',String(isOpen()));
-        trigger.prepend(icon('threads'));
-        const close = action('移除全部注释', () => {
-          if (!commit([])) error();
-          else input.focus();
-        },'close');
-        close.onpointerdown = e => { e.preventDefault(); e.stopPropagation(); };
-        close.addEventListener('click',e => e.stopPropagation());
-        host.querySelector(':scope > button')?.remove();
-        host.append(close);
-      }
+      const seat = document.querySelector(MAIN+'.ft-note-seat');
+      const ref = refOf();
+      if (!seat || !ref) { tile.remove(); return; }
+      const label = unpack(ref).items.length+' 条注释';
+      if (count.textContent!==label) count.textContent=label;
+      if (tile.parentElement!==seat) seat.append(tile);
       position();
     });
   }
-  function show(id, editing = false, pin = true, fresh = false) {
+  function show(id, editing = false, pin = true) {
     if (edit && !finishEdit(false)) return false;
     if (!refOf()) return false;
     clearTimeout(closeTimer);
     pinned = pin;
+    pop.classList.toggle('ft-note-preview',!pinned);
     if (editing) {
       const target = items().find(row => row.id === id);
       if (!target) return false;
@@ -382,11 +396,11 @@ export function installAnnotations(ctx, changed, locate, react) {
       field.setAttribute('aria-label','注释内容');
       field.placeholder = '写下你的问题或批注…';
       field.value = target.comment;
-      edit = {field,id,fresh,original:refOf()};
+      edit = {field,id,original:refOf()};
     }
     draw();
     if (!isOpen()) pop.showPopover();
-    chip()?.querySelector('[aria-controls]')?.setAttribute('aria-expanded','true');
+    trigger.setAttribute('aria-expanded','true');
     position();
     const row = id && [...pop.children].find(el => el.dataset.annotation === id);
     if (row) {
@@ -396,7 +410,7 @@ export function installAnnotations(ctx, changed, locate, react) {
     }
     return true;
   }
-  function inside(node) { return node instanceof Element && (pop.contains(node) || node.closest(MAIN_CHIP)); }
+  function inside(node) { return node instanceof Element && (pop.contains(node) || node.closest(TILE)); }
   function hover(e) {
     if (!inside(e.target)) return;
     clearTimeout(closeTimer);
@@ -409,7 +423,7 @@ export function installAnnotations(ctx, changed, locate, react) {
   }
   function outside(e) {
     if (!isOpen() || inside(e.target)) return;
-    if (finishEdit(false)) hide();
+    if (finishEdit(true)) hide();
   }
   function key(e) {
     if (e.isComposing) return;
@@ -418,10 +432,10 @@ export function installAnnotations(ctx, changed, locate, react) {
       if (finishEdit(true)) { hide(); input?.focus(); }
       return;
     }
-    if (!e.target.closest?.(MAIN_CHIP) || !['Enter',' '].includes(e.key)) return;
-    e.preventDefault(); e.stopPropagation();
-    if (e.target.closest('button')) e.target.closest('button').click();
-    else if (show(null)) pop.querySelector('button')?.focus();
+    if (e.target===trigger && e.key==='ArrowUp') {
+      e.preventDefault();
+      if (show(null)) pop.querySelector('button')?.focus();
+    }
   }
   const events = [['pointerover',hover],['pointerout',leave],['pointerdown',outside],
     ['keydown',key],['focusin',hover],['focusout',leave],['scroll',position]];
@@ -429,15 +443,11 @@ export function installAnnotations(ctx, changed, locate, react) {
   window.addEventListener('resize',position,{signal:life.signal});
   // Focus moving into a sibling document does not send pointerdown here.
   window.addEventListener('blur',() => {
-    if (isOpen() && finishEdit(false)) hide();
+    if (isOpen() && finishEdit(true)) hide();
   },{signal:life.signal});
   const dimensions = new ResizeObserver(position);
   dimensions.observe(pop);
-  const mounts = new MutationObserver(records => {
-    if (lastRef && records.some(record => [...record.addedNodes].some(n =>
-      n.nodeType === Node.ELEMENT_NODE && (n.matches(CHIP) || n.querySelector(CHIP) || n.parentElement?.matches(CHIP))))) scheduleLayout();
-  });
-  mounts.observe(document.body,{childList:true,subtree:true});
+  dimensions.observe(tile);
   ctx.inject(['inputTriggers'], scope => scope.effect(() => scope.inputTriggers.registerSource({
     name:OWNER,trigger:'@',showGroupTitle:false,candidates:async()=>[],onPick:()=>undefined,
     codec:{
@@ -450,8 +460,15 @@ export function installAnnotations(ctx, changed, locate, react) {
     openReference:(target,{ref}) => target.sessionId === session && ref === refOf() && show(null),
   })));
   return {
-    select, items, show,
-    add(source,comment,editing,image) {
+    select, items,
+    change(id,previous,comment) {
+      const all=items(), target=all.find(item=>item.id===id);
+      if (edit || !target || target.comment!==previous || (comment!==null && !string(comment,4096))) return false;
+      if (comment===previous) return true;
+      return commit(comment===null ? all.filter(item=>item.id!==id)
+        : all.map(item=>item.id===id ? {...item,comment} : item));
+    },
+    add(source,comment,quote,image) {
       if (!validSource(source) || !string(comment,4096) || !finishEdit(false)) return false;
       const all = items(), id = crypto.randomUUID(), number = Math.max(0,...all.map(item=>item.number))+1;
       const {kind,resource,title,locator,excerpt,location} = source;
@@ -460,13 +477,12 @@ export function installAnnotations(ctx, changed, locate, react) {
         const file = new File([image.bytes],'选区-'+number+'.png',{type:'image/png'});
         if (!crops.has(input)) crops.set(input,new Map());
         crops.get(input).set(id,{file});
-        show(id,editing,true,editing);
-      } else if (editing) show(id,true,true,true);
-      else input.focus();
+      }
+      if (quote) input.focus();
       return true;
     },
     destroy() {
-      unsubscribe?.(); hide(); life.abort(); dimensions.disconnect(); mounts.disconnect();
+      unsubscribe?.(); hide(); life.abort(); dimensions.disconnect(); tile.remove();
       rail.destroy();
       cancelAnimationFrame(pendingFrame);
       pop.remove(); css.remove();

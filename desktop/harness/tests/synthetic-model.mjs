@@ -66,7 +66,7 @@ export function apply(ctx) {
         block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|WEB-PICK|ANNOTATION-RECEIPT|BROWSER-LINK|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
       const currentText = marked?.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
       if (currentText?.includes('FT-WEB-PICK')) {
-        const fields = ['查看明细','button','#FFFFFF','#175CD3','12px 18px','网页截图','请核对这个按钮'];
+        const fields = ['元素可见文字：查看明细','来源网页：月度简报','button','#FFFFFF','#175CD3','12px 18px','圆角 9px','字重 600','网页截图','请核对这个按钮'];
         const images = marked.content.filter(block => block.type === 'image');
         const ok = fields.every(field => currentText.includes(field)) && images.length === 1 && !currentText.includes('excluded-secret');
         yield* textAnswer(ok ? '网页检查与框选图均已收到' : '缺少选区内容');

@@ -1,21 +1,19 @@
-[data-composer-input] [data-composer-chip="fundstrace-annotations"] {
-  display: inline-flex; box-sizing: border-box; max-width: 100%; align-items: center;
-  border: 1px solid var(--ft-border-strong); border-radius: 9px; padding: 1px 2px 1px 7px;
-  background: var(--ft-surface-control); vertical-align: middle;
+/* Keep the native reference for undo and serialization. Only hide it in
+   a main draft that is actually showing the corresponding attachment tile. */
+[data-conversation-variant=main] [data-composer-card]:has(.ft-note-tile) [data-composer-input] [data-composer-chip="fundstrace-annotations"],
+.ft-note-seat:empty { display: none !important; }
+.ft-note-tile { box-sizing: border-box; }
+.ft-note-tile .ft-note-open {
+  display: flex; flex-direction: column; align-items: start; justify-content: space-between;
+  position: absolute; inset: 0; padding: 5px 6px 4px; border-radius: inherit;
+  background: transparent; color: var(--ft-text-primary);
+  cursor: pointer; border: 0; font: 400 9px/12px system-ui, sans-serif; white-space: nowrap;
 }
-[data-composer-input] [data-composer-chip="fundstrace-annotations"] > span {
-  display: inline-flex; align-items: center; gap: 5px; padding: 0; border: none; border-radius: 5px;
-  background: transparent; color: var(--ft-text-primary); font-size: var(--ft-font-size-meta); font-weight: 500; line-height: 1.4;
-  white-space: nowrap; cursor: pointer;
-}
-[data-composer-chip="fundstrace-annotations"] > span[aria-controls] > svg:not(:first-child) { display: none; }
-[data-composer-chip="fundstrace-annotations"] > span[aria-controls] > svg:first-child,
-.ft-annotation-detail svg, .ft-note-icon svg {
-  display: block; width: 16px; height: 16px; flex: none; pointer-events: none;
-}
-[data-composer-input] [data-composer-chip="fundstrace-annotations"]:is(:hover,:focus-within,:has([aria-expanded=true])) {
-  background: var(--ft-selection-surface); border-color: var(--ft-accent);
-}
+.ft-note-open svg { color: var(--ft-accent-link); display: block; width: 24px; height: 24px; }
+.ft-note-count { color: var(--ft-muted); font-variant-numeric: tabular-nums; }
+.ft-note-tile:has([aria-expanded=true]),.ft-note-tile:focus-within { outline: 1px solid var(--ft-accent); }
+.ft-note-tile .ft-note-icon { position: absolute; }
+.ft-annotation-detail svg,.ft-note-icon svg { display: block; width: 16px; height: 16px; flex: none; pointer-events: none; }
 .ft-annotation-detail {
   position: fixed; inset: auto; margin: 0; box-sizing: border-box;
   width: min(390px, calc(100vw - 16px)); max-height: min(52vh,430px);
@@ -35,7 +33,7 @@
 .ft-note-row[aria-current=true] .ft-note-number { background: var(--ft-action-fill); color: var(--ft-action-on); }
 .ft-note-heading, .ft-note-actions { display:flex; gap:3px; align-items:center; }
 .ft-note-heading { margin: 0 0 5px; min-height:26px; }
-.ft-annotation-detail button, [data-composer-chip] button.ft-note-icon {
+.ft-annotation-detail button, .ft-note-tile button.ft-note-icon {
   cursor: pointer; font: inherit; color: inherit; background: transparent;
   padding: 0; border: 0; border-radius: 6px;
 }
@@ -45,15 +43,14 @@
 }
 .ft-annotation-detail .ft-note-source svg { display: inline-block; vertical-align: -3px; margin-inline-end: 5px; color: var(--ft-text-subtle); }
 .ft-annotation-detail .ft-note-source:hover { color: var(--ft-accent-link); text-decoration: underline; }
-.ft-annotation-detail .ft-note-icon, [data-composer-chip] button.ft-note-icon {
+.ft-annotation-detail .ft-note-icon, .ft-note-tile button.ft-note-icon {
   display: inline-grid; place-items: center; height: 26px; width: 26px;
   flex: none; color: var(--ft-text-subtle);
 }
-[data-composer-chip] button.ft-note-icon { width: 24px; height: 24px; margin-inline-start: 2px; }
-.ft-annotation-detail .ft-note-icon:hover, [data-composer-chip] button.ft-note-icon:hover,
+.ft-annotation-detail .ft-note-icon:hover, .ft-note-tile button.ft-note-icon:hover,
 .ft-annotation-detail .ft-note-action:hover { color: var(--ft-text-primary); background: var(--ft-selection-surface); }
 .ft-annotation-detail .ft-note-icon[aria-label="移除"]:hover { color: var(--ft-state-danger); }
-.ft-annotation-detail :focus-visible, [data-composer-chip="fundstrace-annotations"] :focus-visible {
+.ft-annotation-detail :focus-visible, .ft-note-tile :focus-visible {
   outline: 2px solid var(--ft-accent); outline-offset: 1px;
 }
 .ft-note-location, .ft-note-muted { color: var(--ft-text-subtle); font-size: var(--ft-font-size-meta); }
@@ -79,3 +76,11 @@
 .ft-note-properties code { display: block; margin-top: 3px; overflow-wrap: anywhere; font-size: var(--ft-font-size-meta); }
 .ft-annotation-detail .ft-note-action { font-size: var(--ft-font-size-meta); padding: 5px 12px; }
 .ft-annotation-detail .ft-note-actions button:last-child { color: var(--ft-action-on); background: var(--ft-action-fill); }
+.ft-annotation-detail.ft-note-preview { width: min(336px,calc(100vw - 16px)); padding-inline: 12px; }
+.ft-note-preview .ft-note-row { padding-block: 9px; grid-template-columns: max-content minmax(0,1fr); }
+.ft-note-preview .ft-note-number { display: block; min-width: 0; margin: 0; height: auto; color: var(--ft-text-subtle); background: none; font-weight: 450; }
+.ft-note-preview .ft-note-number::after { content: "."; }
+.ft-note-preview .ft-note-muted:first-child { margin-top: 0; }
+.ft-annotation-detail.ft-note-preview :is(.ft-note-comment,.ft-note-excerpt) {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: clip;
+}
