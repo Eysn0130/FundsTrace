@@ -108,7 +108,11 @@ try {
   await detail.getByText('请核对这个按钮',{exact:true}).waitFor();
   await detail.getByText('元素与样式').click();
   assert.match(await detail.innerText(),/#175CD3/);
-  await preview.getByRole('button',{name:'引用 1',exact:true}).waitFor();
+  const firstPin=preview.getByRole('button',{name:'引用 1',exact:true});
+  await firstPin.hover();
+  const outline=await preview.locator('.ft-ref-highlight:visible').boundingBox({timeout:4000});
+  const target=await web.locator('button').boundingBox();
+  for (const key of ['x','y','width','height']) assert.ok(Math.abs(outline[key]-target[key])<=1,key);
   await picker.click();
   const green=await web.locator('figure').boundingBox();
   await page.mouse.move(green.x+200,green.y+100);

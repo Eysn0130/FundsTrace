@@ -10,13 +10,13 @@
   pointer-events: none;
   user-select: none;
 }
-.ft-ref-menu,.ft-ref-tip,.ft-ref-pin,.ft-ref-pending,.ft-ref-box,.ft-ref-picker,.ft-ref-inspector,.ft-ref-measure {
+.ft-ref-menu,.ft-ref-tip,.ft-ref-pin,.ft-ref-pending,.ft-ref-box,.ft-ref-highlight,.ft-ref-picker,.ft-ref-inspector,.ft-ref-measure {
   position: fixed;
   z-index: 10005;
   box-sizing: border-box;
 }
 .ft-ref-layer[data-capturing],.ft-ref-layer [hidden] { display: none; }
-.ft-ref-box {
+.ft-ref-box,.ft-ref-highlight {
   z-index: 10003;
   border: 2px solid var(--ref-accent);
   background: color-mix(in srgb, var(--ref-accent) 7%, transparent);
@@ -33,7 +33,7 @@
   overflow: hidden;
 }
 html[data-ft-dark] :is(.ft-ref-menu,.ft-ref-tip) { background: var(--dsw-alias-bg-layer-2); }
-.ft-ref-box[data-region] { border-radius: 2px; border-style: dashed; }
+.ft-ref-box[data-region],.ft-ref-highlight[data-region] { border-radius: 2px; border-style: dashed; }
 .ft-ref-box[style*="--ft-padding"]::after {
   content: ''; position: absolute; inset: var(--ft-padding);
   border: 1px dashed var(--ref-accent); background: color-mix(in srgb, var(--ref-accent) 14%, transparent);
@@ -115,7 +115,7 @@ html[data-ft-dark] .ft-ref-editor { background: var(--dsw-alias-bg-layer-2); }
 .ft-ref-editor button:focus-visible { outline: 2px solid var(--ref-accent); outline-offset: 2px; }
 .ft-ref-editor svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .ft-ref-layer .ft-ref-pending:not([hidden]) { display: grid; place-items: center; pointer-events: none; }
-::highlight(ft-reference) { background: color-mix(in srgb, var(--ft-accent,Highlight) 36%, transparent); }
+::highlight(ft-reference) { background: color-mix(in srgb, var(--dsw-alias-brand-primary,Highlight) 36%, transparent); }
 .ft-ref-tip[data-comment] { pointer-events: auto; cursor: pointer; padding: 6px 10px; }
 .ft-ref-edit-actions { display: flex; align-items: center; gap: 6px; }
 .ft-ref-editor[data-edit] { padding: 12px 13px 10px; row-gap: 6px; }

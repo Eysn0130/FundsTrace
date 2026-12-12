@@ -127,15 +127,18 @@ async function cropRegion(body, loc) {
   if (!blob || !blob.size || blob.size>4*1024*1024) return null;
   return {type:'image/png',bytes:new Uint8Array(await blob.arrayBuffer())};
 }
+function textRange(body,loc) {
+  const start=nodeAt(body,loc.start), end=nodeAt(body,loc.end);
+  if (!start || !end) return null;
+  const range=new Range();
+  try { range.setStart(start,loc.from); range.setEnd(end,loc.to); } catch { return null; }
+  // Only mark characters still matching the original selection.
+  return textSignature(range.toString())===loc.signature ? range : null;
+}
 function rectFor(body, loc) {
   if (loc.type === 'text') {
-    const start = nodeAt(body, loc.start), end = nodeAt(body,loc.end);
-    if (!start || !end) return null;
-    const range = new Range();
-    try { range.setStart(start,loc.from); range.setEnd(end,loc.to); } catch { return null; }
-    // A changed or reloaded document must still contain the quoted characters.
-    if (textSignature(range.toString())!==loc.signature) return null;
-    return [...range.getClientRects()].findLast(r=>r.width && r.height) || null;
+    const range=textRange(body,loc);
+    return range && [...range.getClientRects()].findLast(r=>r.width && r.height);
   }
   if (loc.type === 'sheet') {
     const cell = selectedSheet(body);
@@ -168,6 +171,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const layer = el('div','ft-ref-layer'), menu = el('div','ft-ref-menu'), box = el('div','ft-ref-box');
   const tip = el('div','ft-ref-tip'), markers = el('div','ft-ref-markers'), shield = el('div','ft-ref-picker');
   const stylesheet = el('link',''); stylesheet.rel='stylesheet'; stylesheet.href='/__agent/ui/preview-annotations.css'; document.head.append(stylesheet);
+  const highlight=el('div','ft-ref-highlight');highlight.hidden=true;
   const card=el('div','ft-ref-inspector');
   const tag=el('span',''), size=el('span',''), color=el('span',''), font=el('span','');
   const background=el('span',''), padding=el('span',''), margin=el('span','');
@@ -177,7 +181,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   const measure=el('span','ft-ref-measure');
   measure.hidden=true;
   card.hidden=true;
-  layer.append(box,shield,markers,menu,tip,card,measure); document.body.append(layer);
+  layer.append(box,highlight,shield,markers,menu,tip,card,measure); document.body.append(layer);
   tip.setAttribute('role','tooltip'); tip.id='ft-preview-reference-description';
   tip.hidden = shield.hidden = box.hidden = menu.hidden = true;
   const quote = el('button','','引用到对话'), comment = el('button','','写注释');
@@ -321,6 +325,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   let tipOwner=null, leaveTip;
   function dismissTip() {
     clearTimeout(leaveTip);
+    if (tipOwner?.ftItem && !pending?.writing) clearHighlight();
     tipOwner?.removeAttribute('aria-describedby');
     delete tip.dataset.comment;
     tipOwner=null; tip.hidden=true;
@@ -331,7 +336,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
   function hideMenu() {
     if (pending?.writing) {
       previewPin.hidden=true;
-      CSS.highlights.delete('ft-reference');
+      clearHighlight();
       if (editor.matches(':popover-open')) editor.hidePopover();
       field.readOnly=discard.disabled=confirm.disabled=false;
       field.value=warning.textContent='';
@@ -408,7 +413,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
       menu.insertBefore(card,actions);
       showElement(element);
       box.classList.add('ft-ref-locked');
-    } else if (capture.image && capture.rect) {
+    } else if (capture.loc.type==='region' && capture.rect) {
       cover(box,capture.rect);
       box.dataset.region='';
     }
@@ -467,6 +472,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     if (!item || !shown() || !items.includes(item) || pin.hidden) return;
     dismissTip(); hideMenu();
     pending={root:active.root,context,pin,original:item,rect:rectOf(pin)};
+    highlightPin(pin);
     writeComment();
   }
   cancel.addEventListener('click',hideMenu,{signal});
@@ -581,11 +587,32 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     hideMenu();
     if (selected.selection) window.getSelection()?.removeAllRanges();
   }
+  function clearHighlight() {
+    CSS.highlights.delete('ft-reference');
+    highlight.hidden=true;
+  }
+  function highlightPin(pin) {
+    clearHighlight();
+    const loc=JSON.parse(pin.ftItem.source.locator);
+    if (loc.type==='text') {
+      const body=active.root.querySelector(BODY);
+      const range=body && textRange(body,loc);
+      if (range) CSS.highlights.set('ft-reference',new Highlight(range));
+      return;
+    }
+    const {rect,boundary}=pin.ftSurface;
+    const x=Math.max(rect.left,boundary.left), y=Math.max(rect.top,boundary.top);
+    const w=Math.min(rect.right,boundary.right)-x, h=Math.min(rect.bottom,boundary.bottom)-y;
+    if (w<=0 || h<=0) return;
+    highlight.toggleAttribute('data-region',loc.type==='region');
+    cover(highlight,new DOMRect(x,y,w,h));
+  }
   function describe(button) {
     if (!shown() || button.hidden || picking || pending) return;
     dismissTip();tipOwner=button;
     const item=button.ftItem;
     if (item) {
+      highlightPin(button);
       tip.dataset.comment='';
       tip.textContent=item.comment || item.source.excerpt || item.source.location;
     }
@@ -608,11 +635,15 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
     const hide=()=>{if (tipOwner===button) button.ftItem ? leaveBubble() : dismissTip();};
     button.addEventListener('pointerleave',hide,{signal});button.addEventListener('blur',hide,{signal});
   }
-  function place(item, rect, boundary, occupied) {
+  function place(item, rect, boundary, occupied, surface=rect) {
     let button=buttons.get(item.id);
     if (!rect || !boundary || rect.right <= boundary.left || rect.left >= boundary.right ||
         rect.bottom <= boundary.top || rect.top >= boundary.bottom || !shown()) {
-      if (button) { button.hidden=true; if (tipOwner===button) dismissTip(); }
+      if (button) {
+        button.hidden=true;
+        if (tipOwner===button) dismissTip();
+        if (pending?.pin===button) hideMenu();
+      }
       return;
     }
     if (!button) {
@@ -622,7 +653,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         if (event.isTrusted) editPin(button);
       },{signal});
     }
-    button.ftItem=item; button.hidden=false;
+    button.ftItem=item; button.ftSurface={rect:surface,boundary}; button.hidden=false;
     if (button.textContent!==String(item.number)) button.textContent=String(item.number);
     button.setAttribute('aria-label','引用 '+item.number);
     const w=button.offsetWidth,h=button.offsetHeight;
@@ -638,7 +669,7 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
             occupied.some(b=>x<b.right+1 && x+w>b.left-1 && y<b.bottom+1 && y+h>b.top-1)) continue;
         occupied.push(new DOMRect(x,y,w,h));align(button,x,y);
         if (tipOwner===button) describe(button);
-        if (pending?.pin===button) positionEditor();
+        if (pending?.pin===button) {highlightPin(button); positionEditor();}
         return;
       }
     }
@@ -681,17 +712,16 @@ export function mountPreviewAnnotations(ctx, {createElement,useMemo}) {
         const loc=JSON.parse(item.source.locator), result=await inspect(frame,'locate',loc);
         if (result?.box) {
           const [x,y,w,h]=result.box;
-          if (Number.isFinite(loc.u) && Number.isFinite(loc.v)) {
-            // Anchor compact controls at their edge so the pin does not mask the label.
-            if (w<=180 && h<=80) return new DOMRect(base.x+x,base.y+y,w,h);
-            return new DOMRect(base.x+x+w*loc.u,base.y+y+h*loc.v,1,1);
-          }
-          return new DOMRect(base.x+x,base.y+y,w,h);
+          const surface=new DOMRect(base.x+x,base.y+y,w,h);
+          // Large elements pin at the click point, but highlight the actual element.
+          const anchor=(w>180 || h>80) && Number.isFinite(loc.u) && Number.isFinite(loc.v)
+            ? new DOMRect(surface.x+w*loc.u,surface.y+h*loc.v,1,1) : surface;
+          return {anchor,surface};
         }
       } catch { /* page navigated */ }
       return null;
     }));
-    if (generation===webUpdate && rows===items) rows.forEach((item,i)=>place(item,rects[i],base,occupied));
+    if (generation===webUpdate && rows===items) rows.forEach((item,i)=>place(item,rects[i]?.anchor,base,occupied,rects[i]?.surface));
   }
   function togglePicker(root) {
     dismissTip(); hideMenu();
