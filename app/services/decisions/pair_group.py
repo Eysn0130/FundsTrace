@@ -154,6 +154,33 @@ def _proof(case_id, group, pair, originals):
             "basis": "closed_ledgers_forced_pair", "witnesses": sorted([s, n] for s, n, _ in sources.values())}
 
 
+_POSTING_FIELDS = frozenset({
+    "self_account", "counter_account", "self_card", "counter_card", "payer_account", "payee_account",
+    "trade_time", "time_part", "direction", "amount", "income_amt", "expense_amt", "currency", "balance",
+    "trade_no", "voucher_reference", "summary", "remark", "status", "transaction_type", "posting_order",
+})
+
+
+def _compact(records, originals, payer_ids, anchor):
+    """Keep all competing postings. Share only identical physical column layouts of the same member."""
+    keys, tables, rows = {}, {}, {}
+    for index, record in enumerate(records, 1):
+        flow = int(record.id)
+        loc, cells, raw = originals[flow]
+        selected = [triple for triple, cell in zip(raw, cells)
+                    if _POSTING_FIELDS.intersection(cell["fields"]) or
+                    (record.trade_no and triple[2] and triple[2].strip() == record.trade_no)]
+        headings = tuple((column, heading) for column, heading, _ in selected)
+        key = (loc["source_id"], loc["member_path"], loc["header_scope"], headings)
+        table = keys.setdefault(key, len(keys) + 1)
+        tables[table] = {"成员": loc["member_path"], "工作表": loc["sheet"],
+                         "表头行": int(loc["header_scope"]), "列号和表头": headings}
+        rows[f"R{index}"] = [table, loc["source_row"], "付" if flow in payer_ids else "收",
+                             [value for _, _, value in selected]]
+    return {"锚点": anchor, "表": tables, "账簿原行": rows,
+            "行格式": "表号、原行、账本侧别、按该表所列顺序的原值。仅列交易相关列，缺格为 null。"}
+
+
 def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
     pending = next((g for g in card.get("mirror_groups", ()) if g["verdict"] is None
                     and str(anchor_id) in g["member_ids"]), None)
@@ -241,9 +268,11 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                                     member_ids=folded[0]["member_ids"])
         return True
 
+    packet = {"锚点": anchor, "账簿原行": materials}
+    if len(card_queue._json(packet)) + len(card_queue._json(options)) > card_queue.MAX_CARD_CHARS:
+        packet = _compact(records, originals, group.payer_ids, anchor)
     return card_queue._schedule(
-        app, "pair", position, body, current.revision, source, POLICY,
-        {"锚点": anchor, "账簿原行": materials},
+        app, "pair", position, body, current.revision, source, POLICY, packet,
         "哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
         "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。",
         options, evidence_pair.TOOLS,

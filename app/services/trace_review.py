@@ -147,9 +147,23 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
-    unique_filter = "count(*) over (partition by fs.flow_id)=1 and " if unique else ""
+    unique_filter = "count(*) over (partition by r.flow_id)=1 and " if unique else ""
     preference = "(session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no"
-    return db.q_raw(f"""select fs.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
+    # During a multi-batch withdrawal the planner may hash the entire
+    # journal including original-row JSON before applying the ID filter.
+    # Materialize only the narrow, requested links first. Keep every source
+    # of each requested flow until the original preference/uniqueness test.
+    return db.q_raw(f"""with selected as materialized (
+            select case_id,flow_id,source_id,source_row from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))
+        ), originals as materialized (
+            select fs.flow_id, r.case_id, r.source_id, r.record_no, r.source_row, r.member_path,
+                   r.disposition, r.reason_code, r.details_json
+              from import_records r join selected fs
+                on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+             where r.case_id=? and r.disposition<>'removed'
+        )
+        select r.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
               r.disposition,{"r.reason_code," if unique else ""}{ledger}
               r.record_no,json_extract_string(r.details_json,'$.sheet') sheet,m.encoding,session.suffix,
               json_extract_string(r.details_json,'$.resolution_evidence') identity_evidence,
@@ -158,14 +172,12 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               json_extract_string(r.details_json,'$.bank_posting_pair_evidence') is not null native_pair_contract,
               json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope,
               json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.source_direction') direction
-        from flow_sources fs
-        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        from originals r
+        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-        {"" if every_source else f"qualify {unique_filter}row_number() over (partition by fs.flow_id order by {preference})=1"}
-        order by fs.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids)])
+        {"" if every_source else f"qualify {unique_filter}row_number() over (partition by r.flow_id order by {preference})=1"}
+        order by r.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids), case_id])
 
 
 def _review_table_summary(receipt):
@@ -2105,7 +2117,7 @@ def _shared_account(row, anchor):
     return next(iter(shared)) if len(shared) == 1 else None
 
 
-def _read_rows(case_id, source_id, locator, document, evidence, positions, extra):
+def _read_rows(case_id, source_id, locator, document, evidence, positions, extra, *, physical_presence=False):
     """Cells of the wanted rows, chunked within the page budget; positions no read could deliver are returned apart."""
     source_roles = [entry for entry in evidence
                     if not (entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "manual_override")]
@@ -2117,7 +2129,8 @@ def _read_rows(case_id, source_id, locator, document, evidence, positions, extra
         try:
             with imports._source(session, snapshot=True) as stream:
                 cells.update(import_originals.read_cells(stream, locator["suffix"], locator, document, source_roles,
-                                                         {*chunk, *extra}, locator["parser_version"]))
+                                                         {*chunk, *extra}, locator["parser_version"],
+                                                         physical_presence=physical_presence))
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
                 zipfile.BadZipFile, import_originals.ET.ParseError):
             if len(chunk) == 1:
@@ -2166,7 +2179,10 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
     if not plans:
         return result
     try:
-        cells, failed = _read_rows(case_id, source_id, entries[0][1], document, evidence, positions, extra)
+        if original_cells is not None:
+            extra.update(int(locator["header_scope"]) for _, locator in entries)
+        cells, failed = _read_rows(case_id, source_id, entries[0][1], document, evidence, positions, extra,
+                                   physical_presence=original_cells is not None)
     except ServiceError as error:
         if error.status != 409:
             raise

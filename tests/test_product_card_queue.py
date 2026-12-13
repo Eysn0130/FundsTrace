@@ -2,11 +2,13 @@
 from contextlib import contextmanager
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from app import db
-from app.services.decisions import card_queue, queue
+from app.services import trace_review
+from app.services.decisions import card_queue, evidence_trace, queue
 from app.services.desktop_model_trial import Choice
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
@@ -15,12 +17,16 @@ from test_destination_verification import record
 from test_official_review_tools import agent_review, calls as tool_call, gate as gateway
 
 
+TEST_POLICY = "synthetic-amount-column-v1"
+
+
 class Local:
     def __init__(self):
         self.seen = []
         self.release = threading.Event()
         self.release.set()
-        self.response = "account4"
+        self.response = "C7"
+        self.published = []
 
     def facts(self):
         return {"backend": "synthetic"}
@@ -40,9 +46,9 @@ class Local:
 
 @pytest.fixture
 def local(client, monkeypatch):
-    from app.services import trace_review, trial_pair_decision
+    from app.services import trial_pair_decision
 
-    for policy in (trace_review.VERIFIER, trial_pair_decision.POLICY):
+    for policy in (TEST_POLICY, trial_pair_decision.POLICY):
         monkeypatch.setitem(card_queue._CALIBRATION, policy, (.75, .90))
     runtime = Local()
 
@@ -78,32 +84,99 @@ def _settled(client, cid, domain):
     return records[0]
 
 
-def test_trace_choice_verifies_only_the_original_field(client, make_case, local):
+def test_opening_an_original_leaves_identifier_checks_to_rules_and_the_user(client, make_case, local):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    value, token, revision = record(client, cid, anchor, target)
+    url = f"/api/context/{anchor}/record/{target}"
+    headers = {"X-FundsTrace-Review": token}
+    assert "model_check" not in value and not value["verification"]
+    [original] = value["originals"]
+    assert [(cell["header"], cell["value"]) for cell in original["cells"] if cell["column"] == 4] == [("对方账号", D)]
+    for read_only in (True, False):
+        read = client.get(url, params={"case_id": cid, "check_only": read_only}, headers=headers).raise_for_status().json()
+        assert "model_check" not in read and not read["verification"]
+    assert not client.get(f"/api/v1/cases/{cid}/decisions/status").raise_for_status().json()["pending"]
+
+    def verify(kind, column):
+        body = {"case_id": cid, "analysis_revision": revision, "candidate": kind,
+                "citation": {**original["citation_scope"], "column": column}}
+        return client.post(url + "/verify", json=body, headers=headers).raise_for_status().json()
+
+    for kind, column in (("account", 2), ("card", 4)):
+        wrong = verify(kind, column)
+        assert (wrong["business_status"], wrong["evidence_status"]) == ("pending", "refuted")
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    receipt = verify("account", 4)
+    assert receipt["citation"]["column"] == 4 and receipt["evidence_status"] == "supported"
+    assert receipt["analysis_revision"] == revision and receipt["business_status"] == "verified"
+    refreshed = client.get(url, params={"case_id": cid}, headers=headers).raise_for_status().json()
+    assert "model_check" not in refreshed and refreshed["verification"] == receipt
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert queue.for_app(client.app).wait_idle(10) and not runtime.seen
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+
+
+def _test_card(client, cid, anchor, target, token=None, *, check_only=False, proof="supported"):
+    """Exercise queue lifetimes with a test-only amount question and an in-memory sink."""
+    if token is None:
+        value, token, _ = record(client, cid, anchor, target)
+    else:
+        value = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": check_only},
+                           headers={"X-FundsTrace-Review": token}).raise_for_status().json()
+    assert "model_check" not in value and not value["verification"]
+    [original] = value["originals"]
+    cells = {f'C{cell["column"]}': [cell["column"], cell["header"], cell["value"]]
+             for cell in original["cells"] if cell["column"] in {1, 6, 7, 8}}
+    body = SimpleNamespace(anchor_id=int(anchor), canvas_id=0, review_token=token)
+    with db._lock:
+        owner = trace_review._require(token, cid, 0, anchor_id=int(anchor))
+    scope = {"case_id": cid, "analysis_revision": owner.revision, "anchor_id": str(anchor)}
+
+    def verify(code):
+        return proof if cells[code] == [7, "交易金额", "100.00"] else "refuted"
+
+    def publish(code):
+        if verify(code) != "supported":
+            return False
+        client.app.state.model_runtime.published.append((cid, target, token, owner.revision, code))
+        return True
+
+    check = card_queue._schedule(
+        client.app, "trace", f"sample:{anchor}:{target}", body, owner.revision, original["citation_scope"]["sha256"],
+        TEST_POLICY, {"原行": original["source_row"], "列号、表头、原值": list(cells.values())}, "哪一列写明交易金额？",
+        {code: f"第 {cell[0]} 列" for code, cell in cells.items()}, evidence_trace.TOOLS,
+        {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish,
+        check_only=check_only, review_owner=owner)
+    return check, token, owner.revision
+
+
+def test_synthetic_choice_verifies_only_the_original_field(client, make_case, local):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     runtime.release.clear()
-    value, token, revision = record(client, cid, anchor, target)
-    assert value["model_check"]["state"] == "pending"
+    check, token, revision = _test_card(client, cid, anchor, target)
+    assert check["state"] == "pending"
     status = client.get(f"/api/v1/cases/{cid}/decisions/status").json()
-    assert status["pending"] == [{"domain":"trace","position":value["model_check"]["position"]}]
+    assert status["pending"] == [{"domain": "trace", "position": check["position"]}]
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "adopted"
-    refreshed = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id":cid},
-                           headers={"X-FundsTrace-Review": token}).json()
-    receipt = refreshed["verification"]
-    assert receipt["citation"]["column"] == 4 and receipt["evidence_status"] == "supported"
-    assert receipt["analysis_revision"] == revision and receipt["business_status"] == "verified"
+    assert runtime.published == [(cid, target, token, revision, "C7")]
     assert [x[0] for x in runtime.seen] == ["d1-2b", "d3-nano"]
-    assert all(D in x[1] for x in runtime.seen)
+    assert all("100.00" in x[1] and "交易金额" in x[1] and D not in x[1] for x in runtime.seen)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
     assert trace(client, cid, anchor)["picked_ids"] == []
 
 
 def test_wrong_column_even_when_unanimous_stays_pending(client, make_case, local):
     cid, anchor, target = _trace(client, make_case)
-    local().response = "account2"
-    record(client, cid, anchor, target)
+    runtime = local()
+    runtime.response = "C1"
+    _test_card(client, cid, anchor, target)
     assert _settled(client, cid, "trace")["outcome"] == "undecided"
+    assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=? and flow_id=?", [cid,target])
 
 
@@ -111,10 +184,11 @@ def test_closed_card_cannot_write_a_late_answer(client, make_case, local):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     runtime.release.clear()
-    _, token, _ = record(client, cid, anchor, target)
+    _, token, _ = _test_card(client, cid, anchor, target)
     client.delete("/api/context/review",params={"case_id":cid},headers={"X-FundsTrace-Review":token})
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "stale"
+    assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=? and flow_id=?", [cid,target])
 
 
@@ -160,14 +234,14 @@ def test_pair_citation_requires_independent_scope(client, make_case, monkeypatch
     assert (current["review"]["pair"]["status"] == "confirmed") is valid
 
 
-@pytest.mark.parametrize("blind", ["account4", "DEFER"])
+@pytest.mark.parametrize("blind", ["C7", "DEFER"])
 def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case, local, blind):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
-    runtime.single_choice = lambda tag, *_: Choice("account4" if tag == "d1-2b" else "account2", .98)
+    runtime.single_choice = lambda tag, *_: Choice("C7" if tag == "d1-2b" else "C1", .98)
     calls = []
 
     def answer(text, *args, **kwargs):
@@ -176,13 +250,14 @@ def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case,
             assert "首判候选" not in text
             return {"choice": blind}
         replies = [tool_call("window_outflows", {"window": "day"}),
-                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"confidence": .96, "answer": "account4"})]
+                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"confidence": .96, "answer": "C7"})]
         return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = answer
-    record(client, cid, anchor, target)
+    _, token, revision = _test_card(client, cid, anchor, target)
     assert _settled(client, cid, "trace")["outcome"] == "adopted"
-    if blind == "account4":
+    assert runtime.published == [(cid, target, token, revision, "C7")]
+    if blind == "C7":
         assert len(calls) == 1
     else:
         assert len(calls) == 2 and "首判候选" in calls[-1]
@@ -208,46 +283,44 @@ def test_revocation_before_split_prevents_all_further_calls(client, make_case, l
         calls.append(tag)
         started.set()
         assert runtime.release.wait(10)
-        return Choice("account4" if tag == "d1-2b" else "account2", .98)
+        return Choice("C7" if tag == "d1-2b" else "C1", .98)
 
     runtime.single_choice = choose
     runtime.review_counterparty = lambda *_args, **_kwargs: calls.append("review")
-    _, token, _ = record(client, cid, anchor, target)
+    _, token, _ = _test_card(client, cid, anchor, target)
     assert started.wait(5)
     client.delete("/api/context/review", params={"case_id":cid}, headers={"X-FundsTrace-Review":token})
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "stale"
     assert calls == ["d1-2b"]
+    assert not runtime.published
 
 
-@pytest.mark.parametrize("final,adopted", [("account4", True), ("card4", False), ("DEFER", False)])
+@pytest.mark.parametrize("final,adopted", [("C7", True), ("C8", False), ("DEFER", False)])
 def test_final_review_may_find_another_column_only_if_proved(client, make_case, local, final, adopted):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
-    runtime.single_choice = lambda tag, *_: Choice("account2" if tag == "d1-2b" else "card2", .99)
+    runtime.single_choice = lambda tag, *_: Choice("C1" if tag == "d1-2b" else "C6", .99)
     calls = []
 
     def judge(text, *_, **kwargs):
         calls.append(text)
         if len(calls) == 1:
-            return {"choice": "account4"}
+            return {"choice": "C7"}
         return agent_review(runtime, [gateway.says({"confidence": .96, "answer": final})], text, *_, **kwargs)
 
     runtime.review_counterparty = judge
-    _, token, _ = record(client, cid, anchor, target)
+    _, token, revision = _test_card(client, cid, anchor, target)
     outcome = _settled(client, cid, "trace")
     assert outcome["outcome"] == ("adopted" if adopted else "undecided")
     assert len(calls) == 2 and "首判候选" not in calls[0] and "首判候选" in calls[1]
     refreshed = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid},
                            headers={"X-FundsTrace-Review": token}).json()
-    receipt = refreshed.get("verification")
-    if adopted:
-        assert receipt["citation"]["column"] == 4 and receipt["business_status"] == "verified"
-    else:
-        assert not receipt
+    assert not refreshed["verification"] and "model_check" not in refreshed
+    assert runtime.published == ([(cid, target, token, revision, "C7")] if adopted else [])
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -273,7 +346,7 @@ def test_card_failure_readback_is_passive_and_reopening_can_verify(client, make_
         calls.append(tag)
         if failure == "first":
             raise ProviderError("model deadline reached")
-        return Choice("account4" if tag == "d1-2b" else "account2", .98)
+        return Choice("C7" if tag == "d1-2b" else "C1", .98)
 
     def judge(*_, **kwargs):
         calls.append("review")
@@ -286,30 +359,30 @@ def test_card_failure_readback_is_passive_and_reopening_can_verify(client, make_
     runtime.review_counterparty = judge
     if failure == "investigation_deadline":
         runtime.deadline = 0
-    opened, token, _ = record(client, cid, anchor, target)
+    opened, token, _ = _test_card(client, cid, anchor, target)
     settled = _settled(client, cid, "trace")
     assert (settled["outcome"], settled["reason"]) == ("failed", reason)
     assert calls.count("review") == {"first": 0, "blind": 1, "investigation_deadline": 1, "investigation_interrupted": 2}[failure]
     status = client.get(f"/api/v1/cases/{cid}/decisions/status").raise_for_status().json()
-    [ended] = [row for row in status["ended"] if row["position"] == opened["model_check"]["position"]]
+    [ended] = [row for row in status["ended"] if row["position"] == opened["position"]]
     assert ended["reason_class"] == "unfinished"
     runtime.single_choice = first
     if hasattr(runtime, "deadline"):
         del runtime.deadline
     for _ in range(2):
-        check = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
-                           headers={"X-FundsTrace-Review": token}).raise_for_status().json()["model_check"]
+        check, _, _ = _test_card(client, cid, anchor, target, token, check_only=True)
         assert check["state"] == "unavailable" and check["retryable"] is True
         assert check.get("timed_out", False) is timed_out
     assert queue.for_app(client.app).wait_idle(10) and not runtime.seen
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
-    again, new_token, _ = record(client, cid, anchor, target)
-    assert again["model_check"]["state"] == "pending"
+    assert not runtime.published
+    again, new_token, revision = _test_card(client, cid, anchor, target)
+    assert again["state"] == "pending"
     assert _settled(client, cid, "trace")["outcome"] == "adopted"
     assert [request[0] for request in runtime.seen] == ["d1-2b", "d3-nano"]
-    read = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
-                      headers={"X-FundsTrace-Review": new_token}).raise_for_status().json()
-    assert read["verification"]["business_status"] == "verified"
+    read, _, _ = _test_card(client, cid, anchor, target, new_token, check_only=True)
+    assert read["state"] == "verified"
+    assert runtime.published == [(cid, target, new_token, revision, "C7")]
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -362,23 +435,23 @@ def test_older_incomplete_attempts_can_resume_but_reopening_never_overrides_a_re
         client, make_case, local, reason, retryable):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
-    runtime.response = "account2"
-    _, token, _ = record(client, cid, anchor, target)
+    runtime.response = "C1"
+    _, token, _ = _test_card(client, cid, anchor, target)
     assert _settled(client, cid, "trace")["reason"] == "proof_failed"
     # Model the pre-fix receipt on the actual card's binding. The user has
     # not asked for another attempt yet, so reading leaves the row untouched.
     original = "over_budget" if reason == "input_over_budget" else "undecided"
     db.x("update model_attempts set outcome=?, reason=? where case_id=? and domain='trace'", [original, reason, cid])
-    runtime.response = "account4"
-    read = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid, "check_only": True},
-                      headers={"X-FundsTrace-Review": token}).raise_for_status().json()
-    assert read["model_check"].get("retryable", False) is retryable
+    runtime.response = "C7"
+    read, _, _ = _test_card(client, cid, anchor, target, token, check_only=True)
+    assert read.get("retryable", False) is retryable
     assert _settled(client, cid, "trace")["outcome"] == original
     assert len(runtime.seen) == 2
-    record(client, cid, anchor, target)
+    _, new_token, revision = _test_card(client, cid, anchor, target)
     assert _settled(client, cid, "trace")["outcome"] == ("adopted" if retryable else original)
     assert len(runtime.seen) == (4 if retryable else 2)
-    assert bool(db.q_raw("select 1 from trace_verifications where case_id=?", [cid])) is retryable
+    assert runtime.published == ([(cid, target, new_token, revision, "C7")] if retryable else [])
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -397,29 +470,30 @@ def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, mak
 
     runtime.single_choice = first
     if blocker:
-        record(client, *blocker)
+        _test_card(client, *blocker)
         assert started.wait(5)
-    old, token, revision = record(client, cid, anchor, target)
+    old, token, revision = _test_card(client, cid, anchor, target)
     assert started.wait(5)
     try:
         client.delete("/api/context/review", params={"case_id": cid},
                       headers={"X-FundsTrace-Review": token}).raise_for_status()
-        fresh, new_token, new_revision = record(client, cid, anchor, target)
+        fresh, new_token, new_revision = _test_card(client, cid, anchor, target)
         assert token != new_token and new_revision == revision
-        assert fresh["model_check"] == old["model_check"]
+        assert fresh == old
         url = f"/api/context/{anchor}/record/{target}"
         headers = {"X-FundsTrace-Review": new_token}
         for read_only in (True, False, True):
-            read = client.get(url, params={"case_id": cid, "check_only": read_only}, headers=headers)
-            assert read.raise_for_status().json()["model_check"]["state"] == "pending"
+            read, _, _ = _test_card(client, cid, anchor, target, new_token, check_only=read_only)
+            assert read["state"] == "pending"
         assert client.get(url, params={"case_id": cid}, headers={"X-FundsTrace-Review": token}).status_code == 409
         assert client.get(url, params={"case_id": make_case()}, headers=headers).status_code == 409
     finally:
         runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "adopted"
-    final = client.get(url, params={"case_id": cid, "check_only": True}, headers=headers).raise_for_status().json()
-    assert final["verification"]["business_status"] == "verified"
-    assert final["verification"]["analysis_revision"] == revision
+    final, _, final_revision = _test_card(client, cid, anchor, target, new_token, check_only=True)
+    assert final["state"] == "verified" and final_revision == revision
+    assert [entry for entry in runtime.published if entry[0] == cid] == [(cid, target, new_token, revision, "C7")]
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
     assert [entry[0] for entry in runtime.seen] == (["d1-2b", "d3-nano"] if queued else ["d1-2b"]) + ["d1-2b", "d3-nano"]
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
@@ -468,11 +542,9 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
 ])
 def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, local, monkeypatch,
                                                            split, proof, expected):
-    from app.services import trace_review
-
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
-    monkeypatch.delitem(card_queue._CALIBRATION, trace_review.VERIFIER)
+    monkeypatch.delitem(card_queue._CALIBRATION, TEST_POLICY)
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
@@ -480,14 +552,13 @@ def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, l
 
     def review_answer(*args, **kwargs):
         calls.append("review")
-        return {"choice": "account4"}
+        return {"choice": "C7"}
 
     runtime.review_counterparty = review_answer
-    runtime.single_choice = lambda tag, *_: Choice("account2" if split and tag == "d3-nano" else "account4", .99)
-    if proof == "insufficient":
-        monkeypatch.setattr(trace_review, "verify_counterparty_column", lambda *a, **kw: {"evidence_status": proof})
-    record(client, cid, anchor, target)
+    runtime.single_choice = lambda tag, *_: Choice("C1" if split and tag == "d3-nano" else "C7", .99)
+    _test_card(client, cid, anchor, target, proof=proof)
     row = _settled(client, cid, "trace")
     assert (row["outcome"], row["reason"]) == ("undecided", expected)
     assert len(calls) == json.loads(row["counts_json"]).get("review_asked", 0) == int(split)
+    assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])

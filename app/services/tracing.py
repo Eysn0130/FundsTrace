@@ -216,7 +216,11 @@ def decide(case_id, account, anchor, direction, *, canvas_id=None):
     if judgment is None:
         decision = ledger_navigation.proven(case_id, account, anchor, direction)
         if canvas_id is not None and direction == "target" and decision["status"] == "pending":
-            if receipt := route_receipt(case_id, canvas_id, anchor["id"], reread=True):
+            from .decisions import trace_route
+            receipt = route_receipt(case_id, canvas_id, anchor["id"], reread=True)
+            if receipt is None:
+                receipt = trace_route.direct_destination(case_id, canvas_id, anchor, decision)
+            if receipt:
                 return _with_route(decision, receipt)
         return decision
     if judgment["state"] == "dormant":
@@ -803,6 +807,7 @@ def traced_steps(case_id, canvas_id, anchor_id):
             forced = receipt["result"] == "destination"
             found.append({"direction": direction, "status": "proven" if forced else "pending",
                           "rule": "verified_balance_route" if forced else receipt["pending_reason"],
+                          **({"route_actor": "rule"} if receipt.get("actor") == "rule" else {}),
                           "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"]})
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"

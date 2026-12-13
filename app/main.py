@@ -1637,13 +1637,10 @@ def context_summary(body: ContextSummaryIn,
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
                    check_only: bool = False,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
+    # Direct opens and legacy check_only polls both read the original.
+    # Identifier columns are checked by rules or an explicit /verify request.
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
-    if decisions.runtime_present(app.state):
-        from .services.decisions import card_queue
-        if check := card_queue.counterparty(app, case_id, canvas_id, anchor_id, flow_id, review_token, result,
-                                            check_only=check_only):
-            result["model_check"] = check
     from . import source_ledger
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)

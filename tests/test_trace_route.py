@@ -31,6 +31,54 @@ def _ended(client, cid, anchor):
     return row
 
 
+@pytest.fixture
+def rule_miss(monkeypatch):
+    """Exercise the model fallback independently. The final source proof stays live."""
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "rule_result", lambda case_id, window: None)
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_complete_original_decides_before_model_and_retracts(client, make_case, local, online):
+    cid, anchor, out, job = _case(client, make_case)
+    runtime = local() if online else None
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["candidate_ids"] == out[:1] and detail["picked_ids"] == out
+    assert detail["decision"] == {"status": "proven", "rule": "verified_balance_route"}
+    assert "model_check" not in detail
+    assert not graph(client, cid)["trace_pending"]
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    _reopen()
+    card = review(client, cid, anchor)["review"]
+    [step] = card["trace_steps"]
+    assert step["route_actor"] == "rule" and step["route_result"] == "destination"
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    assert [r["source_row"] for r in step["proof"]["allocations"]] == [4, 5]
+    assert "model_check" not in card
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+    assert not runtime or not runtime.seen
+    source = job["result"]["source_id"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert not graph(client, cid)["tracked_ids"]
+    assert not db.q_raw("select 1 from trace_requests where case_id=?", [cid])
+
+
+def test_a_rule_bound_does_not_send_identical_math_to_models(client, make_case, local):
+    cid, anchor, out, _ = _case(client, make_case, opening=900)
+    runtime = local()
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    card = review(client, cid, anchor)["review"]
+    [step] = card["trace_steps"]
+    assert step["conditional_range"] and step["row_ids"] == out and step["status"] == "pending"
+    assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
+    assert "model_check" not in card
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert graph(client, cid)["trace_pending"]
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+
+
+@pytest.mark.usefixtures("rule_miss")
 def test_bulk_asks_for_the_whole_route_and_unmeasured_answers_change_nothing(client, make_case, local):
     cid, anchor, out, _ = _case(client, make_case)
     runtime = local()
@@ -68,6 +116,7 @@ def _reopen():
         db.con()
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_open_card_publishes_verified_rows_survives_cold_open_and_retracts(client, make_case, local, monkeypatch):
     cid, anchor, out, job = _case(client, make_case)
     assert trace(client, cid, anchor, x=1)["picked_ids"] == []
@@ -95,6 +144,7 @@ def test_open_card_publishes_verified_rows_survives_cold_open_and_retracts(clien
 
 
 @pytest.mark.parametrize("answer", ["ALL", "RANGE"])
+@pytest.mark.usefixtures("rule_miss")
 def test_mixed_funds_never_draw_even_on_unanimous_votes(client, make_case, local, monkeypatch, answer):
     # 10.00 already in the book. Either candidate could spend it.
     cid, anchor, out, _ = _case(client, make_case, opening=900)
@@ -118,6 +168,7 @@ def test_mixed_funds_never_draw_even_on_unanimous_votes(client, make_case, local
 
 
 @pytest.mark.parametrize("cancel", ["close", "undo", "case", "withdraw"])
+@pytest.mark.usefixtures("rule_miss")
 def test_a_revoked_trace_never_writes_or_runs_another_turn(client, make_case, local, monkeypatch, cancel):
     cid, anchor, _, job = _case(client, make_case)
     if cancel == "close":
@@ -176,6 +227,7 @@ def test_no_balance_or_complete_cross_book_coverage_leaves_the_step_open(client,
     assert not runtime.seen
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_old_requests_upgrade_and_packages_never_grant_local_route_authority(client, make_case, local, monkeypatch):
     from test_destination_verification import restore
 
@@ -199,6 +251,7 @@ def test_old_requests_upgrade_and_packages_never_grant_local_route_authority(cli
 
 
 @pytest.mark.parametrize("split", [True, False])
+@pytest.mark.usefixtures("rule_miss")
 def test_disagreement_or_weak_agreement_uses_the_same_question_then_bound_tools(
         client, make_case, local, monkeypatch, split):
     from test_official_review_tools import agent_review, calls as tool_call, gate as gateway
@@ -247,6 +300,7 @@ def _bulk(client, cid, anchor, expected):
     return {"case_id": cid, "canvas_id": 0, "trace_reviews": [ticket]}
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_bound_bulk_waits_for_the_graph_read_and_only_the_current_ticket_can_start(
         client, make_case, local, monkeypatch):
     cid, anchor, out, _ = _case(client, make_case)
@@ -269,6 +323,7 @@ def test_bound_bulk_waits_for_the_graph_read_and_only_the_current_ticket_can_sta
     assert len(runtime.seen) == 2
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_existing_balance_can_fund_every_outflow_zero_certain_is_not_zero_possible(client, make_case, local, monkeypatch):
     cid, anchor, _, _ = _case(client, make_case, opening=9900)
     _measured(monkeypatch, local, "RANGE")
@@ -297,6 +352,7 @@ def test_break_before_the_anchor_refuses_a_falsely_closed_suffix(client, make_ca
     assert graph(client, cid)["trace_pending"]
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_old_verified_columns_cannot_replace_a_changed_original(client, make_case, local, monkeypatch):
     cid, anchor, out, job = _case(client, make_case)
     trace(client, cid, anchor)
@@ -332,6 +388,7 @@ def test_old_verified_columns_cannot_replace_a_changed_original(client, make_cas
         {"route_receipt_json": None}]
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_unrelated_import_rechecks_the_same_original_but_new_competition_retracts_it(
         client, make_case, local, monkeypatch):
     from test_proven_destinations import E, statement
@@ -353,6 +410,7 @@ def test_unrelated_import_rechecks_the_same_original_but_new_competition_retract
     assert step["status"] == "pending" and "route_result" not in step
     assert len(runtime.seen) == 2
 
+@pytest.mark.usefixtures("rule_miss")
 def test_other_currency_in_same_ledger_does_not_erase_verified_route(client, make_case, local, monkeypatch):
     from test_proven_destinations import E, statement
 
@@ -369,6 +427,7 @@ def test_other_currency_in_same_ledger_does_not_erase_verified_route(client, mak
     assert len(runtime.seen) == 2
 
 
+@pytest.mark.usefixtures("rule_miss")
 def test_canvas_release_revokes_only_the_bound_bulk_task(client, make_case, local, monkeypatch):
     cid, anchor, _, _ = _case(client, make_case)
     runtime = _measured(monkeypatch, local)
@@ -419,3 +478,47 @@ def test_book_share_without_a_named_payee_is_not_a_destination(client, make_case
     assert step["proof"]["allocations"][0]["source_row"] == 4
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
+def test_unproved_route_uses_physical_duplicate_and_empty_headings(client, make_case, local):
+    cid = make_case("SYN physical headers")
+    lines = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                   ("2026-05-01 10:00:00", C, "出", "20.01")).decode().splitlines()
+    raw = "\n".join([lines[0] + ", 同列 , 同列 ,,尾列", *[line + ",a,b,,d" for line in lines[1:]]]) + "\n"
+    # A break immediately before the anchor rules out automatic adoption.
+    imported(client, cid, raw.replace(",1.00,CNY,0.00,", ",1.00,CNY,35.00,").encode(), "physical.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    runtime = local()
+    runtime.response = "R1"
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert queue.for_app(client.app).wait_idle(15)
+    assert [tag for tag, *_ in runtime.seen] == ["d1-2b", "d3-nano"]
+    for _, text, _ in runtime.seen:
+        packet = json.loads(text)
+        for row in [packet["本笔入账"], *packet["全部候选出账"]]:
+            assert row["列号、表头、原值"][-4:] == [
+                [11, " 同列 ", "a"], [12, " 同列 ", "b"], [13, "", ""], [14, "尾列", "d"]]
+    assert graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.parametrize("clock,proved", [
+    ("20260102113422", True), ("2026-06-01 11:34:22", True), ("2026-05-01 10:30:00", False),
+    ("2026-05-02 23:00:00", False), ("", False), ("not-a-date", False)])
+def test_only_an_independently_dated_gap_outside_the_full_window_can_be_excluded(
+        client, make_case, clock, proved):
+    cid = make_case("SYN independent unresolved source clock")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "10.00"))
+    # No reliable own account on the additional posting.
+    raw += f"{clock},,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    imported(client, cid, raw, "chronology.csv")
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    result = trace(client, cid, anchor)
+    assert result["picked_ids"] == ([ids[A, C, "20.01"], ids[A, D, "30.02"]] if proved else [])
+    assert bool(graph(client, cid)["trace_pending"]) is not proved

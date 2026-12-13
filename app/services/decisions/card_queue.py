@@ -10,13 +10,14 @@ from fastapi import HTTPException
 from ... import db, mirror_pairs
 from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
-from . import evidence_pair, evidence_trace, gates, investigate, queue, registry, review
+from . import evidence_pair, gates, investigate, queue, registry, review
 
 # A routing threshold alone never grants permission to publish. Entries are
 # per question policy, after held-out calibration of each answer path.
 _THRESHOLD = 0.75
 _CALIBRATION: dict[str, tuple[float, float | None]] = {}
 _ABSTAIN = "DEFER"
+MAX_CARD_CHARS = 6000
 
 
 def _json(value):
@@ -103,7 +104,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
         return queue.Evidence(binding, digest)
 
     def answer(provider, snapshot):
-        if len(text) + len(_json(options)) > 6000:
+        if len(text) + len(_json(options)) > MAX_CARD_CHARS:
             return queue.OVER_BUDGET
         try:
             return _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
@@ -127,8 +128,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
 
     item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner)
     service = queue.for_app(app)
-    # Only opening the card or original is a user trigger. A readback never
-    # schedules work, even when the previous attempt failed or aged out.
+    # A readback never schedules work, even after a failed or expired attempt.
     if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:
         return {**summary, "state": "pending"}
     bound = queue.binding_sha256(item, queue.Evidence(binding, digest), queue.runtime_revision(model_runtime.current(app)))
@@ -213,48 +213,4 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                      "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
                      {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish,
-                     check_only=check_only, review_owner=current)
-
-
-def counterparty(app, case_id, canvas_id, anchor_id, flow_id, token, result, *, check_only=False):
-    if anchor_id == flow_id or (result.get("verification") or {}).get("business_status") == "verified":
-        return
-    original = next((r for r in result.get("originals", ()) if r.get("citation_scope") and r["cells"]), None)
-    if not original:
-        return
-    with db._lock:
-        current = trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id)
-        rows = db.q_raw("""select candidate_ids from trace_pending
-            where case_id=? and canvas_id=? and anchor_id=? and direction='target'""",
-                        [case_id, canvas_id, anchor_id])
-        if not rows or flow_id not in json.loads(rows[0]["candidate_ids"]):
-            return
-    cells = [[c["column"], c["header"], c["value"]] for c in original["cells"]]
-    candidates = {kind + str(index): (kind, index) for index, _, value in cells if value
-                  for kind in ("account", "card")}
-    if not candidates:
-        return
-    scope = {"case_id": case_id, "analysis_revision": current.revision, "anchor_id": str(anchor_id)}
-    citation = original["citation_scope"]
-    body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=token)
-
-    def verify(code, *, persist=False):
-        kind, column = candidates[code]
-        # A field receipt is never a judgment about which outflow carried
-        # principal. The pending trace step and its yellow dot remain intact.
-        checked = trace_review.verify_counterparty_column(
-            case_id, canvas_id, anchor_id, flow_id, token, current.revision, kind, {**citation, "column": column},
-            persist=persist)
-        return checked["evidence_status"]
-
-    def publish(code):
-        return verify(code, persist=True) == "supported"
-
-    position = registry.trace_position(canvas_id, anchor_id, "target") + f":row:{flow_id}"
-    return _schedule(app, "trace", position, body, current.revision, citation["sha256"], trace_review.VERIFIER,
-                     {"原行": citation["source_row"], "列号、表头、原值": cells},
-                     "为此笔出账定位明确写出的对方账号或卡号列。不得用本方、户名或其他标识替代。",
-                     {code: f"第 {i} 列对方{'账号' if kind == 'account' else '卡号'}"
-                      for code, (kind, i) in candidates.items()}, evidence_trace.TOOLS,
-                     {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS}, scope, verify, publish,
                      check_only=check_only, review_owner=current)

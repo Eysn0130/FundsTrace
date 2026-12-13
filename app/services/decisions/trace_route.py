@@ -6,6 +6,7 @@ and computes all feasible shares before publishing, never using FIFO or
 a counterparty-column receipt as a destination.
 """
 from hashlib import sha256
+import json
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -93,6 +94,9 @@ def _originals(case_id, revision, rows):
         if exc.status in (404, 409):
             return
         raise
+    header = cells.get(int(first["header_scope"]))
+    if not header:
+        return
     material = []
     for row, loc in entries:
         try:
@@ -110,19 +114,25 @@ def _originals(case_id, revision, rows):
         line = cells[loc["source_row"]]
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
-        columns = table_import._candidates([cell["header"] for cell in line], loc["parser_version"])
+        columns = table_import._candidates([cell["value"] for cell in header], loc["parser_version"])
         for field, read_money in (("amount", table_import._money), ("balance", table_import._balance_money)):
             if len(columns.get(field, ())) != 1:
                 return
             [column] = columns[field]
+            if column["index"] >= len(line):
+                return
             cell = line[column["index"]]
-            if cell["kind"] not in {"text", "number"}:
+            if not cell["present"] or cell["kind"] not in {"text", "number"}:
                 return
             value, error = read_money(cell["value"], column)
             if error or value is None or (value.copy_abs() if field == "amount" else value) != row[field]:
                 return
+        # Display labels de-duplicate headings and invent labels for blank cells.
+        # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
-            [cell["column"], cell["header"], cell["value"]] for cell in line]})
+            [i + 1, header[i]["value"] if i < len(header) and header[i]["present"] else None,
+             line[i]["value"] if i < len(line) and line[i]["present"] else None]
+            for i in range(max(len(line), len(header)))]})
     packet = {"成员": first["member_path"], "表头行": first["header_scope"],
               "本笔入账": material[0], "全部候选出账": material[1:]}
     digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
@@ -162,6 +172,41 @@ def _read(case_id, anchor_id, revision):
     return _originals(case_id, revision, rows)
 
 
+def _outside_window(case_id, account, rows):
+    """Exclude only unposted records with one explicit, distant transaction day.
+
+    Bound the prior balance through the next credit, not just the named
+    debits. Keep two adjacent days on either side for unknown time zones
+    and day-only precision. No assertion about the unresolved party is needed.
+    """
+    if any(row.get("trade_time_utc") is not None or not row["trade_time"] for row in rows):
+        return False
+    times = [row["trade_time"] for row in rows]
+    [limits] = db.q_raw("""select max(trade_time) filter (where trade_time < ?) prior_time,
+                min(trade_time) filter (where trade_time > ? and payee_account=self_account) next_credit
+            from effective_visible_flows where case_id=? and self_account=? and currency=?""",
+            [min(times), max(times), case_id, account, rows[0]["currency"]])
+    if not limits["prior_time"] or not limits["next_credit"]:
+        return False
+    low, high = limits["prior_time"].date(), limits["next_credit"].date()
+    with db.raw_rows("""select json_extract_string(details_json,'$.source_time_evidence') times,
+            json_extract_string(details_json,'$.source_time_evidence_limited') limited
+            from import_records where case_id=? and disposition in ('unresolved','review')""", [case_id]) as records:
+        for record in records:
+            values = json.loads(record["times"] or "{}").get("values", [])
+            if record["limited"] or len(values) != 1:
+                return False
+            [entry] = values
+            raw = entry.get("raw")
+            if (entry.get("role") != "transaction" or entry.get("basis") != "source_wall_clock"
+                    or not isinstance(raw, str) or not raw or raw != entry.get("wall_clock")):
+                return False
+            clock = table_import._time(raw)
+            if not clock or (low - clock.date()).days <= 2 and (clock.date() - high).days <= 2:
+                return False
+    return True
+
+
 def _proof(case_id, rows, verdicts, *, share_only=False):
     """Check all competing books, original positions, posting order and individual extrema."""
     # The identity of an external party is indispensable for a destination.
@@ -177,6 +222,11 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     anchor, *outgoing = rows
     account = anchor["self_account"]
     interval = trace_group_evidence.prepare(case_id, account, rows, strict_source_clock=True)
+    # Whole-case principal still reports incomplete coverage. Only this
+    # bounded, original-backed route can exclude a distant journal gap.
+    if interval["reasons"] == ["unresolved_source_records"] and _outside_window(case_id, account, rows):
+        interval.update(status="ready", reasons=[],
+                        competition=ledger_navigation.group_competition(case_id, account, rows))
     # _originals verified each source-ledger sign independently of the
     # counterparty column. Use only those directions for a read-only bound.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
@@ -218,6 +268,31 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
                       "currency": group["currency"], "allocations": ranges}}
 
 
+def rule_result(case_id, window):
+    """A unique destination needs the named ends. A bound alone never draws a row."""
+    checked = _proof(case_id, window.rows, window.verdicts)
+    if checked:
+        return checked
+    return _proof(case_id, window.rows, window.verdicts, share_only=True)
+
+
+def direct_destination(case_id, canvas_id, anchor, decision):
+    """Run the same original-backed proof before committing a user trace, even without models."""
+    if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
+        return
+    revision = analysis_snapshot.revision(case_id)
+    window = _read(case_id, int(anchor["id"]), revision)
+    if not window:
+        return
+    result = rule_result(case_id, window)
+    if not result or result["result"] != "destination":
+        return
+    if tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id):
+        return
+    return {**result, "policy": POLICY, "analysis_revision": revision, "actor": "rule",
+            "pending_reason": decision["rule"], "source_sha256": window.digest}
+
+
 def conditional_range(case_id, anchor_id, reason):
     """The ledger can bound each share without determining a destination.
 
@@ -250,6 +325,8 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
             if not step:
                 return
             if step.get("route_result"):
+                if step.get("route_actor") == "rule":
+                    return
                 return {"domain": "trace", "position": registry.trace_position(canvas_id, anchor_id, "target"),
                         "state": "verified", "result": step["route_result"]}
             if step["status"] != "pending":
@@ -264,7 +341,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         token = card["review"]["token"] if card else None
         owner = trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id) if token else object()
         window = _read(case_id, anchor_id, revision)
-        if not window:
+        if not window or rule_result(case_id, window):
             return
         material, digest = window.material, window.digest
         positions = [entry["原行"] for entry in material["全部候选出账"]]
