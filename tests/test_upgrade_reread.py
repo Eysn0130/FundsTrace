@@ -204,6 +204,10 @@ def test_a_case_written_after_the_reread_cannot_be_reverted(client, database, ol
 
 
 def test_a_reread_that_changes_nothing_leaves_no_revision(client, database, make_case, monkeypatch):
+    def unnecessary_pairing():
+        pytest.fail("an unchanged reading cannot need a migration map")
+
+    monkeypatch.setattr(upgrade_reread, "_pair_flows", unnecessary_pairing)
     cid = make_case("Synthetic case without negative rows")
     load(client, cid, HEADER + "2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n")
     before = facts(database, cid)

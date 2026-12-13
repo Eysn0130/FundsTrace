@@ -903,10 +903,13 @@ def test_the_kept_row_keeps_the_apart_note_a_differing_number_still_makes_true(c
     assert "按各自原行分别登记" in json.loads(records[3]["details_json"]).get("reason", "")
 
 
-def test_an_upgrade_reread_reports_the_net_decrease_of_each_connected_set(client, make_case, monkeypatch):
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_an_upgrade_reread_reports_the_net_decrease_of_each_connected_set(client, make_case, monkeypatch, partitioned):
     """Review of 01cc5d6f, M4: W with T (T holding both prints) registered under D3; the re-read
     reports as removed only what the flows of rows linked to one another lost, net."""
     from app.services import import_posting_overlap, upgrade_reread
+    if partitioned:
+        monkeypatch.setattr(upgrade_reread, "_DIFF_ROWS", 1)
     reading = import_posting_overlap._same_ledger_repeats
     monkeypatch.setattr(import_posting_overlap, "_same_ledger_repeats", lambda *args, **options: None)
     case_id = make_case("Synthetic I7 reread net")
@@ -956,9 +959,12 @@ def test_a_ready_whose_equal_balance_would_now_split_must_be_previewed_again(cli
     assert _flows(client, case_id) == []
 
 
-def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(client, make_case, monkeypatch):
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(client, make_case, monkeypatch, partitioned):
     from app.services import import_posting_overlap, upgrade_reread
     from test_cross_source_support import cold_reopen
+    if partitioned:
+        monkeypatch.setattr(upgrade_reread, "_DIFF_ROWS", 1)
     case_id = make_case("Synthetic I7 split former fold")
     posted = _row("10:00:00", "贷", "100.00", "1200.00")
     end = _row("11:00:00", "借", "50.00", "1150.00", "SYN-Z")

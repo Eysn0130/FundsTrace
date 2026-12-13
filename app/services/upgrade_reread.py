@@ -333,7 +333,7 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned")
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges")
 
 
 def _hold(case_id, replacing):
@@ -370,7 +370,6 @@ def _follow(case_id):
                    any_value(amount) amount, any_value(currency) currency, any_value(payer_account) payer_account,
                    any_value(payee_account) payee_account, any_value(trade_time) trade_time, any_value(balance) balance
             from {source} where flow_id is not null group by {_K}, flow_id""")
-    _pair_flows()
 
 
 # Number cells other registrations gained: an upload stores those of registered
@@ -485,6 +484,16 @@ def _fact_of(row):
                                      "trade_time": row["trade_time"], "balance": row["balance"]}
 
 
+def _row_partitions():
+    # Keep all observations of a physical row together. The hash routes
+    # work only; equality and all sums still use the complete original key.
+    size = db.q_raw("""select greatest((select count(*) from reread_before),
+                                       (select count(*) from reread_after)) n""")[0]["n"]
+    buckets = max(1, (size + _DIFF_ROWS - 1) // _DIFF_ROWS)
+    for index in range(buckets):
+        yield index, f"hash({_K}) % {buckets} = {index}" if buckets > 1 else "true"
+
+
 def _diff():
     """What the re-read changed, by original-row identity, with the flow each row now uses.
 
@@ -500,17 +509,19 @@ def _diff():
     """
     from decimal import Decimal
     # Counted flows no counted flow of equal business facts answers, ranked within their row.
-    db.x(f"""create temp table reread_unmatched as
-        with b as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_bflows where counted),
-             a as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_aflows where counted),
-             ub as (select b.* from b anti join a using ({_K}, fact_digest, n)),
-             ua as (select a.* from a anti join b using ({_K}, fact_digest, n)),
-             both_sides as (select 'b' side, * from ub union all select 'a' side, * from ua),
-             ranked as (select *, row_number() over (partition by {_K}, side order by fact_digest, flow_id) rank from both_sides),
-             sizes as (select {_K}, count(*) filter (where side='b') ub, count(*) filter (where side='a') ua
-                       from both_sides group by {_K})
-        select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
-        from ranked join sizes using ({_K})""")
+    for index, predicate in _row_partitions():
+        write = "create temp table reread_unmatched as" if index == 0 else "insert into reread_unmatched"
+        db.x(f"""{write}
+            with b as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_bflows where counted and {predicate}),
+                 a as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_aflows where counted and {predicate}),
+                 ub as (select b.* from b anti join a using ({_K}, fact_digest, n)),
+                 ua as (select a.* from a anti join b using ({_K}, fact_digest, n)),
+                 both_sides as (select 'b' side, * from ub union all select 'a' side, * from ua),
+                 ranked as (select *, row_number() over (partition by {_K}, side order by fact_digest, flow_id) rank from both_sides),
+                 sizes as (select {_K}, count(*) filter (where side='b') ub, count(*) filter (where side='a') ua
+                           from both_sides group by {_K})
+            select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
+            from ranked join sizes using ({_K})""")
     # Per original row, fixed-size fingerprints instead of lists (lists of every flow and record per
     # row exceed the engine's 1 GiB budget on a million rows, measured, and cannot spill): the count
     # and the sums of both 64-bit halves of each element's MD5 over its canonical JSON, apart for
@@ -520,13 +531,8 @@ def _diff():
     multiset = lambda hi, lo: (f"struct_pack(n := count(*) filter (where counted), h := sum({hi}) filter (where counted), "
                                f"l := sum({lo}) filter (where counted), un := count(*) filter (where not counted), "
                                f"uh := sum({hi}) filter (where not counted), ul := sum({lo}) filter (where not counted))")
-    # Keep all observations of a physical row together. The hash routes
-    # work only; equality and all sums still use the complete original key.
-    size = db.q_raw("""select greatest((select count(*) from reread_before),
-                                       (select count(*) from reread_after)) n""")[0]["n"]
-    buckets = max(1, (size + _DIFF_ROWS - 1) // _DIFF_ROWS)
-    for index in range(buckets):
-        where = f"where hash({_K}) % {buckets} = {index}" if buckets > 1 else ""
+    for index, predicate in _row_partitions():
+        where = f"where {predicate}"
         write = "create temp table reread_keys as" if index == 0 else "insert into reread_keys"
         db.x(f"""{write}
         with fb as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
@@ -559,13 +565,24 @@ def _diff():
     # former balance shortcut merged (I7). Each row still has a flow of the
     # same facts, so none is unmatched above. Count the net change over each
     # connected set of before/after flows. One-to-one pairs need no adjustment.
-    pairs = db.q_raw(f"""with pairs as (select distinct b.flow_id bid, a.flow_id aid, coalesce(b.currency,'') currency,
-                cast(cast(b.amount as decimal(38,2)) as varchar) amount
-            from reread_bflows b join reread_aflows a using ({_K}) where b.counted and a.counted
-              and b.fact_digest is not distinct from a.fact_digest),
-            bd as (select bid from pairs group by bid having count(*) > 1),
-            ad as (select aid from pairs group by aid having count(*) > 1)
-        select * from pairs where bid in (select bid from bd) or aid in (select aid from ad)""")
+    # A flow may occur under several physical keys, including keys
+    # in different buckets. Only the two IDs need to survive the join.
+    # Classify globally, counting duplicate edges just once.
+    for index, predicate in _row_partitions():
+        write = "create temp table reread_edges as" if index == 0 else "insert into reread_edges"
+        db.x(f"""{write}
+            select distinct b.flow_id bid, a.flow_id aid
+            from (select * from reread_bflows where counted and {predicate}) b
+            join (select * from reread_aflows where counted and {predicate}) a using ({_K})
+            where b.fact_digest is not distinct from a.fact_digest""")
+    pairs = db.q_raw("""with bd as (select bid from reread_edges group by bid having min(aid) <> max(aid)),
+            ad as (select aid from reread_edges group by aid having min(bid) <> max(bid)),
+            changed as (select distinct bid, aid from reread_edges
+                        where bid in (select bid from bd) or aid in (select aid from ad))
+        select distinct bid, aid, coalesce(b.currency,'') currency,
+               cast(cast(b.amount as decimal(38,2)) as varchar) amount
+        from reread_bflows b join changed on b.flow_id=changed.bid where b.counted""")
+    db.x("drop table reread_edges")
     parent = {}
 
     def find(node):
@@ -676,42 +693,48 @@ def _pair_flows():
     ``same_pair`` keeps a same-pair verdict: its facts (amount, currency, both
     accounts, time and balance) are unchanged.
     """
-    db.x(f"""create temp table reread_pairs as
-        with b as (select *, row_number() over (partition by {_K}, fact_digest, display_digest order by flow_id) n
-                   from reread_bflows),
-             a as (select *, row_number() over (partition by {_K}, fact_digest, display_digest order by flow_id) n
-                   from reread_aflows),
-             whole as (select {_K}, b.flow_id old_id, a.flow_id new_id, b.pair_digest = a.pair_digest same_pair
-                       from b join a using ({_K}, fact_digest, display_digest, n)),
-             b2 as (select b.*, row_number() over (partition by {_K}, fact_digest order by flow_id) n2
-                    from b anti join (select {_K}, old_id flow_id from whole) w using ({_K}, flow_id)),
-             a2 as (select a.*, row_number() over (partition by {_K}, fact_digest order by flow_id) n2
-                    from a anti join (select {_K}, new_id flow_id from whole) w using ({_K}, flow_id)),
-             facts as (select {_K}, b2.flow_id old_id, a2.flow_id new_id, b2.pair_digest = a2.pair_digest same_pair
-                       from b2 join a2 using ({_K}, fact_digest, n2)),
-             rb as (select b2.*, row_number() over (partition by {_K} order by fact_digest, flow_id) k
-                    from b2 anti join (select {_K}, old_id flow_id from facts) w using ({_K}, flow_id)),
-             ra as (select a2.*, row_number() over (partition by {_K} order by fact_digest, flow_id) k
-                    from a2 anti join (select {_K}, new_id flow_id from facts) w using ({_K}, flow_id)),
-             rest as (select {_K}, rb.flow_id old_id, ra.flow_id new_id, rb.pair_digest = ra.pair_digest same_pair
-                      from rb join ra using ({_K}, k))
-        select * from whole union all select * from facts union all select * from rest""")
+    for index, predicate in _row_partitions():
+        write = "create temp table reread_pairs as" if index == 0 else "insert into reread_pairs"
+        db.x(f"""{write}
+            with b as (select {_K}, flow_id, fact_digest, display_digest, pair_digest,
+                          row_number() over (partition by {_K}, fact_digest, display_digest order by flow_id) n
+                       from reread_bflows where {predicate}),
+                 a as (select {_K}, flow_id, fact_digest, display_digest, pair_digest,
+                          row_number() over (partition by {_K}, fact_digest, display_digest order by flow_id) n
+                       from reread_aflows where {predicate}),
+                 whole as (select {_K}, b.flow_id old_id, a.flow_id new_id, b.pair_digest = a.pair_digest same_pair
+                           from b join a using ({_K}, fact_digest, display_digest, n)),
+                 b2 as (select b.*, row_number() over (partition by {_K}, fact_digest order by flow_id) n2
+                        from b anti join (select {_K}, old_id flow_id from whole) w using ({_K}, flow_id)),
+                 a2 as (select a.*, row_number() over (partition by {_K}, fact_digest order by flow_id) n2
+                        from a anti join (select {_K}, new_id flow_id from whole) w using ({_K}, flow_id)),
+                 facts as (select {_K}, b2.flow_id old_id, a2.flow_id new_id, b2.pair_digest = a2.pair_digest same_pair
+                           from b2 join a2 using ({_K}, fact_digest, n2)),
+                 rb as (select b2.*, row_number() over (partition by {_K} order by fact_digest, flow_id) k
+                        from b2 anti join (select {_K}, old_id flow_id from facts) w using ({_K}, flow_id)),
+                 ra as (select a2.*, row_number() over (partition by {_K} order by fact_digest, flow_id) k
+                        from a2 anti join (select {_K}, new_id flow_id from facts) w using ({_K}, flow_id)),
+                 rest as (select {_K}, rb.flow_id old_id, ra.flow_id new_id, rb.pair_digest = ra.pair_digest same_pair
+                          from rb join ra using ({_K}, k))
+            select * from whole union all select * from facts union all select * from rest""")
     # Each replaced record (old source, record) -> the record of its new registration with the same
     # original row on the paired flow (review H-1: an original registered twice keeps both records).
     on = lambda left, right: " and ".join(f"{left}.{column}={right}.{column}" for column in _KEY)
-    db.x(f"""create temp table reread_records as
-        with b as (select r.source_id old_source, r.record_no old_row, r.flow_id old_id, s.new_source, {', '.join(f'r.{c}' for c in _KEY)},
-                          row_number() over (partition by s.new_source, {', '.join(f'r.{c}' for c in _KEY)}, r.flow_id
-                                             order by r.record_no) n
-                   from reread_before r join reread_sources s on s.old_source=r.source_id and s.replaced
-                   where r.flow_id is not null),
-             a as (select source_id new_source, record_no new_row, flow_id new_id, {_K},
-                          row_number() over (partition by source_id, {_K}, flow_id order by record_no) n
-                   from reread_after where flow_id is not null
-                     and source_id in (select new_source from reread_sources where replaced))
-        select b.old_source, b.old_row, b.old_id, a.new_source, a.new_row, p.new_id, p.same_pair
-        from b join reread_pairs p on {on('p', 'b')} and p.old_id=b.old_id
-        join a on a.new_source=b.new_source and {on('a', 'b')} and a.new_id=p.new_id and a.n=b.n""")
+    for index, predicate in _row_partitions():
+        write = "create temp table reread_records as" if index == 0 else "insert into reread_records"
+        db.x(f"""{write}
+            with b as (select r.source_id old_source, r.record_no old_row, r.flow_id old_id, s.new_source, {', '.join(f'r.{c}' for c in _KEY)},
+                              row_number() over (partition by s.new_source, {', '.join(f'r.{c}' for c in _KEY)}, r.flow_id
+                                                 order by r.record_no) n
+                       from (select * from reread_before where {predicate}) r join reread_sources s on s.old_source=r.source_id and s.replaced
+                       where r.flow_id is not null),
+                 a as (select source_id new_source, record_no new_row, flow_id new_id, {_K},
+                              row_number() over (partition by source_id, {_K}, flow_id order by record_no) n
+                       from reread_after where {predicate} and flow_id is not null
+                         and source_id in (select new_source from reread_sources where replaced))
+            select b.old_source, b.old_row, b.old_id, a.new_source, a.new_row, p.new_id, p.same_pair
+            from b join (select * from reread_pairs where {predicate}) p on {on('p', 'b')} and p.old_id=b.old_id
+            join a on a.new_source=b.new_source and {on('a', 'b')} and a.new_id=p.new_id and a.n=b.n""")
 
 
 def _quoted(path):
@@ -782,6 +805,9 @@ def _carry_over(case_id):
     back to the user. Same-side verdicts follow their original row; main marks
     are kept by account.
     """
+    # A migration needs the pairing map. An unchanged reading rolls
+    # back before this point, without ever constructing those windows.
+    _pair_flows()
     db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
             select ?, coalesce(p.new_id, t.flow_id), t.canvas_id, t.tracked_at
             from reread_tracked t left join reread_pairs p on p.old_id=t.flow_id
