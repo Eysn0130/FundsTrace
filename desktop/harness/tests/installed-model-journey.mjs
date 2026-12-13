@@ -147,6 +147,8 @@ async function checkFrozenBackend() {
         reasons:v.questions.map(q=>q.reason),
         ruleOnly:v.questions.filter(q=>q.reason==='field_rule_only').map(q=>q.field).sort(),
         offered:v.decisions.map(d=>[d.field,d.column,d.basis,d.status]),
+        receipts:v.decisions.map(d=>({first:d.first, review:d.review, asked:d.material_counts.review_asked,
+          revision:d.runtime_revision})),
         confirmOnly:v.decisions.every(d=>d.admission==='confirm_required')};
     })()`);
     assert.equal(row.http,200);
@@ -154,18 +156,27 @@ async function checkFrozenBackend() {
     // import-workflow.mjs, zero missing replies is meaningful only once
     // every announced cell exists and has reached its terminal state.
     return row.count===preview.count && row.pending===0 && !row.deciding && row;
-  },280000);
+  },660000); // Two cold starts and archive preparation precede the decision deadline.
   assert.equal(result.count,3);
   console.log('FTQA preview outcomes',JSON.stringify(result.reasons),'confirmation required',result.confirmOnly);
   assert.equal(result.confirmOnly,true);
   assert.deepEqual(result.offered,[['direction',3,'model_header_choice','suggested']]);
+  const [receipt]=result.receipts;
+  assert.deepEqual(receipt.first.map(f=>[f.model,f.choice]),[['d1-2b','direction'],['d3-nano','direction']]);
+  assert.equal(receipt.first.filter(f=>f.confidence_bucket==='lt_0_75').length,1);
+  assert.equal(receipt.asked,1);
+  assert.deepEqual(receipt.review,{model:'qwen35-4b',choice:'direction'});
+  assert.match(receipt.revision,/^rt-[0-9a-f]{24}$/);
   assert.deepEqual(result.ruleOnly,['counter_account','counter_name']);
   phase('only synthetic column 3 suggested as direction, two counterpart questions retained');
   assert(result.reasons.every(reason=>!reason || !/timeout|interrupted|(?:model|decision)_error|runtime_failed|not_enabled|unserved/.test(reason)));
   assert.equal(await stats(),true);
   phase('verify frozen backend CPU servers and loaded libraries');
+  await checkProcesses('ReviewCompleted');
+}
+async function checkProcesses(step) {
   const script=fileURLToPath(new URL('installed-model-modules.ps1',import.meta.url));
-  const check=spawn('pwsh',['-NoProfile','-NonInteractive','-File',script],{stdio:['ignore','inherit','inherit']});
+  const check=spawn('pwsh',['-NoProfile','-NonInteractive','-File',script,'-Step',step],{stdio:['ignore','inherit','inherit']});
   assert.equal((await once(check,'exit'))[0],0);
 }
 try {
@@ -242,6 +253,7 @@ try {
   phase('offline import passed and entry hidden');
   await checkFrozenBackend();
   await stop();
+  await checkProcesses('Stopped');
   phase('passed');
 } catch (failure) {
   console.log('FTQA error',failure.name,failure.code,String(failure.stack).match(/installed-model-journey[.]mjs:(\d+)/)?.[1]);
