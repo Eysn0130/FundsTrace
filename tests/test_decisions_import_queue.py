@@ -489,7 +489,9 @@ def test_physical_headers_bound_columns_even_when_the_second_region_is_beyond_pr
         return f"00110010001,合成甲,2040-02-01 09:{i:02}:00,00999123881,合成乙,1.00,567.99,借,CNY,合成"
     data = "\n".join([header, *map(line, range(8)), header, *map(line, range(20, 25))])
     view = preview(client, cid, data.encode())
-    assert view["table_summary"]["documents"][0]["header_rows"] == [1, 10]
+    [document] = view["table_summary"]["documents"]
+    assert document["header_rows"] == [1, 10]
+    assert document["region_columns"] == {"10": "same_as_first"}
     asks, _ = import_queue.plan(cid, view["import_id"], view)
     scopes = [scope for _, (_, _, field), _, scope, _ in asks if field == "counter_name"]
     assert [(s["header_row"], s["region_last_row"]) for s in scopes] == [(1, 9), (10, 15)]

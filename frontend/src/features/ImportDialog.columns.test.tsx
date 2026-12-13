@@ -264,3 +264,30 @@ it('reopens an automatically imported single table for review without adopting a
   expect(client.commit).toHaveBeenCalledTimes(1);
   expect(client.repreview).not.toHaveBeenCalled();
 });
+
+it('does not present an old later-region suggestion under a first-region label', async () => {
+  const later = { ...decision('model_header_choice'), position: 'old-later', field: 'counter_name' as const,
+    scope: { ...decision('model_header_choice').scope, header_row: 4, region_last_row: 9 } };
+  const client = clientFor([{ decisions: [later] }]);
+  client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!,
+    documents: [{ member_path: 'table.csv', header_row: 1, header_rows: [1, 4], columns }] } }));
+  show(client);
+  const slot = (await screen.findByText('表头第 4 行第 2 列')).closest('tr')!;
+  expect(slot.textContent).not.toContain(columns[1]);
+  expect(slot.textContent).toContain('列名待核');
+  expect(within(slot).queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: /确认所选/ })).toBeNull();
+});
+
+it('recognizes an explicitly repeated heading row without sharing its selection', async () => {
+  const later = { ...decision('model_header_choice'), position: 'repeat', field: 'counter_name' as const,
+    scope: { ...decision('model_header_choice').scope, header_row: 4, region_last_row: 9 } };
+  const client = clientFor([{ decisions: [later] }]);
+  client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!,
+    documents: [{ member_path: 'table.csv', header_row: 1, header_rows: [1, 4], columns,
+      region_columns: { '4': 'same_as_first' } }] } }));
+  show(client);
+  const offered = await screen.findByRole('checkbox', { name: /对手户名，表头第 4 行第 2 列/ });
+  expect(offered.closest('tr')!.textContent).toContain(columns[1]);
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+});

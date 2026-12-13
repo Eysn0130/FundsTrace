@@ -47,7 +47,10 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope)]
       .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row));
     return [document, ...headers.filter(row => Number.isInteger(row) && row > 0 && row !== document.header_row && relevant.has(row))
-      .map(row => ({ ...document, header_row: row, columns: headings?.[String(row)] ?? document.columns }))];
+      .map(row => {
+        const labels = headings?.[String(row)];
+        return { ...document, header_row: row, columns: labels === 'same_as_first' ? document.columns : labels };
+      })];
   });
   const rows = regions.flatMap(document => Array.isArray(document.columns)
     ? document.columns.flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
@@ -69,6 +72,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const smart = !!agreed || entries.some(row => row.basis === 'model_verified');
     return { column, index, document, entries, suggestions, frozen, smart, agreed };
   });
+  // Legacy receipts have no trustworthy titles for later regions. Show
+  // their physical positions without a checkbox or a borrowed column name.
+  const unlabelled = (item.columnDecisions ?? []).filter(decision => decision.status === 'suggested'
+    && regions.some(doc => inRegion(doc, decision.scope))
+    && !rows.some(row => matches(decision, row.document, row.index)));
   const suggestions = fields.flatMap(row => row.suggestions);
   const selected = checked.filter(id => suggestions.some(row => row.position === id));
   const pending = (item.columnQuestions ?? []).filter(cell => cell.state !== 'decided' && regions.some(doc => inRegion(doc, cell)));
@@ -174,6 +182,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           <td><ImportCellValue>{value}</ImportCellValue><small>表头第 {row} 行第 {column} 列</small></td>
           <td>—</td><td data-tone="muted">未作本方户名</td>
         </tr>)}
+      {unlabelled.map(({ position, scope, column, field }) => <tr key={position}>
+        <td>表头第 {scope.header_row} 行第 {column} 列</td>
+        <td>{fieldNames[field]}</td>
+        <td data-tone="warning">列名待核，请按原件重新预览</td>
+      </tr>)}
       {pending.map(question)}
     </tbody></ImportTable>
     {!fields.length && <p>来源未提供可展示的表头。</p>}
