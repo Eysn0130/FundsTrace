@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v3).
+"""Ordinary statement structures read by rule (table-structure-reading-v4).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -46,8 +46,8 @@ import re
 import unicodedata
 
 
-VERSION = 3
-POLICY = "table-structure-reading-v3"
+VERSION = 4
+POLICY = "table-structure-reading-v4"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -56,8 +56,9 @@ RECEIPT_KEY = "table_structure"
 # later re-read of the same original's headers reads them alike.
 PLAN_FLAG = "_table_structure_read"
 # v2 changed totals, row groups and reprinted headers. v3 also resolves
-# additional literal roles against their own table region. Decoding is unchanged.
-POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", POLICY)
+# additional literal roles against their own table region. v4 checks the
+# holder of an independently identified account. Decoding is unchanged.
+POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -73,7 +74,8 @@ def readings_of(plan):
     by it records the profile it was decoded under (table_decoding).
     """
     if plan.get(PLAN_FLAG):
-        return {RECEIPT_KEY: POLICIES[1] if plan[PLAN_FLAG] == 2 else POLICY}
+        version = plan[PLAN_FLAG]
+        return {RECEIPT_KEY: POLICIES[version - 1] if version in (2, 3) else POLICY}
     return {DECODING_KEY: plan[DECODED_AS]} if plan.get(DECODED_AS) else {}
 
 
@@ -89,11 +91,15 @@ def structured(readings):
 
 
 def session_reading(version):
-    """v2 still reads all former structures, without v3's additional column roles."""
-    return 2 if version == 2 else version == VERSION
+    """Keep each replay's own role vocabulary as well as its structural rules."""
+    return version if version in (2, 3) else version == VERSION
 
 
 def role_headers():
+    return _ACTIVE.get() is True or _ACTIVE.get() == 3
+
+
+def holder_names():
     return _ACTIVE.get() is True
 
 
@@ -140,7 +146,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2 during a v2 replay (including archive members)."""
+    """False when off, True for current, or 2/3 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -160,7 +166,9 @@ def _keyed(value):
 
 def detail(notes):
     """The record detail naming what this reading did to the row."""
-    return json.dumps(_keyed({"policy": POLICY, **notes}), ensure_ascii=False, sort_keys=True,
+    version = active()
+    policy = POLICIES[version - 1] if version in (2, 3) else POLICY
+    return json.dumps(_keyed({"policy": policy, **notes}), ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"), default=str)
 
 

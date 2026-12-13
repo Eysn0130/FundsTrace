@@ -172,3 +172,59 @@ it('undoes a confirmed mapping by omitting the field and refreshing that revisio
     { mode: 'B', mapping: preview.mapping, ready_revision: revision }, expect.any(AbortSignal)));
   expect(client.commit).not.toHaveBeenCalled();
 });
+
+describe('unverified names in query annotations', () => {
+  const title = '姓名(查询条件)';
+  const headings = [columns[0], title, columns[2]];
+  function withQuery(rowNumber = 1, manual = true) {
+    return { ...preview, columns: headings, column_questions: 0, table_summary: { ...preview.table_summary!,
+      documents: [{ member_path: 'table.csv', header_row: 1, header_rows: rowNumber === 1 ? [1] : [1, rowNumber],
+        columns: headings, pending_mapping: [{ field: 'self_name', reason_code: 'query_name_unverified', manual_choice: manual,
+          cells: [{ row: rowNumber, column: 2, value: rowNumber === 1 ? title : '查询对象名称' }] }] }] } };
+  }
+
+  it('points at an empty selector and asks for a current repreview only after the user chooses a column', async () => {
+    const client = clientFor([]);
+    const source = withQuery();
+    client.preview = vi.fn(async () => source);
+    client.repreview = vi.fn(async () => ({ ...source, mapping: { ...source.mapping, self_name: title },
+      table_summary: { ...source.table_summary, documents: [{ member_path: 'table.csv', header_row: 1, columns: headings }],
+        mapping_evidence: [...source.table_summary.mapping_evidence!, { member_path: 'table.csv', field: 'self_name',
+          column: title, column_index: '2', header_row: '1', basis: 'manual_override' }] } }));
+    show(client);
+    const edit = await screen.findByRole('button', { name: '改选本方户名，表头第 1 行第 2 列' });
+    expect(row(title).textContent).toContain('本方户名待核');
+    expect(row(title).textContent).not.toContain('已识别');
+    expect(within(row(title)).queryByRole('checkbox')).toBeNull();
+    fireEvent.click(edit);
+    const select = screen.getByLabelText<HTMLSelectElement>('映射本方户名');
+    expect(document.activeElement).toBe(select);
+    expect(select.value).toBe('');
+    expect(client.repreview).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: title } });
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, {
+      mode: 'B', mapping: { ...preview.mapping, self_name: title }, ready_revision: revision }, expect.any(AbortSignal)));
+    await waitFor(() => expect(row(title).textContent).toContain('已确认'));
+    expect(screen.queryByText('本方户名待核')).toBeNull();
+    expect(client.commit).not.toHaveBeenCalled();
+  });
+
+  it('locates a later region without attaching its choice to the first heading or to the file-wide editor', async () => {
+    const client = clientFor([]);
+    client.preview = vi.fn(async () => withQuery(5));
+    show(client);
+    await screen.findByText('表头第 5 行第 2 列');
+    expect(row('查询对象名称').textContent).toContain('未作本方户名');
+    expect(row(title).textContent).toContain('未映射');
+    expect(screen.queryByRole('button', { name: /改选本方户名/ })).toBeNull();
+  });
+
+  it('keeps a restricted annotation read-only', async () => {
+    const client = clientFor([]);
+    client.preview = vi.fn(async () => withQuery(1, false));
+    show(client);
+    await screen.findByText('未作本方户名');
+    expect(screen.queryByRole('button', { name: /改选本方户名/ })).toBeNull();
+  });
+});

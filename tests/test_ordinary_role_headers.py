@@ -116,7 +116,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v3"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v4"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -164,7 +164,7 @@ def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, databa
     view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
     [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request["_readings"]["table_structure"] == 3
+    assert request["_readings"]["table_structure"] == 4
     request["_readings"]["table_structure"] = 2
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
     job = _commit(client, cid, view)
@@ -387,3 +387,246 @@ def test_direction_check_uses_the_final_reading_of_a_negative_expense_column(cli
     assert _commit(client, cid, view)["result"]["ok"] == 1
     [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert (flow["amount"], flow["payer_account"]) == ("10.01", ROW[1])
+
+
+def _query_ledger(label):
+    header = [label, "证件号码(查询条件)", "查询账号", "本方账号", "本方卡号", "交易时间", "借贷标志",
+              "交易金额", "交易余额", "交易对方账号", "交易对方卡号", "交易对方名称", "币种"]
+    rows = [["合成甲", "SYN-ID", ROW[1], ROW[1], "005555550001", f"2041-01-01 09:0{n}:30", marker,
+             amount, balance, f"00912345000{n}", f"00999999000{n}", "合成乙", "CNY"]
+            for n, (marker, amount, balance) in enumerate([("借", "10.01", "89.99"), ("贷", "17.39", "107.38")], 1)]
+    return header, rows
+
+
+@pytest.mark.parametrize("label", ["查询账号姓名", "查询账户名称"])
+def test_query_account_name_requires_the_same_independent_account_in_every_row(client, database, make_case, label):
+    cid = make_case("SYN matching account")
+    header, rows = _query_ledger(label)
+    raw = lines(header, *rows)
+    view = preview(client, cid, raw)
+    assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert view["mapping"]["self_name"] == label
+    [proof] = [item for item in view["table_summary"]["mapping_evidence"] if item["field"] == "self_name"]
+    assert (proof["member_path"], proof["header_row"], proof["column_index"], proof["basis"]) == (
+        "table.csv", "1", "1", "matched_query_account_name")
+    assert (proof["query_account_column"], proof["own_account_column"]) == ("3", "4")
+    result = _commit(client, cid, view)["result"]
+    assert result["ok"] == 2 and result["table_summary"]["currency_totals"] == {"CNY": "27.40"}
+    cold_reopen(database)
+    base = f"/api/v1/cases/{cid}"
+    written = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted((r["amount"], r["payer_name"], r["payee_name"]) for r in written) == [
+        ("10.01", "合成甲", "合成乙"), ("17.39", "合成乙", "合成甲")]
+    assert client.get(base + f"/imports/{view['import_id']}").json()["result"] == result
+    assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
+
+
+def test_a_query_subject_is_a_located_choice_never_a_holder_by_repetition(client, make_case):
+    cid = make_case("SYN query subject")
+    for label in ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名（查询条件）", "查询对象名称"):
+        header, rows = _query_ledger(label)
+        view = preview(client, cid, lines(header, *rows))
+        assert "self_name" not in view["mapping"]
+        assert view["stats"]["ok"] == 2
+        [document] = view["table_summary"]["documents"]
+        [pending] = document["pending_mapping"]
+        assert pending["field"] == "self_name"
+        assert pending["cells"] == [{"row": 1, "column": 1, "value": label}]
+        assert pending["reason_code"] == "query_name_unverified"
+        assert not view["preview"][0]["payer_name"] and not view["preview"][1]["payee_name"]
+
+
+def test_query_name_competition_and_unproved_ownership_never_fill_a_name(client, make_case):
+    cid = make_case("SYN query conflicts")
+    header, rows = _query_ledger("查询账号姓名")
+    for column, replacement in [(0, "合成丙"), (0, "合成甲001"), (2, ""), (2, "01123450001"), (2, ROW[2]),
+                                (3, ""), (3, "***1234"), (3, ROW[2]), (6, "未知")]:
+        changed = [row.copy() for row in rows]
+        changed[1][column] = replacement
+        assert "self_name" not in preview(client, cid, lines(header, *changed))["mapping"]
+    assert "self_name" not in preview(client, cid, lines(header, rows[0]))["mapping"]
+    for extra in ("查询对象名称", "查询账户名称", "支付账号", "查询账号姓名"):
+        view = preview(client, cid, lines([*header, extra], *[[*row, "合成丙"] for row in rows]))
+        assert "self_name" not in view["mapping"]
+    for direct in ("本方户名", "本人户名", "本端户名", "本方账户名", "本方账号名称"):
+        view = preview(client, cid, lines([*header, direct], [*rows[0], "合成丙"], [*rows[1], ""]))
+        assert view["mapping"]["self_name"] == direct
+        assert view["preview"][0]["payer_name"] == "合成丙" and not view["preview"][1]["payee_name"]
+        assert view["stats"]["ok"] == 2
+
+
+def test_new_holder_labels_follow_their_physical_region_and_preserve_the_previous_reader(client, make_case):
+    header = [*HEAD[:5], "本端户名", HEAD[6]]
+    second = ["本方账号名称", *HEAD[1:4], "余额", "交易金额", "交易时间"]
+    later = ["合成丙", ROW[1], ROW[2], "贷", "912.34", "13.50", "2041-01-02 10:03:04"]
+    raw = lines(header, ROW, second, later)
+    older = table_import.parse(raw, suffix=".csv", _structure_reading=3)
+    assert "self_name" not in older["mapping"]
+    assert table_structure_reading.readings_of(older) == {"table_structure": "table-structure-reading-v3"}
+    view = preview(client, make_case(), raw)
+    assert [(r["header_row"], r["column_index"]) for r in view["table_summary"]["mapping_evidence"]
+            if r["field"] == "self_name"] == [("1", "6"), ("3", "1")]
+    assert view["stats"]["currency_totals"] == {"CNY": "23.51"}
+    assert [r["amount"] for r in view["preview"]] == ["10.01", "13.50"]
+
+
+def test_a_later_region_cannot_change_an_existing_name_during_upgrade(client, database, make_case, monkeypatch):
+    cid = make_case("SYN later holder scope")
+    later = ["2041-01-02 10:03:04", *ROW[1:3], "贷", "13.50", "合成丙", ROW[6]]
+    raw = lines(HEAD, ROW, [*HEAD[:5], "本端户名", HEAD[6]], later)
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "holder_names", lambda: False)
+        old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v3")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 11)
+        old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (3, table_structure_reading.REPREVIEW)})
+        view = preview(client, cid, raw)
+        receipt = _commit(client, cid, view)["result"]
+    base = f"/api/v1/cases/{cid}"
+    old_rows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert {row["amount"]: row["payee_name"] for row in old_rows} == {"10.01": ROW[6], "13.50": ""}
+    assert receipt["readings"]["table_structure"] == "table-structure-reading-v3"
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    [held] = status(client, cid)["needs_review"]
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
+    assert client.get(base + f"/imports/{view['import_id']}").json()["result"] == receipt
+    assert client.get(base + "/flows?granularity=observations").json()["items"] == old_rows
+    current = preview(client, make_case("SYN fresh holder scope"), raw)
+    assert current["mapping"] == view["mapping"]
+    assert current["preview"][1]["payee_name"] == "合成丙"
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_v3_ready_with_a_new_holder_role_requires_a_fresh_preview(client, database, make_case, archive):
+    cid = make_case("SYN v3 ready")
+    raw = lines([*HEAD[:5], "本端户名", HEAD[6]], ROW)
+    if archive:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as bundle:
+            bundle.writestr("ledger.csv", raw)
+        raw = output.getvalue()
+    view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
+    [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(stored["request_json"])
+    request["_readings"]["table_structure"] = 3
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
+    job = _commit(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW)
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+def test_secondary_name_requires_independent_sources_and_no_instrument_conflict(client, make_case):
+    cid = make_case("SYN conditional name")
+    header, rows = _query_ledger("查询账号姓名")
+    for extra, value in [("查询卡号", "002234560001"), ("商户号", "SYN-shop"), ("终端号", "SYN-terminal"),
+                         ("代理人姓名", "合成乙")]:
+        view = preview(client, cid, lines([*header, extra], *[[*row, value] for row in rows]))
+        assert "self_name" not in view["mapping"]
+    for index in (1, 2, 3):
+        raw = lines(*(row[:index] + row[index + 1:] for row in [header, *rows]))
+        assert "self_name" not in preview(client, cid, raw)["mapping"]
+    other = rows[1].copy()
+    other[2] = other[3] = "009876000012"
+    assert "self_name" not in preview(client, cid, lines(header, rows[0], other))["mapping"]
+
+
+def test_query_names_remain_bound_to_their_sheet_and_manual_choice(client, make_case):
+    cid = make_case("SYN holder sheets")
+    first, rows = _query_ledger("查询账号姓名")
+    other = ["查询对象名称", *first[1:]]
+    raw = workbook_bytes([("合成账户", [first, *rows]), ("合成查询", [other, *rows])])
+    view = preview(client, cid, raw, "synthetic.xlsx")
+    summary = view["table_summary"]
+    [resolved, pending] = summary["documents"]
+    assert resolved["mapping"]["self_name"] == "查询账号姓名"
+    assert "self_name" not in pending["mapping"]
+    assert pending["pending_mapping"][0]["cells"] == [{"row": 1, "column": 1, "value": "查询对象名称"}]
+    assert not pending["pending_mapping"][0]["manual_choice"]
+    assert [item["member_path"] for item in summary["mapping_evidence"] if item["field"] == "self_name"] == [
+        resolved["member_path"]]
+    single = preview(client, cid, lines([*HEAD[:5], "本端户名", HEAD[6], "另列"], [*ROW, "合成改选"]))
+    assert single["mapping"]["self_name"] == "本端户名"
+    path = f"/api/v1/cases/{cid}/imports/{single['import_id']}"
+    changed = client.post(path + "/preview", json={"mode": single["mode"],
+                          "mapping": {**single["mapping"], "self_name": "另列"}}).raise_for_status().json()
+    assert changed["mapping"]["self_name"] == "另列"
+    assert _commit(client, cid, changed)["result"]["ok"] == 1
+    [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert written["payer_name"] == "合成改选"
+
+
+def test_query_subject_requires_a_manual_mapping_and_current_preview(client, database, make_case):
+    cid = make_case("SYN manual query name")
+    header, rows = _query_ledger("姓名(查询条件)")
+    raw = lines(header, *rows)
+    view = preview(client, cid, raw)
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    [pending] = view["table_summary"]["documents"][0]["pending_mapping"]
+    assert pending["manual_choice"] and view["automatic"]
+    mapping = {**view["mapping"], "self_name": header[0]}
+    body = {"mode": "B", "mapping": mapping, "ready_revision": view["ready_evidence"]["revision"]}
+    changed = client.post(path + "/preview", json=body).raise_for_status().json()
+    assert changed["mapping"]["self_name"] == header[0]
+    assert not changed["table_summary"]["documents"][0].get("pending_mapping")
+    assert [entry for entry in changed["table_summary"]["mapping_evidence"] if entry["basis"] == "manual_override"] == [
+        entry for entry in changed["table_summary"]["mapping_evidence"] if entry["field"] == "self_name"]
+    assert changed["preview"][0]["payer_name"] == changed["preview"][1]["payee_name"] == "合成甲"
+    assert client.post(path + "/preview", json={**body, "mapping": view["mapping"]}).status_code == 409
+    result = _commit(client, cid, changed)["result"]
+    [evidence] = [entry for entry in result["table_summary"]["mapping_evidence"] if entry["field"] == "self_name"]
+    assert (evidence["basis"], evidence["header_row"], evidence["column_index"]) == ("manual_override", "1", "1")
+    assert not any(entry["field"] != "self_name" and entry["basis"] == "manual_override"
+                   for entry in result["table_summary"]["mapping_evidence"])
+    assert result["ok"] == 2
+    cold_reopen(database)
+    assert client.get(path).json()["result"] == result
+    written = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()["items"]
+    assert sorted((r["amount"], r["payer_name"], r["payee_name"]) for r in written) == [
+        ("10.01", "合成甲", "合成乙"), ("17.39", "合成乙", "合成甲")]
+
+
+def test_automatic_import_keeps_the_query_column_unmapped_in_the_receipt(client, make_case):
+    cid = make_case("SYN entry without accepting a query name")
+    header, rows = _query_ledger("姓名(查询条件)")
+    view = preview(client, cid, lines(header, *rows))
+    assert view["automatic"]
+    result = _commit(client, cid, view)["result"]
+    assert result["ok"] == 2
+    assert result["table_summary"]["documents"] == view["table_summary"]["documents"]
+    assert not any(row["field"] == "self_name" for row in result["table_summary"]["mapping_evidence"])
+    written = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()["items"]
+    assert sorted((r["amount"], r["payer_name"] or "", r["payee_name"] or "") for r in written) == [
+        ("10.01", "", "合成乙"), ("17.39", "合成乙", "")]
+
+
+@pytest.mark.parametrize("heading", ["本端户名", "查询账号姓名"])
+def test_editing_other_fields_does_not_claim_a_user_selected_the_holder(client, make_case, heading):
+    cid = make_case("SYN holder provenance")
+    header, rows = _query_ledger(heading)
+    view = preview(client, cid, lines([*header, "交易发生地"], *[[*row, "合成地点"] for row in rows]))
+    assert view["mapping"]["self_name"] == heading
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview"
+
+    def change(source, **override):
+        return client.post(path, json={"mode": "B", "mapping": {**source["mapping"], **override},
+                                      "ready_revision": source["ready_evidence"]["revision"]}).raise_for_status().json()
+
+    def own(source):
+        return [row for row in source["table_summary"]["mapping_evidence"] if row["field"].startswith("self_")]
+
+    edited = change(view, summary="交易发生地")
+    assert own(edited) == own(view)
+    moved = change(edited, self_account="查询账号")
+    assert [(row["field"], row["column_index"]) for row in own(moved) if row["basis"] == "manual_override"] == [
+        ("self_account", "3")]
+
+
+def test_two_pending_regions_cannot_change_each_other_through_a_whole_file_mapping(client, make_case):
+    first = [*HEAD[:5], "姓名(查询条件)", HEAD[6]]
+    second = ["查询对象名称", *HEAD[1:4], "余额", "交易金额", "交易时间"]
+    later = ["合成丙", ROW[1], ROW[2], "贷", "912.34", "13.50", "2041-01-02 10:03:04"]
+    view = preview(client, make_case(), lines(first, ROW, second, later))
+    [document] = view["table_summary"]["documents"]
+    assert [(item["cells"], item["manual_choice"]) for item in document["pending_mapping"]] == [
+        ([{"row": 1, "column": 6, "value": first[5]}], False),
+        ([{"row": 3, "column": 1, "value": second[0]}], False)]

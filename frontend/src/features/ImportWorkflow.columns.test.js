@@ -224,3 +224,15 @@ test('a remembered suggestion arriving before the plan does not hide a subsequen
     expect(calls.commits).toEqual([]);
   } finally { flow.dispose(); }
 });
+
+test('a query name awaiting evidence never holds up an otherwise complete import', async () => {
+  const pending = { field: 'self_name', reason_code: 'query_name_unverified', manual_choice: true,
+    cells: [{ row: 1, column: 1, value: '姓名(查询条件)' }] };
+  const { flow, calls } = harness({ previews: { first: preview('first', { table_summary: {
+    documents: [{ member_path: 'table.csv', header_row: 1, header_rows: [1], pending_mapping: [pending] }] } }) }, answers: [] });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    expect(calls).toEqual({ commits: ['first'], reads: 0, repreviews: [] });
+    expect(flow.snapshot().items[0].mapping).toEqual({ amount: 'SYN-金额' });
+  } finally { flow.dispose(); }
+});

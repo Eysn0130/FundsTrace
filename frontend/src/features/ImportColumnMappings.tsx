@@ -11,6 +11,25 @@ type Entry = Record<string, string>;
 const inRegion = (document: Document, scope: { member_path: string; header_row: number }) =>
   document.member_path === scope.member_path && document.header_row === scope.header_row;
 
+// A query annotation names the subject of an inquiry. It supplies a location
+// for the user to check, not evidence of a holder or a model decision.
+function queryNameCells(document: Document) {
+  const pending = document.pending_mapping, headers = document.header_rows;
+  if (!Array.isArray(pending) || !Array.isArray(headers)) return [];
+  const regions = new Set(headers);
+  const cells: { document: Document; row: number; column: number; value: string; manual: boolean }[] = [];
+  for (const entry of pending) {
+    if (entry?.field !== 'self_name' || entry.reason_code !== 'query_name_unverified' || !Array.isArray(entry.cells)) continue;
+    for (const cell of entry.cells) {
+      const { row, column, value } = cell ?? {};
+      if (!Number.isInteger(row) || row < 1 || !regions.has(row) || !Number.isInteger(column) || column < 1
+        || typeof value !== 'string') continue;
+      cells.push({ document, row, column, value, manual: entry.manual_choice === true && headers.length === 1 });
+    }
+  }
+  return cells;
+}
+
 // A repeated heading can refer to another physical column, sheet or table region.
 // Suggestions and withdrawals always belong to a position, never a heading string.
 export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit }: {
@@ -19,6 +38,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
 }) {
   const checked = item.checkedColumns ?? [];
   const prefix = useId(), complete = item.phase === 'done';
+  const queryNames = documents.flatMap(queryNameCells);
   const rows = documents.flatMap(document => Array.isArray(document.columns)
     ? document.columns.flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
   if (!rows.length && !classified) {
@@ -88,9 +108,15 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         const manual = entries.find(entry => entry.basis === 'manual_override' && item.mapping[entry.field] === column);
         const name = entries.map(row => fieldNames[row.field] || row.field).join('、');
         const location = `表头第 ${String(document.header_row)} 行第 ${index} 列`;
+        const query = !entries.length && !suggestions.length && queryNames.find(cell => cell.document === document
+          && cell.row === document.header_row && cell.column === index
+          && (cell.value === column || `${cell.value} [列${index}]` === column));
+        const choose = query && query.manual && editable && !item.directory && !item.mapping.self_name
+          && item.preview?.ready_evidence?.revision && item.preview.table_summary?.documents?.length === 1
+          && item.preview.columns[index - 1] === column;
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
-            {!!suggestions.length && <small>{location}</small>}</td>
+            {(!!suggestions.length || !!query) && <small>{location}</small>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
             const id = prefix + row.position;
             return <div className="ft-column-choice" key={id}>
@@ -100,8 +126,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               {editable && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
           }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
-          <td data-tone={entries.length ? 'success' : suggestions.length ? 'warning' : 'muted'}>
-            {suggestions.length ? suggestions.map(row => <div key={row.position} className="ft-column-choice">
+          <td data-tone={entries.length ? 'success' : choose ? 'danger' : suggestions.length ? 'warning' : 'muted'}>
+            {query ? <span className="ft-status-cell ft-column-choice">
+              {choose ? <>本方户名待核<button type="button" className="ft-text-button"
+                aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
+            </span> : suggestions.length ? suggestions.map(row => <div key={row.position} className="ft-column-choice">
               {row.basis === 'remembered_confirmation' ? '上次确认' : '已判'} · 待确认
             </div>) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
@@ -119,6 +148,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           </td>
         </tr>;
       })}
+      {queryNames.filter(cell => cell.row !== cell.document.header_row).map(({ row, column, value }, index) =>
+        <tr key={`query-${index}`}>
+          <td><ImportCellValue>{value}</ImportCellValue><small>表头第 {row} 行第 {column} 列</small></td>
+          <td>—</td><td data-tone="muted">未作本方户名</td>
+        </tr>)}
       {pending.map(question)}
     </tbody></ImportTable>
     {!fields.length && <p>来源未提供可展示的表头。</p>}

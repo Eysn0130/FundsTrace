@@ -21,6 +21,14 @@ ORDINARY_ROLES = {
                      "对方交易账号名", "对方客户名", "对手名", "交易对手姓名或名称"),
 }
 
+# v4 reads these full labels only beside an independent own instrument.
+# A named subject of a query is a lead, never evidence of the holder.
+OWN_HOLDER_NAMES = frozenset(("本端户名", "本端姓名", "本端账户名称", "本方账户名", "本方账号名称",
+                              "本方账号户名", "本人账户名称", "本人账户名", "本人户名", "本人姓名", "交易方户名"))
+QUERY_ACCOUNT_NAMES = frozenset(("查询账号姓名", "查询帐号姓名", "查询账户名称", "查询帐户名称"))
+QUERY_NAME_HEADERS = QUERY_ACCOUNT_NAMES | {"姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称"}
+
+
 _ROLES = {
     "payer": ("付款方", "付款人", "付款", "汇出方", "转出方", "payer", "sender", "from"),
     "payee": ("收款方", "收款人", "收款", "汇入方", "转入方", "payee", "recipient", "to"),
