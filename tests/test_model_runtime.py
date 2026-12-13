@@ -203,6 +203,16 @@ def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):
     assert runtime.status()["reason"] == "runtime_absent"
 
 
+@pytest.mark.parametrize("cores, expected", [(None, 1), (2, 2), (4, 4), (12, 4), (32, 4)])
+def test_cpu_worker_budget_is_bound_to_the_runtime_receipt(lab, monkeypatch, cores, expected):
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    runtime = lab.runtime()
+    try:
+        assert runtime.facts()["threads"] == expected
+    finally:
+        runtime.close()
+
+
 def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(lab):
     runtime = lab.runtime()
     # The pinned release is a fact before any model has started.
@@ -216,7 +226,7 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
             (entry,) = lab.started(role)
             port = str(runtime._processes[role].port)
             assert entry["argv"] == ["--model", lab.weights[role]["path"], "--alias", role, "--port", port,
-                                     "--threads", str(os.cpu_count()), *mr.PARAMETERS["common"],
+                                     "--threads", str(min(4, os.cpu_count() or 1)), *mr.PARAMETERS["common"],
                                      *mr.PARAMETERS["first"]]
         assert provider.business_decision("d1-2b", _view()) == {"choice": "A", "witness": "W1"}
         assert set(provider.first_transport) == {"d1-2b"}

@@ -364,6 +364,8 @@ def test_the_runtime_revision_follows_the_static_server_build_not_running_proces
     revision = decision_queue.runtime_revision(Facts(**base, build="b12548"))
     assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
     assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
+    assert decision_queue.runtime_revision(Facts(**base, threads=4)) != decision_queue.runtime_revision(
+        Facts(**base, threads=12))
     assert decision_queue.runtime_revision(Facts()) is None
 
 

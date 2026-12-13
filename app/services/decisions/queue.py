@@ -108,7 +108,7 @@ def runtime_revision(runtime):
         facts = runtime.facts()
     except Exception:
         return None
-    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build") if key in facts}
+    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "threads") if key in facts}
     if not stable:
         return None
     return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]

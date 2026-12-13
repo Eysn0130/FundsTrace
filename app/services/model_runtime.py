@@ -393,7 +393,10 @@ class ModelRuntime:
         self._host = review_host if review_host is not None else _review_host(config.get("review"))
         self._owner_check = owner_check if owner_check is not None else _default_owner_check()
         self._launcher = tuple(launcher)
-        self._threads = os.cpu_count() or 1
+        # A whole-machine worker pool can exhaust the decision deadline
+        # when imports are active. Keep CPU decoding within the measured
+        # four-worker budget and leave the review deadline unchanged.
+        self._threads = min(4, os.cpu_count() or 1)
         self._lease_lock = Lock()
         self._start_lock = Lock()
         self._state = Lock()
