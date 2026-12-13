@@ -383,7 +383,9 @@ def test_nonrelease_windows_review_requires_isolated_qa_artifact():
     workflow = (ROOT / ".github/workflows/windows-candidate.yml").read_text(encoding="utf-8")
     assert "name: fundstrace-nonrelease-review-qa-" in workflow
     assert "name: fundstrace-windows-x64-candidate-" not in workflow
-    assert 'raise SystemExit("Review isolation QA builds cannot be released")' in workflow
+    transfer = workflow.split("  transfer-verified-candidate:", 1)[1].split("  published-upgrade:", 1)[0]
+    assert "permissions: {}" in transfer and "exit 1" in transfer
+    assert "contents: write" not in workflow and "transfer_windows_candidate.py" not in workflow
 
 
 @windows

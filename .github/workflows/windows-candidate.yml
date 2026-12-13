@@ -96,7 +96,7 @@ jobs:
               assert re.fullmatch(r'[0-9a-f]{64}', value.get('RECHECK_SHA256', '')), 'Require a frozen candidate SHA-256'
               assert re.fullmatch(r'[1-9][0-9]{0,15}', value.get('RECHECK_BYTES', '')) and int(value['RECHECK_BYTES']) <= 2**53 - 1, 'Require a frozen candidate byte count'
           if transfer:
-              raise SystemExit("Review isolation QA builds cannot be released")
+              assert re.fullmatch(r'[1-9][0-9]*', value['TRANSFER_RUN_ID']) and re.fullmatch(r'v0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)', value['DRAFT_TAG']), 'Require both a candidate run and draft tag'
   update-fixture-probe:
     needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe != 'none') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
@@ -316,26 +316,13 @@ jobs:
     needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe == 'none' && inputs.transfer_run_id != '' && inputs.published_target_sha256 == '' && inputs.published_target_bytes == '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: fundstrace-release-evidence
-      cancel-in-progress: false
-    permissions:
-      actions: read
-      contents: write
+    timeout-minutes: 2
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.11'
-      - name: Verify and archive native evidence, then upload only the original EXE
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN: ${{ inputs.transfer_run_id }}
-          DRAFT_TAG: ${{ inputs.draft_tag }}
-        run: python scripts/transfer_windows_candidate.py --run-id "$CANDIDATE_RUN" --tag "$DRAFT_TAG"
+      - name: Reject non-release QA artifacts
+        run: |
+          echo "Review isolation QA builds cannot be released"
+          exit 1
 
   published-upgrade:
     needs: validate-inputs
