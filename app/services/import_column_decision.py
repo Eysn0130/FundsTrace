@@ -168,6 +168,19 @@ def _staged(case_id, import_id, session, choice, revision):
         raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
     if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] != import_agreement.PROOF_KIND):
         raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+    if staged["field"] == "direction" and not choice.rejected_by_user:
+        # Late and historical suggestions may predate the sign check. Recheck
+        # their original region before a single or batch confirmation.
+        from . import imports
+        from .decisions import import_proofs
+        readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
+        try:
+            proof = import_proofs.prove(int(case_id), {**scope, "import_id": import_id, "revision": revision,
+                                                        "readings": readings}, "direction", staged["column"])
+        except (import_proofs.Stale, import_proofs.Unreadable):
+            raise ServiceError(409, "ready_evidence_stale", "原件已变化，请重新预览后核对方向") from None
+        if proof.reason == import_proofs.DIRECTION_CONFLICT:
+            raise ServiceError(422, "column_decision_invalid", "该列的收支方向与本行账面余额增减相反，请改选方向列")
     return staged
 
 

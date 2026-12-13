@@ -15,11 +15,12 @@ from . import evidence_import, import_columns
 
 
 # Recorded with each proof; a change of what counts as proof changes it.
-PROOF_VERSION = "import-proofs-v2"
+PROOF_VERSION = "import-proofs-v3"
+DIRECTION_CONFLICT = "direction_balance_conflict"
 AUTO, CONFIRM = "auto", "confirm_required"
 NONE = "none"
 KINDS = frozenset({"balance_sign_agreement", "balance_group_chain", NONE})
-REASONS = frozenset({"not_provable_field", "proof_not_available"})
+REASONS = frozenset({"not_provable_field", "proof_not_available", DIRECTION_CONFLICT})
 _PROVABLE = frozenset({"direction", "self_account"})
 _BINDING = frozenset({"import_id", "revision", "member_path", "header_row", "readings"})
 
@@ -58,6 +59,33 @@ def direction_heading(heading):
     return _OWN_FLAG.fullmatch(heading.strip()) is not None
 
 
+def _movement(region, roles, column, flag, index):
+    money = []
+    for role in ("amount", "balance_before", "balance"):
+        text = region.cells[roles[role]][index]
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text or ""):
+            return None
+        value, error = table_import._money(text, {"factor": 1})
+        if error or value is None:
+            return None
+        money.append(value)
+    amount, before, after = money
+    marker = table_import._enum(region.cells[column][index])
+    if not amount or marker not in _WORDS[flag[1]]:
+        return None
+    step = "up" if marker in table_import._IN else "down" if marker in table_import._OUT else None
+    if not step:
+        return None
+    with localcontext() as context:
+        context.prec = 50
+        movement = after - before
+    if movement == (amount.copy_negate() if step == "up" else amount):
+        return DIRECTION_CONFLICT
+    if movement != (amount if step == "up" else amount.copy_negate()):
+        return None
+    return before, after, step
+
+
 def _direction(region, column, last):
     flag = _OWN_FLAG.fullmatch(region.headings.get(column, "").strip())
     roles = {field: index for index, field in region.decided.items()}
@@ -72,7 +100,12 @@ def _direction(region, column, last):
             or region.headings[roles["self_account"]] not in {"本方账号", "交易账号", "账号"}):
         return None
     rows = region.rows
-    if (len(rows) < 3 or len(rows) != last - region.header_row
+    # A single signed contradiction is decisive even on a one-way
+    # statement or when a different row makes a positive proof impossible.
+    movements = [_movement(region, roles, column, flag, i) for i in range(len(rows))]
+    if DIRECTION_CONFLICT in movements:
+        return DIRECTION_CONFLICT
+    if (None in movements or len(rows) < 3 or len(rows) != last - region.header_row
             or any(row != i for i, row in enumerate(rows, region.header_row + 1))
             or region.chain or region.segments != 1 or region.doubted or region.timed != len(rows) - 1
             or not region.steps or set(region.steps.values()) != {"up", "down"}):
@@ -95,25 +128,8 @@ def _direction(region, column, last):
     for i in order:
         if prior_time is not None and clocks[i] <= prior_time:
             return None
-        money = []
-        for role in ("amount", "balance_before", "balance"):
-            text = region.cells[roles[role]][i]
-            if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text or ""):
-                return None
-            value, error = table_import._money(text, {"factor": 1})
-            if error or value is None:
-                return None
-            money.append(value)
-        amount, before, after = money
-        marker = table_import._enum(region.cells[column][i])
-        if marker not in _WORDS[flag[1]]:
-            return None
-        step = "up" if marker in table_import._IN else "down" if marker in table_import._OUT else None
-        with localcontext() as context:
-            context.prec = 50
-            movement = after - before
-        if (not step or not amount or movement != (amount if step == "up" else amount.copy_negate())
-                or previous is not None and (before != previous or region.steps.get(rows[i]) != step)
+        before, after, step = movements[i]
+        if (previous is not None and (before != previous or region.steps.get(rows[i]) != step)
                 or previous is None and rows[i] in region.steps):
             return None
         credits += step == "up"
@@ -164,4 +180,6 @@ def prove(case_id, binding, field, column):
         if exc.args == ("stale",):
             raise Stale() from None
         raise Unreadable() from None
+    if counts == DIRECTION_CONFLICT:
+        return pending._replace(reason=DIRECTION_CONFLICT)
     return Proof("balance_sign_agreement", CONFIRM, None, counts, PROOF_VERSION)

@@ -109,7 +109,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       <td>{field}</td>
       <td data-tone={cell.state === 'undecided' ? 'danger' : 'muted'} data-reason={cell.reason ?? undefined}>
         {cell.state === 'deciding' ? <span className="ft-column-thinking"><i aria-hidden="true" />判断中</span>
-          : <span className="ft-status-cell ft-column-choice">待核{cell.reason_class && ` · ${reasonNames[cell.reason_class]}`}
+          : <span className="ft-status-cell ft-column-choice">待核{cell.reason === 'direction_balance_conflict' ? ' · 方向与账面余额增减相反' : cell.reason_class && ` · ${reasonNames[cell.reason_class]}`}
             {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(cell.field)}>改选</button>}
             {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
               <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}

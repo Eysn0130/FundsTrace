@@ -68,7 +68,7 @@ registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
 # offered (import_agreement.field_shape); the cell stays the user's choice. A
 # heading alias the rules lack usually takes such a column back.
 SHAPE_VETO = "answer_shape_mismatch"
-registry.register_reasons({SHAPE_VETO}, kind="improvable")
+registry.register_reasons({SHAPE_VETO, import_proofs.DIRECTION_CONFLICT}, kind="improvable")
 # Fewer than five written rows, or the column could not be read back whole:
 # the shape cannot be told (coordinator, 2026-12-11: two codes, two classes).
 SHAPE_UNTOLD = "answer_shape_undecidable"
@@ -408,6 +408,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
                 return "stale"
             except import_proofs.Unreadable:
                 return "proof_failed"
+            if proof.reason == import_proofs.DIRECTION_CONFLICT:
+                return proof.reason
             if proof.kind != import_proofs.NONE:
                 decision = replace(decision, payload={**decision.payload, "proof": {
                     "kind": proof.kind, "version": proof.version, "counts": proof.counts}})

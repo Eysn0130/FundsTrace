@@ -20,12 +20,12 @@ _BINDING = {"import_id": "SYN-import", "revision": "SYN-revision", "member_path"
 def test_incomplete_region_binding_never_proves_a_column(field, reason):
     proof = import_proofs.prove(1, _BINDING, field, 2)
 
-    assert proof == Proof("none", "confirm_required", reason, {}, "import-proofs-v2")
+    assert proof == Proof("none", "confirm_required", reason, {}, "import-proofs-v3")
 
 
 def test_every_field_the_first_answers_are_asked_about_has_an_answer():
     assert {import_proofs.prove(1, _BINDING, field, 1).reason
-            for field in import_columns.FIELDS} == import_proofs.REASONS
+            for field in import_columns.FIELDS} == import_proofs.REASONS - {"direction_balance_conflict"}
 
 
 @pytest.mark.parametrize("case_id,binding,field,column", [
@@ -79,7 +79,7 @@ def test_column_sign_proof_covers_every_physical_row_and_still_requires_confirma
     view, suggestion = ready(client, case, models[1], _ledger(tuple(reversed(_ROWS)) if reverse else _ROWS))
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3, "missing_direction": 1}
     assert suggestion["proof"] == {
-        "kind": "balance_sign_agreement", "version": "import-proofs-v2",
+        "kind": "balance_sign_agreement", "version": "import-proofs-v3",
         "counts": {"rows": 4, "segments": 1, "credits": 2, "debits": 2, "linked_rows": 3}}
     assert suggestion["admission"] == "confirm_required" and suggestion["agreement"]["admitted"] is False
     # The already complete rows retain their initial automatic eligibility.
@@ -207,3 +207,77 @@ def test_a_late_answer_can_still_be_previewed_but_cannot_claim_a_live_proof(clie
     reply = response.raise_for_status().json()
     assert not reply["committed"] and reply["preview"]["table_summary"]["accepted"] == 4
     assert active_sources(case) == [old]
+
+@pytest.mark.parametrize("index", [0, 3])
+def test_direction_against_the_original_balance_is_not_a_confirmable_suggestion(client, make_case, models, index):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, attempts, by_field, staged
+
+    case = make_case()
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    rows = list(_ROWS)
+    rows[index] = rows[index].replace(",贷,", ",借,")
+    view = preview(client, case, _ledger(rows))
+    assert import_queue.settle(client.app, 10)
+    assert attempts(case)["direction"] == ("undecided", "direction_balance_conflict")
+    assert not [item for item in staged(client, case, view).raise_for_status().json()["decisions"]
+                if item["field"] == "direction"]
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+def test_one_contradiction_blocks_a_suggestion_even_when_every_balance_increases(client, make_case, models):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, attempts, by_field, staged
+
+    cid = make_case("SYN only credits")
+    rows = (
+        "2026-01-01 10:01:00,100.00,借,1100.00,SYN-C,00000123,CNY,1000.00",
+        "2026-01-01 10:02:00,20.00,贷,1120.00,SYN-D,00000123,CNY,1100.00",
+        "2026-01-01 10:03:00,3.00,贷,1123.00,SYN-E,00000123,CNY,1120.00",
+        "2026-01-01 10:04:00,60.00,贷,1183.00,SYN-F,00000123,CNY,1123.00",
+    )
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    view = preview(client, cid, _ledger(rows))
+    assert import_queue.settle(client.app, 10)
+    assert attempts(cid)["direction"] == ("undecided", "direction_balance_conflict")
+    assert not [item for item in staged(client, cid, view).raise_for_status().json()["decisions"]
+                if item["field"] == "direction"]
+
+
+def test_late_direction_conflict_cannot_replace_the_original_batch(client, make_case, models):
+    import threading
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, by_field, staged
+    from test_folder_evidence import complete
+    from test_import_column_apply import active_sources
+
+    cid = make_case("SYN late sign conflict")
+    begin, release = threading.Event(), threading.Event()
+    response = by_field({DIRECTION: ("C3", 0.9)})
+
+    def delayed(role, text):
+        begin.set()
+        assert release.wait(10)
+        return response(role, text)
+
+    models[1]["answer"] = delayed
+    try:
+        view = preview(client, cid, _ledger().replace("100.00,贷".encode(), "100.00,借".encode()))
+        assert begin.wait(5) and view["automatic"]
+        job = complete(client, cid, view, ready=True)
+        assert job["stage"] == "done" and job["result"]["ok"] == 3
+    finally:
+        release.set()
+    assert import_queue.settle(client.app, 10)
+    [suggestion] = staged(client, cid, view).raise_for_status().json()["decisions"]
+    old = view["import_id"]
+    attempted = client.post(f"/api/v1/cases/{cid}/imports/{old}/column-decisions/apply", json={
+        "preview_only": True, "ready_revision": view["ready_evidence"]["revision"],
+        "column_decisions": [{"receipt_id": suggestion["position"], "confirmed_by_user": True}]})
+    assert attempted.status_code == 422
+    assert attempted.json()["error"]["code"] == "column_decision_invalid"
+    assert active_sources(cid) == [old]
+    assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 3
