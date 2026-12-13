@@ -270,7 +270,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
     return expected if payload == expected else None
 
 
-def forwarded_request(approved, protocol, prompt, schema=None):
+def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -284,10 +284,41 @@ def forwarded_request(approved, protocol, prompt, schema=None):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
+    if thinking_budget is not None:
+        # The pinned host always requests 256. Validate that native envelope
+        # unchanged; only the gate may spend the remaining local context.
+        if not is_chat or type(thinking_budget) is not int or thinking_budget < body["max_tokens"]:
+            raise ValueError("Invalid local review budget")
+        body["max_tokens"] = thinking_budget
+        body["chat_template_kwargs"] = {"enable_thinking": True}
     if schema is not None:
         body["json_schema"] = schema
         added.append("json_schema")
     return _json(body).encode(), added
+
+
+def without_reasoning(raw):
+    """Drop private Qwen deltas before the host sees them or builds another turn.
+
+    Keep every frame (including its model ID, tool fragments and finish reason)
+    for the ordinary complete-stream checks. Never turn reasoning into content.
+    """
+    frames = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith(b"data:"):
+            raise ValueError("Invalid chat stream")
+        data = line[5:].strip()
+        if data != b"[DONE]":
+            frame = decode(data)
+            for choice in frame["choices"]:
+                reasoning = choice["delta"].pop("reasoning_content", None)
+                if reasoning is not None and type(reasoning) is not str:
+                    raise ValueError("Invalid reasoning delta")
+            data = _json(frame).encode()
+        frames.append(b"data: " + data + b"\n\n")
+    return b"".join(frames)
 
 
 def _chat_terminal(raw):

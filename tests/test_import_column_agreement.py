@@ -22,7 +22,8 @@ def reviewer(monkeypatch):
     """The review host, ready and answering `said["choice"]` (None: it cannot serve)."""
     said = {"choice": "C3", "asked": 0}
 
-    def choice(provider, text, question, options):
+    def choice(provider, text, question, options, *, active=None):
+        assert active()
         said["asked"] += 1
         if said["choice"] is None:
             raise review._Unserved()

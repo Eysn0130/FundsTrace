@@ -294,10 +294,10 @@ class Session:
         status, reply = self.rpc("tools/call", {"name": name.removeprefix("mcp__fundstrace__"), "arguments": arguments})
         return status, reply["result"]["content"][0]["text"] if status == 200 else None
 
-    def review(self, tools=None):
+    def review(self, tools=None, *, prompt=PROMPT):
         """Answer every tool call of the model through MCP until it gives its final text."""
         tools = self.connect() if tools is None else tools
-        turns = [USER]
+        turns = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
         while True:
             status, text, call = self.ask(turns, tools or None)
             if status != 200:

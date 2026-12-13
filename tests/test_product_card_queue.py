@@ -1,5 +1,6 @@
 """Product card → background queue → original-bound fact. No external models."""
 from contextlib import contextmanager
+import json
 import threading
 
 import pytest
@@ -11,6 +12,7 @@ from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
 from test_proven_destinations import A, B, C, D, imported, rows_by, statement, trace
 from test_destination_verification import record
+from test_official_review_tools import agent_review, calls as tool_call, gate as gateway
 
 
 class Local:
@@ -169,9 +171,9 @@ def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case,
         if len(calls) == 1:
             assert "首判候选" not in text
             return {"choice": blind}
-        if len(calls) == 2:
-            return {"tool": "window_outflows", "target": {"window": "day"}}
-        return {"answer": "account4"}
+        replies = [tool_call("window_outflows", {"window": "day"}),
+                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"answer": "account4"})]
+        return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = answer
     record(client, cid, anchor, target)
@@ -179,7 +181,13 @@ def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case,
     if blind == "account4":
         assert len(calls) == 1
     else:
-        assert len(calls) == 3 and "第1步查证 window_outflows" in calls[-1]
+        assert len(calls) == 2 and "首判候选" in calls[-1]
+        assert len(runtime.turns) == 3
+        proof = runtime.official_review_receipt
+        assert [call["tool"] for call in proof["tool_calls"]] == ["window_outflows", "balance_recount"]
+        assert json.loads(_settled(client, cid, "trace")["counts_json"])["review_tool_calls"] == 2
+        for turn in runtime.turns[1:]:
+            assert turn["messages"][-1]["role"] == "tool" and turn["messages"][-1]["content"]
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -220,7 +228,9 @@ def test_final_review_may_find_another_column_only_if_proved(client, make_case, 
 
     def judge(text, *_, **kwargs):
         calls.append(text)
-        return {"choice": "account4"} if len(calls) == 1 else {"answer": final}
+        if len(calls) == 1:
+            return {"choice": "account4"}
+        return agent_review(runtime, [gateway.says({"answer": final})], text, *_, **kwargs)
 
     runtime.review_counterparty = judge
     _, token, _ = record(client, cid, anchor, target)
@@ -408,3 +418,39 @@ def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, mak
     assert final["verification"]["analysis_revision"] == revision
     assert [entry[0] for entry in runtime.seen] == (["d1-2b", "d3-nano"] if queued else ["d1-2b"]) + ["d1-2b", "d3-nano"]
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
+        client, make_case, monkeypatch, local, valid):
+    from app.services import trial_pair_decision
+
+    cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
+    plan, witness = trial_pair_decision.explicit_claim(cid, body, offer["scope_sha256"])
+    # Keep the entire original verifier, force only the rule shortcut to defer.
+    monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+    # The two original answers agree but lack the right citation.
+    runtime.response = plan + "W1"
+
+    def answer(text, *args, **kwargs):
+        assert "首判候选" in text
+        replies = [tool_call("group_list", {}), tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"),
+                   gateway.says({"answer": plan + (witness if valid else "W1")})]
+        return agent_review(runtime, replies, text, *args, **kwargs)
+
+    runtime.review_counterparty = answer
+    opened = review(client, cid, body.anchor_id, x=30)
+    row = _settled(client, cid, "pair")
+    assert row["outcome"] == ("adopted" if valid else "undecided")
+    assert json.loads(row["counts_json"])["review_tool_calls"] == 2
+    assert [r["tool"] for r in runtime.official_review_receipt["tool_calls"]] == ["group_list", "compare_numbers"]
+    assert "SYN-A1" in runtime.turns[1]["messages"][-1]["content"]
+    assert "SYN-A1" not in repr(runtime.official_review_receipt)
+    result = client.get(f"/api/context/{body.anchor_id}", params={"case_id": cid, "review": True, "x": 30},
+                        headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status().json()
+    assert (result["analysis_revision"] != opened["analysis_revision"]) is valid
+    assert bool(result["review"].get("pair_check_receipt")) is valid

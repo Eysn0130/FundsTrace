@@ -25,7 +25,7 @@ import threading
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, registry, review
+from . import gates, import_agreement, import_columns, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -340,15 +340,52 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         decision = import_columns.answer(provider, asked)
         if evidence.binding["review"] == "none":
             return decision
+
+        def active():
+            return _live(case_id, import_id, revision)
+
+        if not active():
+            return "stale"
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=REVIEW_MEASURED, agree=import_agreement.opened(field))
+                                      measured=REVIEW_MEASURED, agree=import_agreement.opened(field), active=active)
+        if not active():
+            return "stale"
+        # Even an independent match is only a proposal. If we have no
+        # admissible proof, let the host inspect the competing originals.
+        if decision.review_gate and decision.review_gate.reason in {
+                "review_abstained", "review_disagree", "review_vote_unmeasured"}:
+            from . import evidence_import
+
+            # Do not grant a guessed end-of-sheet or expand beyond this table.
+            if type(scope.get("region_last_row")) is not int:
+                return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
+            target = _region_binding(case_id, import_id, scope)
+            target["columns"] = sorted(asked.open_columns)
+            schemas = {name: evidence_import.schema(name, target["columns"]) for name in evidence_import.TOOLS}
+            result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
+                                       evidence_import.TOOLS, schemas, target, active)
+            reason = result.reason
+            if not reason:
+                if result.answer == import_columns.ABSTAIN:
+                    reason = "review_abstained"
+                elif int(result.answer[1:]) not in asked.open_columns:
+                    reason = "column_already_decided"
+                elif not REVIEW_MEASURED:
+                    # A further look is not a newly grounded first answer.
+                    reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
+                              and result.answer == decision.review else "review_vote_unmeasured")
+            checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
+            decision = replace(decision, review=result.answer, review_gate=checked,
+                               counts={**decision.counts, "review_tool_calls": result.calls})
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
 
     def answer(provider, evidence):
         decision = answered(provider, evidence)
+        if isinstance(decision, str):
+            return decision
         gate = decision.review_gate or decision.gate
         column = decision.payload.get("column") if isinstance(decision.payload, dict) else None
         if field in import_agreement.SHAPED and gate.passed and type(column) is int:
@@ -406,6 +443,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
     return Pending(int(case_id), DOMAIN, position, evidence, answer, adopt)
 
 
+def _region_binding(case_id, import_id, scope):
+    return {"case_id": int(case_id), "import_id": import_id,
+            **{key: scope[key] for key in ("preview_revision", "source_sha256", "member_path", "header_row",
+                                           "region_last_row")}}
+
+
 def _whole_column(case_id, import_id, scope, column):
     """The answer column's ledger cells over the whole region, read back from the retained original;
     None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
@@ -415,9 +458,7 @@ def _whole_column(case_id, import_id, scope, column):
 
     if type(scope.get("region_last_row")) is not int:
         return ()
-    binding = {"case_id": int(case_id), "import_id": import_id,
-               **{key: scope[key] for key in ("preview_revision", "source_sha256", "member_path", "header_row",
-                                              "region_last_row")}}
+    binding = _region_binding(case_id, import_id, scope)
     try:
         region = evidence_import._read(binding)
     except evidence_import.Unavailable as refused:

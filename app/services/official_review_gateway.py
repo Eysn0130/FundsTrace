@@ -70,7 +70,7 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None, tools=()):
+                 answer_schema=None, tools=(), thinking=False):
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
@@ -82,6 +82,10 @@ class _ReviewExchange:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
             raise ValueError("Invalid review answer schema")
+        if thinking and provider.protocol != wire.CHAT:
+            raise ValueError("Thinking is registered only for local chat reviews")
+        self.thinking = thinking
+        self.thinking_budget = None
         self.provider = provider
         self.prompt = prompt
         self.pages = tuple(offers)
@@ -168,7 +172,8 @@ class _ReviewExchange:
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
-                                                  self.answer_schema if constrain else None)
+                                                  self.answer_schema if constrain else None,
+                                                  thinking_budget=self.thinking_budget)
         self.before_request()
         if self.closed:
             raise ValueError("Review is closed")
@@ -177,9 +182,14 @@ class _ReviewExchange:
         if withdrawn:
             self.requests[-1]["tools_withdrawn"] = True
         self.answer_constrained = self.answer_constrained or constrain
-        body = self.provider._forward(self.path, forwarded)
+        if self.thinking:
+            self.requests[-1]["max_tokens"] = self.thinking_budget
+        body = self.provider._forward(self.path, forwarded, thinking=self.thinking)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:
+            if self.thinking:
+                self.before_request()
+                body = wire.without_reasoning(body)
             result = wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             self.terminal_failure = exc.stage
@@ -374,8 +384,10 @@ class _ReviewExchange:
             self._run_shape_failure()
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
+        self.before_request()
         self.witness = text
         self.fit()
+        self.before_request()
         self.tool_receipt = {"tool": tool.name, "target": dict(self.call.target),
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
@@ -397,7 +409,9 @@ class _ReviewExchange:
         """
         window = getattr(self.provider.host, "context_window", None)
         if window is None:
-            return
+            if not self.thinking:
+                return
+            window = models._CONTEXT
         stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         texts = [self.prompt]
         rounds = [done[:2] for done in self.rounds] + ([] if self.call is None else [(self.call, self.witness)])
@@ -417,6 +431,8 @@ class _ReviewExchange:
             "content": "\n".join(counted), "add_special": False, "parse_special": False}).get("tokens")
         if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
             self._refuse(stage, "Review text exceeds the model's context")
+        if self.thinking:
+            self.thinking_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
 
     def receipt(self, result):
         self.before_request()
@@ -470,7 +486,10 @@ class _ReviewExchange:
         else:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": deepcopy(wire.FIXED_FIELDS),
+        fields = deepcopy(wire.FIXED_FIELDS)
+        if self.thinking:
+            fields["chat_template_kwargs"] = {"enable_thinking": True}
+        return {"serialization": wire.SERIALIZATION, "fixed_fields": fields,
                 "answer_format": answer}
 
 
@@ -521,7 +540,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=()):
+                            tools=(), thinking=False):
         """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
         review, by default the number of registered pages and lent tools plus one.
 
@@ -529,15 +548,17 @@ class OfficialReviewProvider(models._LoopbackProvider):
         tool, and the turn after a review with lent `tools` used its whole budget.
         `tools` are `official_review_wire.ReviewTool`s (or objects with the same four attributes):
         read-only evidence tools of the domain, each with an input schema closed for this question,
-        run in this process (never in the review container). Without them the review is the same
-        as before, byte for byte.
+        run in this process (never in the review container). For the three decision queues
+        `thinking` reserves the remaining local context, with reasoning stripped at the gate.
+        Other requests retain the registered short-answer contract.
         """
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema, tools=tools)
+                            answer_schema=answer_schema, tools=tools, thinking=thinking)
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=()):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
+                thinking=False):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
         self.last_tool_failure = None
@@ -547,7 +568,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 raise ValueError("A review of a bound source needs its freshness check")
             fresh = _unbound
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
-                                     answer_schema=answer_schema, tools=tools)
+                                     answer_schema=answer_schema, tools=tools, thinking=thinking)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
@@ -670,7 +691,11 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _native_headers(self):
         return {"Content-Type": "application/json"}
 
-    def _forward(self, path, raw):
+    def _forward(self, path, raw, *, thinking=False):
+        # The SSE envelope repeats the model and chunk metadata for each
+        # token. Keep the old limit for short replies and a bounded allowance
+        # for the longer private stream.
+        limit = models._CONTEXT * 512 if thinking else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
@@ -684,8 +709,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
             try:
                 conn.request("POST", path, raw, self._native_headers())
                 with conn.getresponse() as response:
-                    body = response.read(models._MAX_BYTES + 1)
-                    if (len(body) > models._MAX_BYTES or response.status != 200
+                    body = response.read(limit + 1)
+                    if (len(body) > limit or response.status != 200
                             or "text/event-stream" not in response.getheader("Content-Type", "")):
                         raise models.ProviderError("official review response rejected")
                     return body

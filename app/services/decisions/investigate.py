@@ -290,6 +290,10 @@ class ReviewToolFailure(Exception):
     """A tool that could not answer; `args[0]` is its code (stale, binding_invalid, target_invalid, ...),
     `args[1]`, for target_invalid from the domain, its one line on what to send."""
 
+    @property
+    def code(self):
+        return self.args[0]
+
 
 def as_review_tools(tools, schemas, binding, *, errors=None):
     """The domain's tools bound to one question, for the host to offer: the
@@ -308,7 +312,9 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             except errors as exc:
                 # The domain's one line on what to send names tools, columns and record numbers only.
                 raise ReviewToolFailure("target_invalid", str(exc)) from None
-            places = [list(place) if isinstance(place, tuple) else place for place in _cited(finding)]
+            # The first component can be a member path containing a holder's
+            # name. The host needs only a stable locator, never that path.
+            places = [[_digest(place[0]), *place[1:]] for place in _cited(finding)]
             summary = {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
                        "numbers": _receipt_numbers(finding.numbers), "cited": places,
                        "truncated": finding.truncated}
@@ -323,3 +329,57 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
 
     return tuple(ReviewTool(name, tool.description, schemas[name], bound(name))
                  for name, tool in tools.items() if schemas.get(name) is not None)
+
+
+class AgentResult(NamedTuple):
+    answer: str | None
+    reason: str | None
+    calls: int = 0
+
+
+def agent(provider, decision, text, question, options, tools, schemas, binding, active):
+    """Let the official host choose reads or answer directly, under one grant.
+
+    The gateway checks every call, original result and following model turn.
+    A proposal here can never substitute for the domain's independent proof.
+    """
+    if not active():
+        return AgentResult(None, "stale")
+    deadline = getattr(provider, "deadline", None)
+    if deadline is not None and time.monotonic() >= deadline:
+        return AgentResult(None, "investigation_timeout")
+    choices = [answer.choice for answer in decision.first.values() if answer.choice in options]
+    prompt = (text + "\n" + question + "\n首判候选：" + _json(choices)
+              + "\n可直接判断或使用所列只读工具补查。只根据原件核对，证据不足时选待核项。"
+              + "\n选项：" + _json(options) + '\n最终只返回一个 JSON 对象，answer 的值为选项代号。')
+    schema, _ = _schema(Step(()), schemas, options)
+    lent = as_review_tools(tools, schemas, binding)
+    if not lent:
+        return AgentResult(None, "investigation_tool_failed")
+    try:
+        reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
+                                             tools=lent, answer_schema=schema, thinking=True)
+    except Unavailable:
+        raise
+    except (ProviderError, TimeoutError, InterruptedError) as error:
+        if not active() or getattr(provider, "last_tool_failure", None) == "stale":
+            return AgentResult(None, "stale")
+        if getattr(provider, "last_review_stage", None) == "tool_failed":
+            return AgentResult(None, "investigation_tool_failed")
+        reason = review.failure_reason(provider, error)
+        return AgentResult(None, {"review_timeout": "investigation_timeout",
+                                  "review_interrupted": "investigation_interrupted",
+                                  "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
+    if not active():
+        return AgentResult(None, "stale")
+    receipt = getattr(provider, "official_review_receipt", None) or {}
+    calls = receipt.get("tool_calls", [])
+    if (receipt.get("native_and_host_proposal_identical") is not True
+            or receipt.get("tool_count") != len(calls)
+            or len(receipt.get("native_turns", ())) != len(calls) + 1
+            or any(call.get("mcp_method") != "tools/call" for call in calls)):
+        return AgentResult(None, "investigation_unserved")
+    if (type(reply) is not dict or set(reply) != {"answer"} or type(reply["answer"]) is not str
+            or reply["answer"] not in options):
+        return AgentResult(None, "investigation_reply_invalid", len(calls))
+    return AgentResult(reply["answer"], None, len(calls))

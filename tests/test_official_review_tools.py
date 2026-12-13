@@ -352,3 +352,90 @@ def test_a_summary_may_use_tuples_and_the_result_a_list_pair():
     assert answer == gate.ANSWER
     assert provider.official_review_receipt["tool_calls"][0]["summary"] == {"cited": [["table.csv", 2, 3]],
                                                                             "numbers": [1, 2]}
+
+
+def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
+    # The pinned host requests 256 as always. Only the local gate authorizes
+    # thinking; neither the host nor the next model turn gets that stream.
+    tool, ran = _tool()
+    private = "SYN-private-thinking"
+    thought = gate._stream(gate._chunk({"reasoning_content": private}))
+    received = []
+
+    def host_script(session):
+        send = session.send
+
+        def observe(path, *args, **kwargs):
+            status, body = send(path, *args, **kwargs)
+            if path == "/v1/chat/completions":
+                received.append(body)
+            return status, body
+
+        session.send = observe
+        return session.review()
+
+    replies = [thought + calls(GROUP, "G1"), thought + calls(GROUP, "G2", "call_2"),
+               thought + gate.says(gate.ANSWER)]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(host_script, context_window=8192), wire.CHAT)
+        result = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
+                                             tools=(tool,), thinking=True, tool_budget=2)
+    assert result == gate.ANSWER and ran == ["G1", "G2"]
+    assert len(seen) == len(received) == 3
+    assert all(private.encode() not in data for data in received + seen.raw)
+    receipt = provider.official_review_receipt
+    assert private not in repr(receipt)
+    assert receipt["tool_count"] == 2 and receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {
+        "enable_thinking": True}
+    assert all(turn["chat_template_kwargs"] == {"enable_thinking": True} for turn in seen)
+    assert "tools" not in seen[-1]
+    budgets = [turn["max_tokens"] for turn in seen]
+    assert budgets == [turn["max_tokens"] for turn in receipt["native_turns"]]
+    assert 8192 > budgets[0] > budgets[1] > budgets[2] > 256
+
+
+@pytest.mark.parametrize("reasoning", [True, {"content": "not text"}, ["bad"]])
+def test_malformed_reasoning_never_becomes_an_answer(reasoning):
+    bad = gate._stream(gate._chunk({"reasoning_content": reasoning})) + gate.says(gate.ANSWER)
+    answer, provider, _ = _review([bad], (), window=8192, thinking=True)
+    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert provider.official_review_receipt is None
+
+
+def agent_review(runtime, replies, prompt, offers, read, fresh, binding, **kwargs):
+    """Play one product investigation through the real loopback MCP gateway."""
+    assert kwargs["tools"] and kwargs["thinking"] is True
+    assert binding and not offers and read is None
+    fresh()
+    host = gate.Host(lambda session: session.review(prompt=prompt), prompt=prompt, context_window=8192)
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host, wire.CHAT)
+        answer = provider.review_counterparty(prompt, offers, read, fresh, binding, **kwargs)
+        runtime.official_review_receipt = provider.official_review_receipt
+        runtime.turns = seen
+        return answer
+
+
+def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
+    active = True
+
+    def check():
+        if not active:
+            raise models.ProviderError("review source revoked")
+
+    def revoke(_arguments):
+        nonlocal active
+        active = False
+        return "SYN-after-revocation", {"rows": 3}
+
+    tool, _ = _tool(run=revoke)
+    replies = [calls(GROUP, "G1"), gate.says(gate.ANSWER)]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(gate.PROMPT, {}, None, check, None, tools=(tool,), thinking=True)
+    assert len(seen) == len(seen.tokenized) == 1
+    assert "SYN-after-revocation" not in repr(seen.tokenized)
+    assert provider.official_review_receipt is None

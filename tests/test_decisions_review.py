@@ -9,6 +9,7 @@ from app.services.decisions import gates, import_queue, review
 from app.services.desktop_model_trial import Choice, ProviderError
 from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, NO_DIRECTION
+from test_official_review_tools import agent_review, calls, gate as gateway
 
 
 def first(one, two):
@@ -55,8 +56,15 @@ class Provider:
     def single_choice(self, tag, material, question, options):
         return Choice(*self.firsts[tag])
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                            tools=(), thinking=False):
+        assert thinking
         self.prompts.append((prompt, offers, read, fresh, binding, answer_schema))
+        if tools:
+            replies = [calls("column_profile", {"column": 3}), calls("declarations", {}, "call_2"),
+                       gateway.says({"answer": self.reply["choice"]})]
+            return agent_review(self, replies, prompt, offers, read, fresh, binding, tools=tools,
+                                answer_schema=answer_schema, thinking=thinking)
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -72,7 +80,7 @@ def test_the_review_reads_the_same_material_without_the_first_answers_or_tools()
     assert schema["properties"]["choice"]["enum"] == ["C3", "C5", "NONE"]
 
 
-@pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3"])
+@pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3", {"choice": "C3", "extra": 1}])
 def test_an_invalid_review_reply_names_nothing(reply):
     assert review.choice(Provider({}, reply), "材料", "问", {"C3": "a", "NONE": "b"}) is None
 
@@ -136,7 +144,19 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
     assert import_queue.settle(client.app, 10)
     assert direction_attempt(case) == expected
     # Only the split was reviewed; the abstaining questions were not.
-    assert len(provider.prompts) == 1
+    assert "首判候选" not in provider.prompts[0][0]
+    assert provider.prompts[0][4] is None
+    if reply["choice"] in {"C3", "C5", "NONE"}:
+        assert len(provider.prompts) == 2
+        assert "首判候选" in provider.prompts[1][0] and provider.prompts[1][4]["case_id"] == int(case)
+        assert provider.prompts[1][4]["import_id"] == view["import_id"]
+        assert provider.prompts[1][4]["region_last_row"] == 6
+        assert 3 in provider.prompts[1][4]["columns"] and 4 not in provider.prompts[1][4]["columns"]
+        assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
+            "column_profile", "declarations"]
+        assert "SYN-A" not in repr(provider.official_review_receipt)
+    else:
+        assert len(provider.prompts) == 1
     assert client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                       params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"] == []
 

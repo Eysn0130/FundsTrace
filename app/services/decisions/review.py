@@ -19,7 +19,7 @@ from ..model_runtime import Unavailable
 from . import gates
 
 
-REVIEW_VERSION = "review-round1-v1"
+REVIEW_VERSION = "review-agent-v2"
 RECHECK = "qwen35-4b"
 
 
@@ -70,28 +70,37 @@ class _Unserved(Exception):
     """The host did not answer (as opposed to answering outside the options)."""
 
 
-def choice(provider, text, question, options):
+def freshness(active):
+    """A release or replacement revokes every later turn, including MCP reads."""
+    def check():
+        if not active():
+            raise ProviderError("review source revoked")
+    return check
+
+
+def choice(provider, text, question, options, *, active=None):
     """The review's own option code, or None for a reply that names no option.
     A runtime that cannot serve (`Unavailable`) is raised to the queue; any
     other host failure raises `_Unserved`."""
     codes = list(options)
     prompt = (text + "\n\n" + question + "\n选项：\n"
               + "\n".join(f"{code}：{label}" for code, label in options.items())
-              + "\n只回答一个选项代号。")
+              + '\n只回答一个 JSON 对象，choice 的值为选项代号。')
     schema = {"type": "object", "properties": {"choice": {"type": "string", "enum": codes}},
               "required": ["choice"], "additionalProperties": False}
     try:
-        answer = provider.review_counterparty(prompt, {}, None, None, None, answer_schema=schema)
+        check = None if active is None else freshness(active)
+        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=True)
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:
         raise _Unserved(failure_reason(provider, error)) from None
-    value = answer.get("choice") if isinstance(answer, dict) else None
+    value = answer["choice"] if type(answer) is dict and set(answer) == {"choice"} else None
     return value if value in codes else None
 
 
 def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False,
-                agree=False):
+                agree=False, active=None):
     """The decision with the first round of review added where it applies.
 
     `measured` is False until the domain has measured review votes on held-out
@@ -108,7 +117,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         if not agree or not ready(provider):
             return decision
         try:
-            named = choice(provider, asked_text, question, options)
+            named = choice(provider, asked_text, question, options, active=active)
         except (_Unserved, Unavailable):
             return decision
         return replace(decision, review=named)
@@ -120,7 +129,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     if not ready(provider):
         return replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
     try:
-        named = choice(provider, asked_text, question, options)
+        named = choice(provider, asked_text, question, options, active=active)
     except _Unserved as failure:
         return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
     vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)

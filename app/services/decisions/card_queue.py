@@ -32,7 +32,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     decision = queue.Decision(gate, first, {"options": len(options)}, digest)
     if gates.reviewable(first, gate, threshold=_THRESHOLD, abstain=(_ABSTAIN,)):
         decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
-                                      abstain=(_ABSTAIN,))
+                                      abstain=(_ABSTAIN,), active=active)
         if not active():
             return "stale"
         if decision.review_gate.reason in review.UNSERVED:
@@ -49,12 +49,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
             return replace(decision, review_gate=gate) if decision.review_gate else decision
         if proof != "insufficient" or not review.ready(provider):
             return replace(decision, review_gate=gates.Gate(False, None, "proof_failed"))
-    choices = [answer.choice for answer in first.values() if answer.choice in options]
-    result = investigate.investigate(
-        provider, prompt=text + "\n" + question + "\n首判候选：" + _json(choices),
-        options=options, tools=tools, schemas=schemas, binding=scope,
-        steps=investigate.limited(tools, 1), active=active,
-        deadline=getattr(provider, "deadline", None), max_chars=6000)
+    result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active)
     if not active():
         return "stale"
     # After seeing the competing claims the reviewer may identify a
@@ -68,7 +63,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     else:
         checked = gates.Gate(True, result.answer, None)
     return replace(decision, review=result.answer, review_gate=checked,
-                   counts={**decision.counts, "review_steps": len(result.steps)})
+                   counts={**decision.counts, "review_tool_calls": result.calls})
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
