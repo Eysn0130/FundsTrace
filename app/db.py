@@ -1106,7 +1106,12 @@ def con():
                 # loop: the side named for the own account is kept, else the payer.
                 payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
                                     " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+                # The three endpoint lookups share the same card map.
+                # Resolve card-to-account competition once per statement;
+                # retaining three copies of the underlying million-row
+                # joins can exhaust the import transaction's memory.
                 effective_projection = f"""
+                    with aliases as materialized (select * from card_account_aliases)
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
@@ -1150,11 +1155,11 @@ def con():
                       and qp.raw=f.payee_account
                     left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
                       and sp.raw=f.self_account
-                    left join card_account_aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
                       and pa.card=coalesce(pp.account,ps.account,f.payer_account)
-                    left join card_account_aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
                       and qa.card=coalesce(qp.account,qs.account,f.payee_account)
-                    left join card_account_aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
                       and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
