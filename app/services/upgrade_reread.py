@@ -81,13 +81,15 @@ from .cases import ServiceError
 #      holders and locate new name roles independently in each ledger region.
 #  13  short-tab-prefix-v1: register only intact own-ledger rows before
 #      an incomplete final TAB record, leaving its actual cells unassigned.
-REREAD_GENERATION = 13
+#  14  Standalone bank auxiliary CSVs: retain original cells without
+#      turning customer, account and request metadata into transfers.
+REREAD_GENERATION = 14
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {13: "a3da5da4f12c95a2141dcbcb394c353e"}
+READINGS_PINNED = {14: "96fae0b3aaf8431eac0d3f00270f1580"}
 
 
 def readings_digest():

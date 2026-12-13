@@ -308,7 +308,10 @@ STANDALONE_MEASURE_FEEDBACK_PROFILE = "funds-trace-table-v133"
 # The old isolated account and reference readers both emitted v185.
 AMBIGUOUS_CSV_SOURCE_PROFILE = "funds-trace-table-v185"
 STANDALONE_ACCOUNT_FEEDBACK_PROFILE = "funds-trace-table-account-feedback-v1"
+STANDALONE_SOURCE_AUXILIARY_PROFILE = "funds-trace-table-source-auxiliary-v1"
+STANDALONE_SOURCE_ROLES = frozenset({"account", "client", "subaccount", "manifest"})
 STANDALONE_MATERIAL_PROFILES = frozenset({STANDALONE_FEEDBACK_PROFILE, STANDALONE_SUBACCOUNT_PROFILE,
+    STANDALONE_SOURCE_AUXILIARY_PROFILE,
     STANDALONE_ACCOUNT_FEEDBACK_PROFILE,
     CHECKED_SUBACCOUNT_PROFILE, REPORTED_SUBACCOUNT_FIELDS_PROFILE, STANDALONE_REPORTED_GROUPS_PROFILE, *STANDALONE_ADDRESS_FEEDBACK_PROFILES,
     STANDALONE_MEASURE_FEEDBACK_PROFILE, REPORTED_PERSONNEL_FEEDBACK_PROFILE, SCOPED_CLIENT_FEEDBACK_PROFILE})
@@ -3469,7 +3472,45 @@ def _bytes(source):
     return raw
 
 
-def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
+def _standalone_source_role(header):
+    from . import table_archive
+    signature = frozenset(cell.strip() for cell in header)
+    role = table_archive._SOURCE_AUXILIARY.get(signature)
+    return role if role in STANDALONE_SOURCE_ROLES and len(signature) == len(header) else None
+
+
+def standalone_source_auxiliary(source, suffix):
+    """Register a closed CSV as reported material only, without binding identities."""
+    if suffix != ".csv":
+        return None
+    from . import table_archive
+    source.seek(0)
+    sample = source.read(65536)
+    source.seek(0)
+    if not any(_standalone_source_role(table_archive._header(sample, delimiter=sep)[0])
+               for sep in (",", "\t", ";", "|")):
+        return None
+    raw = _bytes(source)
+    text, encoding = _csv_text(raw)
+    # A transaction header anywhere, including a later section with the same
+    # width, leaves the whole file to the ordinary multi-region reader.
+    with table_structure_reading.reading(True):
+        try:
+            rows, delimiter = _strict_source_csv(text, VOUCHER_REFERENCE_PROFILE, standalone_auxiliary=True)
+        except _CSVWidthMismatch:
+            return None
+        role = _standalone_source_role(rows[0])
+        if not role or len(rows) < 2 or _locate_header(rows, VOUCHER_REFERENCE_PROFILE)[0] is not None:
+            return None
+    profile = STANDALONE_SOURCE_AUXILIARY_PROFILE
+    plan = table_archive._auxiliary(raw, "table.csv", rows[0], encoding, role, delimiter=delimiter,
+                                    checked_rows=islice(rows, 1, None))
+    plan["documents"][0].update(columns=_columns(rows[0], profile), header_rows=[1], source_rows=len(rows))
+    plan.update(profile=profile, sheet="")
+    return refresh_stats(plan)
+
+
+def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, *, standalone_auxiliary=False):
     """Use complete quoted records and recognized column structure as evidence.
 
     ``trimmed_cells`` receives, per 1-based row, the blank cells beyond the
@@ -3512,6 +3553,9 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
         auxiliary_rows = (profile in AUXILIARY_ROWS_ARCHIVE_PROFILES and known_auxiliary
                           and table_archive._auxiliary_role([cell.strip() for cell in rows[0]], profile)[0]
                           in {"freeze", "manifest"})
+        if standalone_auxiliary and known_auxiliary and header is None and _standalone_source_role(rows[0]):
+            # Preserve each short or long row for a separate width disposition.
+            auxiliary_rows = True
         recognized = header is not None or known_auxiliary
         start = header if header is not None else 0
         width = len(rows[start])

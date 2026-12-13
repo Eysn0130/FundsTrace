@@ -1095,6 +1095,14 @@ def _table_journals(check, paths):
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    standalone_auxiliary, standalone_roles = {}, {}
+    if table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE in source_profiles.values():
+        for source_id, filename, digest, mode, mapping, sheet in check.execute(
+                "select source_id,filename,sha256,mode,mapping_json,sheet from import_sources where parser_version=?",
+                [table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE]).fetchall():
+            if mode != "B" or sheet or json.loads(mapping) or Path(filename).suffix.lower() not in ("", ".csv"):
+                _invalid("独立辅助资料不能声明资金映射或其他载体")
+            standalone_auxiliary[source_id] = digest
     if table_import.SHORT_TAB_PREFIX_PROFILE in source_profiles.values():
         # Row 1 is the sole header. The final physical record is row_count+1;
         # neither it nor the two empty metadata columns can supply a number.
@@ -1196,6 +1204,11 @@ def _table_journals(check, paths):
             if role == "table":
                 tiered_members[source_id, path] = _TieredJournal(
                     digest, allow_groups=source_profiles[source_id] == table_tiered_headers.GROUPED_PROFILE)
+        if source_id in standalone_auxiliary and (
+                path != "table.csv" or role != "auxiliary" or digest != standalone_auxiliary[source_id]
+                or size != source_size or not 0 < size <= table_import.MAX_BYTES
+                or encoding not in ("utf-8-sig", "gb18030", "utf-16") or not 1 <= count < table_import.MAX_RECORDS):
+            _invalid("独立辅助资料成员与登记原件不符")
         if source_id in csv_tail_geometry and (
                 path != "table.csv" or role != "table" or digest != csv_tail_geometry[source_id]
                 or encoding not in ("utf-8-sig", "gb18030", "utf-16")
@@ -1397,6 +1410,14 @@ def _table_journals(check, paths):
                 rows_seen.append((reason, {field: value for field, value in details.items() if field not in family_fields}))
                 continue
             detail_fields = table_import.DETAILS_FIELDS
+            if source_id in standalone_auxiliary:
+                reported = details.get("source_role") if isinstance(details, dict) else None
+                if (not isinstance(reported, str) or reported not in table_import.STANDALONE_SOURCE_ROLES
+                        or standalone_roles.setdefault(source_id, reported) != reported
+                        or source_row != number + 1 or flow_id is not None or linked_disposition is not None
+                        or (disposition, reason) not in {("auxiliary", "auxiliary_table"),
+                                                       ("unresolved", "column_count_mismatch")}):
+                    _invalid("独立辅助资料的来源角色、原行或处置不一致")
             if source_profiles[source_id] == table_import.CSV_PAIRED_MARKER_HEADER_PROFILE:
                 from . import reported_headers
 

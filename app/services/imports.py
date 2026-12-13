@@ -512,7 +512,9 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
             first_standalone_preview = (_auto_event_profile and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                         and (registered_intake or recognize_material_feedback and suffix == ".csv"))
             plan = None
-            if (registered_intake or first_standalone_preview) and not mapping and confirmed_layout is None:
+            if table_profile == table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE:
+                plan = table_import.standalone_source_auxiliary(source, suffix)
+            elif (registered_intake or first_standalone_preview) and not mapping and confirmed_layout is None:
                 if groups_profile:
                     plan = table_archive.direct_reported_subject_groups(source, suffix)
                 elif reported_subaccount_fields:
@@ -556,6 +558,9 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                     table_archive.attach_reported_subaccount_fields(source, suffix, plan)
             if plan is None and (client_profile or recognize_material_feedback) and not mapping and confirmed_layout is None:
                 plan = table_archive.direct_scoped_client_feedback(source, suffix)
+            if (plan is None and first_standalone_preview and not registered_intake
+                    and not mapping and confirmed_layout is None and posting_selection is None):
+                plan = table_import.standalone_source_auxiliary(source, suffix)
             if plan is None:
                 if table_profile in table_import.STANDALONE_MATERIAL_PROFILES:
                     raise table_import.TableImportError("原件不再符合登记时的独立反馈资料范围")
