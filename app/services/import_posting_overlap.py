@@ -9,6 +9,7 @@ import json
 import re
 import unicodedata
 from pathlib import PurePosixPath
+from typing import NamedTuple
 from zipfile import BadZipFile
 
 from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table
@@ -1302,7 +1303,7 @@ def _respelled_note(cells):
             f"无法认定为同一行的另存，本行待核（{SOURCE_REFERENCE_POLICY}）。")
 
 
-def _card_sets(present, roles, plan):
+def _card_sets(present, roles, plan, records):
     """Rows comparable even before the optional card was supplied.
 
     Only complete native records of the same member/region are considered.
@@ -1317,7 +1318,7 @@ def _card_sets(present, roles, plan):
                 ("self_card","self_account","direction","currency"),original[5])):
             continue
         pos = item["_source_row"]
-        if pos in plan.get("_trial_occurrence_links",{}) or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos-1]["details"]:
+        if pos in plan.get("_trial_occurrence_links",{}) or records[pos].verified:
             continue
         headings, literals=original[2]
         c,account,direction,_=original[5]
@@ -1623,11 +1624,38 @@ def _same_facts(left, right):
 _JOINED_TEXT_PROFILES = table.SOURCE_CONTRACT_PROFILES - table.SOURCE_TEXT_PROFILES
 
 
-def _leaf_profile(plan, position):
-    """A trial archive can also hold ordinary members. Only the tagged leaf is a trial table."""
-    if plan["profile"] == table_archive.TRIAL_MEMBER_PROFILE:
-        return plan["records"][position - 1]["details"].get(table.TRIAL_MEMBER_PROFILE_FIELD)
-    return plan["profile"]
+class _CollisionRecord(NamedTuple):
+    member: str
+    number: int
+    verified: bool
+    event: bool
+    profile: str | None
+
+
+def _collision_records(plan, positions):
+    """Read only the immutable fields needed across comparisons, in journal order.
+
+    Two rows of one key can be many pages apart. Keeping a staged record or
+    its details would pin the complete payload, including all audit notes.
+    """
+    from app import event_resolution
+
+    records, paths = {}, {}
+    wanted = defaultdict(set)
+    for pos in sorted(positions):
+        record = plan["records"][pos - 1]
+        path = record["member_path"]
+        member = paths.setdefault(path, path)
+        number = record["source_row"]
+        details = record["details"]
+        profile = plan["profile"]
+        if profile == table_archive.TRIAL_MEMBER_PROFILE:
+            # Only tagged leaves of a mixed archive are trial tables.
+            profile = details.get(table.TRIAL_MEMBER_PROFILE_FIELD)
+        records[pos] = _CollisionRecord(member, number, table.VERIFIED_REFERENCE_OCCURRENCE in details,
+                                        event_resolution.DETAIL_FIELD in details, profile)
+        wanted[member].add(number)
+    return records, wanted
 
 
 def _one_posting(item, peer, original, other, same_region, evidence, container, twins, reprint, *, profile):
@@ -1892,7 +1920,7 @@ def _forget_same_ledger_repeats(plan):
             details["reason"] = details["reason"].replace(text, "").strip()
 
 
-def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, *, evidence, container):
+def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, *, evidence, container):
     """Write rows the balance proves repeats of one posting of their own ledger as its duplicates (I7).
 
     Runs after ruling D3 has decided this upload's postings (aliases and links
@@ -1926,7 +1954,7 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, *, e
     # (``same_ledger_repeat.moment``, ``movement``, ``decimal``); anything else
     # raising here is a defect, never a silent "nothing folded" (review of
     # 01cc5d6f, M2).
-    found, content, peers = _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, posting)
+    found, content, peers = _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, posting)
     if not found:
         return
     # A shared slot is only the multiset alignment between exports. A
@@ -1964,7 +1992,7 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, *, e
             details["reason"] = ((details.get("reason") or "") + " " + text).strip()
 
 
-def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, posting):
+def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, posting):
     """``(found, content, peers)`` for ``_same_ledger_repeats``; reads only.
 
     ``found``: {left-out position: (kept position, proof)}; ``content``:
@@ -1984,19 +2012,18 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
             continue
         clusters, tables = defaultdict(list), defaultdict(set)
         for item in group:
-            tables[plan["records"][item["_source_row"] - 1]["member_path"]].add(item["_source_row"])
-        for item in group:
             pos = item["_source_row"]
             collided.add(pos)
-            record = plan["records"][pos - 1]
+            record = records[pos]
+            tables[record.member].add(pos)
             if (pos in held or pos in copies or not item.get("self_account")
-                    or _leaf_profile(plan, pos) in table.TRIAL_TABLE_PROFILES):
+                    or record.profile in table.TRIAL_TABLE_PROFILES):
                 continue
-            original = actual.get((record["member_path"], record["source_row"]))
+            original = actual.get((record.member, record.number))
             cells = _repeat_cells(original)
             if cells is None:
                 continue
-            clusters[record["member_path"], item["self_account"], item.get("currency") or "",
+            clusters[record.member, item["self_account"], item.get("currency") or "",
                      importer._posting_key(item, default_currency="CNY"), item.get("self_name") or "", cells].append(pos)
         for key, positions in clusters.items():
             if len(positions) > 1:
@@ -2232,11 +2259,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
-    wanted = defaultdict(set)
-    for key in collisions:
-        for item in (*incoming[key],*read_only[key]):
-            record = plan["records"][item["_source_row"] - 1]
-            wanted[record["member_path"]].add(record["source_row"])
+    positions = (item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group)
+    collision_records, wanted = _collision_records(plan, positions)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
@@ -2345,7 +2369,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         if relation is not None and relation[0] == "one":
             later, earlier = max(pos, peer_pos), min(pos, peer_pos)
             cells = "、".join(f"C{column}「{name}」" for name, column in relation[1][:8])
-            note = (f"同表第{plan['records'][earlier - 1]['source_row']}行与本行本笔编号相同、规范字段相同，"
+            note = (f"同表第{collision_records[earlier].number}行与本行本笔编号相同、规范字段相同，"
                     f"未映射的原格{cells}原值不同，按同一编号记为一笔（{SOURCE_REFERENCE_POLICY}）。")
             details = plan["records"][later - 1]["details"]
             if note not in details.get("reason", ""):
@@ -2361,23 +2385,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         # A standalone table folds a row without a number into a flow that
         # holds a verified voucher only when the row is verified the same way.
         return bool(stated_trade_no(item) or fid not in vouchered
-                    or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][item["_source_row"] - 1]["details"])
+                    or collision_records[item["_source_row"]].verified)
 
     for key in collisions:
         group = incoming[key]
         contested = {}
         present = []
         for item in group:
-            record = plan["records"][item["_source_row"] - 1]
-            member, number = record["member_path"], record["source_row"]
+            record = collision_records[item["_source_row"]]
+            member, number = record.member, record.number
             present.append((item, member, number, actual.get((member,number))))
         authorized = {item["_source_row"] for item in group}
         comparison = list(present)
         for item in read_only[key]:
-            record=plan["records"][item["_source_row"]-1]
-            member,number=record["member_path"],record["source_row"]
+            record = collision_records[item["_source_row"]]
+            member, number = record.member, record.number
             comparison.append((item,member,number,actual.get((member,number))))
-        membership, established, deferred = _card_sets(comparison, roles, plan)
+        membership, established, deferred = _card_sets(comparison, roles, plan, collision_records)
         held.update(deferred & authorized)
         decided.update(deferred & authorized)
         # A misaligned line joined back on import (F23) carries a text rebuilt
@@ -2675,10 +2699,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         place_of = {item["_source_row"]: (item, member, number) for item, member, number, _ in present}
         original_of = {item["_source_row"]: original for item, _, _, original in present}
 
-        from app import event_resolution
-
         def occurrence_row(pos):
-            return not container or event_resolution.DETAIL_FIELD in plan["records"][pos - 1]["details"]
+            return not container or collision_records[pos].event
 
         # Pairs of one member's rows the block below decides by ruling D3: the
         # former guard on alternate column readings no longer holds them
@@ -2769,7 +2791,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if cells is not None and pos not in held and pos not in bound and pos not in copies:
                     aligned_here.add(pos)
                 if (cells is None or pos in held or pos in bound or pos in member_twin or pos in copies
-                        or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]):
+                        or collision_records[pos].verified):
                     continue
                 scope = item.get("_occurrence_scope")
                 # A number of the record's own decides before unnamed cells (M-b).
@@ -2903,7 +2925,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             anchor=membership.get(pos)
             identity = importer._posting_key(item)
             scope = item.get("_occurrence_scope")
-            verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
+            verified = collision_records[pos].verified
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
                 unreadable_member = archived and (original is None or other is None)
@@ -2962,7 +2984,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 # independent vouchers are kept or folded by their own proof.
                 if (evidence and _declared(scope) and _declared(peer.get("_occurrence_scope"))
                         and scope != peer["_occurrence_scope"]
-                        or verified and table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][peer["_source_row"] - 1]["details"]):
+                        or verified and collision_records[peer["_source_row"]].verified):
                     continue
                 # A differing issued number or row ordinal outweighs one
                 # running balance: the movements between the rows may have
@@ -2970,14 +2992,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if relation is not None and relation[0] in ("distinct", "possible"):
                     separated(pos, relation[1], relation[2], "同表",
                               basis=relation[0] if relation[0] in PENDING_BASES else None,
-                              pending=not (verified or table.VERIFIED_REFERENCE_OCCURRENCE
-                                           in plan["records"][peer["_source_row"] - 1]["details"]))
+                              pending=not (verified or collision_records[peer["_source_row"]].verified))
                     continue
                 if relation is None and facts(item) == facts(peer) and _one_posting(
                         item, peer, original, other,
                         bool(original and other and member == peer_member and original[0] == other[0]),
                         evidence, container, lambda: twins(item, member),
-                        lambda: reprint(pos, peer["_source_row"]), profile=_leaf_profile(plan, pos)):
+                        lambda: reprint(pos, peer["_source_row"]), profile=collision_records[pos].profile):
                     continue
                 if relation is not None:
                     cells = "、".join(f"R{number}C{column}「{name}」" for name, column in relation[1][:8])
@@ -3299,7 +3320,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     mine = [leader for leader in leaders if file_of(located[leader][1]) == physical]
                     used = set()
                     owner = _replay_owners([(leader, pos, reading[pos][0]) for leader in mine for pos in postings[leader]],
-                                           lambda pos: (members.get(located[pos][1]), plan["records"][pos - 1]["source_row"]),
+                                           lambda pos: (members.get(located[pos][1]), collision_records[pos].number),
                                            created)
                     for leader in mine:
                         for pos in postings[leader]:
@@ -3310,11 +3331,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                                 # Folded under the former reading with a row this
                                 # file now books apart: booked apart again, and the
                                 # former link follows it (``correct_former_folds``).
-                                _former_note(plan, pos, plan["records"][owner[replay][1] - 1]["source_row"], "merged")
+                                _former_note(plan, pos, collision_records[owner[replay][1]].number, "merged")
                                 refolded.add(pos)
                                 continue
                             if leader in assigned and assigned[leader] != ("flow", replay):
-                                _former_note(plan, pos, plan["records"][leader - 1]["source_row"], "split")
+                                _former_note(plan, pos, collision_records[leader].number, "split")
                             assigned.setdefault(leader, ("flow", replay))
                             used.add(("flow", replay))
                     for leader in mine:
@@ -3433,7 +3454,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             "本行与前行逐格相同，账簿在此中断，缺少后续余额来核实是否为重复打印，本行待核。")
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
-    _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual,
+    _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
@@ -3461,10 +3482,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                       and old.get(entry[2], {}).get((entry[3], entry[5])) is None for entry in history.get(key, ()))
         for item in items:
             pos = item["_source_row"]
-            record = plan["records"][pos - 1]
-            own = (record["member_path"] in unreadable_here
-                   and actual.get((record["member_path"], record["source_row"])) is None)
-            if pos in held and pos not in hold_reasons and pos not in decided and (against or own):
+            if pos not in held or pos in hold_reasons or pos in decided:
+                continue
+            record = collision_records[pos]
+            own = record.member in unreadable_here and actual.get((record.member, record.number)) is None
+            if against or own:
                 hold_reasons[pos] = UNREADABLE_REASON
     if hold_reasons:
         plan[HOLD_REASONS] = hold_reasons
