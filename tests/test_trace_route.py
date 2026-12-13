@@ -669,8 +669,8 @@ def test_repeated_book_preserves_the_same_proved_route(client, make_case, damage
     assert step["route_actor"] == "rule" and step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
 
 
-@pytest.mark.parametrize("withdraw_original", [False, True])
-def test_route_follows_its_remaining_copy_without_losing_the_card(client, make_case, withdraw_original):
+@pytest.mark.parametrize("withdraw_original, third_copy", [(False, False), (True, False), (True, True)])
+def test_route_follows_its_remaining_copy_without_losing_the_card(client, make_case, withdraw_original, third_copy):
     cid, anchor, out, original = _case(client, make_case)
     assert trace(client, cid, anchor, x=1)["picked_ids"] == out
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
@@ -686,6 +686,9 @@ def test_route_follows_its_remaining_copy_without_losing_the_card(client, make_c
         assert not view["trace_pending"] and set(view["tracked_ids"]) == set(map(int, [anchor, *out]))
 
     verified()
+    if third_copy:
+        imported(client, cid, raw + b"\n", "third.csv")
+        verified()
     source = (original if withdraw_original else second)["result"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
                   params={"expected_batch_id": source["batch_id"]}).raise_for_status()

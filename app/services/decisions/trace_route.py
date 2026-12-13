@@ -92,19 +92,20 @@ def _originals(case_id, revision, rows):
     if len(books) == 1:
         return _book(case_id, revision, rows, next(iter(books.values())))
     # Only registrations already linked to these exact observations.
-    # Require one full imported copy. No voting, joining partial books,
-    # or treating the same amount in two rows as a second confirmation.
+    # Withdrawing the first registration can leave several original
+    # copies whose historical disposition is still "duplicate". The
+    # locator order is stable. Every copy must pass the same checks.
     copies = list(books.values())
-    primary = [book for book in copies if all(loc["disposition"] == "imported" for loc in book.values())]
-    if len(primary) != 1 or any(loc["disposition"] != "duplicate"
-                                for book in copies if book is not primary[0] for loc in book.values()):
+    imported = [book for book in copies if any(loc["disposition"] == "imported" for loc in book.values())]
+    if len(imported) > 1 or (imported and any(loc["disposition"] != "imported" for loc in imported[0].values())):
         return
-    base = _book(case_id, revision, rows, primary[0])
+    primary = imported[0] if imported else copies[0]
+    base = _book(case_id, revision, rows, primary)
     if not base:
         return
     digests = [base.digest]
     for book in copies:
-        if book is primary[0]:
+        if book is primary:
             continue
         other = _book(case_id, revision, rows, book)
         if not other or any(

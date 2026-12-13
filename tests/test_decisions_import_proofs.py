@@ -281,3 +281,20 @@ def test_late_direction_conflict_cannot_replace_the_original_batch(client, make_
     assert attempted.json()["error"]["code"] == "column_decision_invalid"
     assert active_sources(cid) == [old]
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 3
+
+
+def test_a_remembered_direction_cannot_override_new_balance_evidence(client, make_case, models):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_import_column_decision import ready, repreview, staged
+
+    cid = make_case()
+    view, decision = ready(client, cid, models[1], _ledger())
+    repreview(client, cid, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status()
+    assert import_queue.settle(client.app, 10)
+    later = make_case("SYN changed sign")
+    changed = _ledger().replace("100.00,贷".encode(), "100.00,借".encode(), 1)
+    current = preview(client, later, changed)
+    assert import_queue.settle(client.app, 10)
+    assert not staged(client, later, current).json()["decisions"]

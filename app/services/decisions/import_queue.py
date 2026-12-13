@@ -725,9 +725,17 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
     if (column not in headings or column in scope["decided"]
             or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
         return None
-    if field == "direction" and not _flag_shape(
-            _whole_column(case_id, import_id, scope, column), require_pair=False):
-        return None
+    if field == "direction":
+        if not _flag_shape(_whole_column(case_id, import_id, scope, column), require_pair=False):
+            return None
+        if import_proofs.direction_heading(headings[column]):
+            try:
+                proof = import_proofs.prove(int(case_id), {**scope, "import_id": import_id, "revision": revision},
+                                            field, column)
+            except (import_proofs.Stale, import_proofs.Unreadable):
+                return None
+            if proof.reason == import_proofs.DIRECTION_CONFLICT:
+                return None
     if not _live(case_id, import_id, revision):
         return column
     _stage(case_id, import_id, revision, position, {
