@@ -37,6 +37,13 @@ def _direction(row, account, *, proved_direction=None):
     return None
 
 
+def _clock_spans(case_id, rows):
+    timed = [row for row in rows if row["trade_time"] is not None]
+    dated = {int(row["id"]) for row in timed if row.get("day_only")}
+    minutes = ledger_navigation._minutes(case_id, timed)
+    return {row["id"]: ledger_navigation._clock_span(row, dated, minutes) for row in timed}
+
+
 def _ordered(rows, metadata, spans):
     if any(row["trade_time"] is None for row in rows):
         return None
@@ -154,10 +161,7 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     [currency] = currencies
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
-    timed = [row for row in result["rows"] if row["trade_time"] is not None]
-    dated = {int(row["id"]) for row in timed if row.get("day_only")}
-    minutes = ledger_navigation._minutes(case_id, timed)
-    result["spans"] = {row["id"]: ledger_navigation._clock_span(row, dated, minutes) for row in timed}
+    result["spans"] = _clock_spans(case_id, result["rows"])
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
             and not _shared_wall_clock_source(case_id, account, currency)):
         result["status"] = "unknown"

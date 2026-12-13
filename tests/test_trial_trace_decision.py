@@ -72,9 +72,9 @@ def two_way_ledger():
         for rank, (number, payer, payee, balance) in enumerate(rows, 1)) + "\n").encode()
 
 
-def two_way_selection(client, case):
+def two_way_selection(client, case, *, expected_rows=4):
     flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
-    assert len(flows) == 4
+    assert len(flows) == expected_rows
     ids = {row["trade_no"]: row["id"] for row in flows}
     context = client.get(f"/api/context/{ids['TARGET1']}", params={"case_id": case, "review": True, "x": 12})
     assert context.status_code == 200, context.text
@@ -876,6 +876,28 @@ def test_cited_post_book_range_admits_a_ledger_the_chain_leaves_open(client, mak
     assert removed.status_code == 200, removed.text
     after = post_review(client, case, two_way_selection(client, case))
     assert after["receipt"]["status"] == "pending" and after["first_calls"] == 0
+
+
+@pytest.mark.parametrize("extra,accepted", [
+    ("09:00", False), ("09:00:29", True), ("09:02", False), ("09:02:31", True),
+])
+def test_balance_declaration_checks_both_boundary_minutes(client, make_case, monkeypatch, extra, accepted):
+    provider(client, monkeypatch, abstain=True)
+    case = make_case("SYN posting outside the selection but possibly in the declaration")
+    head, *rows = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").splitlines()
+    earlier = extra.startswith("09:00")
+    rank = 0 if earlier else 5
+    additional = f"OTHER,{DAY} {extra},SYN-OUTSIDE,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,CNY,{rank}"
+    rows.insert(0 if earlier else len(rows), additional.encode())
+    intake(client, case, {LEDGER_PATH: b"\n".join([head, *rows]) + b"\n",
+                          NOTE_PATH: declaration(since="09:00:30", until="09:02:30")})
+    answer = post_review(client, case, two_way_selection(client, case, expected_rows=5))
+    assert (answer["receipt"]["status"] == "accepted") is accepted
+    proof = answer["packet"]["facts"].get("trace_balance_proof")
+    if accepted:
+        assert proof["declared_ledger_rows"] == 4
+    else:
+        assert proof is None
 
 
 def test_explicit_scoped_balance_is_admitted_by_rule_where_the_chain_leaves_it_open(client, make_case, monkeypatch):

@@ -511,12 +511,25 @@ def verify_and_recompute(case_id, packet, choice, refs, *, ledger_scope=None):
                and _applies(statement, scope, complete=False) and _post_book_row(statement) is None
                for other, _, statement in notes):
             return None
-        coverage = principal_ledger.read(case_id, account, currency, note["start"], note["end"])
-        rows = coverage["rows"]
-        if coverage["status"] != "ready" or principal_ledger.has_day_only_order_conflict(rows):
+        # A minute-only time is stored at :00 and may straddle the start.
+        # read() also retains possible date-only rows on the boundary day.
+        coverage = principal_ledger.read(case_id, account, currency, note["start"].replace(second=0), note["end"])
+        if coverage["status"] != "ready":
+            return None
+        # The declaration can cover more rows than the selected trace interval.
+        spans = trace_group_evidence._clock_spans(case_id, coverage["rows"])
+        rows = []
+        for row in coverage["rows"]:
+            low, high = spans[row["id"]]
+            if high < note["start"]:
+                continue
+            if low < note["start"] or high > note["end"]:
+                return None
+            rows.append(row)
+        if principal_ledger.has_day_only_order_conflict(rows):
             return None
         metadata = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in rows])
-        ordered = trace_group_evidence._ordered(rows, metadata)
+        ordered = trace_group_evidence._ordered(rows, metadata, spans)
         if ordered is None or any(entry.get("conflict") for entry in metadata.values()):
             return None
         column = _physical_book(case_id, book, note, rows, ordered)
