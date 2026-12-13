@@ -75,21 +75,67 @@ def revoke(case_id, canvas_id, tickets):
 
 
 def _originals(case_id, revision, rows):
-    """One active physical book, including every candidate. Never reuse a prior column verdict."""
+    """A repeated full book can corroborate a window, never fill a gap in another one."""
     ids = [row["id"] for row in rows]
-    locators = {r["flow_id"]: r for r in trace_review._locators(case_id, ids, include_ledger=True, unique=True)}
-    if (len(locators) != len(ids) or any(not loc["suffix"] or not loc["ledger_evidence"]
-            or loc["disposition"] not in {"imported", "duplicate"} for loc in locators.values())
-            or len({(loc["source_id"], loc["member_path"], loc["header_scope"]) for loc in locators.values()}) != 1):
+    books, facts = {}, {}
+    for loc in trace_review._locators(case_id, ids, include_ledger=True, every_source=True):
+        if not loc["suffix"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
+            return
+        book = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), {})
+        key = loc["flow_id"]
+        fact = (loc["parser_version"], loc["ledger_evidence"])
+        if key in book or facts.setdefault(key, fact) != fact:
+            return
+        book[key] = loc
+    if not books or any(len(book) != len(ids) for book in books.values()):
         return
+    if len(books) == 1:
+        return _book(case_id, revision, rows, next(iter(books.values())))
+    # Only registrations already linked to these exact observations.
+    # Require one full imported copy. No voting, joining partial books,
+    # or treating the same amount in two rows as a second confirmation.
+    copies = list(books.values())
+    primary = [book for book in copies if all(loc["disposition"] == "imported" for loc in book.values())]
+    if len(primary) != 1 or any(loc["disposition"] != "duplicate"
+                                for book in copies if book is not primary[0] for loc in book.values()):
+        return
+    base = _book(case_id, revision, rows, primary[0])
+    if not base:
+        return
+    digests = [base.digest]
+    for book in copies:
+        if book is primary[0]:
+            continue
+        other = _book(case_id, revision, rows, book)
+        if not other or any(
+                (base.verdicts[key]["evidence_status"], base.verdicts[key]["reason"])
+                != (other.verdicts[key]["evidence_status"], other.verdicts[key]["reason"]) for key in ids):
+            return
+        digests.append(other.digest)
+    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest())
+
+
+def _book(case_id, revision, rows, locators):
+    """Read every posting from the same physical area and verify its registered cells."""
+    ids = [row["id"] for row in rows]
     first = locators[ids[0]]
     source = first["source_id"]
     cells = {}
     entries = [(row, locators[row["id"]]) for row in rows]
     try:
         import_report._scope(case_id, source, first["member_path"], revision)
+        # In a two-ended book the relevant counterparty is opposite
+        # the same raw book account on each row, including the credit.
+        _, evidence = trace_review._original_layout(case_id, first)
+        region = [e for e in evidence if e.get("header_row") == first["header_scope"]]
+        two_ended = (not trace_review._counterparty_region(first, region)
+                     and trace_review._two_ended_region(first, region))
+        own = rows[0]["raw_self_account"] if two_ended else None
+        shared = {row["id"]: own for row in rows if own and row["raw_self_account"] == own
+                  and row["raw_payer_account"] != row["raw_payee_account"]
+                  and own == row["raw_payee_account" if row["id"] == ids[0] else "raw_payer_account"]}
         verdicts = trace_review._member_verdicts(case_id, source, entries, revision,
-                                                dict.fromkeys(ids, ids[0]), {}, original_cells=cells)
+                                                dict.fromkeys(ids, ids[0]), shared, original_cells=cells)
     except ServiceError as exc:
         if exc.status in (404, 409):
             return
@@ -115,6 +161,24 @@ def _originals(case_id, revision, rows):
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
         columns = table_import._candidates([cell["value"] for cell in header], loc["parser_version"])
+        if two_ended:
+            # Neither a different section's heading nor a saved manual
+            # assignment can stand in for the physical endpoints here.
+            if row["id"] not in shared:
+                return
+            citation = verdicts[row["id"]].get("citation")
+            peer = "payer_account" if row["id"] == ids[0] else "payee_account"
+            if not citation or (citation["header_row"], citation["column"]) != (two_ended[0], two_ended[1][peer]):
+                return
+            for field in ("payer_account", "payee_account", "self_account"):
+                if len(columns.get(field, ())) != 1:
+                    return
+                index = columns[field][0]["index"]
+                if (field in two_ended[1] and index + 1 != two_ended[1][field]
+                        or index >= len(line) or not line[index]["present"]
+                        or line[index]["kind"] not in {"text", "number"}
+                        or table_import._text(line[index]["value"]) != row["raw_" + field]):
+                    return
         for field, read_money in (("amount", table_import._money), ("balance", table_import._balance_money)):
             if len(columns.get(field, ())) != 1:
                 return
@@ -266,7 +330,9 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     if result["status"] != "ok":
         return
     forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
-    if share_only and forced:
+    unnamed = forced and share_only and any(verdicts[row["id"]]["evidence_status"] != "supported"
+                                            for row in rows)
+    if share_only and forced and not unnamed:
         return
     ranges = [{"flow_id": t["id"], "lower": principal_ledger.money(t["min"]), "upper": principal_ledger.money(t["max"]),
                "source_row": verdicts[int(t["id"])]["record"][3]} for t in result["targets"]]
@@ -274,7 +340,10 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     grade = ledger_navigation.BALANCE_PROVEN if forced else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
     sentence = (group["judgment"] if forced else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
-    return {"result": "destination" if forced else "range", "row_ids": ids[1:],
+    if unnamed:
+        grade = ledger_navigation.BALANCE_PARTIAL
+        sentence = "账面可算出本笔在各项支出中的金额，仍须核对原单上的对方身份。"
+    return {"result": "destination" if forced and not unnamed else "range", "row_ids": ids[1:],
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_range",

@@ -593,3 +593,72 @@ def test_withdrawn_cancellation_history_cannot_keep_a_live_balance_route_blocked
     restored = graph(client, cid)
     assert set(restored["tracked_ids"]) == set(map(int, [anchor, *out]))
     assert not restored["trace_pending"]
+
+
+def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, local):
+    runtime = local()
+    cid = make_case("SYN forced allocation without a peer")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    imported(client, cid, raw.replace(b"," + C.encode() + b",", b",,"), "book.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and "route_result" not in step
+    assert step["conditional_range"]
+    proof = step["proof"]
+    assert proof["lower"] == proof["upper"] == "50.03"
+    assert proof["score"] < 100 and "对方" in proof["sentence"]
+    assert [(r["lower"], r["upper"], r["source_row"]) for r in proof["allocations"]] == [
+        ("20.01", "20.01", 4), ("30.02", "30.02", 5)]
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(15)
+    assert not runtime.seen
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
+def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client, make_case):
+    cid = make_case("SYN names both endpoints and local account")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    lines = ["交易时间,本方账号,付款账号,收款账号,收付标志,交易金额,交易币种,余额"]
+    for line in raw.decode().splitlines()[1:]:
+        time, own, _, peer, _, flag, amount, currency, balance, _ = line.split(",")
+        payer, payee = (peer, own) if flag == "进" else (own, peer)
+        lines.append(",".join([time, own, payer, payee, flag, amount, currency, balance]))
+    imported(client, cid, ("\n".join(lines) + "\n").encode(), "two.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    debit = [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["picked_ids"] == debit
+    assert detail["decision"]["rule"] == "verified_balance_route"
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("damage_second", [False, True])
+def test_repeated_book_preserves_the_same_proved_route(client, make_case, damage_second):
+    cid, anchor, out, _ = _case(client, make_case)
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    duplicate = imported(client, cid, raw.replace(b"\n", b"\r\n"), "second.csv")
+    assert db.q_raw("select count(*) n from flow_sources where case_id=? and flow_id=?",
+                    [cid, anchor]) == [{"n": 2}]
+    if damage_second:
+        source = db.DATA_DIR / "uploads" / (duplicate["result"]["source_id"] + ".csv")
+        data = source.read_bytes()
+        source.write_bytes(data.replace(b"30.02", b"30.01"))
+        assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+        assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+        return
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["picked_ids"] == out
+    assert detail["decision"]["rule"] == "verified_balance_route"
+    _reopen()
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["route_actor"] == "rule" and step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
