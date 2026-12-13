@@ -215,3 +215,23 @@ def test_clock_unique_silent_group_is_already_settled_by_rule(client, make_case,
     assert not card["review"].get("model_check")
     assert not runtime.seen
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
+def test_compact_question_retains_all_competitors_and_physical_cells():
+    from types import SimpleNamespace
+    rows, originals = [], {}
+    for n in range(1, 23):
+        rows.append(SimpleNamespace(id=n, trade_no=f"SYN-{n:04}"))
+        origin = {"source_id": str(n % 2), "member_path": "ledger.csv", "header_scope": "2", "sheet": None,
+                  "source_row": 2 + n}
+        raw = [[1, "交易账号", f"00{n}"], [2, "不相关附注", "x" * 1024], [3, "交易金额", "000.07"],
+               [4, "交易流水号", f"SYN-{n:04}"], [5, " 摘要 ", None if n % 2 else ""]]
+        cells = [{"fields": fields} for fields in (["self_account"], [], ["amount"], [], ["summary"])]
+        originals[n] = origin, cells, raw
+    packet = pair_group._compact(rows, originals, set(range(1, 12)), "R1")
+    assert len(packet["表"]) == 2 and len(packet["账簿原行"]) == 22
+    assert len(card_queue._json(packet)) < card_queue.MAX_CARD_CHARS
+    for index, (key, (table, line, side, values)) in enumerate(packet["账簿原行"].items(), 1):
+        assert (key, line, side) == (f"R{index}", 2 + index, "付" if index <= 11 else "收")
+        assert [[col, label, v] for (col, label), v in zip(packet["表"][table]["列号和表头"], values, strict=True)] == [
+            row for row in originals[index][2] if row[0] != 2]

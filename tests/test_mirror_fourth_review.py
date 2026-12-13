@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mirror_order_evidence import clearing_file
+from mirror_order_evidence import clearing_register
 from test_cross_source_support import register
 from test_folder_evidence import accepted
 from test_mirror_second_review import flows, state, trace_step
@@ -18,19 +18,21 @@ DATA = json.loads((Path(__file__).parent / "fixtures" / "mirror_fourth_review.js
 
 
 def load(client, make_case, case, *, scoped=False):
-    cid = make_case(f"SYN fourth {case}")
+    cid = make_case(f"SYN fourth {case}" + (" clearing" if scoped else ""))
     members = []
     for name, digest in DATA["cases"][case].items():
         header, body = DATA["files"][digest]
         raw = (DATA["headers"][header] + "\n" + body).encode("utf-8")
         assert hashlib.sha256(raw).hexdigest()[:16] == digest
-        member = name, raw
-        # The reviewer's two orders appear in the same order in both
-        # extracts. In S1 only the first row of each book is a transfer
-        # witnessed by the clearing issuer. USD boundaries stay unchanged.
-        if scoped and not name.endswith("-usd.csv"):
-            member = clearing_file(member, [1, None] if case.startswith("S1-") else [1, 2])
-        members.append(member)
+        members.append((name, raw))
+    if scoped:
+        # Keep the USD files intact. Put only the CNY entries in one
+        # clearing register so that unscoped identities from separate
+        # files never supply or invalidate its account coordinates.
+        references = [1, None] if case.startswith("S1-") else [1, 2]
+        register_rows = [(member, references) for member in members if not member[0].endswith("-usd.csv")]
+        members = [member for member in members if member[0].endswith("-usd.csv")]
+        members.append(clearing_register(*register_rows))
     if case.startswith("M8"):
         accepted(client, cid, members, scope_bank=None)
     else:

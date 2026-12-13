@@ -11,7 +11,7 @@ import itertools
 
 import pytest
 
-from mirror_order_evidence import clearing_file, clearing_register
+from mirror_order_evidence import clearing_file
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import stats
@@ -253,11 +253,8 @@ def book_case(client, make_case, payments, receipts, *, scoped=False):
              [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments])
     b = book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷",
              [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts])
-    if scoped:
-        register(client, cid, clearing_register((a, range(len(payments))), (b, range(len(receipts)))), timeout=300)
-    else:
-        register(client, cid, a, timeout=300)
-        register(client, cid, b, timeout=300)
+    register(client, cid, clearing_file(a, range(len(payments))) if scoped else a, timeout=300)
+    register(client, cid, clearing_file(b, range(len(receipts))) if scoped else b, timeout=300)
     return cid
 
 
@@ -268,7 +265,7 @@ def at(seconds):
 
 @pytest.mark.parametrize("size", [31, 2000], ids=["62-members", "4000-members"])
 def test_one_transfer_a_second_received_a_minute_later_folds_every_pair(client, make_case, size):
-    # 2000 a side: over 480,000 pairs within 120 seconds, past v9's first
+    # 2000 a side: over 460,000 pairs within 120 seconds, past v9's first
     # listing limit; each payment is booked 60 seconds before its receipt.
     payments = [(at(n), f"{900000 - 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)]
     receipts = [(at(60 + n), f"{1000 + 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)]
@@ -288,7 +285,16 @@ def test_one_transfer_a_second_received_a_minute_later_folds_every_pair(client, 
         assert (p["mirror_peer_id"], q["mirror_peer_id"]) == (q["id"], p["id"])
     for n in (0, size // 2, size - 1):
         value = track(client, cid, [f"SYN-A-P{n:04d}", f"SYN-B-Q{n:04d}"], items)
-        assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
+        # The two source-local ledgers retain their own edge. The later
+        # receipt names the edge that counts this transfer exactly once.
+        assert edges(value) == [(0, "0.00"), (1, "100.00")] and value["mirror_pending"] == []
+        [payment] = [edge for edge in value["edges"] if edge["cnt"]]
+        [receipt] = [edge for edge in value["edges"] if edge.get("counted_elsewhere")]
+        assert set(map(str, payment["ids"])) == {items[f"SYN-A-P{n:04d}"]["id"]}
+        assert set(map(str, receipt["ids"])) == {items[f"SYN-B-Q{n:04d}"]["id"]}
+        assert receipt["counted_elsewhere"] == 1
+        assert receipt["counted_on"] == [{"source": payment["source"], "target": payment["target"]}]
+        assert value["transaction_count"] == 1
 
 
 @pytest.mark.parametrize("size, ordered, expected", [
