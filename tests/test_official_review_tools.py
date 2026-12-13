@@ -393,6 +393,10 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
     budgets = [turn["max_tokens"] for turn in seen]
     assert budgets == [turn["max_tokens"] for turn in receipt["native_turns"]]
     assert 8192 > budgets[0] > budgets[1] > budgets[2] > 256
+    for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
+        assert sent["reasoning_budget_tokens"] == sent["max_tokens"] - 256
+        assert recorded["reasoning_budget_tokens"] == sent["reasoning_budget_tokens"]
+        assert "reasoning_budget_tokens" in recorded["added_fields"]
 
 
 @pytest.mark.parametrize("reasoning", [True, {"content": "not text"}, ["bad"]])

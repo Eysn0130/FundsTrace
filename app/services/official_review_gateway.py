@@ -184,6 +184,7 @@ class _ReviewExchange:
         self.answer_constrained = self.answer_constrained or constrain
         if self.thinking:
             self.requests[-1]["max_tokens"] = self.thinking_budget
+            self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
         body = self.provider._forward(self.path, forwarded, thinking=self.thinking)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:

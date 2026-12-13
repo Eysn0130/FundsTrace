@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import json
 import re
 
-from .desktop_model_trial import _RECHECK, _SEED, _THINKING_OFF, _json
+from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 
 # One absolute budget per decision, including the first answers and all MCP turns.
@@ -282,15 +282,19 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
     slot = "messages" if is_chat else "input"
     opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
     body = {**approved, slot: [opening, *approved[slot][1:]]}
-    if body.keys() & FIXED_FIELDS.keys() or "json_schema" in body:
+    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
     if thinking_budget is not None:
         # The pinned host always requests 256. Validate that native envelope
         # unchanged; only the gate may spend the remaining local context.
-        if not is_chat or type(thinking_budget) is not int or thinking_budget < body["max_tokens"]:
+        if not is_chat or type(thinking_budget) is not int or thinking_budget < max(_PREDICT, body["max_tokens"]):
             raise ValueError("Invalid local review budget")
+        # b12548 counts thinking and the final answer against one maximum.
+        # Keep the complete original reply allowance even at the context limit.
+        body["reasoning_budget_tokens"] = thinking_budget - _PREDICT
+        added.append("reasoning_budget_tokens")
         body["max_tokens"] = thinking_budget
         body["chat_template_kwargs"] = {"enable_thinking": True}
     if schema is not None:

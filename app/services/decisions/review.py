@@ -19,7 +19,7 @@ from ..model_runtime import Unavailable
 from . import gates
 
 
-REVIEW_VERSION = "review-agent-v2"
+REVIEW_VERSION = "review-agent-v3"
 RECHECK = "qwen35-4b"
 
 

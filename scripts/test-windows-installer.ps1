@@ -1057,7 +1057,16 @@ public static class FundsTraceUpdateWindowState {
             } catch { }
         }
     }
+    # Check this exact installation, never other Node processes. A query
+    # failure, or a run that never saw a Host, is not evidence of cleanup.
+    $AgentNodePath = (Join-Path $InstallRoot 'resources/harness-node/bin/node.exe').Replace('\','\\').Replace("'","\'")
+    function Get-InstalledAgentNodes {
+        Get-CimInstance Win32_Process -Filter "ExecutablePath='$AgentNodePath'" -Property ProcessId,ParentProcessId -ErrorAction Stop
+    }
+    $Report.agentProcessChecks = [ordered]@{}
     function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds, [string]$Start) {
+        if (@(Get-InstalledAgentNodes).Count) { throw 'Agent process present before isolated start.' }
+        $ObservedHosts = 0
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
         $Output = [pscustomobject]@{ Pending = $App.StandardOutput.ReadLineAsync() }
@@ -1068,6 +1077,7 @@ public static class FundsTraceUpdateWindowState {
             }
             Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
             if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
+            $ObservedHosts = @(Get-InstalledAgentNodes | Where-Object { $_.ParentProcessId -eq $App.Id }).Count
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) {
@@ -1081,6 +1091,14 @@ public static class FundsTraceUpdateWindowState {
             $WithModel = @($AgentHostStarts | Where-Object { $_.timings.Contains('localModel') -and $_.timings['localModel'] -eq 1 }).Count
             $Report.agentHostStartsNote = $(if ($AgentHostStarts.Count -gt 0 -and $WithModel -eq 0) { 'No local model on this machine: these starts are optimistic for an installed app with its model.' } else { $null })
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
+            $ReleaseLimit = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+                $RemainingHosts = @(Get-InstalledAgentNodes).Count
+                if ($RemainingHosts -eq 0) { break }
+                Start-Sleep -Milliseconds 500
+            } while ([DateTime]::UtcNow -lt $ReleaseLimit)
+            $Report.agentProcessChecks[$Start] = [ordered]@{ directBeforeClose = $ObservedHosts; remaining = $RemainingHosts }
+            if ($RemainingHosts) { throw 'A process of the installed Harness survived application close.' }
         }
     }
     Start-AgentApp 'Harness first-start unpack' { Test-Path -LiteralPath $UnpackMarker -PathType Leaf } 600 'first'
@@ -1093,6 +1111,11 @@ public static class FundsTraceUpdateWindowState {
     if (-not (Test-Path -LiteralPath $UnpackMarker -PathType Leaf) -or
         (Get-Item -LiteralPath $UnpackMarker).LastWriteTimeUtc -ne $UnpackMarkerWritten) { throw 'A later start unpacked the Harness runtime again.' }
     $Report.checks.harnessRuntimeKept = 'passed'
+    if ($Report.agentProcessChecks.later.directBeforeClose -lt 1 -or
+        -not @($AgentHostStarts | Where-Object { $_.start -eq 'later' -and $_.role -in 'settings','case' }).Count) {
+        throw 'No live installed Agent Host was confirmed on the later start.'
+    }
+    $Report.checks.agentHostCleanup = 'passed'
 
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
