@@ -332,10 +332,24 @@
     for (const box of boxes) { minX = Math.min(minX, box.minX); minY = Math.min(minY, box.minY); maxX = Math.max(maxX, box.maxX); maxY = Math.max(maxY, box.maxY); }
     return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   }
-  function graphModel(input) {
+  function graphModel(input, outside = false) {
     const source = input.nodes || [], index = new Map(), dim = source.map(dimensions);
     source.forEach((node, i) => { if (typeof node.id !== 'string' || index.has(node.id)) throw new Error('layout requires unique string node IDs'); index.set(node.id, i); });
     const byId = (a, b) => compareId(source[a].id, source[b].id), order = source.map((_, i) => i).sort(byId);
+    if (outside) {
+      // Lane placement only walks from new nodes. Fixed neighbours mark
+      // attachment and anchor priority, but never need adjacency lists of
+      // their own, directed edge copies or a connected-component traversal.
+      const adjacent = source.map(n => n.fixed === true && Number.isFinite(n.x) && Number.isFinite(n.y)
+        ? null : new Set());
+      for (const edge of input.edges || []) {
+        const a = index.get(edge.source), b = index.get(edge.target);
+        if (a === undefined || b === undefined || a === b) continue;
+        adjacent[a]?.add(b); adjacent[b]?.add(a);
+      }
+      const adj = adjacent.map(values => values && [...values].sort(byId));
+      return { source, index, dim, byId, order, adj, edges: [] };
+    }
     const adjacent = source.map(() => new Set()), outgoing = source.map(() => new Set()), incoming = source.map(() => new Set()), edges = [], edgeOut = source.map(() => []), edgeIncident = source.map(() => []);
     for (const edge of input.edges || []) {
       const a = index.get(edge.source), b = index.get(edge.target);
@@ -733,7 +747,122 @@
     }
     return parts;
   }
+  // Very large automatic overviews need useful positions before the first
+  // paint. Keep each DFS branch contiguous, then bisect the available grid
+  // along its longer physical dimension. Only the balanced grid recurses.
+  function largeOverview(input) {
+    const nodes = input.nodes;
+    if (input.kind !== 'auto' || nodes.length < 8000) return null;
+    // Assign dense ordinals in stable ID order. Only the ordinals and
+    // offsets are integers. Account IDs and all geometry stay lossless.
+    const index = new Map();
+    let width = 0, height = 0, amountWidth = 0, amountHeight = 0;
+    for (const node of nodes) {
+      index.set(node.id, 0);
+      const size = dimensions(node);
+      width = Math.max(width, size.width + 2 * Math.abs(size.offsetX));
+      height = Math.max(height, size.height + 2 * Math.abs(size.offsetY));
+    }
+    const ids = [...index.keys()].sort(compareId);
+    for (let i = 0; i < ids.length; i++) index.set(ids[i], i);
+    const count = ids.length, offsets = new Uint32Array(count + 1), indegree = new Uint32Array(count);
+    const edges = input.edges || [];
+    for (const edge of edges) {
+      const a = index.get(edge.source), b = index.get(edge.target);
+      if (a === undefined || b === undefined) continue;
+      if (a !== b) { offsets[a+1]++; offsets[b+1]++; indegree[b]++; }
+      if (Number.isFinite(edge.labelWidth)) amountWidth = Math.max(amountWidth, edge.labelWidth);
+      if (Number.isFinite(edge.labelHeight)) amountHeight = Math.max(amountHeight, edge.labelHeight);
+    }
+    // A compressed sparse row holds both directions for the layout walk.
+    // Retain repeated neighbours and the directed in-degree tie breaker.
+    for (let i=1;i<=count;i++) offsets[i]+=offsets[i-1];
+    const neighbors = new Uint32Array(offsets[count]), write = offsets.slice(0,count);
+    for (const edge of edges) {
+      const a = index.get(edge.source), b = index.get(edge.target);
+      if (a === undefined || b === undefined || a === b) continue;
+      neighbors[write[a]++] = b;
+      neighbors[write[b]++] = a;
+    }
+    const degree = i => offsets[i+1]-offsets[i];
+    const roots = Array.from({length:count}, (_,i)=>i);
+    roots.sort((a,b)=>indegree[a]-indegree[b] || degree(b)-degree(a) || a-b);
+    const ordered = new Uint32Array(count), visited = new Uint8Array(count), stack = [];
+    let componentCount = 0, cursor = 0;
+    for (const start of roots) {
+      if (visited[start]) continue;
+      componentCount++;
+      stack.push(start);
+      while (stack.length) {
+        const id = stack.pop();
+        if (visited[id]) continue;
+        visited[id] = 1;
+        ordered[cursor++] = id;
+        if (degree(id)>1) neighbors.subarray(offsets[id],offsets[id+1]).sort();
+        for (let i=offsets[id+1]-1;i>=offsets[id];i--) if (!visited[neighbors[i]]) stack.push(neighbors[i]);
+      }
+    }
+    const dx = Math.max(220, width + Math.min(220, amountWidth) + 26);
+    const dy = Math.max(150, height + Math.min(110, amountHeight) + 40);
+    const aspect = Math.max(.55, Math.min(2, (input.width || 900) / (input.height || 600)));
+    const cols = Math.max(1, Math.ceil(Math.sqrt(ordered.length * aspect * dy / dx)));
+    const rows = Math.ceil(ordered.length / cols);
+    const result = [], points = new Array(count);
+    function place(x, y, w, h) {
+      if (result.length === ordered.length) return;
+      if (w === 1 && h === 1) {
+        const slot = ordered[result.length], id = ids[slot];
+        const point = { id, x:(x + .5 + (y % 2) * .18) * dx, y:(y + .5 + (x % 2) * .14) * dy };
+        points[slot]=point;
+        result.push(point);
+      } else if (h === 1 || w > 1 && w * dx >= h * dy) {
+        const n = Math.floor(w / 2);
+        place(x, y, n, h);
+        place(x + n, y, w - n, h);
+      } else {
+        const n = Math.floor(h / 2);
+        place(x, y, w, n);
+        place(x, y + n, w, h - n);
+      }
+    }
+    place(0, 0, cols, rows);
+    // Move a branch point toward its children only when the sum of
+    // affected edge lengths falls and the longest local edge does not grow.
+    const length = (p,q) => Math.sqrt((p.x-q.x)**2 + (p.y-q.y)**2);
+    for (const id of ordered) {
+      // Chains keep their order. Bounding both degrees prevents quadratic
+      // scans of a hub and its leaves.
+      if (degree(id)<3 || degree(id)>12) continue;
+      const adjacent=neighbors.subarray(offsets[id],offsets[id+1]);
+      const a=points[id];
+      let best=null, gain=0;
+      for (const peer of adjacent) {
+        if (degree(peer)>12) continue;
+        const others=neighbors.subarray(offsets[peer],offsets[peer+1]);
+        const b=points[peer];
+        let delta=0, oldMax=0, newMax=0;
+        for (const neighbor of adjacent) if (neighbor!==peer) {
+          const p=points[neighbor], was=length(a,p), next=length(b,p);
+          delta+=was-next; oldMax=Math.max(oldMax,was); newMax=Math.max(newMax,next);
+        }
+        for (const neighbor of others) if (neighbor!==id) {
+          const p=points[neighbor], was=length(b,p), next=length(a,p);
+          delta+=was-next; oldMax=Math.max(oldMax,was); newMax=Math.max(newMax,next);
+        }
+        if (newMax<=oldMax && delta>gain+1e-6) { gain=delta; best=b; }
+      }
+      if (best) {
+        [a.x,best.x]=[best.x,a.x];
+        [a.y,best.y]=[best.y,a.y];
+      }
+    }
+    return { nodes:result, interactions:input.edges?.length || 0,
+      layout:{ method:'neighborhood-grid', componentCount, columns:cols, rows } };
+  }
+
   function* adaptivePositions(input) {
+    const overview = largeOverview(input);
+    if (overview) return overview;
     const graph = graphModel(input), parts = []; yield;
     for (const members of graph.components) {
       const maxDegree = maximum(members.map(i => graph.adj[i].length));
@@ -783,7 +912,7 @@
     return cross(a, b, c) * cross(a, b, d) < -1e-7 && cross(c, d, a) * cross(c, d, b) < -1e-7;
   }
   function* incrementalPositions(input) {
-    const graph = graphModel(input), positions = new Map(), occupied = geometryIndex(), segments = geometryIndex(), fixed = [];
+    const graph = graphModel(input, input.externalOnly === true), positions = new Map(), occupied = geometryIndex(), segments = geometryIndex(), fixed = [];
     const gap = Math.max(18, Number.isFinite(input.gap) ? input.gap : 24); let work = 0, interactions = 0;
     for (const i of graph.order) if (graph.source[i].fixed === true && Number.isFinite(graph.source[i].x) && Number.isFinite(graph.source[i].y)) {
       const point = { x: graph.source[i].x, y: graph.source[i].y }; positions.set(i, point); fixed.push(i); if (!input.externalOnly) occupied.add(nodeBounds(point, graph.dim[i], gap / 2));
@@ -1044,7 +1173,7 @@
     while (!options.cancelled?.()) { if (!model.step()) return model.result(); await pause(); }
     return null;
   }
-  root.FundsGraphLayout = Object.freeze({ seed, simulation, run, fitViewport, placeIncremental });
+  root.FundsGraphLayout = Object.freeze({ seed, simulation, run, fitViewport, placeIncremental, largeOverview });
   if (typeof document === 'undefined' && typeof root.postMessage === 'function' && typeof root.importScripts === 'function') {
     root.onmessage = event => { const { requestId, input } = event.data; try { const model = simulation(input); while (model.step()) { /* worker can be terminated between requests */ } root.postMessage({ requestId, result: model.result() }); } catch (error) { root.postMessage({ requestId, error: String(error.message || error) }); } };
   }

@@ -219,7 +219,7 @@
     const bounds=models.map(m=>({x:m.x,y:m.y,r:(Array.isArray(m.size)?Math.max(...m.size):m.size||32)/2}));
     const minX=Math.min(...bounds.map(m=>m.x-m.r)),maxX=Math.max(...bounds.map(m=>m.x+m.r));
     const minY=Math.min(...bounds.map(m=>m.y-m.r)),maxY=Math.max(...bounds.map(m=>m.y+m.r));
-    const zoom=Math.max(.02,Math.min(2,(container.clientWidth-100)/Math.max(1,maxX-minX),(container.clientHeight-120)/Math.max(1,maxY-minY)));
+    const zoom=Math.max(graph.get?.('minZoom') || .02,Math.min(2,(container.clientWidth-100)/Math.max(1,maxX-minX),(container.clientHeight-120)/Math.max(1,maxY-minY)));
     graph.zoomTo(zoom); const center=graph.getCanvasByPoint((minX+maxX)/2,(minY+maxY)/2);
     graph.translate(container.clientWidth/2-center.x,container.clientHeight/2-center.y);
     scheduleGraphViewport(); scheduleGraphLabels(); state.graphSelection?.refresh(); return true;
@@ -397,8 +397,9 @@
       state.graphCamera?.resize?.();
       state.graphCamera?.cancelComposition?.();
       const zoom=command==='zoomReset'?1:state.graph.getZoom()*(command==='zoomIn'?1.2:1/1.2);
-      const c=$('#graphContainer');state.graph.zoomTo(Math.max(.02,Math.min(4,zoom)),{x:c.clientWidth/2,y:c.clientHeight/2});
-      scheduleGraphViewport();scheduleGraphLabels();state.graphSelection?.refresh();return true;
+      const c=$('#graphContainer');state.graph.zoomTo(Math.max(state.graph.get?.('minZoom') || .02,Math.min(4,zoom)),{x:c.clientWidth/2,y:c.clientHeight/2});
+      // Like wheel zoom, this changes the camera, not world-space text.
+      scheduleGraphViewport();state.graphSelection?.refresh();return true;
     }
     if(command==='accountDetails'||command==='emphasize'||command==='viewFlows'){
       if(command==='viewFlows'&&edge)return showEdgeDrawer(edge.getModel(),edge);

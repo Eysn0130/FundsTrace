@@ -284,3 +284,30 @@ def test_profile_rollups_keep_trimmed_own_and_original_counterparty_keys(databas
                               ((9, ' SYN-A '), 1, '3.03')]:
         assert groups[key] == expected(observations=count, confirmed=0, unresolved=count,
                                       totals=[total('CNY', '0.00', amount)])
+
+
+@pytest.mark.parametrize("observations,selected_rows", [(False, False), (True, False), (False, True)])
+def test_currency_rollups_match_full_grouping_sets(database, make_case, observations, selected_rows):
+    cid = make_case("Synthetic sparse account groups")
+    flow(database, cid, 1, "9007199254740992.01")
+    flow(database, cid, 2, "0.02")
+    flow(database, cid, 3, "0.10", "USD")
+    flow(database, cid, 4, None, "CNY", payer="SYN-B", payee="SYN-C")
+    flow(database, cid, 5, "0.07", "", payee="SYN-C")
+    flow(database, cid, 6, "1.00", "EUR", payer=None)
+    keys = ("payer_account", "payee_account")
+    groups = ((), ("payer_account",), ("payee_account",), keys)
+    for clause in ("", " and 1=0"):
+        sql = "select * from flows where case_id=?" + clause
+        if observations or selected_rows:
+            query = funds.source_summary_query(sql, keys, rollup_groups=groups, canonical=selected_rows)
+            decode = funds.decode_source_summary
+        else:
+            query = funds.summary_query(sql, keys, rollup_groups=groups)
+            decode = funds.decode_summary
+        rows = {}
+        for row in database.q_raw(query, [cid]):
+            key = row["_account_group"], row["payer_account"], row["payee_account"]
+            rows.setdefault(key, []).append(row)
+        result = funds.account_summaries(sql, [cid], observations=observations, selected=selected_rows)
+        assert result == {key: decode(group) for key, group in rows.items()}

@@ -159,7 +159,8 @@ else {
       const preferences = (synthetic || modelTrial) ? {
         getItem: key => transientPreferences.get(key) ?? null,
         setItem: (key, value) => { transientPreferences.set(key, value); return true; },
-        removeItem: key => transientPreferences.delete(key),
+        // Removing an already migrated key is successful in the disk store too.
+        removeItem: key => { transientPreferences.delete(key); return true; },
       } : preferenceStore(app.getPath('userData'));
       const savedWindow = readWindowState(preferences.getItem('fund_window_state'));
       let origin, token, backendOrigin;

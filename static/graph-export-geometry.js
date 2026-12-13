@@ -62,7 +62,7 @@
         for (const item of items) { const box = itemBounds(item, inverse); if (valid(box)) bounds = union(bounds, box); }
         for (const label of labels) { const box = toWorld(label.bounds, inverse); if (box) bounds = union(bounds, box); }
         if (!bounds) return result;
-        const fit = fitViewport({ bounds, width, height: contentHeight, padding, maxZoom: initialZoom, minZoom: .02 });
+        const fit = fitViewport({ bounds, width, height: contentHeight, padding, maxZoom: initialZoom, minZoom: graph.get?.('minZoom') || .02 });
         if (!fit || !finite(fit.zoom) || !fit.center || !fit.worldCenter) return result;
         graph.zoomTo(fit.zoom);
         const center = graph.getCanvasByPoint(fit.worldCenter.x, fit.worldCenter.y);

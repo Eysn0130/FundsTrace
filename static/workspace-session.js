@@ -13,6 +13,7 @@
   let restoring = false;
   function capture() {
     if (restoring || !state.caseId || state.graphLoading || document.querySelector('#graphPage')?.inert) return false;
+    if (state.graphSelection?.status?.().dragging) state.graphSelection.cancelMove?.();
     captureNodeDraft();
     const query = Object.fromEntries(Object.entries(fields).map(([key,id]) => [key,$('#'+id)?.value || '']));
     Object.assign(query, { tracked:$('#fTracked').checked, page:state.search.page, size:state.search.size,

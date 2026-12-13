@@ -71,6 +71,28 @@ test('rejected or declined restore leaves both stack directions unchanged', asyn
   reject = false; await h.redo(); assert.equal(state.x, 1);
 });
 
+test('geometry deltas are immutable, budgeted and serial with full snapshots', async () => {
+  let blocked = true;
+  const calls = [];
+  const {history} = fixture({maxBytes:256, restoreDelta(value, direction) {
+    calls.push([value.dx,direction]);
+    value.dx = 0;
+    return !blocked;
+  }});
+  const move = {dx:13.5};
+  assert.equal(history.recordDelta('move', move), true);
+  move.dx = 100;
+  assert.equal(await history.undo(), false);
+  assert.equal(history.status().canUndo, true);
+  blocked = false;
+  assert.equal(await history.undo(), true);
+  assert.equal(await history.redo(), true);
+  assert.deepEqual(calls, [[13.5,-1],[13.5,-1],[13.5,1]]);
+  assert.equal(history.recordDelta('move', {note:'x'.repeat(140)}), false);
+  assert.equal(history.status().limitReached, true);
+  assert.equal(history.status().canUndo, false);
+});
+
 test('rapid undo/run operations are serialized and busy record is ignored', async () => {
   const gate = deferred(), started = deferred(), events = [];
   let state = { x: 0 };
@@ -331,4 +353,55 @@ test('failure in an invalidated ' + operation + ' releases pending and permits f
   assert.equal(staleActions, 0); assert.equal(h.status().busy, false); assert.equal(h.status().count, 1);
   assert.equal(h.status().undoLabel, 'fresh after failure'); assert.equal(h.status().canRedo, false);
   await h.undo(); assert.equal(state.x, 100); assert.equal(h.status().busy, false);
+});
+
+test('large async geometry snapshots remain reversible within the retained byte budget', async () => {
+  let snapshot = { positions:{}, ids:[] };
+  const history = historyAPI.create({ capture: () => snapshot, maxBytes: 120000, packSnapshots:true,
+    restore(target, expected) {
+      assert.deepEqual(expected, snapshot);
+      snapshot = target;
+    } });
+  const after = { positions:{}, ids:[] };
+  for (let i = 0; i < 3000; i++) {
+    after.positions['合成-'+i] = {x:i+.25, y:-i-.5};
+    after.ids.push(String(i).padStart(18, '0'));
+  }
+  await history.run('添加', () => { snapshot=after; });
+  assert.equal(history.status().count, 1);
+  assert.ok(history.status().bytes <= 120000 && history.status().bytes > 0);
+  await history.undo();
+  assert.deepEqual(snapshot, {positions:{},ids:[]});
+  await history.redo();
+  assert.deepEqual(snapshot, after);
+  const switching = history.undo();
+  await Promise.resolve();
+  history.reset('other canvas');
+  assert.equal(await switching, false);
+  assert.deepEqual(snapshot, after);
+  assert.equal(history.status().count, 0);
+});
+
+test('compressed history shares large coordinate runs and keeps the differing tail and Unicode exact', async () => {
+  let seed = 928374;
+  const number = () => (seed = (Math.imul(1664525,seed) + 1013904223) >>> 0);
+  const positions = {};
+  for (let i=0;i<5000;i++) positions['账户'+i] = { x:number()/17, y:-number()/31 };
+  const before = {positions, note:'第一行\n𠮷', trackedIds:['0001','9007199254740993']};
+  const after = {...before,note:'第一行\n𠮸',trackedIds:[...before.trackedIds,'02']};
+  let value = before;
+  const history=historyAPI.create({capture:()=>value,packSnapshots:true,maxBytes:155000,
+    restore(target,expected){
+      assert.deepEqual(expected,value);
+      expected.positions['账户1'].x=0;
+      value=target;
+    }});
+  await history.run('添加流水',()=>{value=after});
+  assert.equal(history.status().limitReached,false);
+  assert.equal(history.status().count,1);
+  assert(history.status().bytes>0 && history.status().bytes<=155000);
+  for (let round=0;round<2;round++) {
+    assert(await history.undo());assert.deepEqual(value,before);
+    assert(await history.redo());assert.deepEqual(value,after);
+  }
 });

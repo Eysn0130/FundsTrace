@@ -6,7 +6,7 @@
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
-<link rel="stylesheet" href="/static/style.css?v=ribbon-scroll-2">
+<link rel="stylesheet" href="/static/style.css?v=hover-9">
 <link rel="stylesheet" href="/static/desktop-updates.css">
 <link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css">
@@ -265,7 +265,7 @@
         <button type="button" class="btn ribbon-action" id="btnRelayout" ><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""><span>重新布局</span></button>
         <button type="button" class="btn ribbon-action" id="btnFit" ><img class="ui-icon" src="/static/ui-icons/arrows-maximize.svg" alt=""><span>适应画布</span></button>
       </div>
-      <div id="ribbonLabels" class="ribbon-bundle ribbon-labels" data-ribbon-bundle="labels" data-ribbon-home="view"><span class="el-group" id="edgeLabelGroup" role="group" aria-label="关系标注"><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="money">金额</label><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="time">时间</label><span id="toolbarDisplayExtra" class="ribbon-popover ribbon-adaptive-popover" role="dialog" aria-label="标注与资料显示"><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="summary">备注</label><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="currency">币种</label><label class="el-ck"><input type="checkbox" id="showIdCk" checked>证件</label><label class="el-ck"><input type="checkbox" id="showPhotoCk" checked>照片</label><label class="ribbon-field" for="graphLabelMode">标签<select id="graphLabelMode"><option value="auto">自动分级</option><option value="focus">仅关注邻域</option><option value="all">全部标签</option></select></label></span></span>
+      <div id="ribbonLabels" class="ribbon-bundle ribbon-labels" data-ribbon-bundle="labels" data-ribbon-home="view"><span class="el-group" id="edgeLabelGroup" role="group" aria-label="关系标注"><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="money">金额</label><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="time">时间</label><span id="toolbarDisplayExtra" class="ribbon-popover ribbon-adaptive-popover" role="dialog" aria-label="标注与资料显示"><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="summary">备注</label><label class="el-ck"><input type="checkbox" class="edge-ck" data-em="currency">币种</label><label class="el-ck"><input type="checkbox" id="showIdCk" checked>证件</label><label class="el-ck"><input type="checkbox" id="showPhotoCk" checked>照片</label><label class="ribbon-field" for="graphLabelMode">方向箭头<select id="graphLabelMode"><option value="auto">自动</option><option value="all">全部</option></select></label></span></span>
         <button type="button" class="btn ribbon-action" id="btnDisplayActions" data-ribbon-popover="toolbarDisplayExtra" aria-controls="toolbarDisplayExtra" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/eye.svg" alt=""><span>显示</span></button>
       </div>
       <div id="ribbonRelations" class="ribbon-bundle" data-ribbon-bundle="relations" data-ribbon-home="trace">
@@ -442,7 +442,7 @@
       <div id="graphLedgerSummary" role="status"></div>
     </div>
     <div id="graphContainer" tabindex="0" role="region" aria-label="关系图谱" aria-describedby="graphSelectionHelp" aria-keyshortcuts="Control+a Meta+a Delete Backspace Control+z Meta+z"></div>
-    <span id="graphSelectionHelp" class="sr-only">单击选中节点或连线；Enter 查看详情；Ctrl 或 Command 点击多选，加 A 全选当前图谱；Delete 或 macOS 删除键从当前画布移出选中节点或连线，原始流水保留；Ctrl 或 Command 加 Z 撤销，加 Shift 和 Z 重做；拖动移动选中节点；双击节点查看已上图邻域，双击连线折点删除折点；Escape 取消选择。</span>
+    <span id="graphSelectionHelp" class="sr-only">单击选中节点或连线；Enter 查看详情；Ctrl 或 Command 点击多选，加 A 全选当前图谱；Delete 或 macOS 删除键从当前画布移出选中节点或连线，原始流水保留；Ctrl 或 Command 加 Z 撤销，加 Shift 和 Z 重做；拖动移动选中节点；画布聚焦后按住空格拖动可平移画布；双击节点查看已上图邻域，双击连线折点删除折点；Escape 取消选择。</span>
     <div id="legend">
       <div class="graph-legend" aria-label="账户角色图例"><span class="lg" title="只转出（源头）"><i class="dot src"></i>源头</span><span class="lg"><i class="dot mid"></i>中转</span><span class="lg" title="只转入（沉淀）"><i class="dot sink"></i>沉淀</span><span class="lg"><i class="dot main"></i>主账号</span><span class="lg"><i class="dot samename"></i>同户名</span></div>
     </div>
@@ -770,29 +770,31 @@
   <button type="button" class="btn small" id="investigationStop">结束预览</button>
 </section>
 <script src="/static/money.js?v=1"></script>
-<script src="/static/graph-layout.js?v=canvas-investigation-1"></script>
+<script src="/static/graph-layout.js?v=scene-11"></script>
 <script src="/static/graph-layout-quality.js?v=canvas-investigation-1"></script>
 <script src="/static/graph-routing.js?v=compact-arcs-1"></script>
 <script src="/static/graph-route-quality.js?v=compact-arcs-1"></script>
-<script src="/static/graph-view.js?v=graph-feedback-2"></script>
+<script src="/static/graph-view.js?v=scene-13"></script>
 <script src="/static/graph-labels.js?v=1"></script>
-<script src="/static/graph-viewport.js?v=1"></script>
+<script src="/static/graph-gpu.js?v=scene-14"></script>
+<script src="/static/graph-viewport.js?v=scene-14"></script>
+<script src="/static/graph-scene.js?v=scene-14"></script>
 <script src="/static/graph-minimap.js?v=minimap-integrated-6"></script>
-<script src="/static/minimap-navigation.js?v=minimap-integrated-6"></script>
-<script src="/static/graph-selection.js?v=graph-feedback-2"></script>
+<script src="/static/minimap-navigation.js?v=resident-8"></script>
+<script src="/static/graph-selection.js?v=scene-14"></script>
 <script src="/static/workspace-shell.js?v=workspace-camera-2"></script>
 <script src="/static/graph-relations.js?v=relation-filter-1"></script>
 <script src="/static/graph-presentation.js?v=canvas-investigation-1"></script>
-<script src="/static/graph-label-geometry.js?v=compact-arcs-1"></script>
+<script src="/static/graph-label-geometry.js?v=scene-13"></script>
 <script src="/static/table-scroll.js?v=1"></script>
-<script src="/static/graph-export-geometry.js?v=canvas-investigation-1"></script>
+<script src="/static/graph-export-geometry.js?v=large-graph-3"></script>
 <script src="/static/case-workspace.js?v=case-management-1"></script>
 <script src="/static/toolbar-menu.js?v=relation-filter-1"></script>
-<script src="/static/relation-filter.js?v=1"></script>
-<script src="/static/neighborhood.js?v=radial-trace-2"></script>
+<script src="/static/relation-filter.js?v=resident-8"></script>
+<script src="/static/neighborhood.js?v=large-graph-3"></script>
 <script src="/static/entity-picker.js?v=1"></script>
 <script src="/static/entity-search.js?v=1"></script>
-<script src="/static/node-finder.js?v=1"></script>
+<script src="/static/node-finder.js?v=large-graph-3"></script>
 <script src="/static/canvas-workspace.js?v=1"></script>
 <script src="/static/workspace-camera.js?v=row-canvas-focus-1"></script>
 <script src="/static/data-tools.js?v=1"></script>
@@ -800,11 +802,11 @@
 <script src="/static/main-accounts-view.js?v=neighborhood-search-1"></script>
 <script src="/static/workspace-drafts.js"></script>
 <script src="/static/principal-analysis.js?v=2"></script>
-<script src="/static/app.js?v=radial-trace-2"></script>
-<script src="/static/canvas-history.js?v=1"></script>
-<script src="/static/canvas-editor.js?v=radial-trace-2"></script>
-<script src="/static/table-workspace.js?v=row-canvas-focus-1"></script>
-<script src="/static/workspace-session.js"></script>
+<script src="/static/app.js?v=scene-14c"></script>
+<script src="/static/canvas-history.js?v=scene-13"></script>
+<script src="/static/canvas-editor.js?v=scene-14"></script>
+<script src="/static/table-workspace.js?v=large-graph-3"></script>
+<script src="/static/workspace-session.js?v=group-move-1"></script>
 <script src="/static/account-workspace.js"></script>
 <script src="/static/feedback-dialogs.js"></script>
 <script src="/static/feedback-workspace.js"></script>
@@ -814,8 +816,8 @@
 <script src="/static/workflow-ui.js?v=multi-import-1"></script>
 <script src="/static/import-workflow.js"></script>
 <script src="/static/canvas-investigation.js?v=date-only-playback-6"></script>
-<script src="/static/ribbon-commands.js?v=radial-trace-2"></script>
-<script src="/static/graph-radial-menu.js?v=radial-trace-2"></script>
+<script src="/static/ribbon-commands.js?v=large-graph-3"></script>
+<script src="/static/graph-radial-menu.js?v=interaction-4"></script>
 <script src="/static/ribbon.js?v=ribbon-scroll-1"></script>
 </body>
 </html>

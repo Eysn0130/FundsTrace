@@ -337,6 +337,23 @@ test('canvas editor snapshots include only IDs, geometry and display choices', (
   assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
 });
 
+test('display history omits reconstructible defaults and retains manual positions and routes', () => {
+  const f = editor();
+  const route = {source:{x:1,y:2},target:{x:30,y:20},controlPoints:[{x:7,y:9}]};
+  f.state.graphView.edgeItems.set('A=>B', { getModel: () => ({curvePolicy:'compact-arc'}) });
+  f.state.graphView.autoRoutes = {
+    'A=>B':{...route,curvePolicy:'compact-arc'}, 'B=>C':{...route,curvePolicy:'obstacle-aware'},
+  };
+  f.state.edgeSnapshotLabels = {
+    'A=>B':{lx:10,ly:11,manual:false}, 'B=>C':{lx:19,ly:30,manual:true}, 'C=>A':{lx:12,ly:15},
+  };
+  const h = f.snapshot(), display = f.env.window.FundsCanvasEditor.captureDisplay();
+  assert.deepEqual(Object.keys(h.autoRoutes), ['B=>C']);
+  assert.deepEqual(Object.keys(h.edgeSnapshotLabels), ['B=>C','C=>A']);
+  assert.deepEqual(Object.keys(display.autoRoutes), ['A=>B','B=>C']);
+  assert.deepEqual(Object.keys(display.edgeSnapshotLabels), ['A=>B','B=>C','C=>A']);
+});
+
 test('canvas editor snapshots sanitize automatic route geometry and reject nonfinite routes', () => {
   const f = editor();
   f.state.graphView.autoRoutes = {
@@ -1092,6 +1109,27 @@ test('mouse gestures record geometry, exclude camera-only movement and capture d
   await f.h.element('#btnUndo').onclick(); assert.equal(f.state.edgeBendPos['SYN-A=>SYN-B'][0].x, 7);
 });
 
+test('one edge edit has bounded undo even with a large unchanged graph', async () => {
+  const edge = {source:'SYN-A',target:'SYN-B',ids:[1]};
+  const f = editor({relationships:[edge]}), key = 'SYN-A=>SYN-B';
+  f.state.graphSelection = { ids:new Set(), status: () => ({ dragging: false }), rebind() {}, clear() {}, refresh() {}, destroy() {} };
+  const bend = [{x:11.125,y:27.375}];
+  f.state.edgeBendPos[key] = bend;
+  f.state.edgeLabelPos[key] = .61;
+  for(let i=0;i<20000;i++) f.state.edgeSnapshotLabels['other-' + i] = {lx:i,ly:i/3,manual:false};
+  f.event('funds:edge-drag-start',{detail:{key}});
+  delete f.state.edgeBendPos[key];
+  f.event('funds:edge-drag-end',{detail:{committed:true,removed:true}});
+  assert.equal(f.history.status().count,1);
+  assert.ok(f.history.status().bytes<4096);
+  assert.equal(await f.h.element('#btnUndo').onclick(),true,JSON.stringify(f.messages));
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.edgeBendPos[key])),bend);
+  assert.equal(f.state.edgeLabelPos[key],.61);
+  assert.equal(await f.h.element('#btnRedo').onclick(),true);
+  assert.equal(f.state.edgeBendPos[key],undefined);
+  assert.equal(f.state.edgeLabelPos[key],.61);
+});
+
 test('group preview commits after mouseup and records exactly one geometry undo', async () => {
   const f = editor(); let dragging = true;
   f.state.graphSelection = { status: () => ({ dragging }) };
@@ -1401,6 +1439,20 @@ test('annotations: pointer drag records one undo step, ignores other pointers an
   assert.equal(f.state.presentation.annotations[0].dx, 0);
 });
 
+test('annotation capture owns the camera and Escape releases it without recording a move', async () => {
+  const f=annotations(); await f.save('合成标注');
+  const note=f.state.presentation.annotations[0];
+  const y=f.env.annotationAnchorY(f.state.graph.findById('SYN-A'),note)+4;
+  f.pointer('pointerdown',3,y); f.pointer('pointermove',33,y+15);
+  assert.equal(note.dx,30);
+  assert.equal(f.h.run('graphCameraInteractionAllowed()'),false);
+  f.gesture('keydown',{key:'Escape',stopPropagation(){}});
+  f.pointer('pointerup',33,y+15);
+  assert.equal(note.dx,0);
+  assert.equal(f.h.run('graphCameraInteractionAllowed()'),true);
+  assert.equal(f.history.status().count,1);
+});
+
 test('annotations: view revision revocation rolls back a drag without recording unrelated new state', async () => {
   const f=annotations();await f.save('绑定合成标注');
   const note=f.state.presentation.annotations[0],y=f.env.annotationAnchorY(f.state.graph.findById('SYN-A'),note)+4;
@@ -1523,4 +1575,71 @@ test('shared trace rejects an expired binding and suppresses rapid duplicate sub
   const first=api.traceAnchors(['2'],{direction:'source'});await started.promise;
   assert.equal(await api.traceAnchors(['2'],{direction:'source'}),false);
   gate.resolve();assert.equal(await first,true);assert.equal(writes,1);assert.equal(f.history.status().count,1);
+});
+
+test('an unavailable preference store cannot erase a validated membership restore', async () => {
+  const f=editor();
+  assert.equal((await f.membership.set(['2','3'], true)).ok, true);
+  f.env.saveEdgeLabels = () => { throw Error('preference storage failed'); };
+  assert.equal(await f.history.undo(), true);
+  assert.deepEqual(f.tracked.get('1:0'), [1]);
+  assert.equal(f.state.graphLoading, false);
+  assert.ok(f.models.length > 0);
+  assert.ok(f.messages.some(item => item.type === 'warn' && /显示偏好/.test(item.message)));
+  assert.equal(await f.history.redo(), true);
+  assert.deepEqual(f.tracked.get('1:0'), [1,2,3]);
+});
+
+test('large membership history keeps only changed positions and member IDs with authoritative undo and redo',async()=>{
+  const f=editor(), ids=Array.from({length:8000},(_,i)=>i+1), initial='a'.repeat(64), added='b'.repeat(64);
+  f.tracked.set('1:0',ids);f.state.tracked=new Set(ids);
+  const base=f.state.lastGraph;
+  f.state.lastGraph={...base,tracked_ids:ids,membership_digest:initial};
+  f.state.positions['SYN-A']={x:31.125,y:-4.75};f.models[0].x=31.125;f.models[0].y=-4.75;
+  const writes=[];
+  f.intercept((path,options)=>{
+    if(path==='/api/track/state') writes.push(JSON.parse(options.body));
+    if(path.startsWith('/api/graph?')){
+      const tracked=f.tracked.get('1:0');
+      return response({...base,tracked_ids:tracked,membership_digest:tracked.includes(9001)?added:initial});
+    }
+  });
+  const result=await f.membership.set([9001],true);
+  assert.equal(result.status,'confirmed');
+  assert.ok(f.history.status().bytes<10000,'no duplicate 8000-ID arrays in the sparse entry');
+  assert.equal(await f.history.undo(),true);
+  assert.deepEqual(new Set(f.tracked.get('1:0')),new Set(ids));
+  assert.equal(await f.history.redo(),true);
+  assert.equal(f.tracked.get('1:0').length,8001);
+  assert.equal(f.state.positions['SYN-A'].x,31.125);
+  assert.deepEqual(writes.map(w=>[w.expected_ids.length,w.desired_ids.length]),[[8000,8001],[8001,8000],[8000,8001]]);
+  f.state.lastGraph.membership_digest='f'.repeat(64);
+  await assert.rejects(f.history.undo(),/追踪已变更/);
+  assert.equal(writes.length,3);
+  assert.equal(f.history.status().canUndo,true);
+});
+
+test('sparse history restores both removed and newly introduced coordinates and refuses intervening edits',async()=>{
+  const f=editor(), ids=Array.from({length:8000},(_,i)=>i+1);
+  const base=f.state.lastGraph;
+  const data=tracked=>({...base,tracked_ids:tracked,membership_digest:(tracked.includes(9001)?'c':'b').repeat(64)});
+  f.state.lastGraph=data(ids);f.state.tracked=new Set(ids);f.tracked.set('1:0',ids);
+  f.state.positions['hidden-old']={x:-12,y:.001};
+  f.intercept(path=>path.startsWith('/api/graph?')?response(data(f.tracked.get('1:0'))):null);
+  assert(await f.history.run('synthetic coordinate edit',async()=>{
+    const next=ids.slice(1).concat(9001);
+    f.state.tracked=new Set(next);f.state.lastGraph=data(next);f.tracked.set('1:0',next);
+    delete f.state.positions['hidden-old'];f.state.positions['hidden-new']={x:99,y:48};
+  }));
+  assert(f.history.status().bytes<10000);
+  f.state.positions['hidden-new'].x++;
+  assert.equal(await f.history.undo(),false);
+  assert.equal(f.history.status().canUndo,true);
+  f.state.positions['hidden-new'].x--;
+  assert(await f.history.undo());
+  assert.equal(f.state.positions['hidden-old'].y,.001);
+  assert(!f.state.positions['hidden-new']);
+  assert(await f.history.redo());
+  assert(!f.state.positions['hidden-old']);
+  assert.equal(f.state.positions['hidden-new'].x,99);
 });

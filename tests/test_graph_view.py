@@ -1,4 +1,4 @@
-"""Synthetic graph display policy: bounded labels and repeatable expansion."""
+"""Synthetic graph display policy: case-local indexing and repeatable expansion."""
 from pathlib import Path
 import subprocess
 

@@ -183,6 +183,15 @@ function harness({ relationController = false, workspaceShell = false } = {}) {
     settle };
 }
 
+test('zoom out from a large fitted graph never reverses direction at the legacy 2% limit', async () => {
+  const f = harness();
+  const graph = f.state.graph, get = graph.get?.bind(graph);
+  graph.get = key => key === 'minZoom' ? .0001 : get?.(key);
+  graph.getZoom = () => .0075;
+  assert.equal(await f.commands.execute('zoomOut'), true);
+  assert.ok(Math.abs(f.camera[0] - .00625) < 1e-8);
+});
+
 for (const [command, expectedZoom] of [['zoomIn', 1.8], ['zoomOut', 1.25], ['zoomReset', 1]]) {
   test(`${command} cancels sidebar composition before changing the camera and preserves graph facts`, async () => {
     const f = harness(), order = [], before = JSON.stringify(f.state.lastGraph), geometry = JSON.stringify(f.state.positions);

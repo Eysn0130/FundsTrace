@@ -36,6 +36,7 @@
     }
     function exactAccount(value = draft.account, current = snapshot) {
       const account = String(value).trim();
+      if (!account) return null;
       return accounts(current).find(item => item.account === account) || null;
     }
     function exactInput(value) {

@@ -243,7 +243,7 @@ assert.equal(second.fill,'#dfe3ea');assert.equal(second.lineHeight,18);
 const edge=graph.models.edges[0];
 assert.deepEqual(plain(edge.style),{stroke:'#12AbEF',lineWidth:4.5,lineDash:[6,4],
   lineCap:'round',lineJoin:'round',lineAppendWidth:8,
-  endArrow:{path:'M 0,0 L 10,5 L 10,-5 Z',fill:'#12AbEF'}});
+  endArrow:{path:'M 6,0 L 18,6 L 18,-6 Z',d:3,fill:'#12AbEF'}});
 assert.equal(edge.labelCfg.style.fontFamily,'Arial');assert.equal(edge.labelCfg.style.fontSize,16);
 assert.equal(edge.labelCfg.style.fill,'#fedcba');assert.equal(edge.labelCfg.style.rotate,undefined);
 assert.equal(edge.data.total,'10000000000000000.01');
@@ -253,7 +253,7 @@ const dirty=source.replace('"lineWidth": 4.5','"lineWidth": -100')
 vm.runInNewContext(dirty,context);
 assert.deepEqual(plain(graph.models.edges[0].style),{stroke:'#7f8b99',lineWidth:1.4,
   lineCap:'round',lineJoin:'round',lineAppendWidth:8,lineDash:[],
-  endArrow:{path:'M 0,0 L 10,5 L 10,-5 Z',fill:'#7f8b99'}});
+  endArrow:{path:'M 6,0 L 18,6 L 18,-6 Z',d:3,fill:'#7f8b99'}});
 """
     completed = subprocess.run(["node", "-e", harness], input=script, text=True,
                                capture_output=True, check=False)

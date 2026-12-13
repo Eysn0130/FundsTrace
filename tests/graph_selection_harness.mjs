@@ -47,8 +47,10 @@ function fixture(count = 12, options = {}) {
   const window = new Surface('window', document), media = new Surface('media'); media.matches = false;
   window.document = document; window.matchMedia = () => media;
   window.getComputedStyle = element => ({ display: element.style.display || 'block', visibility: element.style.visibility || 'visible' });
-  let frameRequests = 0, timerRequests = 0;
-  window.requestAnimationFrame = () => { frameRequests++; throw Error('selection must not schedule animation frames'); };
+  let frameRequests = 0, timerRequests = 0, matrix = null;
+  const frames = new Map(), scene = {getMatrix: () => matrix, setMatrix: value => { matrix = value; }};
+  window.requestAnimationFrame = callback => { frames.set(++frameRequests, callback); return frameRequests; };
+  window.cancelAnimationFrame = id => frames.delete(id);
   const sandbox = { window, setTimeout: () => { timerRequests++; throw Error('selection must not schedule perpetual work'); } };
   vm.runInNewContext(source, sandbox, { filename: 'graph-selection.js' });
   const allModels = Array.from({ length: count }, (_, i) => ({ id: `SYN-${i}`, x: 60 + (i % 10) * 65, y: 60 + Math.floor(i / 10) * 65,
@@ -74,11 +76,11 @@ function fixture(count = 12, options = {}) {
   graph.nodes = allModels.map(makeItem);
   graph.on = graph.addEventListener.bind(graph); graph.off = graph.removeEventListener.bind(graph);
   graph.getNodes = () => { nodeScans++; return graph.nodes; };
-  graph.get = key => key === 'autoPaint' ? autoPaint : undefined;
+  graph.get = key => key === 'autoPaint' ? autoPaint : key === 'group' ? scene : undefined;
   graph.setAutoPaint = value => { calls.push(['autoPaint', value]); autoPaint = value; };
   graph.getZoom = () => zoom;
-  graph.getCanvasByPoint = (x, y) => ({ x: x * zoom + panX, y: y * zoom + panY });
-  graph.getPointByClient = (x, y) => ({ x: (x - 20 - panX) / zoom, y: (y - 30 - panY) / zoom });
+  graph.getCanvasByPoint = (x, y) => ({ x: x * zoom + (matrix?.[6] ?? panX), y: y * zoom + (matrix?.[7] ?? panY) });
+  graph.getPointByClient = (x, y) => ({ x: (x - 20 - (matrix?.[6] ?? panX)) / zoom, y: (y - 30 - (matrix?.[7] ?? panY)) / zoom });
   graph.setItemState = (item, name, value) => {
     calls.push(['state', item.getModel().id, name, value]);
     if (value) { selected.add(item.getModel().id); Object.assign(item.attrs, item.get('styles')[name]); }
@@ -101,6 +103,7 @@ function fixture(count = 12, options = {}) {
   const pointer = (name, values = {}) => window.emit(name, { clientX: 90, clientY: 100, buttons: 1, preventDefault() {}, ...values });
   return { api, graph, container, document, window, outside, media, calls, selected, allModels, primary, changes, starts, ends, before,
     click, down, pointer, key, makeItem, makeEdge: () => ({ refresh: () => { edgeRefreshes++; } }),
+    frame() { for (const [id, callback] of [...frames]) if (frames.delete(id)) callback(); },
     stale: () => { valid = false; }, camera: (scale, x = 0, y = 0) => { zoom = scale; panX = x; panY = y; },
     metrics: () => ({ nodeScans, geometryRefreshes, nodeUpdates, edgeRefreshes, paints, autoPaint, frameRequests, timerRequests }) };
 }
@@ -129,6 +132,83 @@ test('canvas and Escape clear empty node selection for edge details, without rep
   assert.deepEqual(f.metrics(), before);
   const ordinary = fixture(1); ordinary.api.select('SYN-0'); ordinary.api.select('SYN-0');
   assert.equal(ordinary.changes.length, 1, 'selecting an unchanged node does not notify');
+});
+
+test('Space pans across occupied geometry without editing, including a key release before pointer up', () => {
+  const f = fixture(3), moves = [];
+  let captured = null;
+  f.graph.translate = (x, y) => moves.push([x, y]);
+  f.container.setPointerCapture = id => { captured = id; };
+  f.container.hasPointerCapture = id => id === captured;
+  f.container.releasePointerCapture = () => { captured = null; };
+  f.click(0);
+  f.key({ key:' ', target:f.outside });
+  assert.equal(f.api.panMode(), false);
+  assert.equal(f.key({ key:' ' }).prevented, true);
+  f.container.emit('pointerdown', { pointerId:42, button:0, clientX:11, clientY:20,
+    preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(captured, 42);
+  f.container.emit('keyup', { key:' ' });
+  f.container.emit('pointermove', { pointerId:11, buttons:1, clientX:300, clientY:200 });
+  f.container.emit('pointermove', { pointerId:42, buttons:1, clientX:32, clientY:24 });
+  f.click(1);
+  assert.deepEqual(moves, [[21,4]]);
+  assert.deepEqual([...f.api.ids], ['SYN-0']);
+  assert.equal(f.api.status().commitCount, 0);
+  f.container.emit('lostpointercapture', { pointerId:42 });
+  assert.equal(f.api.panMode(), false);
+  f.click(1);
+  assert.deepEqual([...f.api.ids], ['SYN-1']);
+});
+
+test('a high-degree single node combines moves and applies the last one on release', () => {
+  const f = fixture(2);
+  const edges = Array.from({length:100}, () => f.makeEdge());
+  f.graph.nodes[0].edges.push(...edges);
+  f.down(0);
+  for (const x of [100,105,110]) f.pointer('mousemove', {clientX:x});
+  assert.equal(f.metrics().edgeRefreshes, 0);
+  f.frame();
+  assert.equal(f.metrics().edgeRefreshes, 100);
+  f.pointer('mousemove', {clientX:120});
+  f.pointer('mouseup', {clientX:121});
+  f.frame();
+  assert.equal(f.metrics().edgeRefreshes, 200);
+  assert.equal(f.ends.length, 1);
+  assert.equal(f.ends[0].dx, 41);
+});
+
+test('plain body and text clicks or an explicit foreground request raise one selected node', () => {
+  const raised = [];
+  const f = fixture(3,{onForeground:item=>raised.push(item.getModel().id)});
+  const metrics = f.metrics();
+  const item = f.graph.nodes[0], body = item.getKeyShape();
+  item.getKeyShape = () => body;
+  f.graph.emit('node:click',{item,target:body,originalEvent:{target:f.container}});
+  const text = {get:name=>name==='name'?'text-shape':undefined};
+  f.graph.emit('node:click',{item:f.graph.nodes[1],target:text,originalEvent:{target:f.container}});
+  f.graph.emit('node:click',{item:f.graph.nodes[2],target:text,originalEvent:{target:f.container,ctrlKey:true}});
+  f.api.select('SYN-2',{foreground:true});
+  f.api.setHover(['SYN-0']);
+  assert.deepEqual(raised,['SYN-0','SYN-1','SYN-2']);
+  assert.equal(f.metrics().nodeScans,metrics.nodeScans);
+});
+
+test('a drag raises its only node once when the movement threshold is crossed', () => {
+  const raised=[];
+  const f=fixture(3,{onForeground:item=>raised.push(item.getModel().id)});
+  f.down(0);
+  f.pointer('mousemove',{clientX:82,clientY:90});
+  assert.deepEqual(raised,[]);
+  f.pointer('mousemove',{clientX:86,clientY:90});
+  f.pointer('mousemove',{clientX:91,clientY:90});
+  f.pointer('mouseup',{clientX:91,clientY:90,buttons:0});
+  assert.deepEqual(raised,['SYN-0']);
+  f.api.rebind(['SYN-0','SYN-1']);
+  f.down(0);
+  f.pointer('mousemove',{clientX:88,clientY:90});
+  f.pointer('mouseup',{clientX:88,clientY:90,buttons:0});
+  assert.deepEqual(raised,['SYN-0'],'a group move keeps the established order');
 });
 
 test('selection preserves role fill and shadow, image and source facts', () => {
@@ -231,17 +311,19 @@ test('temporary arrival feedback owns overlapping contours and restores selectio
   f.api.setHover([]);f.api.destroy();assert.ok(f.graph.nodes.every(n=>!n.getContainer().shapes.length));
 });
 
-test('5000 selected nodes stay static and group preview commits only once without animation work',()=>{
+test('5000 selected nodes follow the scene transform and commit model geometry only once',()=>{
   const f=fixture(5000),facts=JSON.stringify(f.allModels.map(m=>m.data));
   f.key({ctrlKey:true});
   assert.equal(f.api.status().count,5000);assert.equal(f.api.status().outlineCount,5000);
   assert.equal(f.api.status().haloCount,0);assert.equal(f.api.status().animatedCount,0);
   const positions=JSON.stringify(f.allModels.map(m=>[m.x,m.y]));
-  f.down(0);f.pointer('mousemove');
+  f.down(0);f.pointer('mousemove');f.frame();
   assert.equal(f.api.status().preview,true);assert.equal(JSON.stringify(f.allModels.map(m=>[m.x,m.y])),positions);
+  assert.deepEqual(f.graph.getCanvasByPoint(60,60),{x:70,y:70});
   f.pointer('mouseup');assert.equal(f.api.status().commitCount,1);assert.equal(f.metrics().geometryRefreshes,1);
   assert.equal(JSON.stringify(f.allModels.map(m=>m.data)),facts);
-  assert.equal(f.metrics().frameRequests,0);assert.equal(f.metrics().timerRequests,0);
+  assert.equal(f.graph.get('group').getMatrix(),null);
+  assert.equal(f.metrics().frameRequests,1);assert.equal(f.metrics().timerRequests,0);
   f.api.clear();assert.equal(f.api.status().outlineCount,0);assert.equal(f.api.status().haloCount,0);
 });
 
@@ -468,18 +550,40 @@ test('dragging an unselected node replaces selection at threshold and keeps wind
   assert.equal(f.primary.length, 1);
 });
 
-test('fifty selected nodes use a single preview and submit geometry exactly once on mouseup', () => {
+test('fifty selected nodes move their whole scene and submit geometry exactly once on mouseup', () => {
   const f = fixture(50); f.key({ ctrlKey: true }); const initial = f.allModels.map(model => [model.x, model.y]);
   f.graph.setAutoPaint(false); const refreshes = f.metrics().geometryRefreshes, paints = f.metrics().paints;
   f.down(0); f.pointer('mousemove', { clientX: 100, clientY: 110 }); f.pointer('mousemove', { clientX: 120, clientY: 130 });
+  f.frame();
   assert.equal(f.api.status().preview, true); assert.equal(f.api.status().haloCount, 0);
-  assert.equal(f.container.children[0].children.length, 1); assert.equal(f.container.children[0].children[0].className, 'graph-selection-preview');
+  assert.deepEqual(f.graph.getCanvasByPoint(60,60),{x:100,y:100});
+  assert.equal(f.container.children[0].children.length,0);
   assert.deepEqual(f.allModels.map(model => [model.x, model.y]), initial); assert.equal(f.metrics().geometryRefreshes, refreshes); assert.equal(f.before.length, 0);
   f.pointer('mouseup', { clientX: 120, clientY: 130 });
-  assert.equal(f.metrics().geometryRefreshes - refreshes, 1); assert.equal(f.metrics().paints - paints, 1);
+  assert.equal(f.metrics().geometryRefreshes - refreshes, 1); assert.equal(f.metrics().paints - paints, 2);
   assert.equal(f.metrics().autoPaint, false); assert.equal(f.before.length, 1); assert.deepEqual([f.before[0].dx, f.before[0].dy], [40, 40]);
   assert.equal(f.allModels[49].x, initial[49][0] + 40); assert.equal(f.container.children[0].children.length, 0);
   assert.equal(f.ends[0].committed, true); assert.equal(f.ends[0].preview, true);
+});
+
+test('partial fifty-node movement coalesces input and refreshes only incident edges', () => {
+  const f=fixture(51),shared=f.makeEdge(),crossing=f.makeEdge();
+  f.graph.nodes[0].edges.push(shared,crossing);
+  f.graph.nodes[1].edges.push(shared);
+  f.api.rebind(f.allModels.slice(0,50).map(m=>m.id));
+  f.down(0);f.pointer('mousemove');f.pointer('mousemove',{clientX:110,clientY:120});
+  assert.equal(f.metrics().nodeUpdates,0);
+  f.frame();
+  assert.equal(f.metrics().geometryRefreshes,0);
+  assert.equal(f.metrics().nodeUpdates,50);
+  assert.equal(f.metrics().edgeRefreshes,2);
+  assert.equal(f.allModels[0].x,90);
+  assert.equal(f.allModels[50].x,60);
+  f.key({key:'Escape'});f.frame();
+  assert.equal(f.allModels[0].x,60);
+  assert.equal(f.allModels[50].x,60);
+  assert.equal(f.ends.length,1);
+  assert.equal(f.ends[0].cancelled,true);
 });
 
 test('forty-nine selected nodes keep live movement while Ctrl/Command mousedown never starts movement', () => {
@@ -503,9 +607,10 @@ test('Escape explicitly cancels preview and restores an active small-group move'
   const small = fixture(2); small.click(0); small.down(0); small.pointer('mousemove'); assert.equal(small.allModels[0].x, 70);
   small.key({ key: 'Escape' }); assert.equal(small.allModels[0].x, 60); assert.equal(small.ends[0].cancelled, true); assert.equal(small.ends[0].committed, false);
   assert.deepEqual(small.before.map(change => [change.dx, change.dy]), [[10, 10], [-10, -10]]);
-  const large = fixture(50); large.key({ ctrlKey: true }); large.down(0); large.pointer('mousemove'); large.key({ key: 'Escape' });
+  const large = fixture(50); large.key({ ctrlKey: true }); large.down(0); large.pointer('mousemove'); large.frame(); large.key({ key: 'Escape' });
   assert.equal(large.metrics().geometryRefreshes, 0); assert.equal(large.container.children[0].children.length, 0); assert.equal(large.window.events.has('mousemove'), false);
   assert.equal(large.ends[0].cancelled, true);
+  assert.equal(large.graph.get('group').getMatrix(),null);
 });
 
 test('invalid context rejects old callbacks, drops preview, and never commits to a reused-ID case', () => {
@@ -647,4 +752,204 @@ for (const nextEvent of ['mousemove', 'mouseup']) test(`a pending node gesture c
   assert.equal(f.api.status().commitCount, 0); assert.equal(f.window.events.has('mousemove'), false);
   f.api.rebind(['SYN-2']); f.api.refresh();
   assert.deepEqual(sorted(f.api.ids), ['SYN-2']); assert.equal(f.api.status().haloCount, 1);
+});
+
+test('subpixel mouse motion uses only the matching primary pointer sample', () => {
+  const f=fixture(3), start=f.allModels[0].x;
+  f.down(0);
+  const step=(time,x) => {
+    f.window.emit('pointermove',{type:'pointermove',pointerType:'mouse',isPrimary:true,timeStamp:time,clientX:x,clientY:90});
+    f.pointer('mousemove',{type:'mousemove',timeStamp:time,clientX:Math.floor(x),clientY:90});
+  };
+  step(1,85.125);step(2,85.625);
+  assert.equal(f.allModels[0].x,start+5.625);
+  f.pointer('mousemove',{type:'mousemove',timeStamp:3,clientX:85,clientY:90});
+  assert.equal(f.allModels[0].x,start+5);
+  f.pointer('mouseup',{type:'mouseup',timeStamp:4,clientX:85,clientY:90});
+  assert.equal(f.ends.length,1);
+});
+
+test('a drag owns shortcuts and ignores other buttons and unrelated pointer cancellation', () => {
+  const f = fixture();
+  f.container.emit('pointerdown', { type:'pointerdown', pointerType:'mouse', pointerId:8, isPrimary:true, timeStamp:1 });
+  f.down(0); f.pointer('mousemove');
+  f.pointer('mouseup', {button:2});
+  f.window.emit('pointercancel', {isPrimary:true, pointerId:11});
+  assert.equal(f.key({ctrlKey:true}).prevented, true);
+  assert.equal(f.api.status().dragging, true);
+  assert.deepEqual(sorted(f.api.ids), ['SYN-0']);
+  assert.equal(f.allModels[0].x, 70);
+  f.window.emit('pointercancel', {isPrimary:true, pointerId:8});
+  f.pointer('mouseup', {button:0});
+  assert.equal(f.allModels[0].x, 60);
+  assert.equal(f.ends.length, 1);
+  assert.equal(f.ends[0].cancelled, true);
+  assert.equal(f.api.hasPointer(), false);
+});
+
+test('hover and selection share the actual node contour, including non-square ellipses', () => {
+  for (const type of ['rect','ellipse','diamond']) {
+    const f = fixture();
+    Object.assign(f.allModels[0], {type, size:type === 'ellipse' ? [56,40] : 40});
+    f.api.setHover(['SYN-0']);
+    const [outline] = f.graph.nodes[0].getContainer().shapes;
+    assert.equal(outline.type, type === 'diamond' ? 'path' : type);
+    assert.equal(outline.capture, false);
+    if (type === 'ellipse') assert.equal(outline.attrs.rx - outline.attrs.ry, 8);
+    f.click(0);
+    const halo = f.container.firstElementChild.firstElementChild;
+    assert.equal(halo.firstElementChild.getAttribute('data-shape'), type);
+    assert.equal(parseFloat(halo.style.width)-parseFloat(halo.style.height), type === 'ellipse' ? 16 : 0);
+    assert.equal(outline.visible, false);
+  }
+});
+
+test('moving the pointer across a large selection never recomputes unrelated contours', () => {
+  let reads = 0;
+  const f = fixture(5000, {selectionColor: () => { reads++; return '#66d9ef'; }});
+  f.key({ctrlKey:true});
+  reads = 0;
+  f.api.setHover(['SYN-1']);
+  f.api.setHover(['SYN-2','SYN-3']);
+  f.api.setHover([]);
+  assert.equal(reads, 0, 'hover leaves the selected outlines alone');
+  assert.equal(f.api.status().outlineCount, 5000);
+  f.click(0, {ctrlKey:true});
+  reads = 0;
+  f.api.setHover(['SYN-0','SYN-1']);
+  assert.equal(reads, 1);
+  assert.equal(f.graph.nodes[0].getContainer().shapes[0].attrs.opacity, .5);
+  f.api.setHover([]);
+  assert.equal(f.api.status().outlineCount, 4999);
+});
+
+test('deep zoom reprojects selection instead of enlarging a subpixel border over the account', () => {
+  const f=fixture();
+  f.camera(.01); f.click(0);
+  f.api.positionHalo(100,13,7);
+  const h=f.container.firstElementChild.firstElementChild;
+  assert.equal(h.style.left,'73px');
+  assert.equal(h.style.top,'67px');
+  assert.equal(h.style.width,'38px');
+  assert.equal(h.firstElementChild.style.borderWidth,'1.5px');
+  f.api.positionHalo();
+  assert.equal(h.style.width,'0.5px');
+});
+
+test('HiDPI picking reuses only the matching fractional primary pointer sample',()=>{
+  const f=fixture();
+  const press={type:'pointerdown',timeStamp:12,clientX:1380.96875,clientY:519.25,pointerType:'mouse',isPrimary:true,pointerId:1};
+  const mouse={type:'mousedown',clientX:1380,clientY:519,timeStamp:12};
+  f.container.emit('pointerdown',press);
+  assert.equal(f.api.matchingPointer(mouse).x,1380.96875);
+  assert.equal(f.api.matchingPointer({...mouse,clientX:1379}),null);
+  assert.equal(f.api.matchingPointer({...mouse,timeStamp:14}),null);
+  assert.equal(f.api.matchingPointer({...mouse,type:'mouseup'}),null);
+  f.container.emit('pointerup',{...press,type:'pointerup'});
+  assert.equal(f.api.matchingPointer({...mouse,type:'mouseup'}).y,519.25);
+});
+
+test('a captured drag continues across a synthetic window exit and finishes exactly once on loss',()=>{
+  const f=fixture();
+  let captured=null;
+  const surface=f.container;
+  surface.hasPointerCapture=id=>captured===id;
+  surface.setPointerCapture=id=>{captured=id;};
+  surface.releasePointerCapture=id=>{if (id===captured) captured=null;};
+  const start=()=>{
+    surface.emit('pointerdown',{type:'pointerdown',pointerId:4,pointerType:'mouse',isPrimary:true,timeStamp:10,
+      clientX:80,clientY:90,target:surface});
+    f.down(0,{type:'mousedown',timeStamp:10});
+    assert.equal(captured,null,'press alone does not capture');
+    f.pointer('mousemove',{type:'mousemove',clientX:90});
+    assert.equal(captured,4);
+  };
+  start();
+  f.window.emit('mouseout',{buttons:1,relatedTarget:null});
+  surface.emit('lostpointercapture',{pointerId:23,target:surface});
+  assert.equal(f.api.status().dragging,true);
+  f.pointer('mousemove',{clientX:120});
+  captured=null;
+  surface.emit('lostpointercapture',{pointerId:4,target:surface});
+  f.pointer('mouseup',{clientX:150});
+  assert.equal(f.ends.length,1);assert.equal(f.allModels[0].x,100);
+  start();
+  f.window.emit('pointercancel',{pointerId:4,isPrimary:true,pointerType:'mouse'});
+  assert.equal(captured,null);assert.equal(f.ends.length,2);
+  assert.equal(f.allModels[0].x,100);
+});
+
+test('a transient capture loss while held can resume without an early commit or a capture loop', () => {
+  const f=fixture(), surface=f.container;
+  let held=null, captures=0;
+  surface.hasPointerCapture=id=>held===id;
+  surface.setPointerCapture=id=>{ held=id; captures++; };
+  surface.releasePointerCapture=()=>{ held=null; };
+  const loss=()=>{
+    held=null;
+    surface.emit('lostpointercapture',{pointerId:4,target:surface,buttons:1,isPrimary:true,pointerType:'mouse'});
+  };
+  function start(){
+    surface.emit('pointerdown',{type:'pointerdown',pointerId:4,pointerType:'mouse',isPrimary:true,timeStamp:10,
+      clientX:80,clientY:90,target:surface});
+    f.down(0,{type:'mousedown',timeStamp:10});
+    f.pointer('mousemove',{type:'mousemove',clientX:92,buttons:1});
+  }
+  start();loss();
+  assert.equal(held,4);assert.equal(f.ends.length,0);
+  f.pointer('mousemove',{type:'mousemove',buttons:1,clientX:120});
+  f.pointer('mouseup',{clientX:125});
+  assert.equal(f.ends.length,1);assert.equal(f.allModels[0].x,105);
+  assert.equal(held,null);
+  start();loss();
+  f.window.emit('pointercancel',{pointerId:4,isPrimary:true,pointerType:'mouse'});
+  assert.equal(f.ends.length,2);assert.equal(f.allModels[0].x,105);
+  assert.equal(held,null);
+  start();loss();loss();
+  assert.equal(captures,6);
+  assert.equal(f.api.status().dragging,false);
+  assert.equal(f.ends.length,3);
+  assert.equal(held,null);
+});
+
+test('a subpixel hover is centered and yields immediately to selection or a readable projection',()=>{
+  const f=fixture();f.camera(.01,20,30);
+  const layer=f.container.firstElementChild;
+  f.api.setHover(['SYN-0']);
+  assert.equal(layer.children.length,1);
+  const mark=layer.firstElementChild;
+  assert.equal(mark.className,'graph-overview-hover');
+  assert.equal(mark.style.left,'20.6px');assert.equal(mark.style.top,'30.6px');
+  assert.equal(f.api.status().haloCount,0);
+  f.api.positionHalo(100);
+  assert.equal(layer.children.length,0);
+  f.api.positionHalo();assert.equal(layer.children.length,1);
+  f.api.setHover(['SYN-0','SYN-1']);assert.equal(layer.children.length,0);
+  f.api.setHover(['SYN-0']);f.click(0);
+  assert.equal(layer.children.length,1);
+  assert.equal(layer.firstElementChild.className,'graph-selection-halo');
+  f.api.setVisualsVisible(false);assert.equal(layer.children.length,0);
+});
+
+test('captured foreground owns only held primary movement; other changes still propagate',()=>{
+  let owns=false,captured=null;
+  const f=fixture(12,{ownsMove:()=>owns}),s=f.container;
+  s.hasPointerCapture=id=>captured===id;
+  s.setPointerCapture=id=>{captured=id;};
+  s.releasePointerCapture=()=>{captured=null;};
+  s.emit('pointerdown',{type:'pointerdown',pointerId:4,pointerType:'mouse',isPrimary:true,timeStamp:10,clientX:80,clientY:90,target:s});
+  f.down(0,{type:'mousedown',timeStamp:10});
+  f.pointer('mousemove',{type:'mousemove',clientX:90});
+  function move(x,target=s,buttons=1){
+    let stopped=false;
+    s.emit('mousemove',{type:'mousemove',clientX:x,clientY:100,target,buttons,stopPropagation(){stopped=true},preventDefault(){}});
+    return stopped;
+  }
+  assert(!move(115));owns=true;
+  assert(!move(118,f.outside));assert(!move(120,s,0));assert(!move(125,s,3));
+  assert(move(130));assert.equal(f.allModels[0].x,110);
+  f.pointer('mouseup',{clientX:134,clientY:100,button:0,buttons:0});
+  assert.equal(f.allModels[0].x,114);
+  assert.equal(f.ends.length,1);
+  assert.equal(captured,null);assert(!move(140));
 });

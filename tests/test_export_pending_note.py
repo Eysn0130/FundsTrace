@@ -120,7 +120,8 @@ def test_html_draws_and_notes_the_same_relation_whichever_shape_is_posted(client
         assert all(isinstance(node["x"], (int, float)) and isinstance(node["y"], (int, float)) for node in exported["nodes"])
         assert all(node["id"] in node["label"] for node in exported["nodes"])
         [drawn] = exported["edges"]
-        assert (drawn["source"], drawn["target"], drawn["label"]) == (A, B, "2笔·¥200.00")
+        expected_label = "¥200.00\n2笔" if shape == "raw-graph" else "2笔·¥200.00"
+        assert (drawn["source"], drawn["target"], drawn["label"]) == (A, B, expected_label)
         assert [str(value) for value in drawn["data"]["ids"]] == ids
         assert (drawn["data"]["cnt"], drawn["data"]["total"]) == (2, "200.00")
         assert drawn["data"]["amount_totals"] == [{"currency": "CNY", "amount": "200.00"}]

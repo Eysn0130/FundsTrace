@@ -376,3 +376,39 @@ test('fit camera keeps a centered full rectangle when no overlay reduces the cho
   assert.equal(result.center.x, 500); assert.equal(result.center.y, 350);
   assert.equal(result.viewport.minX, 24); assert.equal(result.viewport.maxX, 976);
 });
+
+test('large automatic overviews place every account once, independent of row order and without changing facts', () => {
+  const graph = hub(10000);
+  assert.equal(layout.largeOverview(graph), null, 'manual structure stays on its explicit layout');
+  assert.equal(layout.largeOverview({ ...hub(50), kind: 'auto' }), null);
+  graph.kind = 'auto';
+  for (let i = 0; i < graph.edges.length; i++) graph.edges[i].source = account(i);
+  const original = JSON.stringify(graph);
+  const a = finish(graph), b = layout.largeOverview({ ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() });
+  assert.equal(a.layout.method, 'neighborhood-grid');
+  assert.equal(a.layout.componentCount, 1);
+  assert.deepEqual(canonical(a), canonical(b));
+  assert.equal(new Set(a.nodes.map(n => n.x + ',' + n.y)).size, graph.nodes.length);
+  assert.deepEqual([...a.nodes].map(n => n.id).sort(), graph.nodes.map(n => n.id));
+  assert.equal(JSON.stringify(graph), original);
+});
+
+test('automatic branch placement shortens transfers without merging locations or changing edge metadata', () => {
+  const n=10000;
+  const graph={kind:'auto',width:986,height:620,
+    nodes:Array.from({length:n},(_,i)=>({id:account(i),width:133,height:82,offsetY:16})),
+    edges:Array.from({length:n-1},(_,i)=>({source:account(Math.floor(i/4)),target:account(i+1),
+      total:'9999999999999999.99',labelWidth:i%16===15?176:84,labelHeight:i%16===15?55:33}))};
+  const source=JSON.stringify(graph),result=layout.largeOverview(graph);
+  const by=new Map(result.nodes.map(node=>[node.id,node]));
+  const lengths=graph.edges.map(({source,target})=>{
+    const a=by.get(source),b=by.get(target);
+    return Math.hypot(a.x-b.x,a.y-b.y);
+  });
+  // The previous traversal-only grid averaged 839 units on this tree.
+  assert.ok(lengths.reduce((a,b)=>a+b,0)/lengths.length<770);
+  assert.ok(lengths.filter(x=>x>1600).length<950);
+  assert.equal(new Set(result.nodes.map(p=>p.x+','+p.y)).size,n);
+  assert.equal(JSON.stringify(graph),source);
+  assert.deepEqual(canonical(result),canonical(layout.largeOverview({...graph,edges:[...graph.edges].reverse()})));
+});

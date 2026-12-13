@@ -132,6 +132,27 @@ test('node labels follow body resizing and zoom without retaining the old collis
   }
 });
 
+test('a multiline hit uses the active row width and remeasures only changed rows', () => {
+  const { text } = nodeFixture('circle',{minX:-18,minY:-18,maxX:18,maxY:18},'甲\n000123456789');
+  text.attr({x:100,font:'13px Arial',textAlign:'center'});
+  text.textArr=['甲','000123456789'];
+  text.getBBox=()=>({minX:55,minY:0,maxX:145,maxY:31});
+  text.isHit=(x,y)=>x>=55&&x<=145&&y>=0&&y<=31;
+  let measured=0;
+  const context={save(){},restore(){},measureText(value){measured++;return {
+    actualBoundingBoxLeft:value.length*3,actualBoundingBoxRight:value.length*4,
+  };}};
+  geometry.useTextLineHit(text,context);
+  assert.equal(text.isHit(128,7),false,'blank beside the short name falls through');
+  assert.equal(text.isHit(102,7),true,'the short name itself remains a target');
+  assert.equal(text.isHit(128,24),true,'the same x on the account row is a target');
+  assert.equal(text.isHit(128,24),true);
+  assert.equal(measured,2,'a repeated pointer sample reuses geometry for the same row');
+  text.textArr=['换成更长的合成户名','000123456789'];
+  assert.equal(text.isHit(128,7),true,'replaced text has a new hit width');
+  assert.equal(measured,3);
+});
+
 test('node canvas shadows do not push the scaled text gap away from the solid body', () => {
   const body = { minX: -18, minY: -18, maxX: 18, maxY: 18 };
   const f = nodeFixture('circle', body, '合成丙公司\nSYN-C003');
@@ -714,6 +735,28 @@ const edgeMutations={
   outlineReplacement:(f,o)=>{o.outline=f.group.addShape('path',{name:'funds-edge-selection-outline',attrs:{path:plain(f.path)}})},
   bboxInvalidation:f=>f.text.set('bbox',null),
 };
+
+test('a renderer bounds invalidation retains an unchanged painted path and its live cutout',()=>{
+  const f=fixture(),calls=mutations(f),options={style:f.style};
+  const initial=geometry.placeEdge(f.item,options),path=visible(f);
+  f.group.children=[path,...f.group.children.filter(shape=>shape!==path)];
+  geometry.placeEdge(f.item,options);
+  const clip=path.getClip();
+  let pathUpdates=0;
+  for(const name of ['toBack','setClip']){
+    const original=path[name];
+    path[name]=function(...args){pathUpdates++;return original.apply(this,args);};
+  }
+  f.text.set('bbox',null);calls.reset();
+  assert.deepEqual(geometry.placeEdge(f.item,options),initial);
+  assert.ok(calls.counts.bboxes>0,'the current text geometry is measured again');
+  assert.equal(pathUpdates,0,'the path already behind the text retains its clip without a renderer invalidation');
+  assert.equal(path.getClip(),clip);
+  const moved=geometry.placeEdge(f.item,{...options,anchor:{x:80,y:70}});
+  assert.notEqual(path.getClip(),clip);
+  assert.deepEqual(path.getClip().attrs.path[5],['M',moved.bbox.minX-4,moved.bbox.minY-4]);
+});
+
 for(const [name,change]of Object.entries(edgeMutations))test(`edge idempotence invalidates on ${name} and repairs the current drawing`,()=>{
   const f=fixture(),calls=mutations(f),options={style:f.style,outline:f.outline};
   geometry.placeEdge(f.item,options);change(f,options);calls.reset();
@@ -742,4 +785,101 @@ test('edge cache observes hidden-label transitions, in-place G6 writes and font-
   f.text.hide();calls.reset();assert.equal(api.placeEdge(f.item,options).mode,'none');assert.equal(visible(f),undefined);
   f.text.show();calls.reset();assert.equal(api.placeEdge(f.item,options).mode,'inline');assert.ok(visible(f).getClip());
   calls.reset();api.placeEdge(f.item,options);assert.equal(calls.counts.writes,0);assert.equal(calls.counts.bboxes,0);
+});
+
+test('a moving compact arc preserves multiline offsets and the gap on the live path', () => {
+  const f=fixture();
+  f.outline.remove();
+  f.style.endArrow=false;
+  f.text.attr({text:'¥10,000,000,000,000,000.01\nUSD 0.01\n3笔',lineHeight:20});
+  const model={label:f.text.attr('text'),controlPoints:[{x:150,y:-200}]};
+  const before=geometry.placeEdge(f.item,{style:f.style});
+  const ink=visible(f);
+  f.group.children=[ink,f.key,f.text];
+  const clip=ink.clip;
+  clip.attr=(name,value)=>{clip.attrs[name]=value;};
+  f.item.getShapeCfg=()=>({startPoint:{x:-80,y:220},endPoint:{x:500,y:80}});
+  let clears=0;
+  f.item.clearCache=()=>clears++;
+  const old={text:f.text,anchor:before.anchor,bounds:before.bbox};
+  const facts=plain(f.model);
+  assert.equal(geometry.moveInlineArc(f.item,model,old),true);
+  assert.deepEqual(old.anchor,{x:180,y:-25});
+  assert.deepEqual(ink.attr('path'),[['M',-80,220],['Q',150,-200,500,80]]);
+  assert.deepEqual(ink.attr('path'),f.key.attr('path'));
+  for (const key of ['minX','minY','maxX','maxY']) near(old.bounds[key],f.text.getBBox()[key]);
+  near(clip.attrs.path[5][1],old.bounds.minX-4);
+  near(clip.attrs.path[5][2],old.bounds.minY-4);
+  model.controlPoints[0].y+=120;
+  assert.equal(geometry.moveInlineArc(f.item,model,old),true);
+  near(old.anchor.y,35);
+  for (const key of ['minX','minY','maxX','maxY']) near(old.bounds[key],f.text.getBBox()[key]);
+  assert.equal(ink.clip,clip);
+  assert.equal(clears,2);
+  assert.deepEqual(f.model,facts);
+  ink.attr('endArrow',{fill:'#fff'});
+  assert.equal(geometry.moveInlineArc(f.item,model,old),false);
+  ink.attr('endArrow',false);
+  f.text.attr('text','different');
+  assert.equal(geometry.moveInlineArc(f.item,model,old),false);
+});
+
+test('one native arc keeps a paint-only gap through motion, theme changes, and fallback', () => {
+  const f=fixture();
+  class NativePath extends Shape {
+    _applyClip() {}
+    onCanvasChange() {}
+  }
+  Object.setPrototypeOf(f.key,NativePath.prototype);
+  f.outline.remove();
+  f.style.endArrow=false;
+  const model={label:f.text.attr('text'),controlPoints:[{x:150,y:-200}]};
+  const original=plain(f.model);
+  const options={singlePath:true,skipSnapshot:true,gap:4,style:f.style};
+  const placed=geometry.placeEdge(f.item,options);
+  assert.equal(placed.clip,true);
+  assert.equal(visible(f),undefined);
+  assert.equal(f.key.getClip(),null,'a gap must not remove the native hit target');
+  assert.equal(f.key.capture,true);
+  const rects=[];
+  const ctx={canvas:{width:800,height:600},save(){},restore(){},resetTransform(){},
+    beginPath(){},rect(...coords){rects.push(coords)},clip(rule){assert.equal(rule,'evenodd')}};
+  f.key._applyClip(ctx,null);
+  assert.deepEqual(rects[0],[0,0,800,600]);
+  near(rects[1][0],placed.bbox.minX-4);
+  near(rects[1][1],placed.bbox.minY-4);
+  f.item.getShapeCfg=()=>({startPoint:{x:-80,y:220},endPoint:{x:500,y:80}});
+  f.item.clearCache=()=>{};
+  const last={anchor:placed.anchor,bounds:placed.bbox,text:f.text};
+  assert(geometry.moveInlineArc(f.item,model,last));
+  f.key._applyClip(ctx,null);
+  near(rects[3][0],last.bounds.minX-4);
+  near(rects[3][1],last.bounds.minY-4);
+  geometry.paintEdge(f.item,{stroke:'#123abc'});
+  assert.equal(f.key.attr('stroke'),'#123abc');
+  assert.deepEqual(f.model,original);
+  geometry.placeEdge(f.item,{...options,singlePath:false});
+  assert.equal(f.key._applyClip,NativePath.prototype._applyClip);
+  assert.ok(visible(f).getClip());
+  assert.equal(f.key.attr('opacity'),0);
+  assert.equal(visible(f).capture,false);
+  f.text.hide();
+  geometry.placeEdge(f.item,options);
+  assert.equal(visible(f),undefined);
+  assert.equal(f.key._applyClip,NativePath.prototype._applyClip);
+  assert.equal(f.key.attr('opacity'),f.style.opacity);
+});
+
+test('layout widths are reusable only in the same font, measurement context and cache generation',()=>{
+  const ctx={measureText(){},direction:'ltr'}, style={fontSize:13,lineHeight:18,fontStyle:'normal',fontWeight:'normal',fontFamily:'Arial'};
+  const font=geometry.layoutFont(ctx,style);
+  assert.deepEqual(geometry.layoutFont(ctx,style),font);
+  for (const setting of [{lineHeight:19},{fontSize:12},{fontWeight:700},{fontFamily:'serif'}]) {
+    assert.notEqual(geometry.layoutFont(ctx,{...style,...setting}).key,font.key);
+  }
+  ctx.direction='rtl';
+  assert.notEqual(geometry.layoutFont(ctx,style).key,font.key);
+  geometry.clearTextMeasurements();
+  assert.notEqual(geometry.layoutFont(ctx,style).generation,font.generation);
+  assert.equal(geometry.layoutFont(null,style),null);
 });

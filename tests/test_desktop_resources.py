@@ -145,8 +145,12 @@ def test_all_retained_html_dependencies_are_packaged():
     for page in (builder.ROOT / "static").glob("*.html"):
         Dependencies().feed(page.read_text(encoding="utf-8"))
     assert "graph-selection.js" in required
-    # This worker is launched from app.js rather than an HTML script element.
-    required.add("graph-layout-worker.js")
+    assert "graph-gpu.js" in required
+    assert "graph-scene.js" in required
+    # Both workers load at runtime, outside the HTML script list.
+    scene = (builder.ROOT / "static" / "graph-scene.js").read_text(encoding="utf-8")
+    assert "new root.Worker('/static/graph-metrics-worker.js?" in scene
+    required.update(("graph-layout-worker.js", "graph-metrics-worker.js"))
     # HTML only names the entry point. Check its local module dependencies
     # against the frozen backend's allowlist as well.
     import re

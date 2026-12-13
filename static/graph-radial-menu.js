@@ -345,7 +345,7 @@
     const s = appState();
     if (!s || !s.caseId || !s.graph) return false;
     if (s.graphLoading) return false;
-    if (s.graphView?.exportDepth || s.graphSelection?.status?.().dragging) return false;
+    if (s.graphView?.exportDepth || s.graphView?.edgeGesture || s.graphSelection?.panMode?.() || s.graphSelection?.status?.().dragging) return false;
     try { if (typeof layoutJob !== 'undefined' && layoutJob) return false; } catch (_) { /* not initialized */ }
     const history = root.FundsCanvasEditor?.history?.status?.();
     return !(history && history.busy);

@@ -220,7 +220,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   add(doc.body, 'btnBulkTrack', 'button'); add(doc.body, 'bulkDir', 'input').value = 'source';
   add(doc.body, 'bulkX', 'input').value = '5';
   const publish = () => { for (const callback of membershipListeners) callback(status); };
-  const state = { caseId: 1, caseGeneration: 1, canvasId: 0, canvasGeneration: 1, canvasName: '', graphLoading: false,
+  const state = { caseId: 1, caseGeneration: 1, canvasId: 0, canvasGeneration: 1, canvasName: '', graphLoading: false, graphView: {},
     cases: [{ id: 1, name: 'Synthetic A' }, { id: 2, name: 'Synthetic B' }], tracked: new Set(), search: { page: 1, size: 50, total: 0 } };
   const resetMembership = () => {
     membershipToken++; status = { confirmedIds: [], desiredIds: [], pendingIds: [], failures: {}, available: false, busy: false }; publish();
@@ -262,7 +262,10 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     activateCanvas(value) { state.canvasId = Number(value); state.canvasGeneration++; state.graphLoading = true; resetMembership(); },
     async loadGraph(_retry = true, binding = sandbox.caseContext()) {
       graphCalls.push(binding); await graphRead(binding);
-      if (sandbox.isCurrentCase(binding)) { state.graphLoading = false; status = { ...status, available: true }; publish(); }
+      if (sandbox.isCurrentCase(binding)) {
+        const opening=state.graphView.openingSnapshot;
+        if(opening){ delete state.graphView.openingSnapshot; try{sandbox.applyCanvasSnapshot(opening.snapshot)}catch(error){opening.error=error} }
+        state.graphLoading = false; status = { ...status, available: true }; publish(); }
     },
     async api(path) { requests.push(path); return fetchFlows(new URL(path, 'http://synthetic.local').searchParams); },
   };
@@ -426,6 +429,7 @@ function lifecycleHarness({ canvas = 0 } = {}) {
     initWatermark() {}, bindUI() {}, installNeighborhood() {}, installNodeFinder() {}, initGraph() {}, installAnnotationDialog() {},
     async loadCases() { f.context.selectCase(1); }, async refreshStats() {}, async applyPendingFocusEdge() {},
     async refreshCanvasList() { if (canvas && f.state.canvasId !== canvas) f.context.activateCanvas(canvas); },
+    pendingCanvasId: 0,
     async caseRequest() { return { snapshot: { nodes: [], edges: [] } }; },
     applyCanvasSnapshot() { calls.push('snapshot'); }, async loadBatches() {},
     accountDataWrites: new Set(), nodeWrites: new Map(), pcState: { binding: null }, hasNodeDrafts: () => false,
@@ -439,6 +443,7 @@ function lifecycleHarness({ canvas = 0 } = {}) {
       f.drafts.restoreViewport({ rowId: '301', page: 3, offset: 0, scrollLeft: 0 });
     },
   };
+  vm.runInContext(section('async function loadOpeningGraph(', 'async function loadCanvas('), f.context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), f.context);
   vm.runInContext(section('let modelTrialCapability;', 'function renderContextModelTrial('), f.context);
   return { ...f, lifecycleCalls: calls, async start() {

@@ -98,6 +98,7 @@ async function api(path, opts = {}) {
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope });
     }
     const ct = res.headers.get('content-type') || '';
+    if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
     return ct.includes('json') ? await res.json() : res;
   } catch (error) { if (error && typeof error === 'object') error.feedbackScope = scope; throw error; }
 }
@@ -132,6 +133,8 @@ window.addEventListener('unhandledrejection', event => {
   toast(error.message || '当前操作未完成，请重试读取或查看详情。', 'err', error.feedbackScope);
 });
 function selectCase(caseId) {
+  state.graphView?.edgeGesture?.cancel();
+  state.graphSelection?.cancelMove?.();
   if (state.ctx) closeContext();
   revokePendingGraphTarget();
   window.FundsMainAccountsActions?.revoke();
@@ -245,19 +248,22 @@ window.addEventListener('DOMContentLoaded', async () => {
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
+    const namedLink = !(scopedCanvas > 0) && pendingCanvasId > 0;
     if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller' });
+    else if (namedLink) await refreshCanvasList(null, { openRequested: true });
     const startupContext = caseContext();
-    if (!(scopedCanvas > 0)) {
+    if (!(scopedCanvas > 0) && !(namedLink && state.canvasId)) {
       await loadGraph(true, startupContext, { tableQuery: 'caller' });
     }
     try {
       await applyPendingFocusEdge();
-      await refreshCanvasList(null).catch(() => {});
+      if (!namedLink) await refreshCanvasList(null).catch(() => {});
     } catch (error) {
       try { if (isCurrentCase(startupContext) && !state.graphLoading) await doSearch(1); }
       finally { throw error; }
     }
-    await doSearch(1);
+    if (namedLink && state.canvasId) await doSearch(state.search.page || 1, { refresh: true });
+    else await doSearch(1);
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
@@ -288,9 +294,9 @@ function initEdgeLabels() {
       if (legacy) arr = legacy === 'all' ? ['money', 'time', 'summary'] : [legacy];
     }
   } catch (e) { arr = null; }
-  if (!Array.isArray(arr) || !arr.length) arr = ['money'];
+  if (!Array.isArray(arr)) arr = ['money'];
   state.edgeLabels = new Set(arr.filter(x => ['money', 'time', 'summary', 'currency'].includes(x)));
-  if (!state.edgeLabels.size) state.edgeLabels.add('money');
+  if (arr.length && !state.edgeLabels.size) state.edgeLabels.add('money');
 }
 
 function saveEdgeLabels() {
@@ -350,7 +356,8 @@ async function applyPendingFocusEdge() {
   if (!endpoints.length) return false;
   revokePendingGraphTarget();
   closeDrawer(false); selectItem(item); refreshSelectedEdgeAppearance();
-  const result = await focusGraphItems(endpoints, { allowHistoryBusy: true });
+  const result = await focusGraphItems(endpoints, { allowHistoryBusy: true, readingEnvelope:true,
+    preferredZoom:Math.max(.85, state.graph.getZoom?.() || 1) });
   return !!result?.ok;
 }
 // 聚焦在「画布切换完成」之后调用：applyCanvasSnapshot 会重置视图，先选中会被清掉。
@@ -555,9 +562,13 @@ function graphRelationStyle(edge, muted = false, theme = graphTheme(), encoding 
   const key = edgeKey(edge), custom = state.presentation.edgeStyles[key] || {};
   const width = encoding?.widths.get(key);
   const palette = graphPalette(theme), stroke = custom.stroke || (edge.kind === 'source_ledger' ? '#89959f' : muted ? palette.mutedEdge : palette.edge);
+  const direction = !muted && !custom.stroke && edge.kind!=='source_ledger'
+    && state.graphView.index?.edgeKeys?.size>1000;
+  const arrow = direction ? {fill:theme==='light'?'#425e77':'#bdcbd9',
+    stroke:theme==='light'?'#ffffff':'#181818',lineWidth:1} : {fill:stroke};
   return { ...denseEdgeStyle(muted), lineDash: edge.kind === 'source_ledger' ? [5,4] : [], ...custom, stroke,
     lineWidth: width ?? custom.lineWidth ?? (muted ? 0.75 : 1.4), lineCap:'round', lineJoin:'round', lineAppendWidth:8,
-    endArrow: muted ? false : { ...graphArrow(), fill: stroke } };
+    endArrow: muted ? false : { ...graphArrow(), ...arrow } };
 }
 function graphAmountWidthMetadata(encoding=state.graphView.amountWidths) {
   if(!encoding)return null;
@@ -568,7 +579,7 @@ function graphAmountWidthMetadata(encoding=state.graphView.amountWidths) {
 function graphImageExportLines() {
   const view=state.graphView,filter=state.presentation.relationFilter,encoding=graphAmountWidthMetadata();
   if(!view.index || state.graphLoading)return [];
-  const lines=[`FundsTrace · ${graphViewIsFiltered()?'当前筛选视图':view.visibleIds?'当前邻域视图':'全部图谱'} ${view.index.nodeIds.size}/${state.lastGraph.nodes.length} 个账户 · ${view.index.edgeKeys.size}/${state.lastGraph.edges.length} 条关系 · 导出全部标签（屏幕：${{auto:'自动分级',focus:'关注邻域',all:'全部标签'}[view.labelMode]}）`];
+  const lines=[`FundsTrace · ${graphViewIsFiltered()?'当前筛选视图':view.visibleIds?'当前邻域视图':'全部图谱'} ${view.index.nodeIds.size}/${state.lastGraph.nodes.length} 个账户 · ${view.index.edgeKeys.size}/${state.lastGraph.edges.length} 条关系 · 导出全部标签`];
   if(filter.active)lines.push(`关系筛选：${filter.currency||'未标注币种'} · ${filter.min||'不限下界'} — ${filter.max||'不限上界'}；金额范围相交的关系保留待核；追踪数据未删除`);
   if(encoding)lines.push(`金额→线宽：${encoding.currency||'未标注币种'} ${encoding.min_amount??'—'} — ${encoding.max_amount??'—'} · sqrt · ${window.FundsInvestigation?.active?.()?'当前时间窗口内':''}全追踪图统一比例 1.5–7；未确定金额不映射线宽`);
   const temporal=window.FundsInvestigation?.description?.();if(temporal)lines.push(temporal);
@@ -587,15 +598,22 @@ function graphImageExportFlowIds() {
 }
 function newGraphView(labelMode) {
   const requested = labelMode || new URLSearchParams(window.location.search).get('label_mode');
-  return { labelMode: ['auto', 'focus', 'all'].includes(requested) ? requested : 'auto',
+  // Historic snapshots use labelMode. "all" also enabled every arrow.
+  return { labelMode: requested === 'all' ? 'all' : 'auto',
     fullIndex: null, index: null, visibleIds: null, root: null, direction: 'both', remaining: 0,
     selectedAccount: null, hoveredAccount: null, hoveredEdge: null, selectedEdge: null, previewAccounts: new Set(), policy: null,
-    revision: 0, labelTimer: null, zoomSettling: false, fitZoom: 1, viewportFrame: null,
+    revision: 0, labelTimer: null, fitZoom: 1, viewportFrame: null,
     clipIndex: null, clipped: new Set(), nodeItems: new Map(), edgeItems: new Map(),
+    hitIndex: typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.createHitIndex(),
+    edgeLabelGeometry: new Map(),
     labeledNodes: new Set(), labeledEdges: new Set(), mutedEdges: new Set(), edgeDensityMode: false,
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
 function resetGraphView() {
+  state.graphView.syncHidden=null;
+  state.graphView.gpu?.dispose();
+  $('#graphContainer')?.classList?.remove('graph-node-moving');
+  clearGraphHover();
   updateGraphLedgerSummary();
   closeEdgeTraceDialog(false);
   state.graphView.openingFit?.cancel();
@@ -605,7 +623,6 @@ function resetGraphView() {
   cancelGraphImageExport?.();
   releaseIdleGraphLayoutWorker();
   state.graphSelection?.destroy(); state.graphSelection = null;
-  revokeZoomOptimization();
   clearTimeout(state.graphView.labelTimer);
   if (state.graphView.viewportFrame != null) cancelAnimationFrame(state.graphView.viewportFrame);
   state.minimap?.clear();
@@ -621,7 +638,6 @@ function activateCanvas(id) {
   exportWorkspace?.revoke();
   resetNodeWorkspace();
   cancelGraphLayout();
-  revokeZoomOptimization();
   // Selection cleanup redraws edge labels. Release it while the old graph's
   // paths and view are still live, before clear retires their geometry.
   closeDrawer();
@@ -655,7 +671,7 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale)
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
-  syncMinimapNavigation();
+  syncMinimapNavigation(phase === 'node-drag');
   if (typeof CustomEvent !== 'function' || typeof window.dispatchEvent !== 'function') return;
   const view = state.graphView;
   window.dispatchEvent(new CustomEvent('funds:graph-metric', { detail: {
@@ -677,7 +693,7 @@ function updateGraphViewStatus() {
   if ($('#btnGraphOverview')) $('#btnGraphOverview').disabled = !view.visibleIds && !graphViewIsFiltered();
   if ($('#btnCanvasSave')) $('#btnCanvasSave').disabled = state.graphLoading;
   if ($('#btnCanvasClone')) $('#btnCanvasClone').disabled = state.graphLoading;
-  if ($('#graphLabelMode')) $('#graphLabelMode').value = view.labelMode;
+  if ($('#graphLabelMode')) $('#graphLabelMode').value = view.labelMode === 'all' ? 'all' : 'auto';
   window.FundsRibbonCommands?.sync();
   exportWorkspace?.refresh();
   neighborhoodWorkspace?.update();
@@ -690,32 +706,11 @@ function setLabelShapes(item, visible) {
     const name = shape.get('name'), kind = shape.get('className');
     if (name === 'text-shape' || name === 'text-bg-shape' || kind === 'node-label' || kind === 'edge-label') {
       if(shape.get('visible')!==visible){if (visible) shape.show?.(); else shape.hide?.();changed=true;}
-      if(shape.get('ori-visibility')!==visible)shape.set?.('ori-visibility', visible);
-    }
+      }
   }
   return changed;
 }
-function revokeZoomOptimization(graph = state.graph) {
-  // Version-pinned G6 4.8 adapter: its 100ms closure captures item arrays.
-  // Revoke before clear/changeData/destroy, while all groups are still valid.
-  const controller=graph?.get?.('modeController');
-  const behaviors=controller?.currentBehaves || [];
-  for(const behavior of behaviors) {
-    if((behavior.type || behavior.get?.('type'))!=='zoom-canvas') continue;
-    clearTimeout(behavior.get?.('timeout'));
-    behavior.set?.('timeout',undefined); behavior.set?.('optimized',false);
-  }
-  if(!graph) return;
-  for(const item of [...(graph.getNodes?.()||[]),...(graph.getEdges?.()||[])]) {
-    for(const shape of item.getContainer?.()?.get?.('children')||[]) {
-      const visibility=shape.get('ori-visibility');
-      if(visibility===undefined) continue;
-      if(visibility) shape.show?.(); else shape.hide?.();
-      shape.set?.('ori-visibility',undefined);
-    }
-  }
-}
-const graphArrow = () => ({path:'M 0,0 L 10,5 L 10,-5 Z',fill:'#7f8b99'});
+const graphArrow = () => ({path:'M 6,0 L 18,6 L 18,-6 Z',d:3,fill:'#7f8b99'});
 function denseEdgeStyle(muted) {
   // An opaque low-contrast stroke avoids alpha accumulation at dense crossings.
   return {stroke:muted?'#3f4854':'#7f8b99',lineWidth:muted?0.75:1.4,strokeOpacity:1,endArrow:muted?false:graphArrow()};
@@ -729,7 +724,7 @@ function graphInteractionEdgeStyle(model, muted) {
   }
   return style;
 }
-function applyGraphEdgeDetail() {
+function applyGraphEdgeDetail(repaintKeys = [], windowItems = state.graphView.clipResult) {
   const view=state.graphView, graph=state.graph;
   if (!graph || !view.index) return;
   const dense=view.index.edgeKeys.size>1000 && view.labelMode!=='all' && !view.exportDepth;
@@ -738,35 +733,63 @@ function applyGraphEdgeDetail() {
   if(view.hoveredEdge) focused.add(view.hoveredEdge);
   const roots=[...new Set([view.selectedAccount,view.hoveredAccount])].filter(id=>view.index.incidentEdges.has(id));
   const adjacent=roots.map(id=>view.index.incidentEdges.get(id).values());
-  // Share the budget between selection and hover, so a hub cannot starve the
-  // hovered leaf's direction indicator. The selected edge is always reserved.
-  while(focused.size<80 && adjacent.length) {
+  // Reserve direction for the active accounts. Then give each local payee
+  // a turn before a hub can spend the entire budget on offscreen targets.
+  if (dense && windowItems?.localDirections) {
+    for (const iterator of adjacent) {
+      const first=iterator.next();
+      if (!first.done) focused.add(first.value);
+    }
+    const payees=[];
+    for (const target of windowItems.nodeIds) {
+      const sources=view.index.incoming.get(target);
+      if (sources?.size) payees.push({target,sources:sources.values()});
+      const loop=edgeKey({source:target,target});
+      if (focused.size<80 && windowItems.edgeKeys.has(loop)) focused.add(loop);
+    }
+    while (focused.size<80 && payees.length) {
+      for (let i=0;i<payees.length && focused.size<80;) {
+        const {target,sources}=payees[i], next=sources.next();
+        if (next.done) { payees.splice(i,1); continue; }
+        const key=edgeKey({source:next.value,target});
+        if (windowItems.edgeKeys.has(key)) focused.add(key);
+        i++;
+      }
+    }
+  }
+  while(dense && focused.size<80 && adjacent.length) {
     for(let i=0;i<adjacent.length && focused.size<80;) {
       const next=adjacent[i].next();
       if(next.done) adjacent.splice(i,1); else {focused.add(next.value);i++;}
     }
   }
   const changedMode=dense!==view.edgeDensityMode;
-  const keys=changedMode?view.index.edgeKeys:new Set([...(view.focusedEdges||[]),...focused]);
-  const changed=[];
+  const repaint = new Set(repaintKeys);
+  const keys=changedMode?view.index.edgeKeys:new Set([...(view.focusedEdges||[]),...focused,...repaint]);
   for(const key of keys) {
     const muted=dense&&!focused.has(key), item=view.edgeItems.get(key);
-    if(item && muted!==view.mutedEdges.has(key)) {
-      graph.updateItem(item,{style:graphRelationStyle(item.getModel(),muted)});
-      // G6 4.8 keeps cached arrow shapes when its public arrow attr turns false.
-      // Clear only disabled caches; the pinned renderer remains unchanged.
-      window.FundsGraphLabelGeometry?.syncArrows(item.getKeyShape?.());
-      changed.push(item);
+    if(item && !item.destroyed && (muted!==view.mutedEdges.has(key) || repaint.has(key))) {
+      const model = item.getModel();
+      // model.style is the base for later G6 path refreshes. Hover paint
+      // itself must never update the item (which also rebuilds its text).
+      if (item.passive) window.FundsGraphScene.promote(item);
+      model.style = graphRelationStyle(model, muted);
+      FundsGraphLabelGeometry.paintEdge(item, graphInteractionEdgeStyle(model, muted), true);
+      if (!muted && typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.layerEdgeLabels?.(item);
       if(muted)view.mutedEdges.add(key);else view.mutedEdges.delete(key);
     }
   }
   view.edgeDensityMode=dense;view.focusedEdges=focused;
-  return changed;
+  window.FundsGraphViewport?.setReadingOrder?.(graph,view,windowItems,focused);
 }
 let graphLabelMeasure = null;
-function graphTextSize(text, style) {
+function graphLabelContext() {
   if(!graphLabelMeasure)graphLabelMeasure=document.createElement('canvas').getContext?.('2d');
-  if(typeof FundsGraphLabelGeometry!=='undefined'&&typeof FundsGraphLabelGeometry.measureText==='function')return FundsGraphLabelGeometry.measureText(graphLabelMeasure,text,style);
+  return graphLabelMeasure;
+}
+function graphTextSize(text, style, cacheable = true) {
+  graphLabelContext();
+  if(typeof FundsGraphLabelGeometry!=='undefined'&&typeof FundsGraphLabelGeometry.measureText==='function')return FundsGraphLabelGeometry.measureText(graphLabelMeasure,text,style,cacheable);
   const lines=String(text??'').split('\n');
   if(graphLabelMeasure)graphLabelMeasure.font=`${style.fontStyle} ${style.fontWeight} ${style.fontSize}px ${style.fontFamily}`;
   let width=0;
@@ -774,9 +797,20 @@ function graphTextSize(text, style) {
     width=Math.max(width,metrics?Math.max(metrics.width,(metrics.actualBoundingBoxLeft||0)+(metrics.actualBoundingBoxRight||0)):Array.from(line).length*style.fontSize);}
   return {width:width+12,height:style.fontSize+Math.max(0,lines.length-1)*style.lineHeight+6};
 }
-function graphLayoutNode(model, fixed = false) {
+function graphLayoutNode(model, fixed = false, cacheable = true, metrics = null) {
   const size=Array.isArray(model.size)?Math.max(...model.size):model.size||32;
-  const label=graphTextSize(model.fundsLabel??model.label,effectiveGraphLabelStyle('node',model.id));
+  const text=model.fundsLabel??model.label, slot=metrics?.slots.get(text);
+  let label;
+  if (slot!==undefined) {
+    label={width:metrics.sizes[slot], height:metrics.sizes[slot+1]};
+  } else {
+    label=graphTextSize(text,effectiveGraphLabelStyle('node',model.id),cacheable);
+    if (metrics && metrics.slots.size*2 < metrics.sizes.length) {
+      const index=metrics.slots.size*2;
+      metrics.slots.set(text,index);
+      metrics.sizes[index]=label.width; metrics.sizes[index+1]=label.height;
+    }
+  }
   return {id:model.id,x:model.x,y:model.y,fixed:fixed||state.presentation.pinnedAccounts?.includes(model.id),isMain:model.data?.is_main===1,size,
     width:Math.max(size,label.width),height:size+6+label.height,offsetX:0,offsetY:(6+label.height)/2};
 }
@@ -788,11 +822,24 @@ function applyGraphTheme({ paint = true } = {}) {
   const graph = state.graph, view = state.graphView;
   if (!graph || view.exportDepth) return;
   const palette = graphPalette();
+  let changedScene=false;
+  // A live theme preview changes the inks, including an in-flight fan.
+  view.movingArcs=null;
+  view.gpu?.finishFan?.();
   for (const [kind, items] of [['node', graph.getNodes?.() || []], ['edge', graph.getEdges?.() || []]]) {
     for (const item of items) {
       const model = item.getModel(), id = kind === 'node' ? model.id : edgeKey(model);
       const fill = effectiveGraphLabelStyle(kind, id).fill;
       model.labelCfg = { ...model.labelCfg, style: { ...model.labelCfg?.style, fill } };
+      if (item.passive) {
+        changedScene=true;
+        if (kind==='edge') model.style=graphRelationStyle(model,true);
+        continue;
+      }
+      // G6 restores this cache on deselection. Keep the label ink in sync without
+      // recording a transient selection outline or hover shadow as the base style.
+      const originalText = item.get?.('originStyle')?.['text-shape'];
+      if (originalText) originalText.fill = fill;
       for (const shape of labelShapes(item)) {
         if (shape.get('name') === 'text-shape') shape.attr('fill', fill);
       }
@@ -808,6 +855,9 @@ function applyGraphTheme({ paint = true } = {}) {
       outline?.attr('stroke', palette.selection);
     }
   }
+  // Passive inks live in the models, without a G6 attr setter to
+  // enqueue damage. Invalidate the scene once for a palette change.
+  if (changedScene) graph.get('group').onCanvasChange('attr');
   state.graphSelection?.refresh();
   window.FundsRibbonCommands?.sync();
   if (paint) graph.paint();
@@ -831,7 +881,9 @@ function resetAutoLabelOffset(item) {
   }
 }
 function graphLabelBounds(item, kind, measured = true) {
+  state.graphView.syncHidden?.(item);
   const children=labelShapes(item), graph=state.graph, m=item.getModel();
+  if (!(m.fundsLabel ?? m.label)) return null;
   if(measured) {
     const bounds=children.find(s=>s.get('name')==='text-bg-shape')?.getCanvasBBox?.()
       ||children.find(s=>s.get('name')==='text-shape')?.getCanvasBBox?.();
@@ -863,6 +915,7 @@ function graphLabelBounds(item, kind, measured = true) {
   return {minX:point.x-width/2,minY:point.y-height/2,maxX:point.x+width/2,maxY:point.y+height/2};
 }
 function graphNodeBodyBounds(item) {
+  state.graphView.syncHidden?.(item);
   const shape=item?.getKeyShape?.()?.getCanvasBBox?.();
   if(shape&&[shape.minX,shape.minY,shape.maxX,shape.maxY].every(Number.isFinite))return shape;
   if(!item)return null;
@@ -871,6 +924,7 @@ function graphNodeBodyBounds(item) {
   return [point.x,point.y,radius].every(Number.isFinite)?{minX:point.x-radius,minY:point.y-radius,maxX:point.x+radius,maxY:point.y+radius}:null;
 }
 function graphBodyWorld(item, unproject) {
+  state.graphView.syncHidden?.(item);
   const shape=item.getKeyShape?.()?.getCanvasBBox?.();
   if(shape&&unproject&&[shape.minX,shape.minY,shape.maxX,shape.maxY].every(Number.isFinite)) {
     const points=[unproject(shape.minX,shape.minY),unproject(shape.minX,shape.maxY),unproject(shape.maxX,shape.minY),unproject(shape.maxX,shape.maxY)];
@@ -878,17 +932,6 @@ function graphBodyWorld(item, unproject) {
   }
   const m=item.getModel(),size=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
   return {minX:m.x-size/2,minY:m.y-size/2,maxX:m.x+size/2,maxY:m.y+size/2};
-}
-function graphScreenBodies() {
-  const view=state.graphView;
-  const bodies=new Map(),eligible=view.exportDepth?view.nodeItems.keys():(view.clipResult?.nodeIds||view.nodeItems.keys());
-  for(const id of eligible) {
-    // G6 shadows occupy fixed screen pixels. Reprojecting a cached world bbox
-    // scales that padding again, so a label can collide with its own node.
-    const bounds=graphNodeBodyBounds(view.nodeItems.get(id));
-    if(bounds)bodies.set(id,bounds);
-  }
-  return bodies;
 }
 function graphChromeBox(element) {
   // A fading-out popover has already yielded its space to the live capsule.
@@ -1027,9 +1070,9 @@ function clearGraphHover() {
   view.hoveredAccount = null; view.hoveredEdge = null;
   state.graphSelection?.setHover?.([]);
   $('#graphContainer').style.cursor = '';
-  const item = previous && view.edgeItems.get(previous);
-  if (item && !item.destroyed) syncGraphEdgeLabel(item);
-  scheduleGraphLabels();
+  $('#graphContainer').removeAttribute?.('data-graph-hit');
+  applyGraphEdgeDetail(previous ? [previous] : []);
+  if (state.graph?.get?.('autoPaint') !== false) state.graph?.paint?.();
 }
 function hoverGraphItem(kind, item) {
   const graph = state.graph, view = state.graphView;
@@ -1037,13 +1080,170 @@ function hoverGraphItem(kind, item) {
   const model = item.getModel(), member = kind === 'node' ? graph?.findById(model.id) : view.edgeItems.get(edgeKey(model));
   if (member !== item || state.graphLoading || layoutJob
     || view.exportDepth || state.graphSelection?.status?.().dragging || window.FundsCanvasEditor?.history?.status?.().busy) return;
-  clearGraphHover();
+  if (kind === 'node' ? model.id === view.hoveredAccount : edgeKey(model) === view.hoveredEdge) return;
+  const previous = view.hoveredEdge;
   view.hoveredAccount = kind === 'node' ? model.id : null;
   view.hoveredEdge = kind === 'edge' ? edgeKey(model) : null;
   state.graphSelection?.setHover?.(kind === 'node' ? [model.id] : [model.source, model.target]);
-  $('#graphContainer').style.cursor = kind === 'node' ? 'grab' : 'pointer';
-  if (kind === 'edge') syncGraphEdgeLabel(item);
-  scheduleGraphLabels();
+  const container=$('#graphContainer');
+  container.setAttribute?.('data-graph-hit',kind);
+  container.style.cursor = kind === 'node' ? 'grab' : 'pointer';
+  applyGraphEdgeDetail([previous, view.hoveredEdge].filter(Boolean));
+  if (graph.get?.('autoPaint') !== false) graph.paint();
+}
+function installGraphLabelPicking(graph) {
+  const canvas = graph.get?.('canvas');
+  if (G6.version !== '4.8.19' || typeof canvas?.getShape !== 'function') return;
+  const pick = canvas.getShape;
+  const visible = work => state.graph === graph && !state.graphLoading && window.FundsGraphViewport?.withVisibleItems
+    ? FundsGraphViewport.withVisibleItems(graph, state.graphView, work) : work();
+  // G6 drag-canvas reads aggregate bounds *before* translating. Limit
+  // both operations to the same visible groups as the Space gesture.
+  const drag = graph.get('modeController')?.currentBehaves?.find(b => b.type === 'drag-canvas');
+  if (typeof drag?.updateViewport === 'function' && window.FundsGraphViewport?.pan) {
+    // G6 starts measuring at the first recognized drag event. Fast input
+    // can already be many pixels from the press when it crosses that threshold.
+    let press;
+    graph.on('mousedown', event => {
+      press = !event.item && event.originalEvent?.button === 0
+        && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+        ? { x:event.clientX, y:event.clientY } : null;
+    });
+    const update = drag.updateViewport;
+    drag.updateViewport = function (event) {
+      if (press && this.origin) this.origin = press;
+      press = null;
+      if (graph === state.graph && !state.graphLoading && this.origin
+        && FundsGraphViewport.translateSurface?.(graph, state.graphView,
+          event.clientX-this.origin.x, event.clientY-this.origin.y, true)) {
+        this.origin = { x:event.clientX, y:event.clientY };
+        return;
+      }
+      const move = () => update.call(this, event);
+      return graph === state.graph && !state.graphLoading ? FundsGraphViewport.pan(graph, state.graphView, move) : move();
+    };
+    const settle = () => {
+      press = null;
+      if (graph === state.graph && !graph.destroyed) finishGraphPan(graph);
+    };
+    graph.on('mouseup', () => { press = null; });
+    graph.on('canvas:dragend', settle);
+    window.addEventListener('blur', settle);
+    state.graphDisposers.push(() => window.removeEventListener('blur', settle));
+  }
+  const drawRegion = canvas._drawRegion;
+  if (typeof drawRegion === 'function') {
+    canvas._drawRegion = function () {
+      const view = state.graphView;
+      // Direction changes during deep zoom dirty the hidden overview. Leave
+      // that damage queued for the settled camera instead of painting the
+      // entire old graph underneath the already complete preview.
+      if (state.graph === graph && !view.exportDepth && view.gpu?.zooming) return;
+      if (state.graph === graph && view.gpu?.settling && !view.exportDepth && view.clipResult
+        && view.clipped.size>=2000 && this.get('refreshElements')?.length>=2000) {
+        // The camera moved every item. The old and new dirty rectangles
+        // together cover the entire surface, so just paint the new window.
+        return visible(() => {
+          for (const shape of this.get('refreshElements')) {
+            if (!shape.destroyed) shape.set('hasChanged',false);
+          }
+          this._drawAll();
+        });
+      }
+      if (state.graph === graph && !state.graphLoading && (view.movingArcs || view.arcPreview)) {
+        const rendered = visible(() => FundsGraphViewport.drawLocalArcs?.(graph,this,view));
+        if (rendered) return;
+        // The transient strokes do not update G6's previous-paint bounds.
+        // Reestablish them once on release, interruption or camera change.
+        if (view.arcPreview) {
+          view.arcPreview = false;
+          return visible(() => this._drawAll());
+        }
+      }
+      // Native batch paint uses one rectangle both to clear pixels and
+      // to select overlapping shapes. Include old subpixel ink in the
+      // clear, but query a wider band so the unmodified neighbors just
+      // outside that clip can repaint their antialiased edges too.
+      if (state.graph === graph && !view.exportDepth && !view.overviewMove && view.drawnNodes >= 8000
+        && this.get('refreshElements')?.length > 128 && graph.getZoom() <= .1) {
+        const measure = this._getRefreshRegion, box = measure.call(this);
+        if (box) {
+          const ctx = this.get('context'), {minX,minY,maxX,maxY} = box;
+          ctx.save();
+          try {
+            ctx.beginPath(); ctx.rect(minX-4,minY-4,maxX-minX+8,maxY-minY+8); ctx.clip();
+            this._getRefreshRegion = () => ({minX:minX-8,minY:minY-8,maxX:maxX+8,maxY:maxY+8});
+            return visible(() => drawRegion.call(this));
+          } finally {
+            this._getRefreshRegion = measure;
+            ctx.restore();
+          }
+        }
+      }
+      if (state.graph === graph && !state.graphLoading && view.clipResult && view.drawnNodes >= 8000
+        && !view.exportDepth && graph.getZoom() <= .1
+        && window.FundsGraphViewport?.drawOverviewRegion) {
+        const gesture = view.overviewMove;
+        return visible(() => FundsGraphViewport.drawOverviewRegion(graph, this, () => {
+          if (gesture) { gesture.gpu?.release(gesture); gesture.rejected = true; }
+          return drawRegion.call(this);
+        }, gesture, view));
+      }
+      if (view.overviewMove) { view.gpu?.release(view.overviewMove); view.overviewMove.rejected = true; }
+      return visible(() => drawRegion.call(this));
+    };
+  }
+  // The pinned Canvas event adapter passes the native event into getShape.
+  // Returning the owned text here keeps hover, mouse down/up, drag, click
+  // and the menu on the same G6 item, including a crossing path underneath.
+  canvas.getShape = function (x, y, event) {
+    if (event && state.graph === graph && !state.graphLoading && !state.graphView.exportDepth) {
+      // A held Space gesture belongs to the camera, even over dense geometry.
+      if (state.graphSelection?.panMode?.() || state.graphView.surfacePan || state.graphView.gpu?.zooming) return null;
+      // Mouse compatibility events round client coordinates. Preserve the
+      // corresponding pointer sample for both hit testing and movement.
+      const sample=state.graphSelection?.matchingPointer?.(event);
+      if (sample) {
+        x+=sample.x-event.clientX;
+        y+=sample.y-event.clientY;
+      }
+      // G6 can also pick from document-level events during a gesture. Its
+      // scene contains padded/offscreen shapes, but the bitmap stops here.
+      if (x < 0 || y < 0 || x >= graph.getWidth?.() || y >= graph.getHeight?.()) return null;
+      // The selection controller owns a held primary pointer. Re-picking
+      // thousands of subpixel labels underneath it cannot change the owner.
+      if ((state.graphView.drawnNodes >= 8000 || state.graphView.movingArcs) && ((event.type === 'mousemove' && (event.buttons & 1))
+        || (event.type === 'mouseup' && state.graphSelection?.status?.().dragging))) {
+        const held = state.graphSelection?.pointerItem?.();
+        if (held && !held.destroyed) return held.getKeyShape();
+      }
+      const point = graph.getPointByCanvas(x, y);
+      // These targets are already resolved in paint coordinates, including
+      // the live dot hit discs. Traversing every G6 edge first adds input lag.
+      const view=state.graphView;
+      const native=()=>visible(()=>pick.call(this,x,y,event));
+      const resolve=()=>view.drawnNodes>=8000 && view.clipIndex && window.FundsGraphViewport?.pickNearby
+        ? FundsGraphViewport.pickNearby(graph,view,point.x,point.y,native) : native();
+      return view.hitIndex?.pick(point.x,point.y,resolve) || resolve();
+    }
+    return event ? visible(() => pick.call(this, x, y, event)) : pick.call(this, x, y, event);
+  };
+}
+function updateGraphHover(graph, event) {
+  if (state.graph !== graph || state.graphView.edgeGesture || cancelAnnotationDrag || state.graphSelection?.hasPointer?.()) return;
+  const item = event.item;
+  if (!item || item.destroyed) clearGraphHover();
+  else {
+    const edge=!!item.getModel().source, view=state.graphView;
+    hoverGraphItem(edge ? 'edge' : 'node', item);
+    if (view.hoveredEdge || view.hoveredAccount) {
+      const target=event.target?.get?.('name');
+      const cursor=edge ? (isLabelShape(event.target) ? 'move' : 'pointer')
+        : TRACE_NODE_DOT_SHAPES.includes(target) ? 'pointer' : 'grab';
+      const style=$('#graphContainer').style;
+      if (style.cursor!==cursor) style.cursor=cursor;
+    }
+  }
 }
 async function focusGraphItems(items, { binding, maxZoom, preferredZoom, readingEnvelope = false, allowHistoryBusy = false, flowId } = {}) {
   const token = binding || captureGraphLocation(), reason = graphLocationBlocker(allowHistoryBusy);
@@ -1055,23 +1255,29 @@ async function focusGraphItems(items, { binding, maxZoom, preferredZoom, reading
   });
   if (!targets.length || !state.graphCamera?.focus) return { ok: false, reason: '当前画布暂不可定位' };
   // Keep a precise search readable without selecting it or opening its editor.
-  // Large result groups retain normal density limits rather than forcing labels.
+  // Preview targets own the locate emphasis only. All enabled labels remain visible.
   const view = state.graphView, previews = new Set(targets.length <= 10 ? targets.map(item => item.getModel().id) : []);
   view.previewAccounts = previews;
-  applyGraphLabels(false);
+  // Locating changes the camera only. Read the already measured geometry;
+  // a graph still being initialized needs the initial label publication.
+  if (!view.clipIndex) applyGraphLabels(false);
   let bounds = null;
   const inverse = graphUnprojector();
   for (const item of targets) {
     let box;
     if (readingEnvelope) {
-      // An overview's temporary label displacement must not become a giant
-      // world-space envelope during enlargement.
-      // Measure the full text at its intended reading scale, without moving
-      // live geometry. Normal label placement runs again at the final zoom.
+      // Measure the full anchored text at its intended reading scale.
       const model = item.getModel(), body = graphRouteWorldBounds(FundsGraphLabelGeometry.nodeBodyBounds(item),inverse) || graphBodyWorld(item, inverse);
       const text = graphTextSize(model.fundsLabel ?? model.label, effectiveGraphLabelStyle('node', model.id));
       box = { minX: Math.min(body.minX, model.x - text.width / 2), minY: body.minY,
         maxX: Math.max(body.maxX, model.x + text.width / 2), maxY: body.maxY + 6 + text.height };
+      const measured = labelShapes(item).find(shape => shape.get('name') === 'text-shape')?.getBBox?.();
+      if (measured) {
+        box.minX = Math.min(box.minX, model.x + measured.minX);
+        box.maxX = Math.max(box.maxX, model.x + measured.maxX);
+        box.minY = Math.min(box.minY, model.y + measured.minY);
+        box.maxY = Math.max(box.maxY, model.y + measured.maxY);
+      }
     } else box = graphIndexedBounds(item, 'node', inverse) || graphBodyWorld(item, inverse);
     if (!box || !Object.values(box).every(Number.isFinite)) continue;
     if (!bounds) bounds = { ...box };
@@ -1087,14 +1293,13 @@ async function focusGraphItems(items, { binding, maxZoom, preferredZoom, reading
     bounds, obstacles: graphFocusObstacles(), maxZoom, preferredZoom, duration: 320,
     isCurrent: () => currentGraphLocation(token, false) && !graphLocationBlocker(allowHistoryBusy),
     onFrame: () => {
-      // Newly revealed bodies and their lazy text belong to the same frame.
-      // Batch both before the camera paints, including an immediate focus.
+      // Submit camera clipping and boundary placement in the same frame.
       const autoPaint = graph.get?.('autoPaint') !== false;
       graph.setAutoPaint(false);
-      try { applyGraphViewport(); applyGraphLabels(false); state.graphSelection?.refresh(); }
+      try { applyGraphViewport(); state.graphSelection?.refresh(); }
       finally { graph.setAutoPaint(autoPaint); }
     },
-    onFinish: () => { if (currentGraphLocation(token, false)) { scheduleGraphViewport(); scheduleGraphLabels(); state.graphSelection?.refresh(); } }
+    onFinish: () => { if (currentGraphLocation(token, false)) { scheduleGraphViewport(); state.graphSelection?.refresh(); } }
   }); } finally { if (activeGraphFocus === focus) activeGraphFocus = null; }
   if (!result.ok && view.previewAccounts === previews) { view.previewAccounts.clear(); scheduleGraphLabels(); }
   if (result.ok && (flowId != null || targets.length === 1) && currentGraphLocation(token, false) && view.previewAccounts === previews)
@@ -1175,7 +1380,8 @@ function installNodeFinder() {
       if (reason) return { ok: false, reason: reason.replace('查看邻域', '选中结果').replace('应用', '选择') };
       const visible = new Set(read().accounts.map(item => item.account));
       if (!ids.length || ids.some(id => !visible.has(id))) return { ok: false, reason: '匹配账户已不在当前显示范围' };
-      state.graphSelection?.rebind(ids);
+      if (ids.length === 1) state.graphSelection?.select(ids[0], { foreground: true });
+      else state.graphSelection?.rebind(ids);
       return { ok: true };
     },
     cancel: () => {
@@ -1192,120 +1398,70 @@ function installNodeFinder() {
     search: query => { nodeFinderWorkspace.open(); return nodeFinderWorkspace.search(query); }, locateNew: () => nodeFinderWorkspace.locateNew() });
   for (const event of ['funds:graph-metric', 'funds:main-accounts-state']) window.addEventListener(event, () => nodeFinderWorkspace.update());
 }
-function avoidGraphLabelCollisions(policy, { clipToViewport = true } = {}) {
-  const view=state.graphView;
-  if(typeof FundsGraphLabels==='undefined')return policy;
-  const candidates=[], bodies=graphScreenBodies();
-  const selectedIds=state.graphSelection?.ids||new Set();
-  const hoveredEdge=!view.exportDepth&&view.index.edgeByKey.get(view.hoveredEdge);
-  for(const id of policy.nodeIds) {
-    const item=view.nodeItems.get(id);if(!item)continue;
-    const required=selectedIds.has(id)||id===view.selectedAccount||id===view.hoveredAccount
-      ||id===hoveredEdge?.source||id===hoveredEdge?.target||!view.exportDepth&&view.previewAccounts?.has(id);
-    const bounds=graphLabelBounds(item,'node');
-    candidates.push({key:id,kind:'node',bounds,placements:bounds?[{dx:0,dy:0,bounds}]:[],required,
-      priority:required?100:view.index.mainNodeIds.has(id)?70:20});
-  }
-  // Relationship text stays on its own path. Collisions may obscure it, but
-  // never move or suppress a label already admitted by the user's LOD mode.
-  const edgeObstacles=[...policy.edgeKeys].flatMap(key=>{
-    const item=view.edgeItems.get(key),bounds=item&&graphLabelBounds(item,'edge');
-    return bounds?[{key:'edge-label:'+key,bounds}]:[];
-  });
-  const c=$('#graphContainer');
-  const width=view.exportDepth?(state.graph.get?.('width')||c.clientWidth):c.clientWidth;
-  const height=view.exportDepth?(state.graph.get?.('height')||c.clientHeight):c.clientHeight;
-  const selected=FundsGraphLabels.select(candidates,{obstacles:[...[...bodies].map(([key,bounds])=>({key,bounds})),...graphChromeObstacles(),...edgeObstacles],
-    retainCollisions:true,
-    retainAll:view.labelMode==='all'||view.exportDepth>0,
-    viewport:clipToViewport&&width&&height?{minX:0,minY:0,maxX:width,maxY:height-(view.exportFooterHeight||0)}:null});
-  return {...policy,nodeIds:selected.nodeIds,edgeKeys:new Set(policy.edgeKeys),nodePlacements:selected.nodePlacements,
-    edgePlacements:new Map(),collisions:selected.rejected,conflicts:selected.conflicts,unknownGeometry:selected.unknownGeometry};
+function labelViewport(rect) {
+  return rect && rect.maxX > rect.minX && rect.maxY > rect.minY ? rect : null;
 }
-function applyGraphLabels(paint = true, { clipToViewport = true } = {}) {
+function indexNodeHit(item, shape, key, priority, box = shape?.getBBox?.()) {
+  const { x, y, id } = item.getModel();
+  const bounds = box && { minX: box.minX + x, minY: box.minY + y, maxX: box.maxX + x, maxY: box.maxY + y };
+  state.graphView.hitIndex?.put(key + id, bounds, shape, item, priority);
+  return bounds;
+}
+function syncGraphNodeLabel(item, zoom) {
+  state.graphView.syncHidden?.(item);
+  indexNodeHit(item, item.getKeyShape?.(), 'body:', 2);
+  if (item.passive) {
+    const text=item.getContainer().getChildren()[1];
+    indexNodeHit(item,text,'node-text:',1);
+    return;
+  }
+  const result = FundsGraphLabelGeometry.placeNode(item, { zoom });
+  const text = result.bbox && labelShapes(item).find(shape => shape.get('name') === 'text-shape');
+  if (text) {
+    FundsGraphLabelGeometry.useTextLineHit?.(text, graphLabelContext());
+    if (typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.prepareLabel?.(text);
+  }
+  indexNodeHit(item, text, 'node-text:', 1, result.bbox);
+  const { id, x, y } = item.getModel(), box = result.bbox;
+  if (box) state.graphView.clipIndex?.include('node', id, {
+    minX:box.minX+x,maxX:box.maxX+x,minY:box.minY+y,maxY:box.maxY+y,
+  });
+}
+function applyGraphLabels(paint = true, { clipToViewport = true, changed } = {}) {
   const graph = state.graph, view = state.graphView;
   if (!graph || !view.index) return;
-  const autoPaint=graph.get?.('autoPaint')!==false;
-  if(paint)graph.setAutoPaint(false);
+  const autoPaint = graph.get?.('autoPaint') !== false;
+  if (paint) graph.setAutoPaint(false);
   try {
-  // Fit/manual updates already settle the labels now; do not repeat this work
-  // in the 140ms zoom timer while the next drag gesture is in progress.
-  clearTimeout(view.labelTimer);view.labelTimer=null;view.zoomSettling=false;
-  // Older host adapters can reach labels without a prior geometry rebuild.
-  if (!view.nodeItems.size) view.nodeItems = new Map(graph.getNodes().map(n => [n.getModel().id, n]));
-  if (!view.edgeItems.size) view.edgeItems = new Map(graph.getEdges().map(e => [edgeKey(e.getModel()), e]));
-  let index = view.index;
-  if (view.clipResult && !view.exportDepth && view.clipResult.nodeIds.size < index.nodeIds.size) {
-    const ids = new Set(view.clipResult.nodeIds);
-    for (const key of view.clipResult.edgeKeys) {
-      const edge=index.edgeByKey.get(key);
-      if (edge) {ids.add(edge.source);ids.add(edge.target);}
-    }
-    index = FundsGraphView.createIndex({ nodes: [...ids].map(id => view.index.nodeById.get(id)).filter(Boolean),
-      edges: [...view.clipResult.edgeKeys].map(key => view.index.edgeByKey.get(key)).filter(e => e && ids.has(e.source) && ids.has(e.target)) });
-  }
-  for(const item of [...view.nodeItems.values(),...view.edgeItems.values()]) {
-    resetAutoLabelOffset(item); FundsGraphLabelGeometry.plain(item);
-  }
-  for(const item of view.nodeItems.values()) FundsGraphLabelGeometry.placeNode(item,{zoom:graph.getZoom?.()||1});
-  syncGraphEdgeLabels();
-  const requestedPolicy = FundsGraphView.labels(index, { zoom: (graph.getZoom?.() || 1) / view.fitZoom * 0.5,
-    mode: view.exportDepth?'all':view.labelMode, selectedIds: new Set([...(state.graphSelection?.ids || []), ...(!view.exportDepth ? view.previewAccounts || [] : [])]), selectedAccount: view.selectedAccount, hoveredAccount: view.hoveredAccount,
-    selectedEdge: view.selectedEdge, hoveredEdge: !view.exportDepth ? view.hoveredEdge : null, eligibleNodeIds: !view.exportDepth ? view.clipResult?.nodeIds : null });
-  view.policy=avoidGraphLabelCollisions(requestedPolicy,{clipToViewport});
-  const update = (items, previous, desired, changedOnly=false) => {
-    let geometryChanged=false;
-    const keys = new Set([...previous, ...desired]);
-    for (const key of keys) {
-      const item = items.get(key); if (!item) continue;
-      const model = item.getModel(), wanted = desired.has(key);
-      const membershipChanged=wanted!==previous.has(key);
-      if(changedOnly&&!membershipChanged)continue;
-      const canonical = model.fundsLabel ?? model.label ?? '';
-      if (model.fundsLabel === undefined) model.fundsLabel = canonical;
-      let recreated=false,visibilityChanged=false;
-      if ((wanted && model.label !== canonical) || (!wanted && model.label !== undefined)) {
-        if (!wanted && items === view.edgeItems) cacheEdgeLabel(item);
-        // Undefined removes G6's label and background, not merely their paint.
-        model.label = wanted ? canonical : undefined;
-        graph.updateItem(item, { label: model.label });
-        recreated=true;
-        if (wanted && items === view.edgeItems) restoreEdgeLabelPositions([item]);
+    clearTimeout(view.labelTimer); view.labelTimer = null;
+    if (!view.nodeItems.size) for (const n of graph.getNodes()) view.nodeItems.set(n.getModel().id, n);
+    if (!view.edgeItems.size) for (const e of graph.getEdges()) view.edgeItems.set(edgeKey(e.getModel()), e);
+    const zoom = graph.getZoom?.() || 1;
+    applyGraphEdgeDetail();
+    for (const [kind, items, labeled] of [['node', view.nodeItems, view.labeledNodes], ['edge', view.edgeItems, view.labeledEdges]]) {
+      for (const key of changed ? changed[kind] : items.keys()) {
+        const item = items.get(key);
+        if (!item) continue;
+        resetAutoLabelOffset(item);
+        const model = item.getModel();
+        model.fundsLabel ??= model.label ?? '';
+        const label = model.fundsLabel || undefined;
+        if (model.label !== label) graph.updateItem(item, { label });
+        if (label) {
+          labeled.add(key);
+          setLabelShapes(item, true);
+        } else labeled.delete(key);
+        if (kind === 'edge') syncGraphEdgeLabel(item);
+        else syncGraphNodeLabel(item, zoom);
       }
-      if (wanted) {
-        visibilityChanged=setLabelShapes(item, true);
-        if(recreated||membershipChanged||visibilityChanged) {
-          FundsGraphLabelGeometry.plain(item);
-          if(items===view.nodeItems) FundsGraphLabelGeometry.placeNode(item,{zoom:graph.getZoom?.()||1});
-        }
-      }
-      if(items===view.edgeItems&&(recreated||membershipChanged||visibilityChanged)) syncGraphEdgeLabel(item);
-      if(recreated||membershipChanged||visibilityChanged)geometryChanged=true;
     }
-    return geometryChanged;
-  };
-  const nodesChanged=update(view.nodeItems, view.labeledNodes, view.policy.nodeIds);
-  const edgesChanged=update(view.edgeItems, view.labeledEdges, view.policy.edgeKeys);
-  // New labels now have real G6 text/background bounds. Resolve any estimate
-  // mismatch before painting; never repeatedly create rejected labels here.
-  const settled=nodesChanged||edgesChanged?avoidGraphLabelCollisions(requestedPolicy,{clipToViewport}):view.policy;
-  update(view.nodeItems, view.policy.nodeIds, settled.nodeIds,true);
-  update(view.edgeItems, view.policy.edgeKeys, settled.edgeKeys,true);
-  view.policy=settled;
-  renderNodeAnnotations(false);
-  syncGraphDisplayDecorations();
-  const unproject=graphUnprojector();
-  for(const note of annotationList()) {
-    const item=view.nodeItems.get(note.id);if(item)view.clipIndex?.include('node',note.id,graphItemBounds(item,unproject));
-  }
-  for(const [kind,items,keys] of [['node',view.nodeItems,view.policy.nodeIds],['edge',view.edgeItems,view.policy.edgeKeys]]) {
-    for(const key of keys){const item=items.get(key);if(item)view.clipIndex?.include(kind,key,graphItemBounds(item,unproject));}
-  }
-  view.labeledNodes = new Set(view.policy.nodeIds); view.labeledEdges = new Set(view.policy.edgeKeys);
-  for(const item of applyGraphEdgeDetail()||[])syncGraphEdgeLabel(item);
-  refreshSelectedEdgeAppearance();
-  updateGraphViewStatus();
-  } finally {if(paint){graph.setAutoPaint(autoPaint);if(autoPaint)graph.paint();}}
+    view.policy = { nodeIds: view.labeledNodes, edgeKeys: view.labeledEdges };
+    renderNodeAnnotations(false);
+    syncGraphDisplayDecorations();
+    refreshSelectedEdgeAppearance();
+    if (view.clipIndex && clipToViewport) applyGraphViewport();
+    updateGraphViewStatus();
+  } finally { if (paint) { graph.setAutoPaint(autoPaint); if (autoPaint) graph.paint(); } }
 }
 function graphViewportRect(graph = state.graph) {
   if (!graph?.getPointByCanvas) return null;
@@ -1314,8 +1470,12 @@ function graphViewportRect(graph = state.graph) {
   return { minX: Math.min(a.x,b.x), minY: Math.min(a.y,b.y), maxX: Math.max(a.x,b.x), maxY: Math.max(a.y,b.y) };
 }
 function restoreGraphClipping(view = state.graphView) {
-  for (const item of view.clipped) { try { item.getContainer()?.show?.(); } catch (_) { /* disposed graph */ } }
+  view.gpu?.stop();
+  window.FundsGraphViewport?.finishSurface?.(view, false);
+  for (const item of view.clipped) { try { setGraphItemVisible(view, item, true); } catch (_) { /* disposed graph */ } }
+  view.panDeferred = false; view.syncHidden = null;
   view.clipped.clear();
+  view.clipResult = null; view.drawList = null;
 }
 function graphUnprojector() {
   const graph=state.graph;
@@ -1325,10 +1485,10 @@ function graphUnprojector() {
   return (a,b)=>({x:o.x+a*(x.x-o.x)+b*(y.x-o.x),y:o.y+a*(x.y-o.y)+b*(y.y-o.y)});
 }
 function graphItemBounds(item, unproject = graphUnprojector()) {
-  const b=item.getContainer?.()?.getCanvasBBox?.(), graph=state.graph;
+  state.graphView.syncHidden?.(item);
+  const b=item.getContainer?.()?.getCanvasBBox?.();
   if (!b || !unproject || ![b.minX,b.minY,b.maxX,b.maxY].every(Number.isFinite)) return null;
-  const points=[unproject(b.minX,b.minY),unproject(b.minX,b.maxY),unproject(b.maxX,b.minY),unproject(b.maxX,b.maxY)];
-  return {minX:Math.min(...points.map(p=>p.x)),minY:Math.min(...points.map(p=>p.y)),maxX:Math.max(...points.map(p=>p.x)),maxY:Math.max(...points.map(p=>p.y))};
+  return graphRouteWorldBounds(b, unproject);
 }
 function graphIndexedBounds(item, kind, unproject) {
   const actual=graphItemBounds(item,unproject), label=graphLabelBounds(item,kind,false);
@@ -1344,6 +1504,7 @@ function graphWorkspaceBounds(includeHiddenLabels=true) {
   if(!graph || !inverse)return null;
   let bounds=null;
   for(const [items,kind] of [[graph.getNodes(),'node'],[graph.getEdges(),'edge']])for(const item of items) {
+    state.graphView.syncHidden?.(item);
     const boxes=includeHiddenLabels?[graphIndexedBounds(item,kind,inverse)]:[
       item.getKeyShape?.()?.getCanvasBBox?.(),
       ...(item.getModel().label!==undefined?labelShapes(item).filter(shape=>shape.get('visible')!==false).map(shape=>shape.getCanvasBBox?.()):[])
@@ -1380,43 +1541,161 @@ function paintWorkspaceResize(graph) {
   try {canvas._clearFrame();canvas._drawAll();return true;}
   catch (_) {graph.paint?.();return false;}
 }
-function rebuildGraphViewport() {
+function graphMinimapNode(item) {
+  const m = item.getModel();
+  return {id:m.id,x:m.x,y:m.y,size:m.size,isMain:m.data?.is_main===1};
+}
+function rebuildGraphViewport({ labelsReady = false, retained, changed } = {}) {
   const graph = state.graph, view = state.graphView;
   if (!graph) return;
-  renderNodeAnnotations(false);
-  view.nodeItems = new Map(graph.getNodes().map(n => [n.getModel().id,n]));
-  view.edgeItems = new Map(graph.getEdges().map(e => [edgeKey(e.getModel()),e]));
+  // renderGraph has just populated both maps from this generation. Other
+  // callers can replace G6 items without going through that render.
+  if (!labelsReady || !view.nodeItems.size) view.nodeItems = new Map(graph.getNodes().map(n => [n.getModel().id,n]));
+  if (!labelsReady || !view.edgeItems.size) view.edgeItems = new Map(graph.getEdges().map(e => [edgeKey(e.getModel()),e]));
+  view.drawList = null;
+  view.hitIndex?.setNodeOrder(graph.get?.('nodeGroup')?.getChildren?.());
+  view.hitIndex?.setEdgeOrder?.(graph.get?.('edgeGroup')?.getChildren?.());
+  if (!labelsReady) renderNodeAnnotations(false);
   const unproject=graphUnprojector();
-  const nodes = [...view.nodeItems.values()].map(n => { const m=n.getModel(); return {id:m.id,x:m.x,y:m.y,size:m.size,isMain:m.data?.is_main===1,bounds:graphIndexedBounds(n,'node',unproject)}; });
-  const edges = [...view.edgeItems.values()].map(e => {const m=e.getModel();return {source:m.source,target:m.target,
-    controlPoints:m.controlPoints,bounds:graphIndexedBounds(e,'edge',unproject),...state.edgeSnapshotLabels[edgeKey(m)]};});
-  view.clipIndex = typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.build({nodes,edges});
+  const measureNode=n=>({...graphMinimapNode(n),bounds:graphItemBounds(n,unproject)});
+  const measureEdge=(key,e)=>{
+    const m = e.getModel();
+    return {source:m.source,target:m.target,controlPoints:m.controlPoints,bounds:graphItemBounds(e,unproject),
+      labelBounds:view.edgeLabelGeometry.get(key)?.bounds,...state.edgeSnapshotLabels[key]};
+  };
+  let nodes;
+  if (changed && retained?.clip?.patch && !view.exportDepth && !annotationList().length) {
+    const deltaNodes=[], deltaEdges=[];
+    for (const id of changed.node) {
+      const item=view.nodeItems.get(id);
+      if (item) deltaNodes.push(measureNode(item));
+    }
+    for (const key of changed.edge) {
+      const item=view.edgeItems.get(key);
+      if (item) deltaEdges.push(measureEdge(key,item));
+    }
+    view.clipIndex=retained.clip;
+    view.clipIndex.patch(deltaNodes,deltaEdges,id=>view.nodeItems.get(id)?.getModel(),
+      changed.removedNodes,changed.removedEdges);
+    if (minimapExpanded) nodes=graph.getNodes().map(graphMinimapNode);
+  } else {
+    if (window.FundsGraphViewport?.prepareItem && view.nodeItems.size >= 8000) {
+      // Stream measured extents directly into the packed index. Do not
+      // keep a second scene of boxes or seed a closed minimap.
+      view.clipIndex = FundsGraphViewport.build({live: {
+        nodes:view.nodeItems, edges:view.edgeItems, measureNode, measureEdge,
+      }});
+      if (minimapExpanded) nodes=graph.getNodes().map(graphMinimapNode);
+    } else {
+      nodes=Array.from(view.nodeItems.values(),measureNode);
+      const edges=Array.from(view.edgeItems,([key,e])=>measureEdge(key,e));
+      view.clipIndex = typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.build({nodes,edges});
+    }
+  }
   view.clipResult = null;
-  state.minimap?.setData({nodes});
-  applyGraphViewport(false);
+  if (view.nodeItems.size >= 8000 && !view.gpu && window.FundsGraphGPU && G6.version === '4.8.19') {
+    let previewDirections = false;
+    view.gpu = FundsGraphGPU.create(graph,
+      () => graph === state.graph && view === state.graphView && !graph.destroyed && !view.exportDepth,
+      requireFull => graphCameraInteractionAllowed() && !state.graphSelection?.hasPointer?.()
+        && view.nodeItems.size>=8000 && !view.surfacePan && (view.drawnNodes>=8000 || graph.getZoom()>.1) && (!requireFull || !view.clipped.size),
+      (scale,dx,dy,matrix,local) => {
+        state.graphSelection?.positionHalo?.(scale,dx,dy);
+        const zoom = matrix && matrix[0]*scale;
+        let items;
+        if (view.clipIndex && (local ? zoom>=.1 : zoom>=.14 && scale>2)) {
+          const x = matrix[6]*scale+dx, y = matrix[7]*scale+dy;
+          items = view.clipIndex.query({minX:-x/zoom,minY:-y/zoom,
+            maxX:(graph.getWidth()-x)/zoom,maxY:(graph.getHeight()-y)/zoom},120/zoom);
+          items.localDirections = zoom>=.35 && view.edgeDensityMode && items.nodeIds.size<=80;
+        }
+        if (previewDirections || items?.localDirections) applyGraphEdgeDetail([],items);
+        previewDirections = !!items?.localDirections;
+        if (!items) return null;
+        const groups=new Set();
+        for (const key of items.edgeKeys) groups.add(view.edgeItems.get(key)?.getContainer());
+        for (const id of items.nodeIds) groups.add(view.nodeItems.get(id)?.getContainer());
+        return groups;
+      },
+      matrix => FundsGraphViewport.commitZoom(graph,view,matrix,
+        () => graph===state.graph && view===state.graphView && !graph.destroyed));
+  }
+  // Link while the initial graph settles. Never block a drag waiting for
+  // shader compilation on implementations with parallel linking.
+  if (view.index?.incidentEdges?.maxDegree>=512) view.gpu?.prepareFan?.();
+  view.minimapDirty = !nodes;
+  if (nodes) state.minimap?.setData({nodes});
+  applyGraphViewport();
   state.graphSelection?.refresh();
+}
+function setGraphItemVisible(view, item, visible) {
+  if (!item) return false;
+  const group = item.getContainer?.(), clipped = view.clipped.has(item);
+  if (visible) {
+    if (!clipped && group?.get?.('visible') !== false) return false;
+    view.syncHidden?.(item);
+    if (view.panDeferred) group?.applyMatrix?.(group.get('parent').getTotalMatrix());
+    group?.show?.();
+    view.clipped.delete(item);
+  } else {
+    if (clipped) return false;
+    group?.hide?.();
+    view.clipped.add(item);
+  }
+  return true;
 }
 function applyGraphViewport(labels = false) {
   const graph = state.graph, view = state.graphView;
   if (!graph || !view.clipIndex || view.exportDepth) return;
-  const rect = graphViewportRect(graph), padding=120/(graph.getZoom()||1);
-  const full=view.clipIndex.containsAll(rect,padding);
-  if(full && view.clipResult?.full) { state.minimap?.setViewport(rect); return; }
-  const result=full ? {nodeIds:view.index.nodeIds,edgeKeys:view.index.edgeKeys,full:true} : view.clipIndex.query(rect,padding);
+  const rect = graphViewportRect(graph), zoom = graph.getZoom() || 1, padding = 120 / zoom;
   const autoPaint=graph.get?.('autoPaint')!==false;
   graph.setAutoPaint(false);
   let changed=false;
-  const show = (item, visible) => {
-    const group=item.getContainer?.();
-    if (visible) { if (view.clipped.has(item) || group?.get?.('visible') === false) {group?.show?.();changed=true;} view.clipped.delete(item); }
-    else { if (!view.clipped.has(item)) {group?.hide?.();changed=true;} view.clipped.add(item); }
-  };
-  for (const [id,item] of view.nodeItems) show(item,result.nodeIds.has(id));
-  for (const [key,item] of view.edgeItems) show(item,result.edgeKeys.has(key));
-  view.clipResult=result; view.drawnNodes=result.nodeIds.size; view.drawnEdges=result.edgeKeys.size;
-  state.minimap?.setViewport(rect);
-  graph.setAutoPaint(autoPaint);
-  if (labels) applyGraphLabels(autoPaint); else if (changed&&autoPaint) graph.paint();
+  try {
+    if (annotationList().length && view.annotationZoom !== zoom) {
+      renderNodeAnnotations(false);
+      changed = true;
+    }
+    // During a captured translation the 120px overscan remains a conservative
+    // superset until the camera consumes most of that band. Geometry changes
+    // and scale changes always invalidate the reuse.
+    const last = view.clipResult;
+    if (view.panDeferred && rect && last?.rect && last.zoom === zoom && last.version === view.clipIndex.version
+      && Math.abs(rect.minX - last.rect.minX) <= padding * .75 && Math.abs(rect.minY - last.rect.minY) <= padding * .75
+      && Math.abs(rect.maxX - last.rect.maxX) <= padding * .75 && Math.abs(rect.maxY - last.rect.maxY) <= padding * .75) {
+      view.viewportRect = labelViewport(rect);
+      state.minimap?.setViewport(rect);
+      return;
+    }
+    const full = view.clipIndex.containsAll(rect,padding);
+    const result = full ? {nodeIds:view.index.nodeIds,edgeKeys:view.index.edgeKeys,full:true} : view.clipIndex.query(rect,padding);
+    const previous = view.clipResult;
+    if (full) {
+      for (const item of view.clipped) changed = setGraphItemVisible(view, item, true) || changed;
+    } else for (const [items, before, after] of [[view.nodeItems, previous?.nodeIds, result.nodeIds], [view.edgeItems, previous?.edgeKeys, result.edgeKeys]]) {
+      if (!before) {
+        for (const [id, item] of items) changed = setGraphItemVisible(view, item, after.has(id)) || changed;
+      } else {
+        for (const id of before) if (!after.has(id)) changed = setGraphItemVisible(view, items.get(id), false) || changed;
+        for (const id of after) if (!before.has(id)) changed = setGraphItemVisible(view, items.get(id), true) || changed;
+      }
+    }
+    if (changed) view.drawList = null;
+    result.rect = rect; result.zoom = zoom; result.version = view.clipIndex.version;
+    result.localDirections = !full && view.index.edgeKeys.size > 1000 && zoom >= .35
+      && result.nodeIds.size <= 80;
+    view.clipResult=result; view.drawnNodes=result.nodeIds.size; view.drawnEdges=result.edgeKeys.size;
+    if (result.localDirections || previous?.localDirections) {
+      applyGraphEdgeDetail();
+      changed = true;
+    }
+    view.viewportRect = labelViewport(rect);
+    if (labels) applyGraphLabels(false);
+    state.minimap?.setViewport(rect);
+  } finally {
+    graph.setAutoPaint(autoPaint);
+    if (autoPaint && (changed || labels)) graph.paint();
+  }
 }
 function scheduleGraphViewport() {
   const graph=state.graph,view=state.graphView,context=caseContext(),revision=view.revision;
@@ -1427,15 +1706,13 @@ function scheduleGraphViewport() {
     applyGraphViewport();
   });
 }
-function scheduleGraphLabels(zoom = false) {
+function scheduleGraphLabels() {
   const graph = state.graph, view = state.graphView, context = caseContext(), revision = view.revision;
-  if (zoom) view.zoomSettling = true;
   clearTimeout(view.labelTimer);
-  // Coalesce LOD work until wheel input settles; culling remains RAF-driven.
   view.labelTimer = setTimeout(() => {
     if (view !== state.graphView || graph !== state.graph || revision !== view.revision || !isCurrentCase(context)) return;
-    view.zoomSettling = false; applyGraphViewport(); applyGraphLabels();
-  }, view.zoomSettling ? 140 : 0);
+    applyGraphLabels();
+  }, 0);
 }
 function neighborhoodBlocker(ignoreHistory = false) {
   const context = caseContext(), camera = graphLocationBlocker(ignoreHistory);
@@ -1464,7 +1741,7 @@ function installNeighborhood() {
       const neighbors = adjacent.get(view.root) || new Set();
       return { binding: JSON.stringify(caseContext()), ready: !!state.caseId && !!state.graph && !state.graphLoading,
         revision: view.revision, source, graph: source, presentation: state.presentation, accounts,
-        applied: { root: view.visibleIds ? view.root || '' : '', name: accounts.find(node => node.account === view.root)?.name || '',
+        applied: { root: view.visibleIds ? view.root || '' : '', name: view.root ? accounts.find(node => node.account === view.root)?.name || '' : '',
           direction: view.direction, nodes: view.index?.nodeIds.size || 0, edges: view.index?.edgeKeys.size || 0,
           expanded: view.visibleIds ? [...neighbors].filter(id => view.visibleIds.has(id)).length : 0,
           remaining: view.visibleIds ? [...neighbors].filter(id => !view.visibleIds.has(id)).length : 0, totalNeighbors: neighbors.size } };
@@ -1567,7 +1844,7 @@ function navigateMinimap(graph, point, interaction) {
   if (interaction?.kind === 'drag') {
     const c = $('#graphContainer'), p = graph.getCanvasByPoint(point.x, point.y);
     graph.translate(c.clientWidth / 2 - p.x, c.clientHeight / 2 - p.y);
-    applyGraphViewport(); scheduleGraphLabels(); return;
+    applyGraphViewport(); return;
   }
   if (!state.graphCamera?.focus) return;
   const token = { graph, view: state.graphView, revision: state.graphView.revision, context: caseContext() };
@@ -1591,13 +1868,13 @@ function navigateMinimap(graph, point, interaction) {
     onFinish: () => {
       if (activeMinimapNavigation !== token) return;
       clearMinimapNavigationFeedback(token);
-      if (currentMinimapNavigation(token)) { scheduleGraphViewport(); scheduleGraphLabels(); state.graphSelection?.refresh(); }
+      if (currentMinimapNavigation(token)) { scheduleGraphViewport(); state.graphSelection?.refresh(); }
     }
   });
 }
 /* Navigation chrome owns display preference only, never canvas facts/history. */
-function syncMinimapNavigation() {
-  minimapNavigation?.sync();
+function syncMinimapNavigation(controlsOnly = false) {
+  minimapNavigation?.sync({controlsOnly: controlsOnly === true});
   state.minimap?.setEnabled?.(minimapExpanded && graphCameraInteractionAllowed());
   if (activeMinimapNavigation && !currentMinimapNavigation(activeMinimapNavigation)) state.graphCamera?.cancelFocus?.('minimap-unavailable');
 }
@@ -1607,10 +1884,15 @@ function bindMinimapNavigation() {
   minimapNavigation = window.FundsMinimapNavigation.create({
     document, storage: preferenceStorage,
     getState: () => ({ loading: state.graphLoading, busy: !graphCameraInteractionAllowed(),
-      hasNodes: !!state.graphView.nodeItems.size, zoom: state.graph?.getZoom?.(),
+      hasNodes: !!state.graphView.nodeItems.size, zoom: state.graph?.getZoom?.(), minZoom: state.graph?.get?.('minZoom'),
       status: state.minimap?.getStatus?.().state || 'empty' }),
     onExpandedChange: expanded => {
       minimapExpanded = expanded;
+      if (expanded && state.graphView.minimapDirty && state.graph && state.minimap) {
+        state.graphView.minimapDirty = false;
+        state.minimap.setData({ nodes:state.graph.getNodes().map(graphMinimapNode) });
+        state.minimap.setViewport(graphViewportRect());
+      }
       state.minimap?.cancelNavigation?.();
       state.minimap?.setEnabled?.(expanded && graphCameraInteractionAllowed());
       state.graphCamera?.cancelFocus?.('minimap-chrome');
@@ -1635,20 +1917,20 @@ function bindMinimapNavigation() {
       const delta={left:[100,0],right:[-100,0],up:[0,100],down:[0,-100]}[direction];
       if (!delta) return false;
       state.graphCamera?.resize(); state.graphCamera?.cancelComposition?.();
-      state.graph.translate(...delta); scheduleGraphViewport(); scheduleGraphLabels(); return true;
+      state.graph.translate(...delta); scheduleGraphViewport(); return true;
     },
   });
   syncMinimapNavigation();
 }
 
 function initGraph() {
+  state.graphView.gpu?.dispose(); state.graphView.gpu = null;
   state.graphCamera?.resize();
   const chromeOffset = state.graphCamera?.getOffset();
   const chromeTransform = state.graphCamera?.getTransform?.();
   state.graphCamera?.destroy();
   cancelGraphLayout();
   releaseIdleGraphLayoutWorker();
-  revokeZoomOptimization();
   if (typeof G6 === 'undefined') {
     toast('图谱引擎 G6 未加载（vendor/g6.min.js 缺失），图谱功能不可用', 'err');
     return;
@@ -1665,20 +1947,30 @@ function initGraph() {
   state.graphResizeObserver?.disconnect();
   if (state.graphResizeHandler) window.removeEventListener('resize', state.graphResizeHandler);
   const c = $('#graphContainer');
+  const nativeNodeDrag = typeof FundsGraphSelection === 'undefined';
+  // G6 4.8.19 adds an anonymous document listener on every behaviour bind.
+  // Its unbind removes only graph events. Keep the graph-local bindings and
+  // reset modifier keys in this graph's disposable visibility handler below.
+  const localBinding = G6.version === '4.8.19' ? {
+    bind(owner) {
+      this.graph = owner;
+      if (this.type === 'drag-canvas') owner.get('canvas').set('draggable', true);
+      for (const [name, callback] of Object.entries(this.events || {})) owner.on(name, callback);
+    },
+  } : {};
   const graph = new G6.Graph({
     container: c,
     width: c.clientWidth || 900,
     height: c.clientHeight || 600,
-    // Revoke G6's deferred optimization before replacing any graph items.
     modes: { default: [
-      { type: 'drag-canvas', enableOptimize: true, shouldBegin: () => graphCameraInteractionAllowed() },
-      { type: 'zoom-canvas', enableOptimize: true, optimizeZoom: 0.001, shouldBegin: () => graphCameraInteractionAllowed() },
-      ...(typeof FundsGraphSelection === 'undefined' ? [{type:'drag-node',shouldBegin:()=>!layoutJob&&!state.graphLoading&&!window.FundsCanvasEditor?.history.status().busy}] : []),
+      { ...localBinding, type: 'drag-canvas', shouldBegin: () => graphCameraInteractionAllowed() },
+      { ...localBinding, type: 'zoom-canvas', shouldBegin: () => graphCameraInteractionAllowed() },
+      ...(nativeNodeDrag ? [{...localBinding,type:'drag-node',shouldBegin:()=>!layoutJob&&!state.graphLoading&&!window.FundsCanvasEditor?.history.status().busy}] : []),
     ] },
     plugins: [],
     fitView: false,
     animate: false,
-    minZoom: 0.02,
+    minZoom: 0.0001,
     maxZoom: 4,
     defaultNode: {
       type: 'circle', size: 32,
@@ -1692,7 +1984,7 @@ function initGraph() {
       type: 'quadratic',
       style: {
         stroke: '#7f8b99', lineWidth: 1.4,
-        endArrow: { path: 'M 0,0 L 10,5 L 10,-5 Z', fill: '#7f8b99' },
+        endArrow: graphArrow(),
       },
       labelCfg: {
         autoRotate: false,
@@ -1702,7 +1994,35 @@ function initGraph() {
     nodeStateStyles: { selected: { stroke: graphPalette().selection, lineWidth: 3 }, recent: { lineDash: [4, 3] } },
     edgeStateStyles: { selected: { stroke: '#f5a623' } },
   });
+  if (G6.version==='4.8.19' && window.FundsGraphScene) {
+    window.FundsGraphScene.install(graph,(kind,m)=>{
+      const view=state.graphView, p=state.presentation;
+      if (view.index?.nodeIds?.size<8000 || !view.index || !m.label || view.exportDepth || graph!==state.graph) return false;
+      if (kind==='node') return m.type==='circle' && Number.isFinite(m.size) && !m.data?.is_main && !m.data?.is_same_name
+        && !p.nodeStyles[m.id] && !p.nodeLabels[m.id] && !view.traceDotNodes?.has(m.id);
+      if (kind!=='edge' || m.type!=='quadratic' || m.curvePolicy!=='compact-arc' || m.style.endArrow!==false
+        || m.controlPoints?.length!==1 || m.source===m.target || view.amountWidths || m.data?.kind==='source_ledger') return false;
+      const k=edgeKey(m);
+      return !p.edgeStyles[k] && !p.edgeLabels[k] && !view.mirrorDotEdges?.has(k)
+        && !Number.isFinite(state.edgeLabelPos[k]) && !(state.edgeSnapshotLabels[k]?.manual!==false && Number.isFinite(state.edgeSnapshotLabels[k]?.lx));
+    },graphLabelContext());
+  }
+  // G6 deletes position/path keys in its state snapshots. Compact their
+  // dictionary storage at creation, before a large scene promotes it into
+  // old space. Every item retains its own writable base for deselection.
+  graph.on('afteradditem', ({item}) => {
+    if (item.passive) return;
+    if (G6.version === '4.8.19' && state.graphView.index?.nodeIds?.size >= 8000) {
+      window.FundsGraphViewport?.prepareItem?.(item);
+    }
+    const origin = item.get?.('originStyle');
+    if (!origin) return;
+    for (const key of ['text-shape', 'circle-keyShape', 'edge-shape']) {
+      if (origin[key]) origin[key] = { ...origin[key] };
+    }
+  });
   state.graph = graph;
+  installGraphLabelPicking(graph);
   const mini = $('#graphMinimap');
   if (mini?.getContext && typeof FundsGraphMinimap !== 'undefined') {
     state.minimap = FundsGraphMinimap.create({ canvas: mini,
@@ -1717,25 +2037,28 @@ function initGraph() {
       onNavigate: (point, interaction) => navigateMinimap(graph, point, interaction) });
     syncMinimapNavigation();
   }
-  graph.on('viewportchange', event => {
+  graph.on('viewportchange', () => {
     if (state.graph !== graph) return;
+    state.graphView.gpu?.invalidate();
+    window.FundsGraphViewport?.finishSurface?.(state.graphView, false);
     syncMinimapNavigation();
     clearGraphLocateFeedback();
     clearGraphHover();
-    scheduleGraphViewport();
-    if (event.action === 'zoom') scheduleGraphLabels(true);
+    // The camera matrix and the labels drawn with it belong to the same
+    // frame. Programmatic batches do this once after their final matrix.
+    if (graph.get?.('autoPaint') !== false) applyGraphViewport();
   });
   graph.on('wheelzoom', () => graphMetric('viewport', { action: 'zoom' }));
-  graph.on('node:mouseenter', event => hoverGraphItem('node', event.item));
-  graph.on('edge:mouseenter', event => hoverGraphItem('edge', event.item));
-  graph.on('node:mouseleave', event => { if (state.graph === graph && !event.item?.destroyed && state.graphView.hoveredAccount === event.item?.getModel?.().id) clearGraphHover(); });
-  graph.on('edge:mouseleave', event => { if (state.graph === graph && event.item && !event.item.destroyed && state.graphView.hoveredEdge === edgeKey(event.item.getModel())) clearGraphHover(); });
+  graph.on('mousemove', event => updateGraphHover(graph, event));
   const leaveGraph = () => { if (state.graph === graph) clearGraphHover(); };
   c.addEventListener('pointerleave', leaveGraph);
+  window.addEventListener('blur', leaveGraph);
+  state.graphDisposers.push(() => window.removeEventListener('blur', leaveGraph));
   state.graphDisposers.push(() => c.removeEventListener('pointerleave', leaveGraph));
   graph.on('node:dblclick', event => {
+    if (TRACE_NODE_DOT_SHAPES.includes(event.target?.get?.('name')) || state.graphSelection?.status?.().dragging) return;
     const source = event.originalEvent || event;
-    if (!source.ctrlKey && !source.metaKey) exploreNeighborhood(event.item.getModel().id);
+    if ((source.button == null || source.button === 0) && !source.ctrlKey && !source.metaKey) exploreNeighborhood(event.item.getModel().id);
   });
   initGraphSelection(graph, c);
   state.graphDisposers.push(installAnnotationDrag(c, graph));
@@ -1752,7 +2075,7 @@ function initGraph() {
     if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   graph.on('edge:click', ev => {
-    if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
+    if(layoutJob||state.graphLoading||state.graphView.edgeGesture?.moved||state.graphSelection?.status?.().dragging||window.FundsCanvasEditor?.history.status().busy)return;
     const source = ev.originalEvent || ev;
     if (source.button != null && source.button !== 0) return;
     if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {
@@ -1770,23 +2093,31 @@ function initGraph() {
       return;
     }
     c.focus?.({ preventScroll: true });
-    closeDrawer(false); selectItem(ev.item); refreshSelectedEdgeAppearance();
+    foregroundGraphItem(ev.item);
+    closeDrawer(false); selectItem(ev.item);
   });
-  // 拖拽节点后立即保存位置，后续刷新/上图不会把节点弹回原位
-  graph.on('node:dragstart', () => {captureEdgeLabelRatios();cancelGraphLayout();});
-  graph.on('node:mousedown', () => {if(!layoutJob&&!window.FundsCanvasEditor?.history.status().busy)cancelGraphLayout();});
-  graph.on('node:drag', event => { refreshGraphRoutesAndLabels(event.item?.getEdges?.()); graphMetric('node-drag'); });
-  graph.on('dragnodeend', () => { refreshGraphRoutesAndLabels(); restoreEdgeLabelPositions();savePositions(); rebuildGraphViewport(); scheduleGraphLabels(); graphMetric('node-drag'); });
+  // G6 emits raw drag events even without its drag-node behavior. They
+  // can outlive pointer capture. Only the installed mover may update geometry.
+  if (nativeNodeDrag) {
+    graph.on('node:dragstart', () => { captureEdgeLabelRatios(); cancelGraphLayout(); });
+    graph.on('node:drag', event => {
+      if (!event.item) return;
+      refreshDraggedGraphGeometry([event.item]);
+      graphMetric('node-drag');
+    });
+    graph.on('dragnodeend', () => { refreshGraphRoutesAndLabels(); restoreEdgeLabelPositions();savePositions(); rebuildGraphViewport(); scheduleGraphLabels(); graphMetric('node-drag'); });
+    graph.on('node:dragend', () => savePositions());
+  }
+  graph.on('node:mousedown', () => { if (!layoutJob) cancelGraphImageExport?.(); });
   graph.on('canvas:drag', () => graphMetric('canvas-drag'));
-  graph.on('canvas:dragend', () => { scheduleGraphLabels(); graphMetric('canvas-drag'); });
-  graph.on('node:dragend', () => savePositions());
+  graph.on('canvas:dragend', () => graphMetric('canvas-drag'));
   if (!state.graphSelection) graph.on('canvas:click', () => { if (_selItem) closeDrawer(); });
   initEdgeLabelDrag(graph);
   initEdgeBendDrag(graph);
   state.graphCamera = window.FundsWorkspaceCamera.create({
     container: c, graph, initialOffset: chromeOffset, initialTransform: chromeTransform,
     isCurrent: () => state.graph === graph,
-    isSuspended: () => !!state.graphView.exportDepth,
+    isSuspended: () => !!state.graphView.exportDepth || !!state.graphSelection?.status?.().preview,
     canCompose: () => !state.graphLoading&&!layoutJob&&!window.FundsCanvasEditor?.history?.status?.().busy,
     getContentBounds: graphWorkspaceBounds,
     getVisibilityBounds: () => graphWorkspaceBounds(false),
@@ -1802,7 +2133,12 @@ function initGraph() {
   const interruptCamera = () => interruptGraphCamera(graph);
   for(const type of ['pointerdown','wheel'])c.addEventListener(type,interruptCamera,{capture:true,passive:true});
   state.graphDisposers.push(()=>{for(const type of ['pointerdown','wheel'])c.removeEventListener(type,interruptCamera,true);});
-  const hideLocateFeedback = () => { if (document.hidden) { clearGraphLocateFeedback(); clearGraphHover(); } };
+  const hideLocateFeedback = () => {
+    if (localBinding.bind) {
+      for (const behavior of graph.get('modeController')?.currentBehaves || []) behavior.keydown = false;
+    }
+    if (document.hidden) { clearGraphLocateFeedback(); clearGraphHover(); }
+  };
   document.addEventListener('visibilitychange', hideLocateFeedback);
   state.graphDisposers.push(() => document.removeEventListener('visibilitychange', hideLocateFeedback));
   const resize = () => state.graphCamera?.resize();
@@ -1810,44 +2146,120 @@ function initGraph() {
   else { state.graphResizeHandler = resize; window.addEventListener('resize', resize); }
 }
 
+function foregroundGraphItem(item) {
+  const group = item.getContainer?.();
+  if (!group?.toFront || group.get?.('parent')?.getChildren?.().at(-1) === group) return;
+  // Keep the typed G6 layers intact: a relationship can cover another
+  // relationship, but must never be promoted over the account layer.
+  group.toFront();
+  const slice = state.graphView.drawList;
+  if (slice) {
+    const list = item.getModel().source ? slice.visibleEdges : slice.visibleNodes;
+    const i = list.indexOf(group);
+    if (i >= 0) list.push(...list.splice(i, 1));
+  }
+  if (item.getModel().source) state.graphView.hitIndex?.edgeToFront?.(group);
+  else state.graphView.hitIndex?.nodeToFront(group);
+  if (state.graph.get?.('autoPaint') !== false) state.graph.paint();
+}
+
+function finishGraphPan(graph) {
+  const view=state.graphView;
+  window.FundsGraphViewport?.settlePan?.(view,()=>graph===state.graph && view===state.graphView && !graph.destroyed);
+}
+
 function initGraphSelection(graph = state.graph, c = $('#graphContainer')) {
   if (typeof FundsGraphSelection !== 'undefined') {
     const context = caseContext();
+    let movingBends = [];
     state.graphSelection = FundsGraphSelection.create({ graph, container: c, context, selectionColor: () => graphPalette().selection,
       isCurrent: binding => graph === state.graph && isCurrentCase(binding) && !state.graphLoading,
       canInteract: () => !layoutJob&&!window.FundsCanvasEditor?.history.status().busy,
+      otherEditActive: () => !!(state.graphView.edgeGesture || cancelAnnotationDrag),
+      canDrag: event => !TRACE_NODE_DOT_SHAPES.includes(event.target?.get?.('name')),
+      onPanStart: () => { interruptGraphCamera(graph); clearGraphHover(); },
+      translatePan: (dx, dy) => {
+        if (G6.version === '4.8.19' && window.FundsGraphViewport?.translateSurface?.(graph,state.graphView,dx,dy)) return;
+        const move = () => graph.translate(dx, dy);
+        return G6.version === '4.8.19' && window.FundsGraphViewport?.pan
+          ? FundsGraphViewport.pan(graph, state.graphView, move) : move();
+      },
+      onPanEnd: () => finishGraphPan(graph),
+      onForeground: foregroundGraphItem,
       onChange: ({ ids }) => {
         closeDrawer(false);
         state.graphView.previewAccounts?.clear();
         state.graphView.selectedAccount = ids.size <= 10 ? [...ids].at(-1) || null : null;
-        scheduleGraphLabels(); updateGraphViewStatus();
+        applyGraphEdgeDetail(); updateGraphViewStatus();
       },
-      onMoveStart: () => {
+      onMoveStart: ({ ids }) => {
         clearGraphHover();
-        cancelGraphLayout(); captureEdgeLabelRatios();
-        window.dispatchEvent(new CustomEvent('funds:selection-drag-start'));
+        c.classList.add('graph-node-moving');
+        cancelGraphLayout({notify:false});
+        // Live automatic labels need no ratios. Resolve legacy saved positions
+        // only on the incident edges involved in this gesture.
+        const incident = new Set();
+        for (const id of ids) for (const key of state.graphView.index?.incidentEdges.get(id) || []) incident.add(key);
+        const view = state.graphView;
+        view.fanPivot = ids.size === 1 && incident.size >= 512 ? graph.findById(ids.values().next().value)?.getModel() : null;
+        if (ids.size === 1 && incident.size <= 8 && view.drawnNodes >= 8000 && graph.getZoom() <= .1) {
+          const groups = [...incident].map(key => view.edgeItems.get(key)?.getContainer());
+          groups.push(graph.findById(ids.values().next().value)?.getContainer());
+          if (groups.every(Boolean)) view.overviewMove = {groups, gpu:view.gpu};
+        }
+        captureEdgeLabelRatios(incident);
+        movingBends = selectedBends(ids);
+        window.dispatchEvent(new CustomEvent('funds:selection-drag-start', { detail: { ids } }));
       },
-      onBeforeMove: ({ ids, dx, dy }) => translateSelectedBends(ids, dx, dy),
-      onAfterMove: ({ ids }) => {
-        const edges=new Set();
-        for(const id of ids)for(const edge of graph.findById(id)?.getEdges?.()||[])edges.add(edge);
-        refreshGraphRoutesAndLabels([...edges]);
+      onBeforeMove: ({ offsetX, offsetY }) => {
+        for (const { key, item, start } of movingBends) {
+          const moved = start.map(p => ({ x: p.x + offsetX, y: p.y + offsetY }));
+          state.edgeBendPos[key] = moved;
+          item.getModel().controlPoints = moved;
+        }
+      },
+      onSceneMove: ({ restored }) => {
+        if (restored) state.graphCamera?.resume();
+        applyGraphViewport();
+      },
+      ownsMove: () => {
+        const move=state.graphView.overviewMove;
+        return !!move?.image && !move.rejected && !state.graphView.exportDepth;
+      },
+      onAfterMove: ({ ids, preview, edges }) => {
+        if (preview || moveHeldOverview(graph,edges)) return;
+        refreshDraggedGraphGeometry([...ids].map(id => graph.findById(id)).filter(Boolean), { movingEdges:edges });
       },
       onMoveEnd: result => {
+        c.classList.remove('graph-node-moving');
+        const move = state.graphView.overviewMove;
+        move?.gpu?.release(move);
+        state.graphView.overviewMove = null;
+        state.graphView.gpu?.parkFan?.(); state.graphView.fanPivot=null;
+        const settledArcs = state.graphView.movingArcs;
+        state.graphView.movingArcs = null;
+        if (move?.image) for (const group of move.groups) group.onCanvasChange('matrix');
+        movingBends = [];
         try {
-          if (result.moved || result.cancelled) {
-            refreshGraphRoutesAndLabels(); restoreEdgeLabelPositions();
+          if (result.moved || move?.deferred || settledArcs || (result.cancelled && !result.preview)) {
+            const moved = [...result.ids].map(id => graph.findById(id)).filter(Boolean);
+            const edges = refreshDraggedGraphGeometry(moved, { restoreLabels:true, settledArcs });
             try {
               if(result.committed&&!result.cancelled) {
-                const eligibleKeys=new Set();
-                for(const id of result.ids)for(const edge of graph.findById(id)?.getEdges?.()||[])eligibleKeys.add(edgeKey(edge.getModel()));
+                const eligibleKeys=new Set([...edges].map(edge => edgeKey(edge.getModel())));
                 if(eligibleKeys.size)improveGraphRoutes({fit:false,eligibleKeys});
               }
             } catch(_) {
               state.graphView.routeQuality={accepted:false,reason:'route-error'};
               toast('节点已移动，连线路径优化未完成，可重新布局后重试。','err');
             } finally {
-              savePositions(); rebuildGraphViewport(); scheduleGraphLabels(); graphMetric('node-drag');
+              savePositions(moved, edges);
+              if (!minimapExpanded && state.graphView.nodeItems.size >= 8000) state.graphView.minimapDirty = true;
+              else if (state.minimap) {
+                state.minimap.setData({nodes:graph.getNodes().map(graphMinimapNode)});
+                state.minimap.setViewport(graphViewportRect(graph));
+              }
+              graphMetric('node-drag');
             }
           }
         } finally {
@@ -1858,22 +2270,44 @@ function initGraphSelection(graph = state.graph, c = $('#graphContainer')) {
   }
 }
 
+// With a captured pointer and fixed full-view camera, the node and its
+// text translate as one group. Only update the attached arcs. Rebuild the
+// hit/viewport indices once at release, including a return to the origin.
+function moveHeldOverview(graph,edges) {
+  const view=state.graphView, move=view.overviewMove;
+  if (!move?.image || move.rejected || view.exportDepth || !view.clipResult || view.clipped.size
+    || !state.graphSelection?.pointerItem?.() || edges.size+1!==move.groups.length
+    || !graph.get('group').getMatrix()?.every((v,i)=>v===move.matrix[i])) return false;
+  const node=move.groups.at(-1).get('item'), id=node.getModel().id;
+  if (node!==state.graphSelection.pointerItem() || node.getModel().type!=='circle'
+    || view.traceDotNodes.has(id) || annotationShapes.has(id) || state.presentation.nodeLabels[id]) return false;
+  for (const item of edges) {
+    const m=item.getModel(),key=edgeKey(m);
+    if (!move.groups.includes(item.getContainer()) || m.curvePolicy!=='compact-arc'
+      || m.labelPlacement!=='inline' || view.mirrorDotEdges.has(key) || state.presentation.edgeLabels[key]
+      || Number.isFinite(state.edgeLabelPos[key]) || state.edgeBendPos[key]?.length || state.edgeTypes[key]) return false;
+    const c=FundsGraphLabelGeometry.compactControlPoint(item.getSource().getModel(),item.getTarget().getModel());
+    if (!c) return false;
+    m.controlPoints=[c];
+    const label=view.edgeLabelGeometry.get(key);
+    if (!(item.passive ? item.moveInline(label) : FundsGraphLabelGeometry.moveInlineArc(item,m,label,true))) return false;
+  }
+  move.deferred=true;
+  return true;
+}
+
 // A manual bend belongs to the whole relationship. Move it only when both
 // endpoints move together; boundary relationships retain their anchored bends.
-function translateSelectedBends(ids, dx, dy) {
-  const selected = ids instanceof Set ? ids : new Set(ids);
-  const affected = new Set();
-  for (const id of selected) {
-    const node = state.graphView.nodeItems.get(id);
-    for (const edge of node?.getEdges?.() || []) affected.add(edge);
+function selectedBends(ids) {
+  const bends = [];
+  for (const [key, start] of Object.entries(state.edgeBendPos)) {
+    const endpoints = edgeKeyEndpoints(key);
+    if (!endpoints || !ids.has(endpoints.source) || !ids.has(endpoints.target)) continue;
+    const item = state.graphView.edgeItems.get(key)
+      || state.graphView.nodeItems.get(endpoints.source)?.getEdges?.()?.find(edge => edgeKey(edge.getModel()) === key);
+    if (item) bends.push({ key, item, start });
   }
-  for (const item of affected) {
-    const key = edgeKey(item.getModel());
-    const model = item.getModel(), points = state.edgeBendPos[key];
-    if (!points || !selected.has(model.source) || !selected.has(model.target)) continue;
-    const moved = points.map(p => ({ x: p.x + dx, y: p.y + dy }));
-    state.edgeBendPos[key] = moved; model.controlPoints = moved;
-  }
+  return bends;
 }
 
 function isCurrentGraphGesture(gesture, graph) {
@@ -1881,12 +2315,45 @@ function isCurrentGraphGesture(gesture, graph) {
     && gesture.view === state.graphView && gesture.revision === state.graphView.revision;
 }
 
-function startGraphEdgeGesture(event, graph) {
+function startGraphEdgeGesture(event, graph, finish) {
   const source=event.originalEvent||event.event||event;
-  if ((source.button!=null&&source.button!==0)||graph!==state.graph||state.graphLoading
+  if ((source.button!=null&&source.button!==0)||source.ctrlKey||source.metaKey||graph!==state.graph||state.graphLoading
+    ||state.graphView.edgeGesture||cancelAnnotationDrag||state.graphSelection?.hasPointer?.()||state.graphSelection?.panMode?.()
     ||layoutJob||window.FundsCanvasEditor?.history.status().busy) return false;
   cancelGraphLayout();
-  return window.dispatchEvent(new CustomEvent('funds:edge-drag-start',{cancelable:true}))!==false;
+  const key = edgeKey(event.item.getModel());
+  if (window.dispatchEvent(new CustomEvent('funds:edge-drag-start', { cancelable:true, detail:{key} })) === false) return false;
+  state.graphView.edgeGesture = {key, moved:false, cancel:() => finish?.(true)};
+  return true;
+}
+function edgeDragStarted(active, event) {
+  if (!active.moved) {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return false;
+    const distance = Math.hypot(event.clientX - active.startX, event.clientY - active.startY);
+    active.moved = !Number.isFinite(distance) || distance >= 4;
+    if (active.moved) {
+      if (state.graphView.edgeGesture) state.graphView.edgeGesture.moved=true;
+      foregroundGraphItem(active.edge);
+    }
+  }
+  return active.moved;
+}
+
+// Saving a single relation must not redraw or snapshot unrelated labels.
+function finishGraphEdgeGesture(active, cancelled, removed = false) {
+  state.graphView.edgeGesture=null;
+  if (active.moved) clearGraphHover();
+  const committed = !cancelled && (removed || !!active.moved);
+  if (committed) {
+    cacheEdgeLabel(active.edge);
+    const view = state.graphView;
+    if (view.clipIndex) {
+      const bounds = graphItemBounds(active.edge);
+      view.clipIndex.replace('edge', active.key, bounds, view.edgeLabelGeometry.get(active.key)?.bounds);
+    }
+    state.graph.paint();
+  }
+  window.dispatchEvent(new CustomEvent('funds:edge-drag-end', { detail:{cancelled, committed, removed} }));
 }
 function bindGraphEdgeGesture(move, finish) {
   const moving=event=>{
@@ -1894,12 +2361,20 @@ function bindGraphEdgeGesture(move, finish) {
     else move(event);
   };
   const done=()=>finish(false),exit=event=>{if(event.relatedTarget===null)done();};
+  const up=event=>{
+    if(event.button!=null && event.button!==0)return;
+    if(Number.isFinite(event.clientX)&&Number.isFinite(event.clientY))move(event);
+    done();
+  };
+  const cancel=event=>{if(event.isPrimary!==false && (!event.pointerType||event.pointerType==='mouse'))finish(true);};
   const hidden=()=>{if(document.hidden)done();},escape=event=>{if(event.key==='Escape')finish(true);};
-  window.addEventListener('mousemove',moving);window.addEventListener('mouseup',done);
+  window.addEventListener('mousemove',moving);window.addEventListener('mouseup',up);
+  window.addEventListener('pointercancel',cancel);
   window.addEventListener('blur',done);window.addEventListener('mouseout',exit);
   window.addEventListener('keydown',escape);document.addEventListener?.('visibilitychange',hidden);
   return ()=>{
-    window.removeEventListener('mousemove',moving);window.removeEventListener('mouseup',done);
+    window.removeEventListener('mousemove',moving);window.removeEventListener('mouseup',up);
+    window.removeEventListener('pointercancel',cancel);
     window.removeEventListener('blur',done);window.removeEventListener('mouseout',exit);
     window.removeEventListener('keydown',escape);document.removeEventListener?.('visibilitychange',hidden);
   };
@@ -1912,12 +2387,25 @@ function bindGraphEdgeGesture(move, finish) {
 function initEdgeBendDrag(graph) {
   let bend = null;   // { edge, key, pts, idx }
 
+  // Several handles can fall inside the same screen-space tolerance at
+  // low zoom. Use the same nearest handle for moving and deleting.
+  function closestBend(points, anchor, pixels) {
+    const limit = (pixels / (graph.getZoom?.() || 1)) ** 2;
+    let best = -1, distance = Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const d = (points[i].x - anchor.x) ** 2 + (points[i].y - anchor.y) ** 2;
+      if (d <= limit && d < distance) { best = i; distance = d; }
+    }
+    return best;
+  }
+
   graph.on('edge:mousedown', e => {
     if (!e.item || !['polyline', 'line'].includes(e.item.getModel().type || graphEdgeType(e.item.getModel()))) return;
     if (isLabelShape(e.target)) return;            // 标签拖拽交给标签逻辑
     if (MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;  // 同笔黄点只弹层，不插折点
     if (e.item && e.item.getModel().type === 'loop') return;
-    const binding = { context: caseContext(), view: state.graphView, revision: state.graphView.revision };
+    const binding = { context: caseContext(), view: state.graphView, revision: state.graphView.revision,
+      startX: e.clientX, startY: e.clientY };
     const m = e.item.getModel();
     const key = edgeKey(m);
     const cps = (state.edgeBendPos[key] || []).map(p => ({ x: p.x, y: p.y }));
@@ -1925,14 +2413,11 @@ function initEdgeBendDrag(graph) {
     if(!anchor||![anchor.x,anchor.y].every(Number.isFinite))return;
     const original={points:state.edgeBendPos[key]?.map(p=>({...p})),type:m.type,
       controlPoints:m.controlPoints?.map(p=>({...p}))||[],curvePolicy:m.curvePolicy};
-    // 命中已有折点 → 移动模式
-    let hit = -1;
-    for (let i = 0; i < cps.length; i++) {
-      if (((cps[i].x - anchor.x) ** 2 + (cps[i].y - anchor.y) ** 2) * (graph.getZoom?.() || 1) ** 2 <= 10 * 10) { hit = i; break; }
-    }
+    const hit = closestBend(cps, anchor, 10);
     if (hit >= 0) {
-      if(!startGraphEdgeGesture(e,graph))return;
-      bend = { ...binding, edge: e.item, key, pts: cps, idx: hit, original };
+      if(!startGraphEdgeGesture(e,graph,finish))return;
+      bend = { ...binding, edge: e.item, key, pts: cps, idx: hit, original,
+        offsetX:cps[hit].x-anchor.x, offsetY:cps[hit].y-anchor.y };
       e.preventDefault && e.preventDefault();
       return;
     }
@@ -1954,7 +2439,7 @@ function initEdgeBendDrag(graph) {
     const idx = seg - 1;
     const pts = cps.slice();
     pts.splice(idx, 0, { x: anchor.x, y: anchor.y });
-    if(!startGraphEdgeGesture(e,graph))return;
+    if(!startGraphEdgeGesture(e,graph,finish))return;
     bend = { ...binding, edge: e.item, key, pts, idx, original };
     e.preventDefault && e.preventDefault();
   });
@@ -1962,9 +2447,10 @@ function initEdgeBendDrag(graph) {
   const move = e => {
     if (!bend) return;
     if (!isCurrentGraphGesture(bend, graph)) { bend = null; return; }
+    if (!edgeDragStarted(bend, e)) return;
     try {
       const p = graph.getPointByClient(e.clientX, e.clientY);
-      bend.pts[bend.idx] = { x: p.x, y: p.y };
+      bend.pts[bend.idx] = { x:p.x+(bend.offsetX||0), y:p.y+(bend.offsetY||0) };
       state.edgeBendPos[bend.key] = bend.pts.map(q => ({ x: q.x, y: q.y }));
       // 直线模式下拖出的边按需转为折线（只影响该条边），其余边保持直线
       const upd = { controlPoints: state.edgeBendPos[bend.key], curvePolicy:null };
@@ -1977,14 +2463,13 @@ function initEdgeBendDrag(graph) {
   const finish = cancelled => {
     const active=bend;bend=null;
     if(!active||!isCurrentGraphGesture(active,graph))return;
-    if(cancelled) {
+    if(cancelled && active.moved) {
       if(active.original.points)state.edgeBendPos[active.key]=active.original.points;
       else delete state.edgeBendPos[active.key];
       graph.updateItem(active.edge,{type:active.original.type,controlPoints:active.original.controlPoints,curvePolicy:active.original.curvePolicy});
       syncGraphEdgeLabel(active.edge);refreshSelectedEdgeAppearance();
     }
-    savePositions();rebuildGraphViewport();scheduleGraphLabels();
-    window.dispatchEvent(new CustomEvent('funds:edge-drag-end',{detail:{cancelled}}));
+    finishGraphEdgeGesture(active, cancelled);
   };
   const dispose=bindGraphEdgeGesture(move,finish);
   state.graphDisposers.push(() => { bend = null;dispose(); });
@@ -1997,21 +2482,15 @@ function initEdgeBendDrag(graph) {
     const cps = state.edgeBendPos[key];
     if (!cps || !cps.length) return;
     const anchor = graph.getPointByClient(e.clientX, e.clientY);
-    let bi = -1, bd = Infinity;
-    cps.forEach((p, i) => {
-      const d = (p.x - anchor.x) ** 2 + (p.y - anchor.y) ** 2;
-      if (d < bd) { bd = d; bi = i; }
-    });
-    if (bi >= 0 && bd * (graph.getZoom?.() || 1) ** 2 <= 20 * 20) {
-      cps.splice(bi, 1);
-      if (cps.length) {
-        state.edgeBendPos[key] = cps;
-        try { graph.updateItem(e.item, { controlPoints: cps }); } catch (err) { /* 忽略 */ }
-      } else {
-        delete state.edgeBendPos[key];
-        try { graph.updateItem(e.item, { controlPoints: [], type: graphEdgeType(e.item.getModel()) }); } catch (err) { /* 忽略 */ }
-      }
-    }
+    const bi = closestBend(cps, anchor, 20);
+    if (bi < 0 || !startGraphEdgeGesture(e, graph)) return;
+    const remaining = cps.filter((_, i) => i !== bi);
+    if (remaining.length) state.edgeBendPos[key] = remaining;
+    else delete state.edgeBendPos[key];
+    graph.updateItem(e.item, { controlPoints:remaining, type:graphEdgeType(e.item.getModel()) });
+    syncGraphEdgeLabel(e.item);
+    refreshSelectedEdgeAppearance();
+    finishGraphEdgeGesture({ edge:e.item, key }, false, true);
   });
 }
 
@@ -2023,7 +2502,10 @@ function initEdgeBendDrag(graph) {
  * graph-viewport.js, graph-routing.js and graph-export-geometry.js build the
  * same key. */
 function edgeKey(m) { return edgeKeyPart(m.source) + '=>' + edgeKeyPart(m.target); }
-function edgeKeyPart(value) { return String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E'); }
+function edgeKeyPart(value) {
+  const id=String(value);
+  return id.includes('%') || id.includes('=>') ? id.replace(/%/g,'%25').replace(/=>/g,'=%3E') : id;
+}
 function edgeKeyEndpoints(key) {
   const at = String(key).indexOf('=>'), decode = value => value.replace(/=%3E/g, '=>').replace(/%25/g, '%');
   return at < 0 ? null : { source: decode(key.slice(0, at)), target: decode(key.slice(at + 2)) };
@@ -2062,8 +2544,9 @@ function graphEdgeRoute(edge,positions) {
 // topology and camera/label refreshes never invoke this planner.
 function graphRouteWorldBounds(box,unproject) {
   if(!box||!unproject)return null;
-  const corners=[unproject(box.minX,box.minY),unproject(box.minX,box.maxY),unproject(box.maxX,box.minY),unproject(box.maxX,box.maxY)];
-  return {minX:Math.min(...corners.map(p=>p.x)),minY:Math.min(...corners.map(p=>p.y)),maxX:Math.max(...corners.map(p=>p.x)),maxY:Math.max(...corners.map(p=>p.y))};
+  const a=unproject(box.minX,box.minY),b=unproject(box.minX,box.maxY),c=unproject(box.maxX,box.minY),d=unproject(box.maxX,box.maxY);
+  return {minX:Math.min(a.x,b.x,c.x,d.x),minY:Math.min(a.y,b.y,c.y,d.y),
+    maxX:Math.max(a.x,b.x,c.x,d.x),maxY:Math.max(a.y,b.y,c.y,d.y)};
 }
 function graphRouteQualityEdge(item,unproject=graphUnprojector()) {
   const model=item.getModel(),path=item.getKeyShape?.()?.attr?.('path');
@@ -2255,50 +2738,201 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
       reason:accepted?'actual-curve-improvement':readingPreserved?'actual-quality-retained':'reading-size-retained'};
   } catch(_) {restore();view.routeQuality={before,after:before,accepted:false,reason:'route-recovery'};}
 }
-function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels=true}={}) {
+function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels=true,movingEdges,settledArcs}={}) {
   const graph=state.graph;if(!graph)return;
-  const positions=new Map((graph.getNodes?.()||[]).map(item=>[item.getModel().id,item.getModel()]));
+  const positions={get:id=>graph.findById(id)?.getModel()};
   const simple=graphHasSimpleGeometry(positions);
   if(simple!==state.graphView.routeSimple)items=graph.getEdges?.()||items;
   state.graphView.routeSimple=simple;
+  const view=state.graphView;
+  const manyArcs=labels && movingEdges?.size>=50 && state.graphSelection?.status?.().dragging
+    && !simple && !view.exportDepth && view.clipped?.size>=2000
+    && typeof G6!=='undefined' && G6.version==='4.8.19' && view.edgeLabelGeometry;
+  const last = manyArcs && view.fanPivot ? view.movingArcs : settledArcs;
+  if (movingEdges) view.movingArcs = manyArcs ? new Map() : null;
   for(const item of items) {
-    const model=item.getModel(),route=graphEdgeRoute(model,positions,simple);
-    if(model.type!==route.type||model.curvePolicy!==route.curvePolicy
-      ||JSON.stringify(model.controlPoints||[])!==JSON.stringify(route.controlPoints))graph.updateItem(item,route);
+    const model=item.getModel(), prior=last?.get(item.getContainer());
+    if (prior && model===prior.model && model.curvePolicy==='compact-arc'
+      && model.controlPoints===prior.controls && view.mutedEdges.has(prior.key)
+      && view.edgeLabelGeometry.get(prior.key)===prior.label
+      && item.getKeyShape().attr('path')===prior.path) {
+      if (settledArcs && FundsGraphLabelGeometry.currentInlineArc?.(model,prior.label)) {
+        // The final pointer sample was already committed. Publish its exact
+        // measured label and hit geometry instead of measuring it again.
+        rememberGraphAutomaticRoute(model,positions,simple);
+        view.hitIndex?.put('edge:'+prior.key,prior.label.bounds,prior.label.text,item,1);
+        continue;
+      }
+      if (manyArcs && movingEdges.has(item)) {
+        const c=FundsGraphLabelGeometry.compactControlPoint(prior.source,prior.target);
+        if (c) {
+          model.controlPoints=[c];
+          if (FundsGraphLabelGeometry.moveInlineArc(item,model,prior.label)) {
+            prior.controls=model.controlPoints;
+            prior.path=item.getKeyShape().attr('path');
+            prior.bounds=prior.label.bounds;
+            view.movingArcs.set(item.getContainer(),prior);
+            continue;
+          }
+        }
+      }
+    }
+    const route=graphEdgeRoute(model,positions,simple);
+    if (movingEdges?.has(item) && model.type === route.type && item.refresh) {
+      // G6's move refresh uses the current endpoints and controls without
+      // reapplying all element styles or scheduling a second graph update.
+      Object.assign(model, route);
+      if (manyArcs && route.curvePolicy==='compact-arc' && model.labelPlacement==='inline') {
+        const key=edgeKey(model);
+        if (view.mutedEdges.has(key) && !view.mirrorDotEdges?.has(key)
+          && !Number.isFinite(state.edgeLabelPos[key]) && !state.presentation.edgeLabels[key]?.underline
+          && (item.passive ? item.moveInline(view.edgeLabelGeometry.get(key))
+            : FundsGraphLabelGeometry.moveInlineArc?.(item,model,view.edgeLabelGeometry.get(key)))) {
+          const group=item.getContainer(), style=group.getChildren()[0].attr();
+          if (style.opacity===1 && style.strokeOpacity===1 && style.lineCap==='round'
+            && !style.lineDash?.length && !style.shadowBlur && !style.matrix && !style.fill
+            && typeof style.stroke==='string' && style.lineWidth>0 && style.lineWidth<=8) {
+            const label=view.edgeLabelGeometry.get(key);
+            view.movingArcs.set(group,{path:style.path,stroke:style.stroke,lineWidth:style.lineWidth,
+              bounds:label.bounds,label,key,model,controls:model.controlPoints,
+              source:positions.get(model.source),target:positions.get(model.target)});
+          }
+          // Hit testing is locked to this node until release. The final pass
+          // publishes the hit index and the automatic routes together.
+          continue;
+        }
+      }
+      item.refresh('move');
+    } else if (model.type !== route.type || model.curvePolicy !== route.curvePolicy
+      || JSON.stringify(model.controlPoints || []) !== JSON.stringify(route.controlPoints)) {
+      if (item.passive && route.curvePolicy==='compact-arc' && route.type===model.type) {
+        Object.assign(model,route);
+        item.refresh('move');
+      } else graph.updateItem(item, route);
+    }
     rememberGraphAutomaticRoute(model,positions,simple);
-    if(labels)syncGraphEdgeLabel(item);
+    if(labels)syncGraphEdgeLabel(item, undefined, undefined, !!movingEdges);
   }
   refreshSelectedEdgeAppearance();
+  return items;
+}
+function refreshDraggedGraphGeometry(nodes, { restoreLabels = false, movingEdges, settledArcs } = {}) {
+  const graph = state.graph, view = state.graphView, zoom = graph.getZoom?.() || 1;
+  // The selection controller already collected the incident edges while
+  // updating positions. Reuse that set only for this live fan gesture.
+  const collected = view.fanPivot && movingEdges?.size && nodes.length===1;
+  const edges = collected ? movingEdges : new Set();
+  for (const item of nodes) {
+    const { id } = item.getModel();
+    syncGraphNodeLabel(item, zoom);
+    if (state.presentation.nodeLabels[id]?.underline) FundsGraphPresentation.decorateLabel?.(item,effectiveGraphLabelStyle('node',id));
+    if (view.traceDotNodes?.has(id)) syncTraceNodeDot(item);
+    const annotation = annotationShapes.get(id);
+    if (annotation) indexNodeHit(item, annotation, 'annotation:', 4);
+    if (collected) continue;
+    const attached = item.getEdges?.() || [...view.index?.incidentEdges.get(id) || []].map(key => view.edgeItems.get(key)).filter(Boolean);
+    for (const edge of attached) edges.add(edge);
+  }
+  if (restoreLabels) restoreEdgeLabelPositions(edges);
+  const refreshed = refreshGraphRoutesAndLabels([...edges], { movingEdges, settledArcs });
+  const rect = view.viewportRect, pad = 120 / zoom;
+  if (!view.clipIndex || !rect) return edges;
+  const area = {minX:rect.minX-pad,minY:rect.minY-pad,maxX:rect.maxX+pad,maxY:rect.maxY+pad}, inverse = graphUnprojector();
+  for (const [kind,items] of [['node',nodes],['edge',refreshed]]) for (const item of items) {
+    const arc = kind === 'edge' && movingEdges && view.movingArcs?.get(item.getContainer());
+    const key = arc ? arc.key : kind === 'node' ? item.getModel().id : edgeKey(item.getModel());
+    const label = arc ? arc.label : kind === 'edge' && view.edgeLabelGeometry.get(key);
+    // The convex hull contains the whole quadratic. A muted path has no
+    // arrow or shadow and the label envelope is included independently.
+    let pathBounds;
+    if (arc) {
+      const [a,q] = arc.path;
+      pathBounds = {minX:Math.min(a[1],q[1],q[3])-12, minY:Math.min(a[2],q[2],q[4])-12,
+        maxX:Math.max(a[1],q[1],q[3])+12, maxY:Math.max(a[2],q[2],q[4])+12};
+    } else pathBounds = graphItemBounds(item, inverse);
+    const bounds = view.clipIndex.replace(kind, key, pathBounds, label?.bounds);
+    if (!bounds) continue;
+    const visible = FundsGraphViewport.intersects(bounds, area);
+    if (setGraphItemVisible(view, item, visible)) {
+      view.clipResult = null; view.drawList = null;
+      if (kind === 'node') view.drawnNodes += visible ? 1 : -1;
+      else view.drawnEdges += visible ? 1 : -1;
+    }
+  }
+  return edges;
 }
 function rememberGraphAutomaticRoute(model,positions,simple) {
   if(model.curvePolicy!=='compact-arc'||model.type!=='quadratic'||model.controlPoints?.length!==1)return;
   const source=positions.get(model.source),target=positions.get(model.target);if(!source||!target)return;
   const key=edgeKey(model);if(Object.prototype.hasOwnProperty.call(state.edgeTypes,key)||state.edgeBendPos[key]?.length)return;
+  const prev=state.graphView.autoRoutes[key], point=model.controlPoints[0];
+  // The compact control point is a pure function of the two endpoints.
+  // The live model owns it. Avoid duplicating three points, an array and
+  // a route record on every large-graph edge. Existing saved recipes and
+  // hand-edited or obstacle-aware curves keep their own state.
+  if (!prev && state.graphView.index?.nodeIds?.size>=8000) return;
+  if (prev?.curvePolicy==='compact-arc' && prev.source.x===source.x && prev.source.y===source.y
+    && prev.target.x===target.x && prev.target.y===target.y && prev.controlPoints.length===1
+    && prev.controlPoints[0].x===point.x && prev.controlPoints[0].y===point.y) return;
   state.graphView.autoRoutes[key]={source:{x:source.x,y:source.y},target:{x:target.x,y:target.y},
     controlPoints:model.controlPoints.map(p=>({x:p.x,y:p.y})),curvePolicy:'compact-arc'};
 }
-function syncGraphEdgeLabel(item,outline,anchorOverride) {
-  if(typeof FundsGraphLabelGeometry==='undefined'||!item?.getKeyShape)return;
-  const model=item.getModel(),key=edgeKey(model),view=state.graphView;
-  const saved=state.edgeSnapshotLabels[key];
-  if(state.edgeLabelPos[key]==null&&saved?.manual!==false&&Number.isFinite(saved?.lx)&&Number.isFinite(saved?.ly)) {
-    const path=edgePts(item);
-    if(path)state.edgeLabelPos[key]=nearestRatio(path,saved.lx,saved.ly);
+function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
+  if (typeof FundsGraphLabelGeometry === 'undefined' || !item) return;
+  if (!item.getKeyShape) { FundsGraphLabelGeometry.plain(item); return; }
+  const model = item.getModel(), key = edgeKey(model), view = state.graphView;
+  const saved = state.edgeSnapshotLabels[key];
+  let ratio = state.edgeLabelPos[key];
+  const legacy = ratio == null && saved?.manual !== false && Number.isFinite(saved?.lx) && Number.isFinite(saved?.ly);
+  if (item.passive) {
+    if (!outline && !anchorOverride && !legacy && !Number.isFinite(ratio) && !view.exportDepth
+      && !view.mirrorDotEdges?.has(key) && view.mutedEdges.has(key)) {
+      const text=item.getContainer().getChildren()[1],bounds=text.getBBox();
+      view.edgeLabelGeometry.set(key,new window.FundsGraphScene.InlineLabel(text));
+      view.hitIndex?.put('edge:'+key,bounds,text,item,1);
+      return;
+    }
+    window.FundsGraphScene.promote(item);
   }
-  const ratio=state.edgeLabelPos[key],manual=Number.isFinite(ratio);
-  const path=manual?edgePts(item):null;
-  const shape=item.getKeyShape(),anchor=anchorOverride||(path?ptAtRatio(path,ratio):shape?.getPoint?.(.5));
-  const a=shape?.getPoint?.(.48),b=shape?.getPoint?.(.52);
-  const horizontal=a&&b&&Math.abs(b.y-a.y)<=Math.abs(b.x-a.x)*.12;
-  const style=graphInteractionEdgeStyle(model,view.mutedEdges.has(key));
-  outline=outline||(item.getContainer?.()?.get?.('children')||[]).find(s=>s.get('name')==='funds-edge-selection-outline');
-  const result=FundsGraphLabelGeometry.placeEdge(item,{anchor,above:!manual&&graphHasSimpleGeometry()&&horizontal,
-    gap:4,style,outline,visible:model.label!==undefined});
-  outline?.toBack?.();
-  model.labelPlacement=result.mode==='above'?'above':'inline';
-  if(state.presentation.edgeLabels[key]?.underline===true)FundsGraphPresentation.decorateLabel?.(item,effectiveGraphLabelStyle('edge',key));
-  syncMirrorDot(item,key,model,result);
+  const path = !anchorOverride && (Number.isFinite(ratio) || legacy) ? edgePts(item) : null;
+  if (path && legacy) {
+    ratio = nearestRatio(path, saved.lx, saved.ly);
+    state.edgeLabelPos[key] = ratio;
+  }
+  const shape = item.getKeyShape(), anchor = anchorOverride || (path ? ptAtRatio(path, ratio) : shape?.getPoint?.(.5));
+  const style = graphInteractionEdgeStyle(model, view.mutedEdges.has(key));
+  const children = item.getContainer?.()?.get?.('children') || [];
+  const a = !Number.isFinite(ratio) && view.routeSimple && shape?.getPoint?.(.48), b = a && shape.getPoint(.52);
+  const above = !!(a && b && Math.abs(b.y - a.y) <= Math.abs(b.x - a.x) * .12);
+  const text = model.label && children.find(s => s.get('name') === 'text-shape');
+  if (text) {
+    FundsGraphLabelGeometry.useTextLineHit?.(text, graphLabelContext());
+    if (typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.prepareLabel?.(text);
+  }
+  outline ||= children.find(s => s.get('name') === 'funds-edge-selection-outline');
+  const large=view.index?.edgeKeys?.size>=8000;
+  const singlePath=large && typeof G6!=='undefined' && G6.version==='4.8.19'
+    && model.curvePolicy==='compact-arc' && model.type==='quadratic' && !above && !view.exportDepth;
+  const result = FundsGraphLabelGeometry.placeEdge(item, {anchor,above,gap:4,style,outline,moving,
+    singlePath,skipSnapshot:large,visible:model.label!==undefined});
+  if (outline && children[0] !== outline) outline.toBack?.();
+  model.labelPlacement = result.mode === 'above' ? 'above' : 'inline';
+  const bounds = result.bbox;
+  if (text && anchor) view.edgeLabelGeometry.set(key, {text, anchor:result.anchor || anchor, bounds, displayedBounds:bounds});
+  else view.edgeLabelGeometry.delete(key);
+  if (state.presentation.edgeLabels[key]?.underline === true) FundsGraphPresentation.decorateLabel?.(item, effectiveGraphLabelStyle('edge',key));
+  view.hitIndex?.put('edge:' + key, bounds, text, item, 1);
+  syncMirrorDot(item, key, model, result);
+  if (typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.layerEdgeLabels?.(item);
+  const dot = view.mirrorDotEdges?.has(key) && children.find(shape => shape.get('name') === 'funds-mirror-dot-target');
+  const dotBounds = dot?.getBBox?.();
+  view.hitIndex?.put('dot:' + key, dotBounds, dot, item, 3);
+  if (view.clipIndex) {
+    if (bounds) view.clipIndex.include('edge', key, bounds);
+    if (dotBounds) view.clipIndex.include('edge', key, dotBounds);
+  }
 }
+
 /* P0-3: a small dot at the amount's top-right corner marks an undecided
  * same-pair edge; clicking it asks the user (a slightly larger transparent
  * target sits under it). Display only: never in the label text, saved canvas
@@ -2460,7 +3094,7 @@ function restoreEdgeLabelPositions(edges = state.graph.getEdges()) {
     const t = state.edgeLabelPos[edgeKey(edge.getModel())];
     if (t == null) {
       const saved = state.edgeSnapshotLabels[edgeKey(edge.getModel())];
-      if (saved?.manual!==false && saved?.lx != null && saved?.ly != null) placeEdgeLabel(edge, {x:saved.lx,y:saved.ly});
+      if (saved?.manual!==false && saved?.lx != null && saved?.ly != null) syncGraphEdgeLabel(edge);
       continue;
     }
     const P = edgePts(edge);
@@ -2472,10 +3106,11 @@ function restoreEdgeLabelPositions(edges = state.graph.getEdges()) {
     state.edgeSnapshotLabels[key]={...state.edgeSnapshotLabels[key],lx:point.x,ly:point.y,manual:true};
   }
 }
-function captureEdgeLabelRatios() {
+function captureEdgeLabelRatios(keys = Object.keys(state.edgeSnapshotLabels)) {
   const items=state.graphView.edgeItems;
-  for(const [key,saved] of Object.entries(state.edgeSnapshotLabels)) {
-    if(state.edgeLabelPos[key]!=null || saved.manual===false || saved.lx==null || saved.ly==null) continue;
+  for(const key of keys) {
+    const saved = state.edgeSnapshotLabels[key];
+    if(!saved || state.edgeLabelPos[key]!=null || saved.manual===false || saved.lx==null || saved.ly==null) continue;
     const item=items.get(key);if(!item)continue;
     const path=edgePts(item);if(path) state.edgeLabelPos[key]=nearestRatio(path,saved.lx,saved.ly);
   }
@@ -2488,9 +3123,11 @@ function initEdgeLabelDrag(graph) {
     if (!isLabelShape(e.target)) return;
     const P = edgePts(e.item);
     if (!P) return;
-    if(!startGraphEdgeGesture(e,graph))return;
+    if(!startGraphEdgeGesture(e,graph,finish))return;
     const key=edgeKey(e.item.getModel());
-    drag = { edge: e.item, P, key, ratio:state.edgeLabelPos[key],snapshot:state.edgeSnapshotLabels[key],
+    const anchor=state.graphView.edgeLabelGeometry?.get(key)?.anchor;
+    const press=anchor && graph.getPointByClient(e.clientX,e.clientY);
+    drag = { edge: e.item, P, key, offsetX:press?anchor.x-press.x:0, offsetY:press?anchor.y-press.y:0, startX: e.clientX, startY: e.clientY, ratio:state.edgeLabelPos[key],snapshot:state.edgeSnapshotLabels[key],
       context: caseContext(), view: state.graphView, revision: state.graphView.revision };
     e.preventDefault && e.preventDefault();
   });
@@ -2499,9 +3136,10 @@ function initEdgeLabelDrag(graph) {
   const move = e => {
     if (!drag) return;
     if (!isCurrentGraphGesture(drag, graph)) { drag = null; return; }
+    if (!edgeDragStarted(drag, e)) return;
     try {
       const p = graph.getPointByClient(e.clientX, e.clientY);
-      const r = nearestRatio(drag.P, p.x, p.y);
+      const r = nearestRatio(drag.P, p.x+drag.offsetX, p.y+drag.offsetY);
       state.edgeLabelPos[edgeKey(drag.edge.getModel())] = r;
       placeEdgeLabel(drag.edge, ptAtRatio(drag.P, r));
     } catch (_) { /* binding may have been revoked */ }
@@ -2510,25 +3148,17 @@ function initEdgeLabelDrag(graph) {
   const finish = cancelled => {
     const active=drag;drag=null;
     if(!active||!isCurrentGraphGesture(active,graph))return;
-    if(cancelled) {
+    if(cancelled && active.moved) {
       if(active.ratio===undefined)delete state.edgeLabelPos[active.key];else state.edgeLabelPos[active.key]=active.ratio;
       if(active.snapshot===undefined)delete state.edgeSnapshotLabels[active.key];else state.edgeSnapshotLabels[active.key]=active.snapshot;
       syncGraphEdgeLabel(active.edge);
     }
-    savePositions();rebuildGraphViewport();scheduleGraphLabels();
-    window.dispatchEvent(new CustomEvent('funds:edge-drag-end',{detail:{cancelled}}));
+    finishGraphEdgeGesture(active, cancelled);
   };
   const dispose=bindGraphEdgeGesture(move,finish);
   state.graphDisposers.push(() => { drag = null;dispose(); });
 
-  // 悬停标签时显示可拖动光标
-  const canvasEl = graph.get('canvas') && graph.get('canvas').get('canvas');
-  graph.on('edge:mousemove', e => {
-    if (canvasEl) canvasEl.style.cursor = isLabelShape(e.target) ? 'move' : 'default';
-  });
-  graph.on('canvas:mousemove', e => {
-    if (canvasEl && canvasEl.style.cursor === 'move') canvasEl.style.cursor = 'default';
-  });
+
 }
 
 /* ---------------- 画布（多桌布）管理 ---------------- */
@@ -2555,7 +3185,7 @@ function promptText(title, defval) {
   });
 }
 
-async function refreshCanvasList(keepId) {
+async function refreshCanvasList(keepId, { openRequested = false } = {}) {
   const context = caseContext();
   const lst = await api(`/api/canvases?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
@@ -2570,6 +3200,10 @@ async function refreshCanvasList(keepId) {
   sel.value = has ? String(cur) : '0';
   const resolvedId = Number(sel.value) || 0;
   if (wanted && resolvedId === wanted && resolvedId !== state.canvasId) {
+    if (openRequested) {
+      await loadCanvas(wanted, { tableQuery: 'caller' });
+      return;
+    }
     // ?canvas_id=... 走与用户在下拉里切换完全一致的路径：激活画布、应用快照并重载图谱。
     // 直接 activateCanvas 只会清空图面，不会重新取数。
     setTimeout(() => {
@@ -2587,7 +3221,9 @@ async function refreshCanvasList(keepId) {
 }
 
 function applyCanvasSnapshot(snap) {
+  const fullIndex = state.graphView.fullIndex;
   resetGraphView();
+  state.graphView.fullIndex = fullIndex;
   state.presentation = newGraphPresentation(snap.display?.edgeKeys === EDGE_KEY_FORMAT ? snap.presentation
     : legacyEdgeStyleKeys(snap.presentation, [...(snap.edges || []), ...(state.lastGraph?.edges || [])]));
   if ((snap.view?.resolution_revision ?? null) !== (state.lastGraph.resolution_revision ?? null)) {
@@ -2599,7 +3235,7 @@ function applyCanvasSnapshot(snap) {
   if (Array.isArray(display.edgeLabels)) state.edgeLabels = new Set(display.edgeLabels.filter(key => ['money','time','summary','currency'].includes(key)));
   if (typeof display.showIds === 'boolean') state.showIds = display.showIds;
   if (typeof display.showPhotos === 'boolean') state.showPhotos = display.showPhotos;
-  if (['auto', 'focus', 'all'].includes(display.labelMode)) state.graphView.labelMode = display.labelMode;
+  if (['auto', 'focus', 'all'].includes(display.labelMode)) state.graphView.labelMode = display.labelMode === 'all' ? 'all' : 'auto';
   // 快照与导出 HTML 同构：nodes[{id,x,y,label,size,style,img?}] / edges[{source,target,type,controlPoints,label,lx,ly,bw,bh}]
   state.positions = {};
   for (const n of (snap.nodes || [])) state.positions[n.id] = { x: n.x, y: n.y };
@@ -2622,6 +3258,7 @@ function applyCanvasSnapshot(snap) {
     }
   }
   state.forceRebuild = true;
+  state.forceFit = false;
   window.FundsCanvasEditor?.syncControls?.();
   renderGraph();
   scheduleCanvasOpeningFit();
@@ -2694,6 +3331,21 @@ function scheduleCanvasOpeningFit() {
   timer=setTimeout(consume,250);
 }
 
+// An opening canvas owns one snapshot for the first authoritative publication.
+// Keep it on this binding's view so a newer same-binding read may win the race.
+// Rebinding replaces the view; failed reads release the pending snapshot.
+async function loadOpeningGraph(context, snapshot, options) {
+  if (!snapshot) return loadGraph(true, context, options);
+  const view = state.graphView, opening = {snapshot};
+  view.openingSnapshot = opening;
+  try {
+    await loadGraph(true, context, options);
+    if (opening.error && isCurrentCase(context)) throw opening.error;
+  } finally {
+    if (view.openingSnapshot === opening) delete view.openingSnapshot;
+  }
+}
+
 async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
   const context = caseContext();
@@ -2701,9 +3353,9 @@ async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   if (!isCurrentCase(context)) return;
   activateCanvas(r.id);
   const activated = caseContext();
-  await loadGraph(true, activated, { tableQuery });
+  const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
+  await loadOpeningGraph(activated, snapshot, { tableQuery });
   if (!isCurrentCase(activated)) return;
-  applyCanvasSnapshot(r.snapshot);
   window.FundsWorkspaceSession?.restore();
   state.canvasName = r.name;
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
@@ -2780,9 +3432,8 @@ function bindCanvases() {
       try {
         await refreshCanvasList(id);
         if (!isCurrentCase(activated)) return;
-        await loadGraph(true, activated, action === 'delete' ? { tableQuery: 'caller' } : {});
+        await loadOpeningGraph(activated, action === 'clone' ? snapshot : null, action === 'delete' ? { tableQuery: 'caller' } : {});
         if (!isCurrentCase(activated)) return;
-        if (action === 'clone') applyCanvasSnapshot(snapshot);
         if (action === 'delete') {
           try { window.FundsWorkspaceSession?.restore(); }
           catch (error) {
@@ -2827,10 +3478,9 @@ function bindCanvases() {
         if (Array.isArray(result.snapshot?.nodes) && Array.isArray(result.snapshot?.edges)) snapshot = result.snapshot;
       }
       if (!isCurrentCase(activated)) return;
-      await loadGraph(true, activated, { tableQuery: 'caller' });
-      if (!isCurrentCase(activated)) return;
       try {
-        if (snapshot) applyCanvasSnapshot(snapshot);
+        await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
+        if (!isCurrentCase(activated)) return;
         window.FundsWorkspaceSession?.restore();
       } catch (error) {
         try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
@@ -2855,6 +3505,194 @@ function bindCanvases() {
 
 let graphRequestSequence = 0;
 let latestGraphRead = null, publishedGraphSequence = 0;
+// The canonical rows are private to a published graph. Keep nested facts
+// immutable, but allow the account editor to change its top-level view fields.
+const graphFrames = new WeakMap(), streamedMetrics = new WeakMap();
+function protectGraphRow(value) {
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) protectGraphRow(value[key]);
+    Object.freeze(value);
+  }
+  return value;
+}
+// Identity and provenance still come exclusively from this one response.
+// Equal display values may share immutable storage, never their containing
+// account/relationship or an inferred aggregation. Compare every JSON field.
+function sameGraphValue(a,b) {
+  if (Object.is(a,b)) return true;
+  if (!a || !b || typeof a!=='object' || typeof b!=='object' || Array.isArray(a)!==Array.isArray(b)) return false;
+  const left=Object.keys(a), right=Object.keys(b);
+  if (left.length!==right.length) return false;
+  for (let i=0;i<left.length;i++) {
+    const k=left[i];
+    if (k!==right[i] || !sameGraphValue(a[k],b[k])) return false;
+  }
+  return true;
+}
+function graphRowPool() {
+  const accounts=new Map(), singles=new Map(), empty=Object.freeze([]);
+  const share=(row,field,value)=>{
+    if (value!=null && row[field]!=null && sameGraphValue(row[field],value)) {
+      row[field]=Object.isFrozen(value) ? value : protectGraphRow(value);
+    }
+  };
+  const array=(row,key)=>{
+    const values=row[key];
+    if (!Array.isArray(values)) return;
+    if (!values.length) row[key]=empty;
+    else if (values.length===1 && typeof values[0]==='string') {
+      const saved=singles.get(values[0]);
+      if (saved) row[key]=saved;
+      else if (singles.size<128) singles.set(values[0],Object.freeze(values));
+    }
+  };
+  function endpoint(row,field) {
+    const account=accounts.get(row[field]);
+    if (!account) return;
+    row[field]=account.account;
+    const name=field+'_name',names=field+'_names';
+    if (typeof account.name==='string' && row[name]===account.name) {
+      row[name]=account.name;
+      const list=row[names];
+      if (Array.isArray(list) && list.length===1 && list[0]===account.name) list[0]=account.name;
+    }
+    const prefix=field==='source'?'out_':'in_';
+    share(row,'funds',account[prefix+'funds']);
+    share(row,'amount_totals',account[prefix+'totals']);
+    if (typeof row.total==='string' && row.total===account[prefix+'amt']) row.total=account[prefix+'amt'];
+  }
+  return {
+    node(row) {
+      accounts.set(row.account,row);
+      array(row,'shared_accounts');array(row,'identity_basis');
+      array(row,'in_totals');array(row,'out_totals');
+    },
+    edge(row) {
+      endpoint(row,'source');endpoint(row,'target');
+      if (typeof row.tmin==='string' && row.tmin===row.tmax) row.tmax=row.tmin;
+      array(row,'summaries');array(row,'currencies');
+    }
+  };
+}
+
+
+function yieldGraphRead() {
+  return window.scheduler?.yield ? window.scheduler.yield() : new Promise(resolve=>setTimeout(resolve,0));
+}
+// First opens can exceed V8's single-string limit. Collect only completed
+// UTF-8 records, never publish an intermediate graph or join the full body.
+async function readGraphStream(body, current) {
+  const reader = body.getReader(), decoder = new TextDecoder('utf-8', {fatal:true});
+  const invalid = () => { throw new Error('图谱数据不完整，请重新读取画布'); };
+  let graph, nodeCount, edgeCount, measuring, pool, complete = false, pending = '', done = false;
+  function accept(record) {
+    if (!Array.isArray(record) || complete) invalid();
+    const [kind, start, rows, facts] = record;
+    if (!graph) {
+      if (kind !== 'graph-v1' || record.length !== 4 || !Number.isSafeInteger(start) || start < 0
+        || !Number.isSafeInteger(rows) || rows < 0 || !facts || typeof facts !== 'object'
+        || Array.isArray(facts) || facts._frame?.base || 'nodes' in facts || 'edges' in facts) invalid();
+      nodeCount = start; edgeCount = rows;
+      graph = {...facts,nodes:[],edges:[]};
+      if (nodeCount>=8000) pool=graphRowPool();
+      if (nodeCount>=8000 && state.layout==='auto' && !state.graphInited && window.FundsGraphScene?.measureStream
+        && !Object.keys(state.presentation.nodeLabels).length && !Object.keys(state.presentation.edgeLabels).length) {
+        measuring=window.FundsGraphScene.measureStream(nodeCount,edgeCount,graphLabelContext(),
+          {node:effectiveGraphLabelStyle('node'),edge:effectiveGraphLabelStyle('edge')},current);
+      }
+    } else if (kind === 'complete') {
+      if (record.length !== 1 || graph.nodes.length !== nodeCount || graph.edges.length !== edgeCount) invalid();
+      complete = true;
+    } else {
+      const isNode = graph.nodes.length < nodeCount;
+      const target = isNode ? graph.nodes : graph.edges;
+      if (kind !== (isNode ? 'nodes' : 'edges') || record.length !== 3 || start !== target.length
+        || !Array.isArray(rows) || !rows.length || start + rows.length > (isNode ? nodeCount : edgeCount)) invalid();
+      for (const row of rows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)
+          || (isNode ? typeof row.account !== 'string' : typeof row.source !== 'string' || typeof row.target !== 'string')) invalid();
+        if (pool) {
+          if (isNode) pool.node(row);
+          else pool.edge(row);
+        }
+        target.push(graph._frame ? protectGraphRow(row) : row);
+      }
+      measuring?.add(isNode?'node':'edge',rows,isNode?nodeLabel:edgeLabel);
+    }
+  }
+  try {
+    let deadline = performance.now() + 20;
+    while (!done) {
+      const next = await reader.read();
+      if (!current()) return null;
+      done = next.done;
+      const chunk = decoder.decode(next.value,{stream:!done});
+      let from = 0, end;
+      while ((end = chunk.indexOf('\n',from)) >= 0) {
+        accept(JSON.parse(pending + chunk.slice(from,end)));
+        pending = '';
+        from = end + 1;
+        if (performance.now() > deadline) {
+          await yieldGraphRead();
+          if (!current()) return null;
+          deadline = performance.now() + 20;
+        }
+      }
+      pending += chunk.slice(from);
+    }
+    if (!complete || pending) invalid();
+    if (measuring) {
+      const tables=await measuring.finish();
+      if (!current()) return null;
+      if (tables) streamedMetrics.set(graph,tables);
+    }
+    return graph;
+  } finally {
+    measuring?.cancel();
+    if (!done) await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+async function expandGraphFrame(payload, base, context, streamed, current) {
+  const frame = payload?._frame;
+  if (!frame) return payload;
+  const { nodes, edges, _frame, ...facts } = payload;
+  if (!/^[0-9a-f]{32}$/.test(frame.id) || String(frame.case_id) !== String(context.caseId)
+    || String(frame.canvas_id) !== String(context.canvasId || 0)
+    || !Array.isArray(nodes) || !Array.isArray(edges)
+    || nodes.length !== frame.node_count || edges.length !== frame.edge_count
+    || (frame.base !== null && (!base || base.id !== frame.base || !isCurrentCase(base.context)
+      || base.revision !== facts.analysis_revision || base.resolution !== facts.resolution_revision))) return null;
+
+  let deadline=performance.now()+12;
+  async function expand(rows, prior, isEdge) {
+    const result = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      if (i && i%4096===0 && performance.now()>=deadline) {
+        await yieldGraphRead();
+        if (!current()) return null;
+        deadline=performance.now()+12;
+      }
+      const entry = rows[i], ref = Number.isSafeInteger(entry);
+      const row = ref ? (frame.base && entry >= 0 && prior?.[entry]) : entry;
+      if (!row || typeof row !== 'object' || Array.isArray(row)
+        || (isEdge ? typeof row.source !== 'string' || typeof row.target !== 'string' : typeof row.account !== 'string')) return null;
+      rows[i] = ref || streamed ? row : protectGraphRow(row);
+      // Only account metadata is editable. Routes, drawn labels and edge
+      // styles belong to separate G6 models, never to the money row.
+      result[i] = isEdge ? rows[i] : { ...row };
+    }
+    return result;
+  }
+  const accounts=await expand(nodes,base?.nodes,false);
+  if (!accounts || !current()) return null;
+  const relations=await expand(edges,base?.edges,true);
+  if (!relations || !current()) return null;
+  const graph = {...facts,nodes:accounts,edges:relations};
+  if (streamedMetrics.has(payload)) streamedMetrics.set(graph,streamedMetrics.get(payload));
+  graphFrames.set(graph,{id:frame.id,context,nodes,edges,revision:facts.analysis_revision,resolution:facts.resolution_revision});
+  return graph;
+}
 function revokeGraphReads() {
   latestGraphRead = { sequence: ++graphRequestSequence, promise: Promise.resolve(null) };
 }
@@ -2867,7 +3705,24 @@ async function readGraphData(retry = true, context = caseContext()) {
     graphMetric('request', { reason: 'load' });
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const graph = await api(`/api/graph?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}`);
+        const url = `/api/graph?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}`;
+        const prior = graphFrames.get(state.lastGraph);
+        const base = prior && isCurrentCase(prior.context) ? prior : null;
+        const headers = {'X-FundsTrace-Graph':base ? 'rows-v1:'+base.id : 'rows-v1'};
+        if (typeof TextDecoder === 'function' && typeof ReadableStream === 'function') {
+          headers.Accept = 'application/x-ndjson';
+        }
+        let payload = await api(url, {headers});
+        const streamed = typeof payload?.body?.getReader === 'function';
+        if (streamed) payload = await readGraphStream(payload.body,current);
+        if (!current()) return null;
+        // A stale or malformed reference must not publish a partial graph.
+        let graph = payload?._frame ? await expandGraphFrame(payload,base,context,streamed,current) : payload;
+        if (!current()) return null;
+        if (!graph) {
+          graph = await api(url);
+          if (graph?._frame) throw new Error('图谱版本不一致，请刷新后重试');
+        }
         return current() ? graph : null;
       } catch (e) {
         if (!current()) return null;
@@ -2963,7 +3818,19 @@ async function loadGraph(retry = true, context = caseContext()) {
   const g = read.graph;
   const view = state.graphView;
   const rebinding = graphResolutionRebind(state.lastGraph, g, view, state.graphSelection?.ids, state.presentation);
+  // A membership edit can change an existing amount without adding an
+  // account. Reconcile only the same full scene, never a filtered projection
+  // or an identity revision. Every model still receives its fresh facts.
+  const previous = state.lastGraph;
+  const sameSize = !rebinding && !view.visibleIds && !state.justAdded?.size
+    && view.nodeItems?.size >= 8000 && view.index === view.fullIndex
+    && previous.membership_digest && g.membership_digest && previous.membership_digest !== g.membership_digest
+    && previous.analysis_revision === g.analysis_revision
+    && view.nodeItems.size === g.nodes.length && view.edgeItems?.size === g.edges.length;
   view.fullIndex = FundsGraphView.createIndex(g);
+  const sameRelations = !!sameSize && !graphViewIsFiltered()
+    && g.nodes.every(node => view.nodeItems.has(node.account))
+    && g.edges.every(edge => view.edgeItems.has(edgeKey(edge)));
   if (rebinding && !rebinding.overview) {
     state.presentation = newGraphPresentation({ ...state.presentation, ...rebinding.identityFilters });
     view.visibleIds = rebinding.visibleIds; view.root = rebinding.root;
@@ -2992,8 +3859,18 @@ async function loadGraph(retry = true, context = caseContext()) {
   if (rebinding) window.FundsCanvasEditor?.invalidateResolution?.();
   // Publishing new authority is not an undoable display command and must not
   // be blocked by an edit whose graph refresh discovered the new revision.
-  if (rebinding?.overview) applyGraphOverview();
-  else renderGraph(rebinding);
+  if (view.openingSnapshot) {
+    const opening = view.openingSnapshot;
+    delete view.openingSnapshot;
+    try { applyCanvasSnapshot(opening.snapshot); }
+    catch (error) {
+      // A damaged display snapshot cannot discard a successful graph read or
+      // strand the binding's table refresh. Report it after publishing facts.
+      opening.error = error;
+      renderGraph();
+    }
+  } else if (rebinding?.overview) applyGraphOverview();
+  else renderGraph(rebinding, sameRelations);
   updateHeader();
   publishedGraphSequence = read.sequence;
   refreshStaleTracing(g, context);
@@ -3041,7 +3918,7 @@ function nodeStyle(n) {
   const fill=n.name_leaf || n.source_ledger?.count && !outgoing && !incoming ? '#8d9ba6' : {src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role];
   const stroke=n.is_main===1?'#e8c46a':n.is_same_name===1?'#a79be0':n.name_leaf?'#b9c2ca':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role];
   const {shape,icon,...custom}=state.presentation.nodeStyles?.[n.account]||{};
-  return {fill,stroke,lineWidth:n.is_main===1?2.8:1.5,shadowColor:'rgba(0,0,0,.22)',shadowBlur:5,
+  return {fill,stroke,lineWidth:n.is_main===1?2.8:1.5,shadowBlur:0,
     ...custom};
 }
 function nodeDisplayShape(id) { return FundsGraphPresentation.sanitizeNode(state.presentation.nodeStyles?.[id]).shape||'circle'; }
@@ -3067,6 +3944,11 @@ function syncGraphDisplayDecorations() {
     next[kind]=ids;
   }
   const dotted=view.traceDotNodes||new Set();
+  for (const key of view.mirrorDotEdges?.keys() || []) {
+    view.drawList = null;
+    // Keep decisions readable over subsequently appended crossing paths.
+    view.edgeItems.get(key)?.getContainer?.()?.toFront?.();
+  }
   for(const id of new Set([...dotted,...previous.traceDots||[]])) {
     const item=view.nodeItems.get(id);if(item&&!item.destroyed)syncTraceNodeDot(item);
   }
@@ -3084,7 +3966,7 @@ function traceNodeDotLine(model) {
 function syncTraceNodeDot(item) {
   const model=item.getModel(), group=item.getContainer?.(), children=group?.get?.('children')||[];
   const existing=TRACE_NODE_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
-  const remove=()=>existing.forEach(shape=>shape?.remove?.(true));
+  const remove=()=>{ state.graphView.hitIndex?.remove('node-dot:' + model.id); existing.forEach(shape=>shape?.remove?.(true)); };
   const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
   const text=children.find(shape=>shape.get('name')==='text-shape'), box=text?.getBBox?.();
   if(row<0||!state.graphView.traceDotNodes?.has(model.id)||state.graphView.exportDepth||model.label===undefined||!text
@@ -3099,6 +3981,8 @@ function syncTraceNodeDot(item) {
     if(existing[i]){existing[i].attr(attrs[i]);existing[i].show?.();}
     else group?.addShape?.('circle',{name,capture:true,attrs:attrs[i]});
   });
+  const bounds = indexNodeHit(item,children.find(shape=>shape.get('name')===TRACE_NODE_DOT_SHAPES[0]),'node-dot:',3);
+  state.graphView.clipIndex?.include('node',model.id,bounds);
 }
 
 // Commands retain their opening selection and reject callbacks from an old canvas.
@@ -3202,7 +4086,7 @@ function nodeRenderSize(n) {
 
 function nodeLabel(n) {
   const star = n.is_main === 1 ? '★ ' : (n.is_same_name === 1 ? '◆ ' : '');
-  const name = Array.from(n.name || '(未知)').reduce((text,char,i)=>text+(i&&i%14===0?'\n':'')+char,'');
+  const name = n.name || '(未知)';
   const number = n.display_account || n.account_number || (String(n.account || '').startsWith('fte_') ? '—' : n.account || '');
   // A name leaf has no number; its key is a display key only (F37).
   let t = n.name_leaf ? `${star}${name}` : `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
@@ -3224,27 +4108,79 @@ function edgeLabel(e) {
   const lines = [];
   const s = state.edgeLabels;
   const pendingPair = Boolean(e.source_observation_notice);
+  let printedCurrencies = false;
   // Every record counted on another edge (a same-side pair judged one across two
   // edges): no count or amount of its own. A mixed edge keeps its normal label.
   const elsewhere = e.cnt === 0 && Number.isInteger(e.counted_elsewhere) && e.counted_elsewhere > 0;
   const count = fundsCount(e.funds, e.cnt).replace(/ /g, '');
   const countLabel = elsewhere ? '已计入另一连线' : pendingPair ? `${count}（同笔待核）` : count;
   if (elsewhere && s.has('money')) lines.push(countLabel);
-  else if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
-  else if (s.has('currency') && e.currencies?.length) lines.push(e.currencies.join(' / '));
-  if (s.has('summary')) {
-    const summaries=e.summaries || [], full=summaries.slice(0,2).join(' / '), chars=Array.from(full);
-    const x=chars.slice(0,42).join('')+(chars.length>42||summaries.length>2?'…':'');
-    if (x) lines.push(x);
+  else if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) {
+    const currency = e.currencies?.length === 1 ? e.currencies[0] : '';
+    const amounts = totalLabel(e.amount_totals, e.total, currency);
+    // An explicitly enabled currency field spells out CNY on its own amount.
+    lines.push((pendingPair ? '原额合计' : '') + (s.has('currency') ? amounts.replace(/^¥/gm, 'CNY ') : amounts), countLabel);
+    printedCurrencies = !!e.amount_totals?.length || (e.total != null && !!currency);
   }
+  if (s.has('currency') && !printedCurrencies) {
+    const currencies = e.amount_totals?.length ? e.amount_totals.map(item => item.currency || '未标注币种') : e.currencies;
+    if (currencies?.length) lines.push(currencies.join(' / '));
+  }
+  if (s.has('summary') && e.summaries?.length) lines.push(e.summaries.join('\n'));
   if (s.has('time')) {
     const t = fmtEdgeSpan(e.tmin, e.tmax);
     if (t) lines.push(t);
   }
-  return lines.join('\n') || (e.cnt == null ? '' : countLabel);
+  return lines.join('\n');
 }
 
-function renderGraph(rebinding = null) {
+function matchesGraphStyle(current, expected) {
+  for (const key in expected) {
+    if (!Object.hasOwn(expected,key)) continue;
+    const actual = current?.[key], value = expected[key];
+    if (actual === value) continue;
+    if (Array.isArray(value) && !value.length && Array.isArray(actual) && !actual.length) continue;
+    if (typeof value !== 'object' || JSON.stringify(actual) !== JSON.stringify(value)) return false;
+  }
+  return true;
+}
+
+function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, changed) {
+  const additions = [];
+  for (const model of nodes) {
+    const item = currentNodes.get(model.id);
+    if (!item) { changed?.node.add(model.id); additions.push({ type: 'node', model }); continue; }
+    const current = item.getModel();
+    if (current.type !== model.type || current.img !== model.img || current.x !== model.x || current.y !== model.y
+      || JSON.stringify(current.size) !== JSON.stringify(model.size) || current.label !== model.label
+      || !matchesGraphStyle(current.style, model.style) || !matchesGraphStyle(current.labelCfg?.style, model.labelCfg.style)) {
+      if (changed) {
+        changed.node.add(model.id);
+        for (const edge of item.getEdges()) changed.edge.add(edgeKey(edge.getModel()));
+      }
+      graph.updateItem(item, model);
+    }
+    current.data = model.data;
+    current.fundsLabel = model.fundsLabel;
+  }
+  for (const model of edges) {
+    const item = currentEdges.get(edgeKey(model));
+    if (!item) { changed?.edge.add(edgeKey(model)); additions.push({ type: 'edge', model }); continue; }
+    const current = item.getModel();
+    if (current.type !== model.type || current.curvePolicy !== model.curvePolicy || current.label !== model.label
+      || JSON.stringify(current.controlPoints || []) !== JSON.stringify(model.controlPoints)
+      || !matchesGraphStyle(current.style, model.style) || !matchesGraphStyle(current.labelCfg?.style, model.labelCfg.style)) {
+      changed?.edge.add(edgeKey(model));
+      graph.updateItem(item, model);
+    }
+    current.data = model.data;
+    current.fundsLabel = model.fundsLabel;
+  }
+  if (additions.length) graph.addItems(additions, false);
+  graph.data({ nodes: graph.getNodes().map(item => item.getModel()), edges: graph.getEdges().map(item => item.getModel()) });
+}
+
+function renderGraph(rebinding = null, reconcileMembership = false) {
   closeEdgeTraceDialog(false);
   clearGraphLocateFeedback();
   clearGraphHover();
@@ -3266,7 +4202,6 @@ function renderGraph(rebinding = null) {
   const camera = state.graph.get?.('group')?.getMatrix?.();
   const savedCamera = camera ? Array.from(camera) : null;
   if (_selItem) closeDrawer(false);
-  revokeZoomOptimization();
   restoreGraphClipping();
   const renderContext = caseContext();
   const view = state.graphView;
@@ -3277,7 +4212,15 @@ function renderGraph(rebinding = null) {
   view.viewportFrame=null;
   // changeData disposes removed items before emitting geometry notifications.
   // Revoke drawing caches first; rebuild them from the replacement items below.
-  view.clipIndex=null; view.clipResult=null; view.nodeItems=new Map(); view.edgeItems=new Map();
+  const retained = canPreserveLive && oldNodes.length >= 8000 && view.clipIndex && !rebinding
+    ? { hits:view.hitIndex, geometry:view.edgeLabelGeometry, dots:view.mirrorDotEdges,
+        edgeItems:view.edgeItems, nodeItems:view.nodeItems, muted:view.mutedEdges,
+        clip:view.clipIndex, traceNodes:view.traceDotNodes } : null;
+  view.gpu?.finishFan?.(); view.fanPivot=null;
+  view.movingArcs=null; view.arcPreview=false;
+  view.edgeGesture=null; view.overviewMove=null; view.clipIndex=null; view.clipResult=null; view.drawList=null; view.nodeItems=new Map(); view.edgeItems=new Map();
+  view.hitIndex = typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.createHitIndex();
+  view.edgeLabelGeometry = new Map();
   view.revision += 1;
   const full = state.lastGraph;
   const projected=window.FundsInvestigation?.displayGraph?.(full)||full;
@@ -3285,7 +4228,13 @@ function renderGraph(rebinding = null) {
     nodes: projected.nodes.filter(node => view.visibleIds.has(node.account)),
     edges: projected.edges.filter(edge => view.visibleIds.has(edge.source) && view.visibleIds.has(edge.target)),
   } : projected;
-  const filtered = typeof FundsGraphPresentation !== 'undefined'
+  // The validated full index already excludes dangling or duplicate IDs.
+  // In an unfiltered view with exactly this population, avoid rebuilding
+  // the same endpoint and relationship sets just to discard them again.
+  const fullScene = scoped === full && !graphViewIsFiltered()
+    && view.fullIndex?.nodeById?.size === full.nodes.length
+    && view.fullIndex?.edgeByKey?.size === full.edges.length;
+  const filtered = !fullScene && typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
@@ -3299,12 +4248,12 @@ function renderGraph(rebinding = null) {
     ? FundsGraphRelations.encodeWidths(projected.edges, state.presentation.amountWidth.currency) : null;
   const pos = state.positions;
   const hasPosition=id=>Number.isFinite(pos[id]?.x)&&Number.isFinite(pos[id]?.y);
-  const oldIds=new Set(oldNodes.map(node=>node.getModel().id));
+  const oldIds=retained?.nodeItems?.size===oldNodes.length ? retained.nodeItems : new Set(oldNodes.map(node=>node.getModel().id));
   const trulyNew=g.nodes.some(n=>!hasPosition(n.account)&&!oldIds.has(n.account));
   // Only an append takes the live drag geometry as its authority. Ordinary
   // renders must apply explicit align/distribute/history/snapshot positions.
   if(trulyNew&&canPreserveLive)for(const node of oldNodes){const m=node.getModel();
-    if(Number.isFinite(m.x)&&Number.isFinite(m.y))pos[m.id]={x:m.x,y:m.y};}
+    if(Number.isFinite(m.x)&&Number.isFinite(m.y) && (pos[m.id]?.x!==m.x || pos[m.id]?.y!==m.y)) pos[m.id]={x:m.x,y:m.y};}
   const hasSavedPositions=g.nodes.some(n=>hasPosition(n.account));
   const W = $('#graphContainer').clientWidth || 900, H = $('#graphContainer').clientHeight || 600;
   const nodes = g.nodes.map(n => {
@@ -3328,37 +4277,114 @@ function renderGraph(rebinding = null) {
     }
     return nd;
   });
-  const byId = new Map(nodes.map(n => [n.id, n]));
+  const byId = new Map();
+  for (const node of nodes) byId.set(node.id,node);
+  // Cache the initial uniform layout's dimensions, never a raster or a
+  // shortened label. Bound the table to the initial scene and drop it on
+  // shrink, replacement, manual typography, font load or context change.
+  const coldOverview=!hasSavedPositions && nodes.length>=8000 && state.layout==='auto' && !canPreserveLive;
+  const metrics=view.layoutMetrics;
+  const font=(coldOverview || (metrics && retained && nodes.length>=oldNodes.length))
+    && !Object.keys(state.presentation.nodeLabels).length
+    && window.FundsGraphLabelGeometry?.layoutFont?.(graphLabelContext(),effectiveGraphLabelStyle('node'));
+  let prepared=streamedMetrics.get(full);
+  streamedMetrics.delete(full);
+  if (prepared) {
+    const matches=(table,f)=>f && table.context===f.context && table.key===f.key
+      && table.generation===f.generation && table.measure===f.measure;
+    if (!coldOverview || !fullScene || !matches(prepared.node,font) || Object.keys(state.presentation.edgeLabels).length
+      || !matches(prepared.edge,FundsGraphLabelGeometry.layoutFont(graphLabelContext(),effectiveGraphLabelStyle('edge')))) prepared=null;
+  }
+  if (coldOverview && font) {
+    view.layoutMetrics=prepared?.node || {...font,slots:new Map(),sizes:new Float64Array(nodes.length*2)};
+  } else if (!font || metrics?.key!==font.key || metrics.generation!==font.generation
+    || metrics.context!==font.context || metrics.measure!==font.measure) view.layoutMetrics=null;
   const additions=nodes.filter(n=>!Number.isFinite(n.x)||!Number.isFinite(n.y));
   if(additions.length&&additions.length<nodes.length&&FundsGraphLayout.placeIncremental) {
     const inverse=graphUnprojector(),obstacles=[];
     const externalOnly=additions.length>32||nodes.length>500||g.edges.length>800||oldEdges.length>800;
+    // For the exterior lanes only the union of existing obstacles can
+    // affect placement. Accumulate it without retaining each label/curve.
+    const obstacle = bounds => {
+      if (!externalOnly) { obstacles.push({bounds}); return; }
+      if (!Number.isFinite(bounds.minX) || !Number.isFinite(bounds.minY)
+        || !Number.isFinite(bounds.maxX) || !Number.isFinite(bounds.maxY)) return;
+      if (!obstacles.length) { obstacles.push({bounds:{...bounds}}); return; }
+      const box=obstacles[0].bounds;
+      box.minX=Math.min(box.minX,bounds.minX); box.minY=Math.min(box.minY,bounds.minY);
+      box.maxX=Math.max(box.maxX,bounds.maxX); box.maxY=Math.max(box.maxY,bounds.maxY);
+    };
     // Hidden accounts keep their saved slots so restoring a filter cannot
     // reveal a new account on top of an old one.
     for(const n of full.nodes)if(!byId.has(n.account)&&hasPosition(n.account)){
       const p=pos[n.account],d=graphLayoutNode({id:n.account,data:n,fundsLabel:nodeLabel(n),size:nodePhotoUrl(n)?Math.max(40,nodeSize(n)):nodeSize(n)});
-      obstacles.push({bounds:{minX:p.x-d.width/2,maxX:p.x+d.width/2,minY:p.y+d.offsetY-d.height/2,maxY:p.y+d.offsetY+d.height/2}});
+      obstacle({minX:p.x-d.width/2,maxX:p.x+d.width/2,minY:p.y+d.offsetY-d.height/2,maxY:p.y+d.offsetY+d.height/2});
     }
     for(const item of externalOnly?oldNodes:[...oldNodes,...oldEdges]) {
       // Actual displaced text and the complete curved/manual route are
       // obstacles too; a source-target chord misses a right-bowing branch.
       const label=graphLabelBounds(item,item.getModel().source?'edge':'node');
       if(label&&inverse){const a=inverse(label.minX,label.minY),b=inverse(label.maxX,label.maxY);
-        obstacles.push({bounds:{minX:Math.min(a.x,b.x),minY:Math.min(a.y,b.y),maxX:Math.max(a.x,b.x),maxY:Math.max(a.y,b.y)}});}
+        obstacle({minX:Math.min(a.x,b.x),minY:Math.min(a.y,b.y),maxX:Math.max(a.x,b.x),maxY:Math.max(a.y,b.y)});}
     }
     for(const item of oldEdges){try{
-      if(externalOnly){const bounds=graphItemBounds(item,inverse);if(bounds)obstacles.push({bounds});}
+      if(externalOnly){const bounds=graphItemBounds(item,inverse);if(bounds)obstacle(bounds);}
       else {const points=edgePts(item)?.pts;if(points)obstacles.push({points});}
     }catch(_){/* Incomplete host adapter. */}}
+    const fresh=new Set(additions.map(n=>n.id)), contacts=[], neighbours=new Set();
+    if (externalOnly) for (const edge of g.edges) {
+      if (fresh.has(edge.source) || fresh.has(edge.target)) {
+        contacts.push({source:edge.source,target:edge.target});
+        neighbours.add(edge.source); neighbours.add(edge.target);
+      }
+    }
+    // External lanes depend on the union of the fixed boxes and on
+    // contacts with new accounts. Keep one fixed anchor even for an
+    // isolated batch, so it cannot restart the initial layout.
+    const placementNodes=[];
+    let anchored=false;
+    for (const n of nodes) {
+      const fixed=!fresh.has(n.id), d=graphLayoutNode(n,fixed,!externalOnly,view.layoutMetrics);
+      if (!externalOnly || !fixed || !anchored || neighbours.has(n.id)) {
+        placementNodes.push(d);
+        if (fixed) anchored=true;
+      } else {
+        obstacle({minX:d.x-d.width/2,maxX:d.x+d.width/2,
+          minY:d.y+d.offsetY-d.height/2,maxY:d.y+d.offsetY+d.height/2});
+      }
+    }
     const placed=FundsGraphLayout.placeIncremental({width:W,height:H,anchorId:view.selectedAccount||view.root,
       externalOnly,obstacles,
-      nodes:nodes.map(n=>graphLayoutNode(n,Number.isFinite(n.x)&&Number.isFinite(n.y))),
-      edges:g.edges.map(e=>{const label=graphTextSize(edgeLabel(e),effectiveGraphLabelStyle('edge',edgeKey(e)));
+      nodes:placementNodes,
+      edges:externalOnly ? contacts : g.edges.map(e=>{
+        const label=graphTextSize(edgeLabel(e),effectiveGraphLabelStyle('edge',edgeKey(e)));
         return {source:e.source,target:e.target,labelWidth:label.width,labelHeight:label.height};})});
-    const fresh=new Set(additions.map(n=>n.id));
     for(const p of placed.nodes){const n=byId.get(p.id);if(n&&fresh.has(p.id)){
       n.x=p.x;n.y=p.y;pos[p.id]={x:p.x,y:p.y};}}
     view.recentNodeIds=fresh;
+  }
+  // On a cold automatic graph install the bounded layout directly. A
+  // stored position, filter refresh or append retains its own geometry.
+  // Measure and draw exactly the same string and style on first open.
+  // Keep this scoped to the render; a later amount or display edit rebuilds it.
+  let overview = null, captions = null;
+  if (coldOverview) {
+    captions=g.edges.map(edge=>({text:edgeLabel(edge),style:effectiveGraphLabelStyle('edge',edgeKey(edge))}));
+    overview = FundsGraphLayout.largeOverview({
+      kind:state.layout, width:W, height:H,
+      nodes:nodes.map(node => graphLayoutNode(node, false, false,view.layoutMetrics)),
+      edges:g.edges.map((edge,i) => {
+        const slot=prepared?.edge.slots.get(captions[i].text);
+        const box = slot===undefined ? graphTextSize(captions[i].text,captions[i].style,false)
+          : {width:prepared.edge.sizes[slot],height:prepared.edge.sizes[slot+1]};
+        return { source:edge.source, target:edge.target, labelWidth:box.width, labelHeight:box.height };
+      }),
+    });
+    if (overview) {
+      for (const { id, x, y } of overview.nodes) Object.assign(byId.get(id), {x, y});
+      view.lastLayout = overview.layout;
+      overview = true;
+    }
   }
   for (const nd of nodes) {
     if (Number.isFinite(nd.x)&&Number.isFinite(nd.y)) continue;
@@ -3368,32 +4394,85 @@ function renderGraph(rebinding = null) {
   const simpleRoutes=graphHasSimpleGeometry(byId);
   view.routeSimple=simpleRoutes;
   const dense=g.edges.length>1000 && view.labelMode!=='all';
-  const edges = g.edges.map(e => {
-    const bk = edgeKey({ source: e.source, target: e.target });
-    const route=graphEdgeRoute(e,byId,simpleRoutes);
-    return {
-      source: e.source, target: e.target, data: e,
-      // 直线模式下被拖出过折点的边按折线渲染；其余随全局线型
-      ...route,
-      fundsLabel: edgeLabel(e),
-      style: graphRelationStyle(e,dense),
-      labelCfg: {style:effectiveGraphLabelStyle('edge',bk)},
-
-    };
-  });
-  for(const edge of edges)rememberGraphAutomaticRoute(edge,byId,simpleRoutes);
-  const initialLabels = FundsGraphView.labels(view.index, {zoom:0.5,mode:view.labelMode,
-    selectedIds,selectedAccount:view.selectedAccount,hoveredAccount:view.hoveredAccount,selectedEdge:view.selectedEdge});
-  for (const n of nodes) n.label=initialLabels.nodeIds.has(n.id)?n.fundsLabel:undefined;
-  for (const e of edges) e.label=initialLabels.edgeKeys.has(edgeKey(e))?e.fundsLabel:undefined;
-  view.labeledNodes=new Set(initialLabels.nodeIds);view.labeledEdges=new Set(initialLabels.edgeKeys);
-  view.mutedEdges=dense?new Set(edges.map(edgeKey)):new Set();view.edgeDensityMode=dense;view.focusedEdges=new Set();
+  view.labeledNodes = new Set(); view.labeledEdges = new Set();
+  for (const node of nodes) {
+    node.label = node.fundsLabel || undefined;
+    if (node.label) view.labeledNodes.add(node.id);
+  }
+  view.mutedEdges=new Set(); view.edgeDensityMode=dense; view.focusedEdges=new Set();
   let graph = state.graph;
   const needFit = state.forceFit;
   const needsFirstLayout = nodes.length > 1 && !hasSavedPositions && (graph.getNodes().length === 0||state.forceRebuild);
-  if (!state.graphInited) {
+  // Membership growth normally keeps the existing G6 item identities. Use
+  // the replacement path when a scope or an identity removes anything.
+  // Table membership additions have no recent-animation marker. The old
+  // identities must still all be present before we can retain their G6 items.
+  let changed;
+  const reconcile = reconcileMembership && retained && retained.hits && !rebinding;
+  const append = canPreserveLive && !rebinding && typeof graph.addItems === 'function'
+    && (reconcile || ((state.justAdded?.size || (retained && trulyNew))
+      && oldNodes.every(item => view.index.nodeIds.has(item.getModel().id))
+      && oldEdges.every(item => view.index.edgeKeys.has(edgeKey(item.getModel())))));
+  // G6 changeData clears every state and recreates edge groups. On a
+  // display-only change with exactly the same IDs, update changed models
+  // and rebuild the hit geometry, retaining the unaffected compact groups.
+  const restyle = !append && retained && !rebinding && oldNodes.length===nodes.length
+    && oldEdges.length===g.edges.length && oldNodes.some(item=>item.passive)
+    && oldNodes.every(item=>view.index.nodeIds.has(item.getModel().id))
+    && oldEdges.every(item=>view.index.edgeKeys.has(edgeKey(item.getModel())));
+  // Consume edits one edge at a time. Reuse text only for the exact same
+  // immutable money row and field selection. Routing, style and positions
+  // still derive from this rendering, including manual overrides and undo.
+  const fields = JSON.stringify([...state.edgeLabels].sort());
+  const reuseText = append && retained && view.captionFields === fields;
+  // Skip only default, stationary arcs with the identical frozen money
+  // row. Selection, per-edge presentation, endpoint changes and manual
+  // geometry must still go through the normal style/route comparison.
+  const reuseArcs = reuseText && fullScene && dense && state.edgeType==='quadratic'
+    && !view.amountWidths && view.baseArcs===graphTheme()
+    && !Object.keys(state.presentation.edgeStyles).length && !Object.keys(state.presentation.edgeLabels).length;
+  const ordinaryArc = reuseArcs && graphRelationStyle({source:'',target:''},true);
+  const ordinaryText = reuseArcs && effectiveGraphLabelStyle('edge');
+  function edgeModel(e, i) {
+    const key = edgeKey(e), prior = reuseText && retained.edgeItems.get(key)?.getModel();
+    const text = prior && prior.data === e && Object.isFrozen(e)
+      ? prior.fundsLabel : captions?.[i].text ?? edgeLabel(e);
+    const model = {
+      source:e.source, target:e.target, data:e, ...graphEdgeRoute(e,byId,simpleRoutes),
+      fundsLabel:text, label:text || undefined, style:graphRelationStyle(e,dense),
+      labelCfg:{style:captions?.[i].style ?? effectiveGraphLabelStyle('edge',key)},
+    };
+    rememberGraphAutomaticRoute(model,byId,simpleRoutes);
+    if (model.label) view.labeledEdges.add(key);
+    if (dense) view.mutedEdges.add(key);
+    return model;
+  }
+  function* editedEdges() {
+    for (const e of g.edges) {
+      if (reuseArcs && changed && Object.isFrozen(e)) {
+        const key=edgeKey(e), prior=retained.edgeItems.get(key)?.getModel();
+        if (prior?.data===e && prior.type==='quadratic' && prior.curvePolicy==='compact-arc'
+          && retained.muted.has(key) && !changed.edge.has(key) && !state.edgeTypes[key]
+          && e.kind!=='source_ledger' && matchesGraphStyle(prior.style,ordinaryArc)
+          && matchesGraphStyle(prior.labelCfg?.style,ordinaryText)
+          && !state.edgeBendPos[key]?.length && !Number.isFinite(state.edgeLabelPos[key])
+          && prior.label===prior.fundsLabel && prior.label) {
+          // appendGraphItems visits nodes first and marks every incident
+          // edge when its endpoint, size or position has changed.
+          view.labeledEdges.add(key);
+          view.mutedEdges.add(key);
+          continue;
+        }
+      }
+      yield edgeModel(e);
+    }
+  }
+  const edges = append || restyle ? editedEdges() : g.edges.map(edgeModel);
+  if (coldOverview) { captions=null; byId.clear(); }
+  if (!state.graphInited && !state.forceRebuild) {
     graph.data({ nodes, edges });
-    graph.render();
+    if (prepared) window.FundsGraphScene.render(graph,prepared);
+    else graph.render();
     state.graphInited = true;
     state.forceFit = false;
   } else if (state.forceRebuild) {
@@ -3403,10 +4482,42 @@ function renderGraph(rebinding = null) {
     initGraph();
     graph = state.graph;
     state.graph.data({ nodes, edges });
-    state.graph.render();
+    if (prepared) window.FundsGraphScene.render(state.graph,prepared);
+    else state.graph.render();
     state.graphInited = true;
     restoreEdgeLabelPositions();
-    if (needFit) fitGraph(1.6);
+    if (needFit && !overview) fitGraph(1.6);
+  } else if (append || restyle) {
+    graph.setAutoPaint(false);
+    if (append && retained && retained.hits) {
+      view.hitIndex = retained.hits;
+      view.edgeLabelGeometry = retained.geometry;
+      changed = {node:new Set([...retained.traceNodes || [],...view.traceDotNodes]),
+        edge:new Set([...retained.dots.keys(), ...view.mirrorDotEdges.keys()]), removedNodes:[], removedEdges:[]};
+    }
+    const currentNodes=retained?.nodeItems?.size===oldNodes.length ? retained.nodeItems
+      : new Map(oldNodes.map(item => [item.getModel().id,item]));
+    const currentEdges=retained?.edgeItems?.size===oldEdges.length ? retained.edgeItems
+      : new Map(oldEdges.map(item => [edgeKey(item.getModel()),item]));
+    if (reconcile) {
+      // Remove edges first so G6 does not implicitly retire an edge whose
+      // label or decision dot is still registered in the hit index.
+      for (const [key,item] of currentEdges) if (!view.index.edgeKeys.has(key)) {
+        view.hitIndex.remove('edge:'+key); view.hitIndex.remove('dot:'+key);
+        view.edgeLabelGeometry.delete(key);
+        graph.removeItem(item,false);
+        changed.removedEdges.push(key);
+        currentEdges.delete(key);
+      }
+      for (const [id,item] of currentNodes) if (!view.index.nodeIds.has(id)) {
+        for (const prefix of ['body:', 'node-text:', 'node-dot:', 'annotation:']) view.hitIndex.remove(prefix+id);
+        graph.removeItem(item,false);
+        changed.removedNodes.push(id);
+        currentNodes.delete(id);
+      }
+      view.recentNodeIds.clear();
+    }
+    appendGraphItems(graph,nodes,edges,currentNodes,currentEdges,changed);
   } else {
     // 关键：changeData 会异步重启布局模拟把节点拉回布局位，
     // 必须先停掉布局，再按 positions 恢复每个节点的位置
@@ -3459,20 +4570,34 @@ function renderGraph(rebinding = null) {
       }
     }
   }
-  if (savedCamera && !needFit) graph.get?.('group')?.setMatrix?.(savedCamera);
+  prepared=null;
+  view.captionFields = fields;
+  view.baseArcs = fullScene && dense && !view.amountWidths
+    && !Object.keys(state.presentation.edgeStyles).length && !Object.keys(state.presentation.edgeLabels).length
+    ? graphTheme() : null;
+  if (savedCamera && !needFit) {
+    const group = graph.get?.('group'), live = group?.getMatrix?.();
+    if (!live || savedCamera.some((v,i) => v !== live[i])) group?.setMatrix?.(savedCamera);
+  }
   syncNodeIdentityRings();
   if (!state.graphSelection) initGraphSelection(graph);
   state.graphSelection?.rebind(selectedIds);
-  rebuildGraphViewport();
+  applyGraphLabels(false, {changed});
+  if (overview) {
+    savePositions();
+    fitGraph(1.6, { labelsReady:true });
+  }
+  rebuildGraphViewport({ labelsReady: true, retained, changed });
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
-    if (item && !item.destroyed) { selectItem(item); refreshSelectedEdgeAppearance(); }
+    if (item && !item.destroyed) selectItem(item);
   }
-  applyGraphLabels(false);
   graph.setAutoPaint(true);
   graph.paint();
   graphMetric('paint');
-  if (needsFirstLayout) void relayout(true);
+  if (overview) {
+    graphMetric('layout',{outcome:'committed',attempts:1});
+  } else if (needsFirstLayout) void relayout(true);
   // Recent additions are feedback, never user selection or animation authority.
   if (state.justAdded && state.justAdded.size) {
     const added = state.justAdded;
@@ -3494,18 +4619,23 @@ function renderGraph(rebinding = null) {
     }
   }
   state.forceFit = false;
+  if (overview) return;
   const fitRevision = view.revision, fitIntent = state.graphCamera?.getIntent?.();
   setTimeout(() => {
     if (!isCurrentCase(renderContext) || graph !== state.graph || view !== state.graphView || fitRevision !== view.revision
       || fitIntent !== state.graphCamera?.getIntent?.() || layoutJob) return;
-    savePositions(); if (needFit) fitGraph();
+    if (changed) {
+      savePositions(Array.from(changed.node,id=>view.nodeItems.get(id)).filter(Boolean),
+        Array.from(changed.edge,key=>view.edgeItems.get(key)).filter(Boolean));
+    } else savePositions();
+    if (needFit) fitGraph();
   }, 0);
 }
 
 /* ---------------- 主体标注：锚定在节点上，随节点移动 ----------------
    只改变“看见什么”，不动追踪集合、金额或关系事实。
    起始位置二选一：图形正上方（above）或节点文字下方（below）；dx/dy 是相对锚点的微调。 */
-let annotationShapes = [];
+const annotationShapes = new Map();
 let cancelAnnotationDrag = null, annotationEditor = null;
 
 function annotationList() {
@@ -3533,20 +4663,37 @@ function annotationNoteStyle(note) {
 }
 function renderNodeAnnotations(paint=true) {
   const graph=state.graph;if(!graph)return;
-  for(const shape of annotationShapes){try{shape.remove?.();}catch(_){/* disposed canvas */}}
-  annotationShapes=[];
-  for(const note of annotationList()) {
+  for (const [id, shape] of annotationShapes) {
+    state.graphView.hitIndex?.remove('annotation:' + id);
+    if (!shape.destroyed) shape.remove?.();
+  }
+  annotationShapes.clear();
+  const view=state.graphView, notes=annotationList();
+  view.annotationZoom=graph.getZoom?.()||1;
+  const inverse=notes.length && !view.exportDepth && view.clipIndex ? graphUnprojector() : null;
+  for(const note of notes) {
     const item=graph.findById?.(note.id),container=item?.getContainer?.();if(!container?.addShape)continue;
     const style=annotationNoteStyle(note);
-    annotationShapes.push(container.addShape('text',{name:'funds-node-annotation',capture:false,attrs:{
+    const shape=container.addShape('text',{name:'funds-node-annotation',capture:false,attrs:{
       x:note.dx||0,y:annotationAnchorY(item,note)+(note.dy||0),text:note.text,...style,
-      fill:note.color||'#e3a12b',textAlign:'center',textBaseline:note.anchor==='above'?'bottom':'top'}}));
+      fill:note.color||'#e3a12b',textAlign:'center',textBaseline:note.anchor==='above'?'bottom':'top'}});
+    annotationShapes.set(note.id, shape);
+    FundsGraphLabelGeometry.useTextLineHit?.(shape, graphLabelContext());
+    indexNodeHit(item, shape, 'annotation:', 4);
+    if(inverse) view.clipIndex.include('node',note.id,graphRouteWorldBounds(shape.getCanvasBBox?.(),inverse));
   }
   if(paint)graph.paint?.();
 }
 function annotationAt(point) {
-  if(!point)return null;
+  if (!point || !annotationList().length) return null;
   const graph=state.graph,padding=6/Math.abs(graph?.getZoom?.()||1);
+  // A note behind a foreground account must not intercept its pointer.
+  if (annotationShapes.size && state.graphView.hitIndex && graph.get?.('nodeGroup')) {
+    const picked = state.graphView.hitIndex.pick(point.x, point.y, () => null);
+    if (picked?.get('name') !== 'funds-node-annotation') return null;
+    const owner = picked.get('parent')?.get('item');
+    return owner && !owner.destroyed ? annotationFor(owner.getModel().id) : null;
+  }
   for(const note of [...annotationList()].reverse()) {
     const item=graph?.findById?.(note.id),model=item?.getModel?.()||{};
     if(!Number.isFinite(model.x)||!Number.isFinite(model.y)||item.getContainer?.()?.get?.('visible')===false)continue;
@@ -3612,13 +4759,14 @@ function installAnnotationDrag(container,graph=state.graph) {
     if(!drag||event&&event.pointerId!==drag.pointerId)return;
     const active=drag,owned=current();drag=null;cancelAnnotationDrag=null;
     if(!commit){active.note.dx=active.dx;active.note.dy=active.dy;}
-    if(owned){renderNodeAnnotations(false);rebuildGraphViewport();scheduleGraphLabels();graph.paint?.();}
+    if(owned){renderNodeAnnotations(false);graph.paint?.();}
     window.FundsCanvasEditor?.finishDisplayGesture?.(active.token,'移动主体标注',!!owned&&commit);
     try{container.releasePointerCapture?.(active.pointerId);}catch(_){/* capture already lost */}
     if(event)stop(event);
   };
   const down=event=>{
-    if(event.button!==0||drag||graph!==state.graph||!annotationReady())return;
+    if(event.button!==0||event.isPrimary===false||drag||graph!==state.graph||state.graphView.edgeGesture
+      ||state.graphSelection?.hasPointer?.()||state.graphSelection?.panMode?.()||!annotationReady())return;
     const point=toModel(event),note=annotationAt(point);if(!note)return;
     const token=window.FundsCanvasEditor?.beginDisplayGesture?.();if(!token)return;
     drag={note,start:point,dx:note.dx||0,dy:note.dy||0,pointerId:event.pointerId,context:caseContext(),view:state.graphView,revision:state.graphView.revision,token};
@@ -3631,13 +4779,22 @@ function installAnnotationDrag(container,graph=state.graph) {
     const point=toModel(event);
     drag.note.dx=Math.max(-400,Math.min(400,Math.round(drag.dx+point.x-drag.start.x)));
     drag.note.dy=Math.max(-400,Math.min(400,Math.round(drag.dy+point.y-drag.start.y)));
-    stop(event);renderNodeAnnotations(false);rebuildGraphViewport();graph.paint?.();
+    stop(event);renderNodeAnnotations(false);graph.paint?.();
   };
   const up=event=>{if(!current())return finish(false,event);finish(true,event);};
   const cancel=event=>finish(false,event);
-  const events={pointerdown:down,pointermove:move,pointerup:up,pointercancel:cancel,lostpointercapture:cancel};
+  const keydown=event=>{
+    if (!drag || event.key!=='Escape') return;
+    stop(event); finish(false);
+  };
+  const blur=()=>finish(false);
+  window.addEventListener('blur',blur);
+  const events={pointerdown:down,pointermove:move,pointerup:up,pointercancel:cancel,lostpointercapture:cancel,keydown};
   for(const [name,listener]of Object.entries(events))container.addEventListener(name,listener,true);
-  return ()=>{finish(false);for(const [name,listener]of Object.entries(events))container.removeEventListener(name,listener,true);};
+  return ()=>{
+    finish(false); window.removeEventListener('blur',blur);
+    for(const [name,listener]of Object.entries(events))container.removeEventListener(name,listener,true);
+  };
 }
 function installAnnotationDialog() {
   const dialog=$('#annotationDialog');if(!dialog)return;
@@ -3649,12 +4806,21 @@ function installAnnotationDialog() {
 function applyPendingGraphRecent(view,graph) {
   if(view.exportDepth || !view.pendingRecent)return;
   const involved=view.pendingRecent;view.pendingRecent=null;
+  const next = new Set([...involved].map(id => graph.findById(id)).filter(Boolean));
+  const autoPaint = graph.get?.('autoPaint') !== false;
   graph.setAutoPaint(false);
-  for(const node of graph.getNodes())graph.setItemState(node,'recent',involved.has(node.getModel().id));
-  graph.setAutoPaint(true);graph.paint();
+  try {
+    for (const item of view.recentItems || []) {
+      if (!item.destroyed && !next.has(item)) graph.setItemState(item, 'recent', false);
+    }
+    for (const item of next) {
+      if (!item.hasState?.('recent')) graph.setItemState(item, 'recent', true);
+    }
+    view.recentItems = next;
+  } finally { graph.setAutoPaint(autoPaint); if (autoPaint) graph.paint(); }
 }
 
-function fitGraph(cap = 1.6,{rebuild=false}={}) {
+function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
   state.graphCamera?.resize();
   state.graphCamera?.cancelComposition?.();
   const graph=state.graph;
@@ -3663,23 +4829,18 @@ function fitGraph(cap = 1.6,{rebuild=false}={}) {
     restoreGraphClipping();
     const nodes=graph.getNodes(), container=$('#graphContainer'),view=state.graphView;
     graph.setAutoPaint(false);
-    // At the final Fit baseline labels() always receives normalized zoom .5.
-    // Establish that same set before measuring, independent of entry LOD or
-    // the old viewport's clipped membership. Otherwise a second Fit can shrink
-    // the envelope again after long peripheral labels were removed by LOD.
+    // Frame canonical positions, independent of temporary viewport placement.
     view.fitZoom=graph.getZoom();view.clipResult=null;
     // Measure the admitted labels even when the previous pan put them outside
     // the viewport. Normal clipping resumes after the camera reaches its fit.
-    applyGraphLabels(false,{clipToViewport:false});
+    if (!labelsReady) applyGraphLabels(false,{clipToViewport:false});
     const width=container.clientWidth||900,height=container.clientHeight||600;
     const items=[...nodes,...graph.getEdges()],maxZoom=Math.min(4,cap),obstacles=graphChromeObstacles();
-    for(const item of items)resetAutoLabelOffset(item);
     let measuredZoom=null,measuredBounds=null;
     const measure=()=>{
       const zoom=graph.getZoom?.()||1;
       if(zoom===measuredZoom)return measuredBounds;
-      for(const item of nodes) FundsGraphLabelGeometry.placeNode(item,{zoom:graph.getZoom?.()||1});
-      syncGraphDisplayDecorations();
+      if (annotationList().length && view.annotationZoom !== zoom) renderNodeAnnotations(false);
       const inverse=graphUnprojector();let bounds=null;
       for(const item of items) {
         const box=graphItemBounds(item,inverse);if(!box)continue;
@@ -3690,9 +4851,17 @@ function fitGraph(cap = 1.6,{rebuild=false}={}) {
       measuredZoom=zoom;measuredBounds=bounds;return bounds;
     };
     const padding=Math.min(24,Math.max(0,(Math.min(width,height)-1)/2));
-    const cameraFit=bounds=>bounds&&FundsGraphLayout.fitViewport({bounds,width,height,obstacles,maxZoom,minZoom:.02,padding});
+    const cameraFit=bounds=>bounds&&FundsGraphLayout.fitViewport({bounds,width,height,obstacles,maxZoom,minZoom:graph.get?.('minZoom') || .02,padding});
     let bounds,fit;
-    if(graph.getCanvasByPoint&&graph.translate&&graph.zoomTo) {
+    // Initial automatic overviews have only world-space geometry. One
+    // measured transform avoids repeatedly walking every G6 descendant.
+    const group = graph.get?.('group');
+    const direct = labelsReady && !annotationList().length && !view.exportDepth && nodes.length >= 8000
+      && group?.setMatrix && graph.emit && graph.getZoom() === 1 && !state.graphSelection?.ids?.size
+      && nodes.every(n => !n.getModel().img && !n.getModel().style?.shadowBlur);
+    if (direct) {
+      bounds=measure();fit=cameraFit(bounds);
+    } else if(graph.getCanvasByPoint&&graph.translate&&graph.zoomTo) {
       // Screen-space shadows change their world footprint at each zoom. Start
       // from the same scale and settle the measured envelope in this command,
       // so repeated Fit cannot creep according to the previous camera.
@@ -3704,7 +4873,12 @@ function fitGraph(cap = 1.6,{rebuild=false}={}) {
       }
       bounds=measure();fit=cameraFit(bounds);
     }
-    if(fit) {
+    if (direct && fit) {
+      const z=fit.zoom;
+      const matrix=[z,0,0,0,z,0,fit.center.x-fit.worldCenter.x*z,fit.center.y-fit.worldCenter.y*z,1];
+      group.setMatrix(matrix);
+      graph.emit('viewportchange',{action:'zoom',matrix});
+    } else if(fit) {
       const p=graph.getCanvasByPoint((bounds.minX+bounds.maxX)/2,(bounds.minY+bounds.maxY)/2);
       graph.translate(fit.center.x-p.x,fit.center.y-p.y);
     } else {
@@ -3716,7 +4890,6 @@ function fitGraph(cap = 1.6,{rebuild=false}={}) {
     state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height}:null;
     if(rebuild)rebuildGraphViewport();
     applyGraphViewport();
-    applyGraphLabels(false);
   } catch (err) { /* A disposed or incomplete host adapter cannot change data. */ }
   finally { if(graph&&!graph.destroyed){graph.setAutoPaint?.(autoPaint);if(autoPaint)graph.paint?.();} }
 }
@@ -3725,7 +4898,7 @@ async function locateGraphAdditions() {
   const graph = state.graph, items = [...state.graphView.recentNodeIds || []]
     .filter(id => !state.graphView.index || state.graphView.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
   if (!items.length) return false;
-  const result = await focusGraphItems(items, { preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
+  const result = await focusGraphItems(items, { readingEnvelope: true, preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
   return result.ok;
 }
 
@@ -3736,6 +4909,7 @@ document.fonts?.addEventListener?.('loadingdone',invalidateGraphLayoutMeasuremen
 document.fonts?.addEventListener?.('loadingerror',invalidateGraphLayoutMeasurements);
 function graphCameraInteractionAllowed() {
   return !!state.graph&&!state.graphLoading&&!state.graphView.exportDepth
+    && !state.graphSelection?.hasPointer?.() && !state.graphView.edgeGesture && !cancelAnnotationDrag && !state.graphSelection?.status?.().preview
     && (!layoutJob||layoutJob.phase==='computing')
     && (!window.FundsCanvasEditor?.history.status().busy||layoutJob?.phase==='computing');
 }
@@ -3933,6 +5107,14 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     if(graph.getNodes().every(item=>{const m=item.getModel(),p=positions.get(m.id);return m.x===p.x&&m.y===p.y;}))return;
     if(typeof graph.refreshPositions==='function') {
       for(const item of graph.getNodes()){const m=item.getModel(),p=positions.get(m.id);m.x=p.x;m.y=p.y;}
+      // G6 updates every connected path in refreshPositions. Install the
+      // new controls first so the layout never builds an obsolete arc.
+      for (const edge of graph.getEdges()) {
+        const model = edge.getModel();
+        if (model.curvePolicy !== 'compact-arc') continue;
+        const route = graphEdgeRoute(model, positions);
+        if (route.type === model.type) Object.assign(model, route);
+      }
       graph.refreshPositions();
     } else for(const item of graph.getNodes()){const p=positions.get(item.getModel().id);graph.updateItem(item,{x:p.x,y:p.y});}
   }
@@ -4001,7 +5183,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=canvas-display-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=scene-11');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -4043,7 +5225,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     if(!current())return;
     const candidate={result,kind,quality};
     if(!job.best||FundsGraphLayoutQuality.prefer(job.best.quality,quality)===quality)job.best=candidate;
-    if(kind===kinds[0]&&kinds.length>1&&(quality.overlaps.count>0||!quality.fit.readable)) {
+    if(kind===kinds[0]&&kinds.length>1&&result.layout?.method!=='neighborhood-grid'&&(quality.overlaps.count>0||!quality.fit.readable)) {
       void calculate(kinds[1]);return;
     }
     const best=job.best;
@@ -4064,7 +5246,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     // Cache only pure computations with every input field, including force's
     // initial coordinates, plus the font-measurement generation. Two entries,
     // at most 1 MiB each; never cache accepted G6 geometry or transaction facts.
-    const key=JSON.stringify([measurementRevision,candidateInput]);
+    const key = input.nodes.length > 4000 ? null : JSON.stringify([measurementRevision,candidateInput]);
     const cache=view.layoutComputations||(view.layoutComputations=new Map());
     try {
       let response;
@@ -4072,8 +5254,8 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       else {
         response=await runTask('layout',candidateInput,data=>FundsGraphLayoutQuality.validate(input,data.result).valid&&validQuality(data.quality),attempt);
         if(!current()||!response)return;
-        const encoded=JSON.stringify({result:response.result,quality:response.quality});
-        if(key.length+encoded.length<=524288){cache.set(key,encoded);while(cache.size>2)cache.delete(cache.keys().next().value);}
+        const encoded=key && JSON.stringify({result:response.result,quality:response.quality});
+        if(key && key.length+encoded.length<=524288){cache.set(key,encoded);while(cache.size>2)cache.delete(cache.keys().next().value);}
       }
       if(!current())return;
       await accept(response.result,kind,response.quality);
@@ -4089,21 +5271,22 @@ function graphLabelLayoutSize(item) {
   return Math.max((bounds.maxX-bounds.minX)/zoom,(bounds.maxY-bounds.minY)/zoom*2+(item.getModel().size||32))+16;
 }
 
-function savePositions() {
-  if (!state.graph) return;
-  state.graph.getNodes().forEach(n => {
+function savePositions(nodes = state.graph?.getNodes?.() || [], edges = state.graph?.getEdges?.() || []) {
+  nodes.forEach(n => {
     const m = n.getModel();
     if (m.x != null && m.id) state.positions[m.id] = { x: m.x, y: m.y };
   });
-  for (const item of state.graph.getEdges?.() || []) cacheEdgeLabel(item);
+  for (const item of edges) cacheEdgeLabel(item);
 }
 function cacheEdgeLabel(item) {
     const children = item.getContainer?.()?.get?.('children') || [];
     const text = children.find(shape => shape.get('name') === 'text-shape');
     const background = children.find(shape => shape.get('name') === 'text-bg-shape');
     const key=edgeKey(item.getModel()),previous=state.edgeSnapshotLabels[key];
-    if (text) state.edgeSnapshotLabels[key] = {
-      lx:text.attr('x'), ly:text.attr('y'), bw:background?.attr('width'), bh:background?.attr('height'),
+    const geometry = state.graphView.edgeLabelGeometry.get(key);
+    if (text && (geometry?.anchor || previous?.manual === false || previous?.lx == null)) state.edgeSnapshotLabels[key] = {
+      lx:geometry?.anchor?.x ?? text.attr('x'), ly:geometry?.anchor?.y ?? text.attr('y'),
+      bw:background?.attr('width'), bh:background?.attr('height'),
       manual:state.edgeLabelPos[key]!=null || !!(previous?.manual!==false&&previous?.lx!=null),
     };
 }
@@ -4115,6 +5298,7 @@ let edgeWorkspace = null;
 let edgeTraceSelection = null;
 function clearEdgeSelectionAppearance(item) {
   if(!item)return;
+  state.graphView.selectedEdge = null;
   (item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')==='funds-edge-selection-outline')?.remove?.();
   try{state.graph?.setItemState(item,'selected',false);}catch(_){/* disposed */}
   syncGraphEdgeLabel(item);
@@ -4148,7 +5332,9 @@ function selectItem(item) {
     if (_selItem.getModel().source) refreshSelectedEdgeAppearance();
     try { state.graph.setItemState(_selItem, 'selected', true); } catch (_) { /* disposed */ }
   }
-  scheduleGraphLabels(); syncEdgeTypeControl();
+  applyGraphEdgeDetail();
+  refreshSelectedEdgeAppearance();
+  syncEdgeTypeControl();
   window.FundsRibbonCommands?.sync();
 }
 
@@ -7604,10 +8790,9 @@ async function openManagedCase(id, context, options = {}) {
       if (!isCurrentCase(canvasBinding)) return true;
       snapshot = saved.snapshot;
     }
-    await loadGraph(true, canvasBinding, { tableQuery: 'caller' });
-    if (!isCurrentCase(canvasBinding)) return true;
     try {
-      if (snapshot) applyCanvasSnapshot(snapshot);
+      await loadOpeningGraph(canvasBinding, snapshot, { tableQuery: 'caller' });
+      if (!isCurrentCase(canvasBinding)) return true;
       window.FundsWorkspaceSession?.restore();
     } catch (error) {
       try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1); }
@@ -7724,11 +8909,16 @@ async function refreshMainAccountRoles(context, rows) {
     // and nothing of the old graph is patched.
     return loadGraph(true, binding);
   }
+  // A role refresh can finish while the user is editing. Release the old
+  // geometry and history owner before advancing the view revision.
+  view.edgeGesture?.cancel();
+  cancelAnnotationDrag?.();
+  state.graphSelection?.cancelMove?.();
   const selected = [...(state.graphSelection?.ids || [])];
   const nodeDetail = nodeWorkspaceIsCurrent(nodeWorkspace) ? nodeWorkspace : null;
   const edgeDetail = edgeWorkspaceIsCurrent(edgeWorkspace) ? edgeWorkspace : null;
   if (nodeDetail?.phase === 'ready') captureNodeDraft(nodeDetail);
-  revokeGraphReads(); revokeZoomOptimization(); restoreGraphClipping();
+  revokeGraphReads(); restoreGraphClipping();
   clearTimeout(view.labelTimer); view.labelTimer = null;
   if (view.viewportFrame != null) cancelAnimationFrame(view.viewportFrame);
   view.viewportFrame = null; view.revision += 1;
@@ -8051,7 +9241,7 @@ function bindUI() {
   };
 
   $('#graphLabelMode').onchange = event => {
-    state.graphView.labelMode = ['auto','focus','all'].includes(event.target.value) ? event.target.value : 'auto';
+    state.graphView.labelMode = event.target.value === 'all' ? 'all' : 'auto';
     scheduleGraphLabels();
   };
   if (!window.FundsNeighborhood) {
@@ -8069,10 +9259,6 @@ function bindUI() {
     ck.onchange = () => {
       if (ck.checked) state.edgeLabels.add(ck.dataset.em);
       else state.edgeLabels.delete(ck.dataset.em);
-      if (!state.edgeLabels.size) {  // 至少保留一项
-        state.edgeLabels.add('money');
-        $$('#edgeLabelGroup .edge-ck, #toolbarDisplayExtra .edge-ck').forEach(c => { if (c.dataset.em === 'money') c.checked = true; });
-      }
       saveEdgeLabels();
       renderGraph();
     };
@@ -8275,10 +9461,9 @@ function bindUI() {
       source_funds_scope: scope === 'visible' && window.FundsInvestigation?.active?.() ? 'time_window_selection' : 'tracked_selection' });
     const liveNodes = g.getNodes(), liveEdges = g.getEdges();
     const nodeItems=new Map(liveNodes.map(item=>[item.getModel().id,item]));
-    const nodeModels = new Map(liveNodes.map(item => [item.getModel().id, item.getModel()]));
     const edgeItems = new Map(liveEdges.map(item => [edgeKey(item.getModel()), item]));
     const nodeSources = scope === 'all' ? state.lastGraph.nodes.map(source => {
-      const live = nodeModels.get(source.account);
+      const live = nodeItems.get(source.account)?.getModel();
       if (live) return {...live,data:source,fundsLabel:nodeLabel(source),size:nodeRenderSize(source),style:nodePhotoUrl(source)?{}:nodeStyle(source)};
       const position = state.positions[source.account] || FundsGraphLayout.seed(source.account, width, height);
       const size=nodeRenderSize(source);
@@ -8299,24 +9484,31 @@ function bindUI() {
         labelStyle: effectiveGraphLabelStyle('node',m.id,'dark'),
         labelOffset:{x:offset?offset.x-offset.baseX:0,y:offset?offset.y-offset.baseY:0},
         ...(nodePhotoUrl(source)&&custom?{photoBorder:{stroke:custom.stroke||nodeRing(source),lineWidth:custom.lineWidth||1.5}}:{}),
-        labelVisible: scope === 'all' || !state.graphView.policy || state.graphView.policy.nodeIds.has(m.id),
+        labelVisible: true,
         data: metadata(source, ['out_cnt', 'in_cnt', 'out_amt', 'in_amt', 'out_totals', 'in_totals', 'out_funds', 'in_funds', 'out_observation_count', 'in_observation_count', 'is_main', 'is_same_name', 'source_ledger']),
       } };
     });
     const edgeSources = scope === 'all' ? state.lastGraph.edges : liveEdges.map(item => item.getModel().data || item.getModel());
     const snapshotWidths = scope === 'all' && state.presentation.amountWidth.enabled
       ? FundsGraphRelations.encodeWidths(state.lastGraph.edges, state.presentation.amountWidth.currency) : view.amountWidths;
+    // Filtered exports still need every hidden endpoint. Reuse the
+    // actual exported positions, including the fallback for unseen nodes.
+    let positions;
     const edges = edgeSources.map(source => {
       const item = edgeItems.get(edgeKey(source));
+      if (!item && !positions) positions = new Map(nodeSources.map(node=>[node.id,node]));
       const m = item?.getModel() || { ...source, label: edgeLabel(source), data: source,
-        ...graphEdgeRoute(source,new Map(Object.entries(state.positions)),graphHasSimpleGeometry()) };
+        ...graphEdgeRoute(source,positions) };
       const children = item?.getContainer?.()?.get('children') || [];
       const text = children.find(child => child.get('name') === 'text-shape');
       const background = children.find(child => child.get('name') === 'text-bg-shape');
       const key=edgeKey(m),savedLabel = state.edgeSnapshotLabels[key] || {};
       const ratio=state.edgeLabelPos[key], hasRatio=Number.isFinite(ratio)&&ratio>=0&&ratio<=1;
       const manual=hasRatio || savedLabel.manual!==false&&savedLabel.lx!=null;
+      const geometry=view.edgeLabelGeometry.get(key);
+      const point=geometry?.anchor || (text && !manual ? {x:text.attr('x'),y:text.attr('y')} : null);
       const offset=text?._fundsLabelOffset;
+      const label=scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source);
       return {
         source: m.source, target: m.target, type: m.type || state.edgeType,
         curvePolicy:m.curvePolicy||null,labelPlacement:m.labelPlacement||'inline',
@@ -8326,10 +9518,9 @@ function bindUI() {
         labelRatio:hasRatio?ratio:null,labelManual:manual,
         labelOffset:{x:offset?offset.x-offset.baseX:0,y:offset?offset.y-offset.baseY:0},
         controlPoints: (m.controlPoints || []).map(point => ({ x: +(+point.x).toFixed(2), y: +(+point.y).toFixed(2) })),
-        label: scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source),
-        labelVisible: scope === 'all' || !state.graphView.policy || state.graphView.policy.edgeKeys.has(edgeKey(m)),
-        lx: !item&&hasRatio?null:text ? +(text.attr('x') || 0).toFixed(2) : savedLabel.lx ?? null,
-        ly: !item&&hasRatio?null:text ? +(text.attr('y') || 0).toFixed(2) : savedLabel.ly ?? null,
+        label, labelVisible: !!label,
+        lx: !item&&hasRatio?null:Number.isFinite(point?.x)?+point.x.toFixed(2):savedLabel.lx??null,
+        ly: !item&&hasRatio?null:Number.isFinite(point?.y)?+point.y.toFixed(2):savedLabel.ly??null,
         bw: background != null ? background.attr('width') : savedLabel.bw ?? null,
         bh: background != null ? background.attr('height') : savedLabel.bh ?? null,
         data: metadata(scope==='all'?source:m.data || {}, ['cnt', 'ids', 'amount_totals', 'total', 'currencies', 'funds', 'event_summary', 'pending_observation_count', 'pending_pair_observation_count', 'funds_pending', 'time_basis_pending', 'kind', 'source_ledger', 'source_ledger_label']),
@@ -8360,7 +9551,7 @@ function bindUI() {
         ...(snapshotWidths?{amount_width:graphAmountWidthMetadata(snapshotWidths)}:{}),
         ...(relationFilter.active ? {relation_filter:{currency:relationFilter.currency,min:relationFilter.min||null,max:relationFilter.max||null}} : {}),
         total_nodes: state.lastGraph.nodes.length, total_edges: state.lastGraph.edges.length,
-        visible_nodes: liveNodes.length, visible_edges: liveEdges.length, label_mode: state.graphView.labelMode} } : null;
+        visible_nodes: liveNodes.length, visible_edges: liveEdges.length, label_mode: 'all'} } : null;
   }
 
   window.__collectSnapshot = collectGraphSnapshot;   // 供调试/自动化取快照

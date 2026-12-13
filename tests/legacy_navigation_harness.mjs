@@ -380,11 +380,13 @@ test('a cycle focus link selects its relationship and focuses both endpoint posi
     state.graphLoading=false;
     state.graph.findById=id=>[...state.graph.getNodes(),...state.graph.getEdges()].find(item=>item.getModel().id===id);
     for(const item of state.graph.getNodes())item.getContainer().getCanvasBBox=()=>item.getKeyShape().getCanvasBBox();
-    state.graphCamera={focus:async(point,options)=>{deepLinkFocusCalls.push({point,bounds:options.bounds});return {ok:true}}};
+    state.graph.getZoom=()=>0.007;
+    state.graphCamera={focus:async(point,options)=>{deepLinkFocusCalls.push({point,bounds:options.bounds,preferredZoom:options.preferredZoom});return {ok:true}}};
   `);
   assert.equal(await h.run('applyPendingFocusEdge()'), true);
   assert.equal(h.run('state.graphView.selectedEdge'), 'SYN-HUB=>SYN-00000');
   assert.equal(h.run('deepLinkFocusCalls.length'), 1, 'edge models have no x/y, so focus must use their endpoint nodes');
+  assert.ok(h.run('deepLinkFocusCalls[0].preferredZoom') >= .85, 'a deep link requests a readable scale even from a huge overview');
   const bounds = h.run('deepLinkFocusCalls[0].bounds');
   for (const point of h.run('state.graph.getNodes().slice(0,2).map(item=>item.getModel())')) {
     assert.ok(bounds.minX <= point.x && bounds.maxX >= point.x);
@@ -605,9 +607,9 @@ test('legacy exact money preserves huge cents, sign, zero and rejects floats', (
 
 test('graph labels keep exact cents and separate currency totals', () => {
   const h = harness('app.js');
-  assert.equal(h.run("edgeLabel({cnt:2,total:'10000000000000000.01',currencies:['CNY'],amount_totals:[{currency:'CNY',amount:'10000000000000000.01'}]})"), '2笔·¥10,000,000,000,000,000.01');
+  assert.equal(h.run("edgeLabel({cnt:2,total:'10000000000000000.01',currencies:['CNY'],amount_totals:[{currency:'CNY',amount:'10000000000000000.01'}]})"), '¥10,000,000,000,000,000.01\n2笔');
   const mixed = h.run("edgeLabel({cnt:3,total:null,currencies:['CNY','USD'],amount_totals:[{currency:'CNY',amount:'0.01'},{currency:'USD',amount:'9999999999999999.99'}]})");
-  assert.equal(mixed, '3笔·¥0.01\nUSD 9,999,999,999,999,999.99');
+  assert.equal(mixed, '¥0.01\nUSD 9,999,999,999,999,999.99\n3笔');
   h.run("renderFlows([{id:1,amount:'9999999999999999.99',currency:'USD'}])");
   assert.match(h.element('#flowTbody').innerHTML, /USD 9,999,999,999,999,999\.99/);
   assert.doesNotMatch(h.element('#flowTbody').innerHTML, /¥/);
@@ -740,7 +742,7 @@ test('unknown currency is never silently relabelled as CNY', () => {
   const h = harness('app.js');
   assert.equal(h.run("moneyLabel('0.01','')"), '未标注币种 0.01');
   assert.equal(h.run("moneyLabel('0.01',null)"), '未标注币种 0.01');
-  assert.equal(h.run("edgeLabel({cnt:1,total:'0.01',currencies:[''],amount_totals:[{currency:'',amount:'0.01'}]})"), '1笔·未标注币种 0.01');
+  assert.equal(h.run("edgeLabel({cnt:1,total:'0.01',currencies:[''],amount_totals:[{currency:'',amount:'0.01'}]})"), '未标注币种 0.01\n1笔');
   h.run("renderFlows([{id:1,amount:'0.01',currency:''}])");
   assert.match(h.element('#flowTbody').innerHTML, /未标注币种 0\.01/);
   assert.doesNotMatch(h.element('#flowTbody').innerHTML, /¥/);
@@ -769,17 +771,16 @@ test('sidebar summaries stay hidden when coverage gaps and conflicts refresh', (
   assert.equal(h.element('#statLine').hidden,true);assert.equal(h.element('#importCoverageNote').hidden,true);
 });
 
-test('G6 optimizes pan and zoom and restores labels at every supported resting zoom', () => {
+test('G6 pan and zoom keep shape visibility under the canvas viewport', () => {
   let configuration;
   class SyntheticGraph { constructor(options) { configuration = options; } on() {} get() { return null; } }
   class SyntheticMinimap {}
   const h = harness('app.js', 'http://127.0.0.1:8300/', '1', { G6: { Graph: SyntheticGraph, Minimap: SyntheticMinimap } });
   h.run('initGraph()');
   const modes = configuration.modes.default;
-  assert.equal(modes.find(mode => mode.type === 'drag-canvas').enableOptimize, true);
+  assert.notEqual(modes.find(mode => mode.type === 'drag-canvas').enableOptimize, true);
   const zoom = modes.find(mode => mode.type === 'zoom-canvas');
-  assert.equal(zoom.enableOptimize, true);
-  assert.ok(zoom.optimizeZoom < configuration.minZoom);
+  assert.notEqual(zoom.enableOptimize, true);
   const drag = modes.find(mode => mode.type === 'drag-node');
   assert.ok(drag); assert.equal(typeof drag.shouldBegin, 'function');
   assert.equal(drag.shouldBegin(), true);
@@ -942,6 +943,7 @@ function installSyntheticHub(h, size = 1000, { bodyPadding = 0, fixedScreenShado
     state.lastGraph=syntheticFullGraph;state.tracked=new Set(syntheticFullGraph.tracked_ids);
     globalThis.originalGraphFacts=JSON.stringify(syntheticFullGraph);
     state.graph={data:replace,changeData:replace,render(){},getNodes:()=>graphNodes,getEdges:()=>graphEdges,
+      findById:id=>graphNodes.find(item=>item.getModel().id===id),
       get(){return null},on(name,callback){if(!syntheticGraphEvents.has(name))syntheticGraphEvents.set(name,[]);syntheticGraphEvents.get(name).push(callback)},
       setAutoPaint(){},paint(){graphPaints++},stopLayout(){},
       fitView(){fitVisibility.push([...graphNodes,...graphEdges].every(item=>item.getContainer().get('visible')));
@@ -1156,29 +1158,22 @@ test('an older graph retry cannot supersede a newer successful read', async () =
   assert.deepEqual(Array.from(h.run('state.tracked')), [1,2]);
 });
 
-test('G6 label visibility keeps canonical money intact through selection and hover', () => {
+test('G6 retains exact node and edge text through hover, selection and arrow settings', () => {
   const h = harness('app.js'); installSyntheticHub(h);
-  assert.ok(h.run('state.graphView.policy.nodeIds.size')>0);
-  assert.equal(h.run('state.graphView.policy.nodeIds.size'),20,'collisions retain identities inside the overview cap');
-  assert.ok(h.run('state.graphView.policy.conflicts')>0,'retained overlaps remain accounted for');
-  assert.equal(h.run('state.graphView.policy.edgeKeys.size'), 0);
-  assert.equal(h.run('state.graph.getEdges()[0].shapes.length'), 0);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().label'), undefined);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'), '2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
-  h.run(`selectItem(state.graph.getEdges()[0]);applyGraphLabels();`);
-  assert.equal(h.run('state.graph.getEdges()[0].shapes[0].visible'), true);
-  assert.equal(h.run('state.graph.getEdges()[0].shapes.some(shape=>shape.get("name")==="text-bg-shape")'), false);
-  assert.equal(h.run('state.graphView.policy.edgeKeys.size'), 1);
-  h.run(`selectItem(null);state.graphView.hoveredAccount='SYN-00998';applyGraphLabels();`);
-  assert.equal(h.run('state.graphView.policy.nodeIds.has("SYN-00998")'), true);
-  assert.equal(h.run('state.graph.getEdges()[0].shapes.length'), 0);
-  assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'), true);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().data.amount_totals[0].amount'), '10000000000000000.01');
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().data.amount_totals[1].currency'), 'USD');
-  h.run('state.graphView.labelMode="all";applyGraphLabels()');
-  assert.equal(h.run('state.graphView.policy.nodeIds.size'), 1000);
-  assert.equal(h.run('state.graphView.policy.edgeKeys.size'), 999);
-  assert.equal(h.run('state.graph.getEdges().every(item=>item.shapes.every(shape=>shape.visible))'), true);
+  const expected = '¥10,000,000,000,000,000.01\nUSD 0.01\n2笔';
+  const labels = () => h.run(`JSON.stringify([...state.graph.getNodes(),...state.graph.getEdges()].map(item=>
+    labelShapes(item).map(shape=>[shape.attr('text'),shape.attr('x'),shape.attr('y'),shape.attr('fill'),shape.get('visible')])))`);
+  assert.equal(h.run('state.graphView.labeledNodes.size'),1000);
+  assert.equal(h.run('state.graphView.labeledEdges.size'),999);
+  assert.equal(h.run('state.graph.getEdges()[0].shapes[0].attr("text")'),expected);
+  const before=labels();
+  h.run('hoverGraphItem("edge",state.graph.getEdges()[0]);hoverGraphItem("node",state.graph.findById("SYN-00998"));clearGraphHover()');
+  assert.equal(labels(),before);
+  h.run('selectItem(state.graph.getEdges()[0]);state.graphView.labelMode="all";applyGraphLabels()');
+  assert.equal(labels(),before);
+  assert.equal(h.run('state.graph.getEdges()[0].getModel().data.amount_totals[0].amount'),'10000000000000000.01');
+  assert.equal(h.run('state.graph.getEdges()[0].getModel().data.amount_totals[1].currency'),'USD');
+  assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'),true);
 });
 
 test('zoom settling keeps seven canonical node names despite amount and identity overlaps without hover', () => {
@@ -1191,26 +1186,25 @@ test('zoom settling keeps seven canonical node names despite amount and identity
     globalThis.identityCoordinates=JSON.stringify(state.graph.getNodes().map(item=>{
       const m=item.getModel();return [m.id,m.x,m.y]}));`);
   for(const zoom of [.8,.4,.25,1.1,.4,1]) {
-    h.run(`syntheticZoom=${zoom};syntheticViewport={minX:0,minY:0,maxX:1000/syntheticZoom,maxY:700/syntheticZoom};scheduleGraphLabels(true)`);
-    h.timers.findLast(timer=>timer.delay===140).callback();
+    h.run(`syntheticZoom=${zoom};syntheticViewport={minX:0,minY:0,maxX:1000/syntheticZoom,maxY:700/syntheticZoom};scheduleGraphLabels()`);
+    h.timers.findLast(timer=>timer.delay===0).callback();
     assert.equal(h.run('state.graphView.policy.nodeIds.size'),7,`all seven identities survive at ${zoom}x`);
     assert.equal(h.run(`state.graph.getNodes().every(item=>labelShapes(item).some(shape=>
       shape.get('visible')===true&&shape.attr('text')===item.getModel().fundsLabel))`),true);
-    assert.ok(h.run('state.graphView.policy.conflicts')>0,'the fixture actually intersects admitted amount bounds');
     assertAppliedLabelPlacements(h);
     assert.equal(h.run(`JSON.stringify(state.graph.getNodes().map(item=>{
       const m=item.getModel();return [m.id,m.x,m.y]}))===identityCoordinates`),true);
   }
   assert.equal(h.run('state.graphView.hoveredAccount'),null);
   assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'),true);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+  assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
 });
 
 test('A-B-A case navigation resets neighborhood and rejects a stale label callback', () => {
   const h = harness('app.js'); installSyntheticHub(h);
   h.run(`exploreNeighborhood('SYN-HUB',true);state.graphView.hoveredAccount='SYN-00002';
-    state.graphView.selectedEdge='SYN-HUB=>SYN-00000';scheduleGraphLabels(true)`);
-  const oldTimer = h.timers.findLast(timer => timer.delay === 140);
+    state.graphView.selectedEdge='SYN-HUB=>SYN-00000';scheduleGraphLabels()`);
+  const oldTimer = h.timers.findLast(timer => timer.delay === 0);
   assert.ok(oldTimer);
   h.run('selectCase(2);selectCase(1)');
   for (const field of ['visibleIds', 'root', 'selectedAccount', 'hoveredAccount', 'selectedEdge', 'policy', 'fullIndex', 'index']) {
@@ -1242,7 +1236,7 @@ test('neighborhood snapshots distinguish current display from complete canvas pe
   assert.equal(full.edges[0].label, visible.edges[0].label);
   assert.equal(visible.nodes.every(node => typeof node.labelVisible === 'boolean'), true);
   assert.equal(visible.edges.every(edge => typeof edge.labelVisible === 'boolean'), true);
-  assert.equal(visible.edges.some(edge => !edge.labelVisible), true);
+  assert.equal(visible.edges.every(edge => edge.labelVisible), true);
   assert.equal(full.nodes.every(node => node.labelVisible), true);
   assert.equal(full.edges.every(edge => edge.labelVisible), true);
   h.run('syntheticFullGraph.edges[0].amount_totals[0].amount="0.02"');
@@ -1397,8 +1391,8 @@ test('old absolute labels project onto their own path while explicit drag ratios
 test('canvas A-B-A activation revokes neighborhood, crop and stale label work even when id returns', () => {
   const h = harness('app.js'); installSyntheticHub(h);
   h.run(`exploreNeighborhood('SYN-HUB',true);openPhotoCrop(null,'SYN-00000',null);
-    scheduleGraphLabels(true);globalThis.oldCanvasGeneration=state.canvasGeneration`);
-  const oldTimer = h.timers.findLast(timer => timer.delay === 140);
+    scheduleGraphLabels();globalThis.oldCanvasGeneration=state.canvasGeneration`);
+  const oldTimer = h.timers.findLast(timer => timer.delay === 0);
   h.run('activateCanvas(7);activateCanvas(0)');
   assert.equal(h.run('state.canvasId'), 0);
   assert.equal(h.run('state.canvasGeneration-oldCanvasGeneration'), 2);
@@ -1525,30 +1519,20 @@ test('canvas snapshot resolves before publishing the new graph and cannot erase 
   assert.equal(h.run('state.graphView.root'), 'SYN-HUB'); assert.equal(h.run('state.graph.getNodes().length'), 51);
 });
 
-test('initial G6 item creation honors the label budget and public label modes add and remove actual shapes', () => {
+test('initial G6 data and direction-arrow settings preserve all enabled text shapes', () => {
   const h = harness('app.js'); installSyntheticHub(h);
-  assert.equal(h.run('initialGraphLabelShapes'), 40, 'the initial G6 data creates exactly 20 text/background pairs before collision cleanup or lazy recovery');
-  const remaining=h.run('[...state.graph.getNodes(),...state.graph.getEdges()].reduce((sum,item)=>sum+item.shapes.length,0)');
-  assert.ok(remaining>0&&remaining<40,'the geometric collision pass removes overlapping labels after bounded initial creation');
-  assert.equal(remaining,h.run('state.graphView.policy.nodeIds.size'));
-  assert.equal(h.run('state.graph.getEdges().every(item=>item.getModel().label===undefined)'), true);
-  h.element('#graphLabelMode').onchange({target:{value:'all'}});
-  h.timers.findLast(timer=>timer.delay===0).callback();
-  assert.equal(h.run('state.graph.getNodes().filter(item=>item.shapes.length===1).length'), 1000);
-  assert.equal(h.run('state.graph.getEdges().filter(item=>item.shapes.length===1).length'), 999);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().label'), '2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
-  h.element('#graphLabelMode').onchange({target:{value:'focus'}});
-  h.timers.findLast(timer=>timer.delay===0).callback();
-  assert.equal(h.run('[...state.graph.getNodes(),...state.graph.getEdges()].every(item=>item.shapes.length===0)'), true);
-  h.run(`selectItem(state.graph.getNodes().find(item=>item.getModel().id==='SYN-00998'));applyGraphLabels()`);
-  assert.deepEqual(Array.from(h.run('state.graph.getNodes().filter(item=>item.shapes.length===1).map(item=>item.getModel().id)')).sort(),
-    ['SYN-00998','SYN-HUB'],'focus restores the selected leaf and its unobstructed adjacent hub label');
-  assert.equal(h.run('state.graphView.policy.nodeIds.has("SYN-00998")'),true);
-  assertAppliedLabelPlacements(h);
-  assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'), true);
+  assert.equal(h.run('initialGraphLabelShapes'), 3998, 'initial G6 data supplies every label before the adapter strips backgrounds');
+  for (const value of ['auto','all']) {
+    h.element('#graphLabelMode').onchange({target:{value}});
+    h.timers.findLast(timer=>timer.delay===0).callback();
+    assert.equal(h.run('state.graph.getNodes().filter(item=>item.shapes.length===1).length'),1000);
+    assert.equal(h.run('state.graph.getEdges().filter(item=>item.shapes.length===1).length'),999);
+    assert.equal(h.run('state.graph.getEdges()[0].shapes[0].attr("text")'),'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
+  }
+  assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'),true);
 });
 
-for(const zoom of [.4,1,2]) test(`lazy node labels recover from rendered body envelopes after clipping, focus and appended redraws without hover at ${zoom}x`, async () => {
+for(const zoom of [.4,1,2]) test(`node labels follow rendered body envelopes after viewport and appended redraws without hover at ${zoom}x`, async () => {
   const h=harness('app.js');installSyntheticHub(h,3,{bodyPadding:{left:4,top:3,right:12,bottom:8}});
   h.run(`syntheticZoom=${zoom};syntheticViewport={minX:0,minY:0,maxX:1000/syntheticZoom,maxY:700/syntheticZoom};
     const atScreen=(x,y)=>({x:x/syntheticZoom,y:y/syntheticZoom});
@@ -1557,20 +1541,19 @@ for(const zoom of [.4,1,2]) test(`lazy node labels recover from rendered body en
     state.positions={'SYN-HUB':atScreen(200,200),'SYN-00000':atScreen(500,200),'SYN-00001':atScreen(800,200)};
     renderGraph();`);
   const originalIds=['SYN-00000','SYN-00001','SYN-HUB'];
-  const visibleIds=()=>Array.from(h.run('state.graph.getNodes().filter(item=>labelShapes(item).length===1).map(item=>item.getModel().id)')).sort();
+  const visibleIds=()=>Array.from(h.run(`state.graph.getNodes().filter(item=>item.getContainer().get('visible')!==false&&labelShapes(item).length===1).map(item=>item.getModel().id)`)).sort();
   const mode=value=>{h.element('#graphLabelMode').onchange({target:{value}});h.timers.findLast(timer=>timer.delay===0).callback();};
   assert.deepEqual(visibleIds(),originalIds,'initial rendered labels clear the actual expanded node bodies');
   assert.equal(h.run('state.graphView.nodeItems.get("SYN-00000").getModel().type'),'image','a photo node follows the same missing-label recovery path');
   assertAppliedLabelPlacements(h);
-  mode('focus');
-  assert.deepEqual(visibleIds(),[],'focus removes label shapes instead of keeping hidden geometry');
+  mode('all');
+  assert.deepEqual(visibleIds(),originalIds,'arrow settings leave the actual text shapes available');
   mode('auto');
-  assert.deepEqual(visibleIds(),originalIds,'labels without existing shapes reappear automatically outside the actual body envelope');
   assertAppliedLabelPlacements(h);
   h.run(`const returning=state.graphView.nodeItems.get('SYN-00000');
     state.graph.updateItem(returning,atScreen(5000,200));rebuildGraphViewport();applyGraphLabels();`);
   assert.equal(h.run('state.graphView.nodeItems.get("SYN-00000").getContainer().get("visible")'),false);
-  assert.equal(h.run('labelShapes(state.graphView.nodeItems.get("SYN-00000")).length'),0,'offscreen labels release their actual shapes');
+  assert.equal(h.run('labelShapes(state.graphView.nodeItems.get("SYN-00000")).length'),1,'offscreen drawing groups can retain their text shape');
   h.run(`state.graph.updateItem(state.graphView.nodeItems.get('SYN-00000'),atScreen(500,200));
     rebuildGraphViewport();applyGraphLabels();`);
   assert.deepEqual(visibleIds(),originalIds,'dragging the node into view restores its label before any hover');
@@ -1592,7 +1575,6 @@ for(const zoom of [.4,1,2]) test(`lazy node labels recover from rendered body en
     rebuildGraphViewport();applyGraphLabels();`);
   assert.equal(h.run('state.graphView.policy.nodeIds.has("SYN-HUB")'),true,'a neighboring body cannot silently remove an admitted identity');
   assert.equal(h.run('labelShapes(state.graphView.nodeItems.get("SYN-HUB")).length'),1);
-  assert.equal(h.run('state.graphView.policy.nodePlacements.get("SYN-HUB").conflicted'),true);
   assertAppliedLabelPlacements(h);
   h.run(`state.graph.updateItem(state.graphView.nodeItems.get('SYN-00001'),atScreen(800,200));
     rebuildGraphViewport();applyGraphLabels();`);
@@ -1618,11 +1600,13 @@ for(const [initialZoom,nextZoom] of [[.4,.8],[.945,1.167],[1,2]]) test(`node lab
       const m=item.getModel();return{id:m.id,x:m.x,y:m.y}}));`);
   const allIds=['SYN-00000','SYN-00001','SYN-00002','SYN-00003','SYN-00004','SYN-HUB'];
   const actualTextIds=()=>Array.from(h.run(`state.graph.getNodes().filter(item=>item.getContainer().get('visible')!==false
-    &&labelShapes(item).some(shape=>shape.get('visible')!==false&&shape.attr('text')===item.getModel().fundsLabel))
+    &&labelShapes(item).some(shape=>{const b=shape.getCanvasBBox();
+      return shape.get('visible')!==false&&shape.attr('text')===item.getModel().fundsLabel
+        &&b.maxX>=0&&b.minX<=1000&&b.maxY>=0&&b.minY<=700;
+    }))
     .map(item=>item.getModel().id)`)).sort();
   const settle=zoom=>{
-    h.run(`state.graph.zoomTo(${zoom});syntheticViewport={minX:0,minY:0,maxX:1000/syntheticZoom,maxY:700/syntheticZoom};scheduleGraphLabels(true)`);
-    h.timers.findLast(timer=>timer.delay===140&&!timer.cancelled).callback();
+    h.run(`state.graph.zoomTo(${zoom});syntheticViewport={minX:0,minY:0,maxX:1000/syntheticZoom,maxY:700/syntheticZoom};applyGraphViewport()`);
   };
   const refreshHover=id=>{
     h.run(`state.graphView.hoveredAccount=${JSON.stringify(id)};scheduleGraphLabels()`);
@@ -1637,7 +1621,7 @@ for(const [initialZoom,nextZoom] of [[.4,.8],[.945,1.167],[1,2]]) test(`node lab
   if(nextZoom/initialZoom<=1.5) assert.equal(h.run(`(()=>{
     const item=state.graphView.nodeItems.get('SYN-00004'),body=graphNodeBodyBounds(item),label=graphLabelBounds(item,'node');
     return body.minX>1000&&label.minX<1000&&label.maxX>1000})()`),true,
-    'the offscreen body retains the part of its original anchored label that still enters the canvas');
+    'a name partly entering the viewport stays anchored to its offscreen node');
   assert.deepEqual(actualTextIds(),staying,'unobstructed nodes left on screen retain actual text without hover');
   assertAppliedLabelPlacements(h);
   refreshHover('SYN-HUB');
@@ -1654,11 +1638,10 @@ for(const [initialZoom,nextZoom] of [[.4,.8],[.945,1.167],[1,2]]) test(`node lab
     'zoom and label recovery never move nodes or alter saved coordinates');
 });
 
-for(const side of ['left','right','top','bottom']) test(`partially clipped ${side} node labels stay anchored through pan out and back without hover`,()=>{
+for(const side of ['left','right','top','bottom']) test(`partially clipped ${side} node labels retain content through pan out and back without hover`,()=>{
   const h=harness('app.js');installSyntheticHub(h,1);
   h.run(`syntheticZoom=1;syntheticViewport={minX:0,minY:0,maxX:1000,maxY:700};
-    // Match this fixture's G6 glyph widths so a missing label's Canvas
-    // estimate remains conservative even when only two pixels enter the view.
+    // Match the fixture's G6 glyph widths to the Canvas text measurement.
     graphLabelMeasure={measureText(value){return{width:String(value).length*Number(/([\\d.]+)px/.exec(this.font)[1])*.6}}};
     state.positions={'SYN-HUB':{x:500,y:300}};state.graphView.labelMode='auto';renderGraph();
     globalThis.boundaryLabel=state.graphView.nodeItems.get('SYN-HUB');
@@ -1668,35 +1651,33 @@ for(const side of ['left','right','top','bottom']) test(`partially clipped ${sid
   const bounds=JSON.parse(h.run('JSON.stringify(boundaryBounds)'));
   const pan=side==='left'?{x:bounds.maxX-2,y:0}:side==='right'?{x:bounds.minX-998,y:0}
     :side==='top'?{x:0,y:bounds.maxY-2}:{x:0,y:bounds.minY-698};
-  const settle=(x,y)=>{
-    h.run(`syntheticViewport={minX:${x},minY:${y},maxX:${x+1000},maxY:${y+700}};scheduleGraphLabels(true)`);
-    h.timers.findLast(timer=>timer.delay===140&&!timer.cancelled).callback();
-  };
+  const settle=(x,y)=>h.run(`syntheticViewport={minX:${x},minY:${y},maxX:${x+1000},maxY:${y+700}};applyGraphViewport()`);
   const assertVisible=()=>{
     assert.equal(h.run('boundaryLabel.getContainer().get("visible")'),true,'the group remains drawn when its anchored label intersects the canvas');
     assert.equal(h.run('labelShapes(boundaryLabel).length'),1,'the canonical label retains an actual G6 text shape');
     assert.equal(h.run('labelShapes(boundaryLabel)[0].attr("text")===boundaryLabel.getModel().fundsLabel'),true);
-    assert.equal(h.run('JSON.stringify(labelShapes(boundaryLabel).map(shape=>({x:shape.attr("x"),y:shape.attr("y")})))===boundaryAnchor'),true,
-      'camera clipping never clamps or shifts the local text anchor');
     assert.equal(h.run('boundaryLabel.getContainer().get("children").some(shape=>shape.get("name")==="funds-label-leader")'),false);
     assertAppliedLabelPlacements(h);
   };
   assertVisible();settle(pan.x,pan.y);assertVisible();
   const clipped=JSON.parse(h.run('JSON.stringify(graphLabelBounds(boundaryLabel,"node"))'));
-  assert.ok(clipped.minX<0||clipped.maxX>1000||clipped.minY<0||clipped.maxY>700,'the text really crosses a physical canvas boundary');
-  if(side==='left'||side==='right'||side==='top') assert.equal(h.run(`(()=>{
-    const m=boundaryLabel.getModel(),p=state.graph.getCanvasByPoint(m.x,m.y);return p.x<0||p.x>1000||p.y<0||p.y>700})()`),true,
-    'an offscreen node center does not suppress its visible label');
+  for (const key of ['minX','maxX','minY','maxY']) {
+    const projected=bounds[key]-(key.endsWith('X')?pan.x:pan.y);
+    assert.ok(Math.abs(clipped[key]-projected)<1e-8, 'the camera translates the original label without fitting it');
+  }
+  assert.ok(side==='left'?clipped.minX<0:side==='right'?clipped.maxX>1000:side==='top'?clipped.minY<0:clipped.maxY>700);
   settle(5000,5000);
-  assert.equal(h.run('labelShapes(boundaryLabel).length'),0,'a fully offscreen ordinary label still releases its shape');
+  assert.equal(h.run('boundaryLabel.getContainer().get("visible")'),false,'the full drawing group is hidden outside the viewport');
   settle(pan.x,pan.y);assertVisible();
   settle(0,0);assertVisible();
+  assert.equal(h.run('JSON.stringify(labelShapes(boundaryLabel).map(shape=>({x:shape.attr("x"),y:shape.attr("y")})))===boundaryAnchor'),true,
+    'panning preserves the exact unshifted anchor');
   assert.equal(h.run('state.graphView.hoveredAccount'),null,'pan recovery never requires hover');
   assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'),true);
   assert.equal(h.run('JSON.stringify({positions:state.positions,x:boundaryLabel.getModel().x,y:boundaryLabel.getModel().y})===boundaryCoordinates'),true);
 });
 
-test('node label obstacles follow live movement and shadow changes while retaining and reporting identity conflicts',()=>{
+test('node labels survive live movement, shadow changes and intersecting nodes',()=>{
   const h=harness('app.js');installSyntheticHub(h,3,{fixedScreenShadow:true});
   h.run(`syntheticZoom=1;syntheticViewport={minX:0,minY:0,maxX:1000,maxY:700};
     state.positions={'SYN-HUB':{x:200,y:150},'SYN-00000':{x:500,y:150},'SYN-00001':{x:800,y:150}};
@@ -1713,8 +1694,6 @@ test('node label obstacles follow live movement and shadow changes while retaini
     state.graph.updateItem(blocker,{x:200,y:(label.minY+label.maxY)/2});
     refreshGraphRoutesAndLabels();applyGraphLabels()`);
   assert.equal(text('SYN-HUB'),1,'a neighboring node cannot remove the actual identity text');
-  assert.equal(h.run('state.graphView.policy.nodePlacements.get("SYN-HUB").conflicted'),true);
-  assert.ok(h.run('state.graphView.policy.conflicts')>0);
   assertAppliedLabelPlacements(h);
   h.run(`state.graph.updateItem(state.graphView.nodeItems.get('SYN-00001'),{x:800,y:150});
     refreshGraphRoutesAndLabels();applyGraphLabels()`);
@@ -1741,7 +1720,7 @@ test('viewport clipping retains a crossing edge and both snapshot scopes preserv
     assert.equal(snapshot.nodes.length,1000); assert.equal(snapshot.edges.length,999);
     assert.equal(snapshot.nodes.find(node=>node.id==='SYN-HUB').x,-4000);
     assert.equal(snapshot.nodes.find(node=>node.id==='SYN-00000').x,5000);
-    assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].amount,'0.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].currency,'USD');
@@ -1817,7 +1796,6 @@ test('panning away and back preserves a projected legacy path ratio and exact ca
       state.edgeSnapshotLabels['SYN-HUB=>SYN-00000']={lx:170,ly:230,bw:40,bh:10,manual:true};
       renderGraph();${saveFirst?'savePositions();':''}
       syntheticViewport={minX:10000,minY:10000,maxX:11000,maxY:10700};applyGraphViewport(true)`);
-    assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),0);
     assert.equal(h.run('state.graph.getEdges()[0].getContainer().get("visible")'),false);
     h.run('syntheticViewport={minX:0,minY:0,maxX:1000,maxY:700};applyGraphViewport(true)');
     assert.equal(h.run('state.graph.getEdges()[0].getContainer().get("visible")'),true);
@@ -1827,94 +1805,46 @@ test('panning away and back preserves a projected legacy path ratio and exact ca
     assert.equal(h.run('state.graph.getEdges()[0].shapes[0].attr("y")'),200);
     const snapshot=await h.run('window.__collectSnapshot()');
     assert.equal(snapshot.edges[0].lx,170);assert.equal(snapshot.edges[0].ly,200);
-    assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
   }
 });
 
-test('all and selected focus labels retain exact crossing-edge amounts while both endpoints remain offscreen', async () => {
+test('auto and all arrows retain exact crossing-edge amounts while both endpoints remain offscreen', async () => {
   const h = harness('app.js'); installSyntheticHub(h);
   h.run(`state.lastGraph={nodes:syntheticFullGraph.nodes.slice(0,2),edges:[syntheticFullGraph.edges[0]],tracked_ids:[1,2]};
     state.positions={'SYN-HUB':{x:-4000,y:350},'SYN-00000':{x:5000,y:350}};
     state.edgeSnapshotLabels={'SYN-HUB=>SYN-00000':{lx:500,ly:350,bw:300,bh:40}};
     globalThis.crossingFacts=JSON.stringify(state.lastGraph);state.forceFit=false;renderGraph();`);
-  for (const mode of ['all','focus','all']) {
-    if (mode==='focus') h.run('selectItem(state.graph.getEdges()[0])');
+  for (const mode of ['all','auto','all']) {
+    if (mode==='auto') h.run('selectItem(state.graph.getEdges()[0])');
     h.element('#graphLabelMode').onchange({target:{value:mode}});
     h.timers.findLast(timer=>timer.delay===0).callback();
     assert.equal(h.run('state.graphView.drawnNodes'),0);
     assert.equal(h.run('state.graphView.drawnEdges'),1);
-    assert.equal(h.run('state.graph.getNodes().every(item=>!item.getContainer().get("visible")&&item.shapes.length===0)'),true);
+    assert.equal(h.run('state.graph.getNodes().every(item=>!item.getContainer().get("visible"))'),true);
     assert.equal(h.run('state.graph.getEdges()[0].getContainer().get("visible")'),true);
     assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1);
     assert.equal(h.run('state.graph.getEdges()[0].shapes.every(shape=>shape.visible)'),true);
-    assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
-    assert.equal(h.run('state.graph.getEdges()[0].getModel().label'),'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
+    assert.equal(h.run('state.graph.getEdges()[0].getModel().label'),'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     const snapshot=await h.run('window.__collectSnapshot()');
     assert.equal(snapshot.nodes.length,2);assert.equal(snapshot.edges.length,1);
     assert.equal(snapshot.edges[0].labelVisible,true);
-    assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].amount,'0.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].currency,'USD');
     assert.equal(h.run('state.caseId'),1);assert.equal(h.run('JSON.stringify(state.lastGraph)===crossingFacts'),true);
   }
-  h.run('scheduleGraphLabels(true)');const stale=h.timers.findLast(timer=>timer.delay===140);
+  h.run('scheduleGraphLabels()');const stale=h.timers.findLast(timer=>timer.delay===0);
   h.run('selectCase(2);selectCase(1)');stale.callback();
   assert.equal(h.run('state.graph.getEdges().length'),0);
   assert.equal(h.run('state.lastGraph.edges.length'),0);
   assert.equal(await h.run('window.__collectSnapshot()'),null);
 });
 
-test('graph replacement revokes the vendor zoom timer and restores original shapes before disposal', () => {
-  for (const [transition,boundary] of [
-    ['selectCase(2)','clear'], ['activateCanvas(7)','clear'],
-    ['renderGraph()','changeData'], ['state.forceRebuild=true;renderGraph()','destroy'],
-  ]) {
-    const h = harness('app.js'); installSyntheticHub(h);
-    h.run(`globalThis.vendorTimerCalls=0;globalThis.zoomLifecycle=[];
-      globalThis.oldZoomShapes=state.graph.getNodes().flatMap(item=>item.shapes);
-      globalThis.expectedZoomVisibility=oldZoomShapes.map((shape,index)=>index%2===0);
-      oldZoomShapes.forEach((shape,index)=>{shape.set('ori-visibility',expectedZoomVisibility[index]);shape.hide()});
-      globalThis.zoomBehavior={type:'zoom-canvas',values:{optimized:true,enableOptimize:true},
-        get(key){return key==='type'?this.type:this.values[key]},set(key,value){this.values[key]=value}};
-      zoomBehavior.values.timeout=setTimeout(()=>{vendorTimerCalls++;
-        for(const shape of oldZoomShapes){if(shape.disposed)throw new Error('vendor timer touched disposed shape');shape.show()}},100);
-      const controller={currentBehaves:[zoomBehavior],get(key){return this[key]}};
-      state.graph.get=key=>key==='modeController'?controller:null;
-      const oldGraph=state.graph,oldClear=oldGraph.clear,oldChangeData=oldGraph.changeData,oldDestroy=oldGraph.destroy||oldClear;
-      const guard=(kind,fn)=>function(...args){zoomLifecycle.push({kind,timeout:zoomBehavior.get('timeout'),
-        optimized:zoomBehavior.get('optimized'),visible:oldZoomShapes.map(shape=>shape.visible),
-        disposed:oldZoomShapes.some(shape=>shape.disposed===true)});
-        oldZoomShapes.forEach(shape=>shape.disposed=true);return fn.apply(this,args)};
-      oldGraph.clear=guard('clear',oldClear);oldGraph.changeData=guard('changeData',oldChangeData);oldGraph.destroy=guard('destroy',oldDestroy);
-      globalThis.G6={Graph:class{
-        constructor(){this.nodes=[];this.edges=[]}
-        on(){}get(){return null}data(data){this.nodes=data.nodes.map(makeItem);this.edges=data.edges.map(makeItem)}
-        changeData(data){this.data(data)}render(){}getNodes(){return this.nodes}getEdges(){return this.edges}
-        setAutoPaint(){}paint(){}stopLayout(){}fitView(){}getZoom(){return .45}zoomTo(){}changeSize(){}
-        getPointByCanvas(x,y){return{x,y}}updateItem(item,value){Object.assign(item.getModel(),value);if(Object.hasOwn(value,'label'))item.syncLabel()}
-        clearItemStates(){}setItemState(){}clear(){this.nodes=[];this.edges=[]}destroy(){this.clear()}
-      }};`);
-    const vendorTimer=h.timers.findLast(timer=>timer.delay===100);
-    assert.ok(vendorTimer);
-    h.run(transition);
-    const observations=Array.from(h.run('zoomLifecycle'));
-    const observed=observations.find(item=>item.kind===boundary);
-    assert.ok(observed,transition);
-    assert.equal(vendorTimer.cancelled,true,transition);
-    assert.equal(observed.timeout,undefined,`${transition}: timer reference revoked before disposal`);
-    assert.equal(observed.optimized,false,`${transition}: next gesture starts with clean optimization state`);
-    assert.equal(observed.disposed,false,`${transition}: original shapes still exist when restored`);
-    assert.deepEqual(Array.from(observed.visible),Array.from(h.run('expectedZoomVisibility')),
-      `${transition}: restore the original visible and hidden states before replacing items`);
-    // Model the event loop: cancelled callbacks are removed rather than invoked manually.
-    for(const timer of h.timers.filter(timer=>timer.delay===100&&!timer.cancelled))timer.callback();
-    assert.equal(h.run('vendorTimerCalls'),0,transition);
-    assert.equal(h.run('zoomBehavior.get("timeout")'),undefined);
-    assert.equal(h.run('zoomBehavior.get("optimized")'),false);
-  }
-});
+
 
 test('dense overview defers arrows but selected, hovered, all, neighborhood and image exports preserve direction', async () => {
   for(const format of ['png','pdf']) {
@@ -1941,7 +1871,7 @@ test('dense overview defers arrows but selected, hovered, all, neighborhood and 
     assert.equal(h.run('state.graph.getEdges().every(item=>item.getModel().style.endArrow===false)'),true);
     const full=await h.run('window.__collectSnapshot({scope:"all"})');
     assert.equal(full.nodes.length,1002);assert.equal(full.edges.length,1001);
-    assert.equal(full.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(full.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(full.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
     assert.equal(full.edges[0].data.amount_totals[1].currency,'USD');
     assert.equal(h.run('JSON.stringify(state.lastGraph)===originalGraphFacts'),true);
@@ -1971,9 +1901,9 @@ test('complete graph reuse and frozen viewport inverse avoid work proportional t
     for(const item of [...state.graph.getNodes(),...state.graph.getEdges()]) {
       const original=item.getModel;item.getModel=()=>{modelReads++;return original()};
     }
-    applyGraphLabels(false);`);
-  assert.ok(h.run('modelReads')<200,'a bounded 20-label update must not read all 1999 graph models');
-  h.run('scheduleGraphLabels(true);globalThis.redundantLabelTimer=state.graphView.labelTimer;fitGraph();');
+    applyGraphViewport();`);
+  assert.ok(h.run('modelReads')<=1000,'the viewport can refresh without reading every edge model');
+  h.run('scheduleGraphLabels();globalThis.redundantLabelTimer=state.graphView.labelTimer;fitGraph();');
   assert.equal(h.timers[h.run('redundantLabelTimer')-1].cancelled,true,'fit settles labels and cancels its redundant delayed pass');
   assert.equal(h.run('state.graphView.labelTimer'),null);
   h.run(`globalThis.inverseReads=0;const originalInverse=state.graph.getPointByCanvas;
@@ -1990,62 +1920,22 @@ test('complete graph reuse and frozen viewport inverse avoid work proportional t
 const paddedLabelBox = (bounds, padding) => ({ minX: bounds.minX-padding, minY: bounds.minY-padding,
   maxX: bounds.maxX+padding, maxY: bounds.maxY+padding });
 const boxesIntersect = (a,b) => a.minX<=b.maxX && a.maxX>=b.minX && a.minY<=b.maxY && a.maxY>=b.minY;
-function assertAppliedLabelPlacements(h, { retainAll=false }={}) {
-  const result=JSON.parse(JSON.stringify(h.run(`({
-    conflicts:state.graphView.policy.conflicts||0,gap:6*state.graph.getZoom(),
-    bodies:[...state.graphView.nodeItems].map(([key,item])=>({key,bounds:graphNodeBodyBounds(item)})),
-    placements:[...[...state.graphView.policy.nodePlacements].map(([key,p])=>({key,kind:'node',...p,
-      required:state.graphSelection?.ids.has(key)||key===state.graphView.selectedAccount||key===state.graphView.hoveredAccount})),
-      ...[...state.graphView.policy.edgePlacements].map(([key,p])=>({key,kind:'edge',...p,
-        required:key===state.graphView.selectedEdge||state.edgeLabelPos[key]!=null
-          ||state.edgeSnapshotLabels[key]?.manual!==false&&state.edgeSnapshotLabels[key]?.lx!=null}))].map(p=>({
-      ...p,shapes:labelShapes((p.kind==='node'?state.graphView.nodeItems:state.graphView.edgeItems).get(p.key)).map(shape=>{
-        const offset=shape._fundsLabelOffset,actual={x:shape.attr('x'),y:shape.attr('y')};
-        const base=offset?state.graph.getCanvasByPoint(offset.baseX,offset.baseY):null;
-        const applied=offset?state.graph.getCanvasByPoint(actual.x,actual.y):null;
-        return{offset,actual,bounds:shape.getCanvasBBox?.(),body:p.kind==='node'?graphNodeBodyBounds(state.graphView.nodeItems.get(p.key)):null,
-          screenOffset:base&&{dx:applied.x-base.x,dy:applied.y-base.y}}})}))})`)));
-  assert.equal(result.conflicts,result.placements.filter(p=>p.bounds&&p.conflicted).length,'every retained conflict is counted');
-  for(const placement of result.placements) {
-    assert.ok(placement.bounds,`${placement.kind} ${placement.key} has measured placement geometry`);
-    if(placement.conflicted) {
-      assert.ok(retainAll||placement.required||placement.kind==='node',`${placement.key} retains only an admitted identity or explicit override`);
-      if(!retainAll&&!placement.required) assert.ok(boxesIntersect(placement.bounds,{minX:0,minY:0,maxX:1000,maxY:700}),
-        `${placement.key} cannot retain a fully offscreen ordinary identity`);
-    }
-    else {
-      assert.ok(boxesIntersect(placement.bounds,{minX:0,minY:0,maxX:1000,maxY:700}),
-        `${placement.key} intersects the actual viewport`);
-      for(const body of result.bodies.filter(body=>body.bounds)) assert.equal(
-        boxesIntersect(paddedLabelBox(placement.bounds,3),paddedLabelBox(body.bounds,2)),false,
-        `${placement.key} avoids node body ${body.key}`);
-    }
-    assert.equal(placement.shapes.length,1,`${placement.key} is represented by one plain G6 text shape`);
-    for(const shape of placement.shapes) {
-      if(placement.dx||placement.dy) {
-        assert.ok(shape.offset,`${placement.key} applies its chosen offset`);
-        assert.equal(shape.actual.x,shape.offset.x);assert.equal(shape.actual.y,shape.offset.y);
-        assert.ok(Math.abs(shape.screenOffset.dx-placement.dx)<1e-8);
-        assert.ok(Math.abs(shape.screenOffset.dy-placement.dy)<1e-8);
-      } else assert.equal(shape.offset,undefined,'an unshifted placement has no stale automatic offset');
-      if(placement.kind==='node') {
-        assert.ok(Math.abs((shape.bounds.minX+shape.bounds.maxX-shape.body.minX-shape.body.maxX)/2)<1e-8,
-          `${placement.key} stays horizontally centered on its own node`);
-        assert.ok(Math.abs(shape.bounds.minY-shape.body.maxY-result.gap)<1e-8,
-          `${placement.key} remains below the body by the scaled gap`);
-      }
-    }
+function assertAppliedLabelPlacements(h) {
+  const drawn=Array.from(h.run(`[...state.graph.getNodes(),...state.graph.getEdges()].filter(item=>
+    item.getContainer().get('visible')!==false&&item.getModel().fundsLabel).map(item=>{
+      const shapes=labelShapes(item);
+      return {actual:shapes.map(shape=>({name:shape.get('name'),text:shape.attr('text'),visible:shape.get('visible')})),
+        expected:item.getModel().fundsLabel};
+    })`));
+  for(const { actual, expected } of drawn) {
+    assert.equal(actual.length,1,'a drawn item with enabled text has one plain text shape');
+    assert.equal(actual[0].name,'text-shape');
+    assert.equal(actual[0].text,expected);
+    assert.notEqual(actual[0].visible,false);
   }
-  for(let i=0;i<result.placements.length;i++) for(let j=i+1;j<result.placements.length;j++) {
-    const a=result.placements[i],b=result.placements[j];
-    if(a.conflicted||b.conflicted)continue;
-    assert.equal(boxesIntersect(paddedLabelBox(a.bounds,3),paddedLabelBox(b.bounds,3)),false,
-      `${a.key} and ${b.key} have separate final placements`);
-  }
-  return result;
 }
 
-test('screen label collisions preserve required focus, explicit all and image export without changing exact facts', async () => {
+test('coincident labels stay in the canvas and both export scopes without changing exact facts', async () => {
   const h=harness('app.js');installSyntheticHub(h);
   h.run(`state.lastGraph={nodes:syntheticFullGraph.nodes.slice(0,3),edges:syntheticFullGraph.edges.slice(0,2),tracked_ids:[1,2,3]};
     state.graphView.fullIndex=FundsGraphView.createIndex(state.lastGraph);
@@ -2053,12 +1943,8 @@ test('screen label collisions preserve required focus, explicit all and image ex
     globalThis.collidingFacts=JSON.stringify(state.lastGraph);
     syntheticLabelBounds=()=>({minX:200,minY:200,maxX:300,maxY:240});renderGraph();`);
   const labelCount=()=>h.run('[...state.graph.getNodes(),...state.graph.getEdges()].filter(item=>labelShapes(item).length===1).length');
-  const automatic=assertAppliedLabelPlacements(h);
-  assert.equal(automatic.placements.length,3,'coincident nodes keep all identities admitted by small-graph auto mode');
-  assert.ok(automatic.conflicts>0,'overlap is recorded instead of silently deleting names');
-  assert.ok(automatic.placements.every(placement=>placement.dx===0&&placement.dy===0),'collisions never move node text away from its bottom anchor');
-  assert.equal(labelCount(),automatic.placements.length+2,'both edge labels remain at their own paths despite node collision decisions');
-  assert.equal(h.run('state.graphView.policy.nodeIds.has("SYN-HUB")'),true,'main node wins ordinary priority');
+  assertAppliedLabelPlacements(h);
+  assert.equal(labelCount(),5,'each coincident node and relationship keeps its text');
   h.run(`selectItem(state.graph.getEdges()[0]);state.graphView.hoveredAccount='SYN-00001'`);
   h.element('#graphLabelMode').onchange({target:{value:'focus'}});h.timers.findLast(timer=>timer.delay===0).callback();
   assertAppliedLabelPlacements(h);
@@ -2073,7 +1959,7 @@ test('screen label collisions preserve required focus, explicit all and image ex
   const visible=await h.run('window.__collectSnapshot()'),full=await h.run('window.__collectSnapshot({scope:"all"})');
   for(const snapshot of [visible,full]) {
     assert.equal(snapshot.nodes.length,3);assert.equal(snapshot.edges.length,2);
-    assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].amount,'0.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].currency,'USD');
@@ -2121,7 +2007,7 @@ async function assertPairSnapshot(h, expectedX, expectedY) {
   assert.equal(snapshot.nodes.length,2);assert.equal(snapshot.edges.length,1);
   assert.equal(snapshot.edges[0].lx,rendered?Number(expectedX.toFixed(2)):expectedX);
   assert.equal(snapshot.edges[0].ly,rendered?Number(expectedY.toFixed(2)):expectedY);
-  assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+  assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
   assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
   assert.equal(snapshot.edges[0].data.amount_totals[1].amount,'0.01');
   assert.equal(snapshot.edges[0].data.amount_totals[1].currency,'USD');
@@ -2145,17 +2031,14 @@ test('public relayout moves saved absolute labels with the new path, including h
     assert.ok(Math.abs(h.run('state.edgeLabelPos["SYN-HUB=>SYN-00000"]')-ratio)<1e-12);
     assert.ok(Math.abs(h.run('state.edgeSnapshotLabels["SYN-HUB=>SYN-00000"].lx')-expectedX)<1e-10);
     assert.equal(h.run('state.edgeSnapshotLabels["SYN-HUB=>SYN-00000"].ly'),100);
-    if(settings.mode==='focus') assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),0);
-    else {
-      assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1);
-      assert.ok(Math.abs(h.run('state.graph.getEdges()[0].shapes[0].attr("x")')-expectedX)<1e-10);
-      assert.equal(h.run('state.graph.getEdges()[0].shapes[0].attr("y")'),100);
-    }
+    assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1);
+    assert.ok(Math.abs(h.run('state.graph.getEdges()[0].shapes[0].attr("x")')-expectedX)<1e-10);
+    assert.equal(h.run('state.graph.getEdges()[0].shapes[0].attr("y")'),100);
     await assertPairSnapshot(h,expectedX,100);
   }
 });
 
-test('ordinary small-graph relayout reserves node and relationship text extents even when focus hides labels',async()=>{
+test('ordinary small-graph relayout reserves the entire node and relationship text extents',async()=>{
   const workers=[];
   class MeasuredLayoutWorker {
     constructor(){workers.push(this)}postMessage(message){this.message=message}terminate(){}
@@ -2163,8 +2046,8 @@ test('ordinary small-graph relayout reserves node and relationship text extents 
   const h=harness('app.js','http://127.0.0.1:8300/','1',{Worker:MeasuredLayoutWorker});installSyntheticHub(h,3);
   h.run(`state.graphView.labelMode='focus';state.graphView.selectedAccount=null;state.graphView.selectedEdge=null;
     state.graphView.hoveredAccount=null;renderGraph();`);
-  assert.equal(h.run('state.graph.getEdges().every(item=>labelShapes(item).length===0)'),true,
-    'the fixture has lazy relationship labels instead of precreated text shapes');
+  assert.equal(h.run('state.graph.getEdges().every(item=>labelShapes(item).length===1)'),true,
+    'the fixture displays complete relationship text');
   const before=h.run('JSON.stringify(state.lastGraph)');
   await h.element('#btnRelayout').onclick();
   assert.equal(workers.length,1);
@@ -2175,7 +2058,7 @@ test('ordinary small-graph relayout reserves node and relationship text extents 
     assert.ok(node.height>node.size,'the two-line node text contributes vertical spacing');
     assert.ok(node.offsetY>0,'text below the circle has an asymmetric envelope');
   }
-  const expectedLabel='2笔·¥10,000,000,000,000,000.01\nUSD 0.01';
+  const expectedLabel='¥10,000,000,000,000,000.01\nUSD 0.01\n2笔';
   assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),expectedLabel,
     'hidden relationship text retains the compact count and both exact currency amounts');
   const expectedWidth=Math.max(...expectedLabel.split('\n').map(line=>line.length))*6+12;
@@ -2185,7 +2068,7 @@ test('ordinary small-graph relayout reserves node and relationship text extents 
   h.run('cancelGraphLayout()');
 });
 
-test('public node drag reanchors lazy and visible labels while preserving an existing manual path ratio', async () => {
+test('public node drag reanchors labels while preserving an existing manual path ratio', async () => {
   for(const settings of [{mode:'focus',manualRatio:null},{mode:'auto',manualRatio:null},{mode:'auto',manualRatio:0.75}]) {
     const h=harness('app.js');installSavedLabelPair(h,settings);
     h.run(`syntheticViewport={minX:2500,minY:2500,maxX:3500,maxY:3200};applyGraphViewport(true);
@@ -2202,8 +2085,8 @@ test('public node drag reanchors lazy and visible labels while preserving an exi
     assert.equal(h.run('state.positions["SYN-00000"].x'),3300);
     assert.ok(Math.abs(h.run('state.edgeSnapshotLabels["SYN-HUB=>SYN-00000"].lx')-expectedX)<1e-10);
     assert.equal(h.run('state.edgeSnapshotLabels["SYN-HUB=>SYN-00000"].ly'),2800);
-    if(settings.mode==='focus')assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),0);
-    else assert.ok(Math.abs(h.run('state.graph.getEdges()[0].shapes[0].attr("x")')-expectedX)<1e-10);
+    assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1);
+    assert.ok(Math.abs(h.run('state.graph.getEdges()[0].shapes[0].attr("x")')-expectedX)<1e-10);
     await assertPairSnapshot(h,expectedX,2800);
   }
 });
@@ -2361,10 +2244,9 @@ test('short relationship labels keep path ownership despite endpoint and third-n
     syntheticLabelBounds=model=>model.source?{minX:300,minY:340,maxX:700,maxY:360}
       :{minX:model.x-10,minY:400,maxX:model.x+10,maxY:420};
     globalThis.endpointFacts=JSON.stringify(state.lastGraph);state.forceFit=false;renderGraph();`);
-  let geometry=assertAppliedLabelPlacements(h);
-  assert.equal(geometry.placements.some(p=>p.kind==='edge'),false,'edge labels never enter free-space node placement');
+  assertAppliedLabelPlacements(h);
   assert.equal(h.run('state.graphView.policy.edgeKeys.has("SYN-HUB=>SYN-00000")'),true);
-  const thirdBody=geometry.bodies.find(body=>body.key==='SYN-00001').bounds;
+  const thirdBody=h.run('graphNodeBodyBounds(state.graphView.nodeItems.get("SYN-00001"))');
   assert.equal(boxesIntersect({minX:300,minY:308,maxX:700,maxY:328},thirdBody),true,
     'the third node deliberately blocks the first upward edge-label candidate');
   assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1);
@@ -2372,14 +2254,13 @@ test('short relationship labels keep path ownership despite endpoint and third-n
     getBBox(){return{minX:-20,minY:-20,maxX:20,maxY:20}},getCanvasBBox(){const m=node.getModel();
     return{minX:m.x-20,minY:m.y-20,maxX:m.x+20,maxY:m.y+20}}});rebuildGraphViewport();`);
   h.element('#graphLabelMode').onchange({target:{value:'auto'}});h.timers.findLast(timer=>timer.delay===0).callback();
-  geometry=assertAppliedLabelPlacements(h);
-  assert.equal(geometry.placements.some(p=>p.kind==='edge'),false);
+  assertAppliedLabelPlacements(h);
   assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1,'obstacles do not hide a policy-visible amount');
   assert.equal(h.run('state.graph.getEdges()[0].shapes[0]._fundsLabelOffset'),undefined,'node collision offsets never attach to a relationship');
   const visible=await h.run('window.__collectSnapshot()'),full=await h.run('window.__collectSnapshot({scope:"all"})');
   for(const snapshot of [visible,full]) {
     assert.equal(snapshot.nodes.length,3);assert.equal(snapshot.edges.length,1);
-    assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+    assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
     assert.equal(snapshot.edges[0].data.amount_totals[0].amount,'10000000000000000.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].amount,'0.01');
     assert.equal(snapshot.edges[0].data.amount_totals[1].currency,'USD');
@@ -2388,7 +2269,7 @@ test('short relationship labels keep path ownership despite endpoint and third-n
   h.run('selectItem(state.graph.getEdges()[0])');h.timers.findLast(timer=>timer.delay===0).callback();
   assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1,'selected edge remains required');
   assertAppliedLabelPlacements(h);
-  assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+  assert.equal(h.run('state.graph.getEdges()[0].getModel().fundsLabel'),'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
   h.run('selectItem(null)');h.element('#graphLabelMode').onchange({target:{value:'all'}});h.timers.findLast(timer=>timer.delay===0).callback();
   assert.equal(h.run('state.graph.getEdges()[0].shapes.length'),1,'all retains its exact amount');
   assertAppliedLabelPlacements(h,{retainAll:true});
@@ -2749,7 +2630,7 @@ test('saved mixed edge types, bends and label geometry survive redraw and full s
   let snapshot=await h.run('window.__collectSnapshot({scope:"all"})');
   assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','quadratic','loop']);
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.edges[1].controlPoints)),[{x:7,y:8}]);
-  assert.equal(snapshot.edges[0].lx,123.25);assert.equal(snapshot.edges[0].label,'2笔·¥10,000,000,000,000,000.01\nUSD 0.01');
+  assert.equal(snapshot.edges[0].lx,123.25);assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
   h.element('#edgeTypeSel').onchange({target:{value:'line'}});
   snapshot=await h.run('window.__collectSnapshot({scope:"all"})');
   assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','quadratic','loop'],
@@ -2826,10 +2707,10 @@ test('PNG and PDF sampling keep bottom anchors at the sampling pixel ratio and r
   const before=JSON.parse(h.run('JSON.stringify(nodeLabelAnchors())'));
   const camera=JSON.parse(h.run('JSON.stringify(labelCamera)'));
   const facts=h.run('JSON.stringify(state.lastGraph)');
-  const originalVisible=Object.keys(before),hidden=Array.from(h.run('state.lastGraph.nodes.map(node=>node.account)')).filter(id=>!originalVisible.includes(id));
+  const originalVisible=Object.keys(before);
   assert.ok(originalVisible.includes('SYN-00000'));
   assert.deepEqual(before['SYN-00000'],{gap:6,center:0,staleOffset:false},'the stale upward placement is repaired');
-  assert.ok(hidden.length,'focus mode leaves labels that export may reveal and settle');
+  assert.equal(originalVisible.length,h.run('state.lastGraph.nodes.length'),'all screen labels retain their normal anchors');
   for(const format of ['png','pdf']){
     h.element('#exportFmt').value=format;const pending=h.element('#btnExportPng').onclick();
     await finishSample(h);await pending;
@@ -2839,9 +2720,7 @@ test('PNG and PDF sampling keep bottom anchors at the sampling pixel ratio and r
     const expectedGap=format==='png'?12:18;
     for(const id of originalVisible){assert.ok(Math.abs(audit.anchors[id].gap-expectedGap)<1e-8,`${format} preserves the six-pixel gap at its pixel ratio`);
       assert.ok(Math.abs(audit.anchors[id].center)<1e-8);assert.equal(audit.anchors[id].staleOffset,false);}
-    for(const id of hidden){assert.ok(audit.shown.includes(id),'export reveals all label-policy nodes');
-      assert.ok(Object.hasOwn(audit.anchors,id),'newly revealed labels receive actual G6 text');
-      assert.ok(Math.abs(audit.anchors[id].gap-expectedGap)<1e-8);assert.ok(Math.abs(audit.anchors[id].center)<1e-8);}
+    assert.equal(audit.shown.length,originalVisible.length,'all enabled labels are sampled');
     assert.deepEqual(JSON.parse(h.run('JSON.stringify(nodeLabelAnchors())')),before,'normal screen anchors are restored');
     assert.deepEqual(JSON.parse(h.run('JSON.stringify(labelCamera)')),camera,'the exact previous camera is restored');
     assert.deepEqual(JSON.parse(h.run('JSON.stringify(sampleSize)')),[1000,700]);
@@ -2958,8 +2837,8 @@ test('graph redraw revokes item and viewport caches before G6 changeData callbac
 });
 
 test('empty saved canvases restore presentation and synchronize existing display controls', async () => {
-  const h=harness('app.js');h.run('globalThis.bindSavedRibbonCanvases=bindCanvases;');installSyntheticHub(h,2);
-  h.run(`globalThis.restoredControls=0;window.FundsCanvasEditor={syncControls(){
+  const h=harness('app.js');h.run('globalThis.bindSavedRibbonCanvases=bindCanvases;globalThis.savedRibbonGraphLoader=loadGraph;');installSyntheticHub(h,2);
+  h.run(`loadGraph=savedRibbonGraphLoader;globalThis.restoredControls=0;window.FundsCanvasEditor={syncControls(){
     restoredControls++;document.querySelector('#showPhotoCk').checked=state.showPhotos;
     document.querySelector('#layoutSel').value=state.layout;
   }};bindSavedRibbonCanvases();`);
@@ -3291,11 +3170,8 @@ test('graph persistence: large zoomed amounts obey label policy without leaving 
     state.graphView.labelMode=variant.mode;state.graphView.exportDepth=variant.depth;state.graphView.exportFooterHeight=0;
     state.graphView.clipResult={nodeIds:new Set(variant.stale?[]:state.graphView.nodeItems.keys()),edgeKeys:new Set(['SYN-HUB=>SYN-00000'])};
     h.run('for(const item of [...state.graph.getNodes(),...state.graph.getEdges()])resetAutoLabelOffset(item)');
-    assert.equal(h.run('graphScreenBodies().size'),3,'export uses every node body despite the stale viewport subset');
-    const placed=h.run('avoidGraphLabelCollisions(edgeOnlyPolicy)');
-    assert.equal(placed.edgeKeys.has('SYN-HUB=>SYN-00000'),true,'a requested amount remains visible despite body conflicts');
-    assert.equal(placed.edgePlacements.size,0,'relationship text never receives a free-space candidate');
     h.run('applyGraphLabels()');
+    assert.equal(state.graphView.labeledEdges.has('SYN-HUB=>SYN-00000'),true,'a requested amount remains visible despite body conflicts');
     assert.equal(state.graph.getEdges()[0].shapes[0]._fundsLabelOffset,undefined,
       'screen-space node displacement is not applied to relationship text at 3x zoom');
   }
@@ -3530,6 +3406,10 @@ test('appearance event repaints graph ink without changing facts, geometry, manu
     state.presentation.edgeStyles={'SYN-HUB=>SYN-00000':{stroke:'#a12345'}};
     state.presentation.edgeLabels={'SYN-HUB=>SYN-00000':{fill:'#125678'}};
     state.edgeLabelPos={'SYN-HUB=>SYN-00000':.27};
+    for(const item of [...state.graph.getNodes(),...state.graph.getEdges()]){
+      const get=item.get?.bind(item),origin={'text-shape':{fill:'#dfe3ea',fontSize:17}};
+      item.get=key=>key==='originStyle'?origin:get?.(key);
+    }
     globalThis.themeSelectionRefreshes=0;state.graphSelection={ids:new Set(['SYN-HUB']),refresh(){themeSelectionRefreshes++}};
     globalThis.themeBefore=JSON.stringify({facts:state.lastGraph,positions:state.positions,labels:state.edgeLabelPos,
       presentation:state.presentation,revision:state.graphView.revision,viewport:syntheticViewport,
@@ -3543,6 +3423,11 @@ test('appearance event repaints graph ink without changing facts, geometry, manu
   assert.equal(h.run("state.graph.getNodes()[0].getModel().labelCfg.style.fill"),'#111111');
   assert.equal(h.run("state.graph.getNodes()[1].getModel().labelCfg.style.fill"),'#dfe3ea','explicit custom colour wins even when it equals the old default');
   assert.equal(h.run("state.graph.getEdges()[0].getModel().labelCfg.style.fill"),'#125678');
+  // G6 reads originStyle when the pointer leaves or the user clears selection.
+  assert.equal(h.run(`[...state.graph.getNodes(),...state.graph.getEdges()].every(item=>{
+    const cached=item.get('originStyle')['text-shape'];
+    return cached.fill===item.getModel().labelCfg.style.fill && cached.fontSize===17;
+  })`),true);
   assert.equal(h.run('themeSelectionRefreshes'),1);
   assert.equal(h.run('historyWrites'),0); assert.equal(h.requests.length,requests);
   assert.equal(h.run(`JSON.stringify({facts:state.lastGraph,positions:state.positions,labels:state.edgeLabelPos,
@@ -3550,6 +3435,8 @@ test('appearance event repaints graph ink without changing facts, geometry, manu
     children:state.graph.getEdges().map(e=>e.getContainer().get('children').map(s=>({name:s.get('name'),x:s.attr('x'),y:s.attr('y')})))})===themeBefore`),true);
   h.run("document.documentElement.dataset.ftTheme='dark'"); h.windowEvent('funds-appearance-change');
   assert.equal(h.run("state.graph.getNodes()[0].getModel().labelCfg.style.fill"),'#dfe3ea');
+  assert.equal(h.run("state.graph.getNodes()[0].get('originStyle')['text-shape'].fill"),'#dfe3ea');
+  assert.equal(h.run("state.graph.getEdges()[0].get('originStyle')['text-shape'].fill"),'#125678');
 });
 
 test('public saved snapshot stays theme-neutral and retains exact metadata and sparse authored styles', async () => {
@@ -3659,7 +3546,7 @@ test('minimap click requests a bounded smooth pan without changing zoom or jumpi
   assert.equal(h.run('miniUpdates.selection'),1);
   h.run('miniFocusCalls[0].options.onFinish({ok:true})');
   assert.equal(h.element('#graphMinimapPanel').dataset.navigating,'false');
-  assert.equal(h.run('miniUpdates.labels'),1);
+  assert.equal(h.run('miniUpdates.labels'),0,'a camera-only journey does not refresh every label on release');
   assert.equal(h.run('JSON.stringify(state.lastGraph)===miniFacts'),true);
 });
 
@@ -3842,4 +3729,20 @@ test('the real Excel, PNG and PDF export commands name the displayed canvas memb
   h.run('delete state.lastGraph.membership_digest');seen.length=0;
   await h.sampleExport('xlsx');
   assert.equal(new URL(seen.find(([path])=>path.startsWith('/api/export/'))[0],'http://synthetic.invalid').searchParams.has('membership_digest'),false);
+});
+
+test('a cropped hub keeps local receiving arrows when most adjacent targets are outside', () => {
+  const h=harness('app.js');installSyntheticHub(h,1002);
+  h.run(`
+    const local = state.graphView;
+    local.selectedAccount = 'SYN-HUB';
+    local.hoveredAccount = 'SYN-00998';
+    local.selectedEdge = 'SYN-HUB=>SYN-00500';
+    applyGraphEdgeDetail([], {localDirections:true,edgeKeys:local.index.edgeKeys,
+      nodeIds:new Set(['SYN-HUB','SYN-00999','SYN-01000'])});
+  `);
+  assert.ok(h.run('state.graphView.focusedEdges.size')<=80);
+  for(const leaf of ['00500','00998','00999','01000']){
+    assert.equal(h.run(`typeof state.graphView.edgeItems.get("SYN-HUB=>SYN-${leaf}").getModel().style.endArrow.path`),'string',leaf);
+  }
 });

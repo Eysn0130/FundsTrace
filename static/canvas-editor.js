@@ -24,7 +24,8 @@
     for (const i of [0, 1, 3, 4]) matrix[i] *= scale;
     matrix[6] = (matrix[6] - captured.x) * scale + current.x;
     matrix[7] = (matrix[7] - captured.y) * scale + current.y;
-    state.graph?.get?.('group')?.setMatrix?.(matrix);
+    const group = state.graph?.get?.('group'), live = group?.getMatrix?.();
+    if (!live || matrix.some((v,i) => v !== live[i])) group?.setMatrix?.(matrix);
   }
   let gesture = null, bound = false;
   let membershipToken = 0, membershipSequence = 0, membershipDraining = false;
@@ -33,18 +34,33 @@
   const membershipListeners = new Set(), trackedWrites = new Set();
   const controls = '#btnBulkTrack,#btnClearGraph,#layoutSel,#btnRelayout,#btnArrangeLabels,#showIdCk,#showPhotoCk,#graphLabelMode,#btnNeighborhood,#btnExpandNeighbors,#btnGraphOverview,#neighborAccount,#neighborDirection,#edgeLabelGroup .edge-ck, #toolbarDisplayExtra .edge-ck';
 
-  function capture() {
+  function copyPositions(source) {
+    const positions={};
+    for (const id of Object.keys(source)) {
+      const p=point(source[id]);
+      if (p) positions[id]=p;
+    }
+    return positions;
+  }
+
+  function livePositions() {
+    const positions=copyPositions(state.positions);
+    for (const node of state.graph?.getNodes() || []) {
+      const model = node.getModel(), saved = positions[model.id];
+      if (saved && saved.x===model.x && saved.y===model.y) continue;
+      const p = point(model); if (p) positions[model.id] = p;
+    }
+    return positions;
+  }
+
+  function capture({ includeDerived = true } = {}) {
     // Async commands can finish between animation/ResizeObserver samples.
     state.graphCamera?.resize?.();
-    const positions = {};
-    for (const [id, value] of Object.entries(state.positions)) {
-      const p = point(value); if (p) positions[id] = p;
-    }
-    for (const node of state.graph?.getNodes() || []) {
-      const model = node.getModel(), p = point(model); if (p) positions[model.id] = p;
-    }
+    const positions=livePositions();
     const edgeSnapshotLabels = {};
-    for (const [id, value] of Object.entries(state.edgeSnapshotLabels)) {
+    for (const id of Object.keys(state.edgeSnapshotLabels)) {
+      const value = state.edgeSnapshotLabels[id];
+      if (!includeDerived && value.manual === false) continue;
       const geometry = {};
       for (const key of ['lx', 'ly', 'bw', 'bh']) if (Number.isFinite(value[key])) geometry[key] = value[key];
       if(typeof value.manual==='boolean')geometry.manual=value.manual;
@@ -53,25 +69,37 @@
     const edgeLabelPos = {}, edgeBendPos = {};
     for (const [id, ratio] of Object.entries(state.edgeLabelPos)) if (Number.isFinite(ratio)) edgeLabelPos[id] = ratio;
     for (const [id, values] of Object.entries(state.edgeBendPos)) edgeBendPos[id] = values.map(point).filter(Boolean);
-    const matrix = state.graph?.get?.('group')?.getMatrix?.();
     const view = state.graphView;
     const edgeTypes = Object.fromEntries(Object.entries(state.edgeTypes).filter(([, type]) => ['line', 'polyline', 'quadratic', 'loop'].includes(type)));
     const autoRoutes={};
-    for(const [id,route]of Object.entries(state.graphView.autoRoutes||{})) {
+    for (const id of Object.keys(view.autoRoutes || {})) {
+      const route = view.autoRoutes[id];
+      // A manual line may retain a previous automatic recipe for the next
+      // switch back. Only discard arcs the live edge will actually rebuild.
+      if (!includeDerived && route.curvePolicy === 'compact-arc'
+        && state.graphView.edgeItems.get(id)?.getModel().curvePolicy === 'compact-arc'
+        && !state.edgeTypes[id] && !state.edgeBendPos[id]?.length) continue;
       const source=point(route.source),target=point(route.target),controlPoints=(route.controlPoints||[]).map(point).filter(Boolean);
       if(!source||!target||controlPoints.length!==1)continue;
       autoRoutes[id]={source,target,controlPoints};
       if(['screen-right','compact-arc','obstacle-aware'].includes(route.curvePolicy))autoRoutes[id].curvePolicy=route.curvePolicy;
     }
-    return { trackedIds: [...state.tracked].sort(order), resolutionRevision: state.lastGraph.resolution_revision ?? null,
-      positions, edgeLabelPos, edgeBendPos, edgeSnapshotLabels, edgeTypes,
+    // Stable positions go first so a membership edit need not store two
+    // copies of the unchanged prefix of a large canvas history entry.
+    return { positions, trackedIds: [...state.tracked].sort(order), resolutionRevision: state.lastGraph.resolution_revision ?? null,
+      edgeLabelPos, edgeBendPos, edgeSnapshotLabels, edgeTypes,
       autoRoutes,
       layout: state.layout, edgeType: state.edgeType, edgeLabels: [...state.edgeLabels].sort(order),
       showIds: state.showIds, showPhotos: state.showPhotos, presentation: newGraphPresentation(state.presentation),
       graphView: { visibleIds: view.visibleIds ? [...view.visibleIds].sort(order) : null,
         root: view.root, direction: view.direction, labelMode: view.labelMode },
-      camera: matrix ? Array.from(matrix) : [1, 0, 0, 0, 1, 0, 0, 0, 1],
-      cameraOffset: cameraOffset(), cameraTransform: cameraTransform(state.graphCamera?.getTransform?.(), cameraOffset()) };
+      ...captureCamera() };
+  }
+
+  function captureCamera() {
+    const matrix = state.graph?.get?.('group')?.getMatrix?.(), offset = cameraOffset();
+    return { camera: matrix ? Array.from(matrix) : [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      cameraOffset: offset, cameraTransform: cameraTransform(state.graphCamera?.getTransform?.(), offset) };
   }
 
   function syncControls() {
@@ -108,7 +136,7 @@
     const container = $('#graphContainer');
     if (container) container.style.pointerEvents = status.busy&&layoutJob?.phase!=='computing' ? 'none' : '';
     if ($('#btnFit')) $('#btnFit').disabled=!graphCameraInteractionAllowed();
-    syncMinimapNavigation();
+    syncMinimapNavigation(true);
     for(const selector of ['#btnCanvasSave','#btnCanvasClone','#btnExportPng'])if($(selector))$(selector).disabled=unavailable;
     window.FundsCanvasActions?.sync();
     syncEdgeTypeControl();
@@ -193,8 +221,7 @@
       } }] });
   }
 
-  async function mutateTracked(context, write, prepare) {
-    const before = capture();
+  async function mutateTracked(context, write, prepare, before = capture()) {
     const previous = { forceFit: state.forceFit, justAdded: state.justAdded,
       lastGraph: state.lastGraph, mainAccounts: state.mainAccounts, focusNodes: state.focusNodes };
     let result;
@@ -301,6 +328,7 @@
     if (!read) return false;
     const graph = read.graph;
     if (!Array.isArray(graph.tracked_ids)
+      || (target.membershipDigest && graph.membership_digest!==target.membershipDigest)
       || JSON.stringify([...graph.tracked_ids].sort(order)) !== JSON.stringify([...target.trackedIds].sort(order))) {
       uncertain(context);
       return false;
@@ -311,33 +339,7 @@
         if (isCurrentCase(context)) { invalidateResolution(); applyGraphOverview(); }
         return false;
       }
-      closeDrawer(); cancelGraphLayout(); resetGraphView();
-      state.lastGraph = graph; state.tracked = new Set(graph.tracked_ids);
-      state.mainAccounts = new Set(graph.main_accounts || []);
-      state.focusNodes = new Map((graph.focus_nodes || []).map(value => [value.account, value.scale || 1.6]));
-      for (const key of ['positions', 'edgeLabelPos', 'edgeBendPos', 'edgeSnapshotLabels', 'edgeTypes']) state[key] = copy(target[key] || {});
-      for (const key of ['layout', 'edgeType', 'showIds', 'showPhotos']) state[key] = target[key];
-      state.edgeLabels = new Set(target.edgeLabels);
-      state.presentation = newGraphPresentation(target.presentation);
-      const view = state.graphView, saved = target.graphView;
-      view.autoRoutes=copy(target.autoRoutes||{});
-      view.fullIndex = FundsGraphView.createIndex(graph);
-      view.visibleIds = saved.visibleIds ? new Set(saved.visibleIds.filter(id => view.fullIndex.nodeById.has(id))) : null;
-      view.root = saved.root; view.direction = saved.direction; view.labelMode = saved.labelMode;
-      const adjacent = saved.direction === 'in' ? view.fullIndex.incoming : saved.direction === 'out' ? view.fullIndex.outgoing : view.fullIndex.neighbors;
-      view.remaining = view.visibleIds ? [...(adjacent.get(saved.root) || [])].filter(id => !view.visibleIds.has(id)).length : 0;
-      state.forceFit = false; state.justAdded = null; state.forceRebuild = true;
-      renderGraph(); state.forceRebuild = false;
-      restoreCamera(target);
-      state.graphSelection?.rebind(selectedIds);
-      state.graphSelection?.refresh();
-      state.graph?.paint(); scheduleGraphViewport(); scheduleGraphLabels();
-      syncControls(); saveEdgeLabels();
-      preferenceStorage.setItem('fund_edge_type', state.edgeType);
-      preferenceStorage.setItem('fund_show_ids', state.showIds ? '1' : '0');
-      preferenceStorage.setItem('fund_show_photos', state.showPhotos ? '1' : '0');
-      updateHeader(); updateGraphViewStatus();
-      publishedGraphSequence = read.sequence;
+      applyHistorySnapshot(target, read, selectedIds, expected);
       await refreshRows(context);
       return isCurrentCase(context);
     } catch (error) {
@@ -348,12 +350,323 @@
     }
   }
 
-  const history = window.FundsCanvasHistory.create({ capture, restore, onChange: update });
+  // Only a pure membership change may retain the previous scene. Compare
+  // display inputs and the coordinates of every surviving item after the
+  // authoritative membership and resolution checks in restore().
+  function reusableMembership(target, expected, graph) {
+    const view=state.graphView;
+    if (!expected || !state.graphInited || !view.clipIndex || view.exportDepth || state.forceRebuild
+      || graph.nodes.length<8000 || view.nodeItems.size<8000 || view.visibleIds || target.graphView.visibleIds
+      || graphViewIsFiltered() || !state.graph.removeItem || !state.graph.addItems
+      || target.trackedIds.length===expected.trackedIds.length || view.pendingRecent
+      || view.recentItems?.size || view.openingSnapshot || view.openingFit) return false;
+    for (const key of ['layout','edgeType','edgeLabels','showIds','showPhotos','presentation','graphView',
+      'edgeLabelPos','edgeBendPos','edgeTypes','edgeSnapshotLabels','autoRoutes']) {
+      if (JSON.stringify(target[key])!==JSON.stringify(expected[key])) return false;
+    }
+    for (const node of graph.nodes) {
+      const id=node.account, next=target.positions[id], live=view.nodeItems.get(id)?.getModel();
+      if (!next || (live && (live.x!==next.x || live.y!==next.y))) return false;
+    }
+    return true;
+  }
 
+  function applyHistorySnapshot(target, read, selectedIds, expected) {
+    const graph = read.graph;
+    const reuse = reusableMembership(target,expected,graph);
+    closeDrawer(); cancelGraphLayout();
+    if (!reuse) resetGraphView();
+    state.lastGraph = graph; state.tracked = new Set(graph.tracked_ids);
+    state.mainAccounts = new Set(graph.main_accounts || []);
+    state.focusNodes = new Map((graph.focus_nodes || []).map(value => [value.account, value.scale || 1.6]));
+    // History travel passes a freshly decoded snapshot (or a detached
+    // coordinate dictionary reconstructed for one membership edit).
+    // Geometry compensation alone may share points with its rollback copy.
+    state.positions=expected ? target.positions : copyPositions(target.positions || {});
+    for (const key of ['edgeLabelPos', 'edgeBendPos', 'edgeSnapshotLabels', 'edgeTypes']) state[key] = copy(target[key] || {});
+    for (const key of ['layout', 'edgeType', 'showIds', 'showPhotos']) state[key] = target[key];
+    state.edgeLabels = new Set(target.edgeLabels);
+    state.presentation = newGraphPresentation(target.presentation);
+    const view = state.graphView, saved = target.graphView;
+    view.autoRoutes=copy(target.autoRoutes||{});
+    view.fullIndex = FundsGraphView.createIndex(graph);
+    view.visibleIds = saved.visibleIds ? new Set(saved.visibleIds.filter(id => view.fullIndex.nodeById.has(id))) : null;
+    view.root = saved.root; view.direction = saved.direction; view.labelMode = saved.labelMode;
+    const adjacent = saved.direction === 'in' ? view.fullIndex.incoming : saved.direction === 'out' ? view.fullIndex.outgoing : view.fullIndex.neighbors;
+    view.remaining = view.visibleIds ? [...(adjacent.get(saved.root) || [])].filter(id => !view.visibleIds.has(id)).length : 0;
+    state.forceFit = false; state.justAdded = null; state.forceRebuild = !reuse;
+    renderGraph(null, reuse); state.forceRebuild = false;
+    restoreCamera(target);
+    state.graphSelection?.rebind(selectedIds);
+    state.graphSelection?.refresh();
+    state.graph?.paint(); scheduleGraphViewport();
+    if (!state.graphView.clipIndex) scheduleGraphLabels();
+    syncControls();
+    // The membership write and authoritative read have already succeeded.
+    // A preference-store failure must not revoke the restored graph.
+    try {
+      saveEdgeLabels();
+      preferenceStorage.setItem('fund_edge_type', state.edgeType);
+      preferenceStorage.setItem('fund_show_ids', state.showIds ? '1' : '0');
+      preferenceStorage.setItem('fund_show_photos', state.showPhotos ? '1' : '0');
+    } catch (_) {
+      toast('画布已恢复，显示偏好未能保存到本机。', 'warn', caseContext());
+    }
+    updateHeader(); updateGraphViewStatus();
+    publishedGraphSequence = read.sequence;
+  }
+
+  // Absolute coordinates anchor each move. Replaying the forward delta from
+  // those originals preserves the recorded floats without accumulating drift.
+  function movePosition(row, after, delta) {
+    return after ? { x: row[3] ?? row[1] + delta[0], y: row[4] ?? row[2] + delta[1] }
+      : { x: row[1], y: row[2] };
+  }
+
+  function edgeMoveGeometry(key) {
+    const ratio = state.edgeLabelPos[key], saved = state.edgeSnapshotLabels[key], route = state.graphView.autoRoutes[key];
+    // A known ratio supplies its own label anchor. Compact arcs and automatic
+    // label coordinates are rebuilt from the current path and endpoints.
+    return [state.edgeBendPos[key] || null, Number.isFinite(ratio) ? ratio : null,
+      !Number.isFinite(ratio) && saved?.manual !== false && Number.isFinite(saved?.lx) ? saved : null,
+      route && route.curvePolicy !== 'compact-arc' && route.curvePolicy !== 'screen-right' ? route : null];
+  }
+
+  // Rows can arrive in a different order. Reuse the current scene only if
+  // the fresh server view still has exactly the same facts and annotations.
+  function sameGraphData(incoming) {
+    // restoreDelta already verified the tracked set and membership digest.
+    // DuckDB may return that set in a different physical order on a reread.
+    const { nodes, edges, tracked_ids: tracked, ...metadata } = incoming;
+    const { nodes: previousNodes, edges: previousEdges, tracked_ids: priorIDs, ...previous } = state.lastGraph;
+    const index = state.graphView.fullIndex;
+    if (!Array.isArray(priorIDs) || priorIDs.length!==tracked.length || !priorIDs.every(id=>state.tracked.has(id))
+      || !index || index.nodeById.size !== nodes.length || index.edgeByKey.size !== edges.length
+      || previousNodes.length !== nodes.length || previousEdges.length !== edges.length
+      || JSON.stringify(metadata) !== JSON.stringify(previous)) return false;
+    // Referenced rows share their immutable, possibly nested facts. Compare
+    // the editable top level too. An unshared or edited record still needs
+    // the full equality check before keeping the current scene.
+    const shared = typeof graphFrames !== 'undefined' && graphFrames.has(incoming) && graphFrames.has(state.lastGraph);
+    const equal = (row, old) => {
+      if (!old) return false;
+      if (shared) {
+        const keys=Object.keys(row);
+        if (keys.length===Object.keys(old).length && keys.every(key => row[key]===old[key])) return true;
+      }
+      return JSON.stringify(row) === JSON.stringify(old);
+    };
+    return nodes.every(row => equal(row,index.nodeById.get(row.account)))
+      && edges.every(row => equal(row,index.edgeByKey.get(edgeKey(row))));
+  }
+
+  function restoreMovedNodes(positions, camera, sequence) {
+    const graph = state.graph;
+    const moved = [], edges = new Set();
+    const autoPaint = graph.get('autoPaint') !== false;
+    graph.setAutoPaint(false);
+    try {
+      clearGraphHover();
+      clearGraphLocateFeedback();
+      restoreCamera(camera);
+      for (const [id, point] of positions) {
+        const node = graph.findById(id);
+        node.updatePosition(point);
+        moved.push(node);
+        for (const edge of node.getEdges()) edges.add(edge);
+      }
+      refreshDraggedGraphGeometry(moved, { movingEdges:edges });
+      savePositions(moved, edges);
+      // setData clears the minimap's camera rectangle. Publish geometry
+      // before the viewport so undo/redo cannot leave an empty indicator.
+      if (typeof minimapExpanded !== 'undefined' && !minimapExpanded && state.graphView.nodeItems.size >= 8000) {
+        state.graphView.minimapDirty = true;
+      } else {
+        state.minimap?.setData({nodes:graph.getNodes().map(graphMinimapNode)});
+        state.graphView.minimapDirty = false;
+      }
+      applyGraphViewport();
+      state.graphSelection?.refresh();
+      publishedGraphSequence = sequence;
+    } finally {
+      graph.setAutoPaint(autoPaint);
+      if (autoPaint) graph.paint();
+    }
+  }
+
+  // Sparse membership edits leave almost all coordinates and IDs untouched.
+  // Save changes in both directions, and retain the camera and manual display
+  // settings. Never infer membership from the visible or filtered nodes.
+  function membershipDelta(start,end) {
+    if (!start.membershipDigest || !end.membershipDigest
+      || start.membershipDigest===end.membershipDigest
+      || start.resolutionRevision!==end.resolutionRevision) return null;
+    const {positions:a,trackedIds:x,...before}=start;
+    const {positions:b,trackedIds:y,...after}=end;
+    const removed=[],added=[],points=[];
+    // Both lists are sorted, unique legacy ID sets. Preserve the exact wire
+    // type and fall back to complete captures for mixed representations.
+    for (let i=0,j=0;i<x.length || j<y.length;) {
+      if (i===x.length) added.push(y[j++]);
+      else if (j===y.length) removed.push(x[i++]);
+      else if (typeof x[i]!==typeof y[j]) return null;
+      else if (x[i]===y[j]) { i++;j++; }
+      else if (x[i]<y[j]) removed.push(x[i++]);
+      else added.push(y[j++]);
+      if (added.length+removed.length>32768) return null;
+    }
+    if (!removed.length && !added.length) return null;
+    for (const id of Object.keys(a)) {
+      const p=a[id],q=b[id];
+      if (!q || p.x!==q.x || p.y!==q.y) points.push([id,p,q||null]);
+      if (points.length>32768) return null;
+    }
+    for (const id of Object.keys(b)) {
+      if (!Object.hasOwn(a,id)) points.push([id,null,b[id]]);
+      if (points.length>32768) return null;
+    }
+    return {kind:'membership',context:caseContext(),before,after,removed,added,points};
+  }
+
+  function restoreMembership(change,direction) {
+    const undo=direction<0, expected=undo?change.after:change.before, target=undo?change.before:change.after;
+    if (state.lastGraph.membership_digest!==expected.membershipDigest
+      || state.lastGraph.tracked_ids.length!==state.tracked.size
+      || !state.lastGraph.tracked_ids.every(id=>state.tracked.has(id))) {
+      throw new Error('画布追踪已变更，请刷新后重试');
+    }
+    const members=new Set(state.tracked);
+    for (const id of undo?change.added:change.removed) if (!members.delete(id)) return false;
+    for (const id of undo?change.removed:change.added) {
+      if (members.has(id)) return false;
+      members.add(id);
+    }
+    const positions=livePositions();
+    for (const row of change.points) {
+      const id=row[0],live=positions[id],prior=row[undo?2:1],next=row[undo?1:2];
+      if (live?.x!==prior?.x || live?.y!==prior?.y) return false;
+      if (next) positions[id]=next;
+      else delete positions[id];
+    }
+    // Keep the authoritative compare-and-set. The current Set is already
+    // checked against the published graph and need not be sorted for CAS.
+    return restore({...target,trackedIds:[...members],positions},
+      {...expected,trackedIds:[...state.tracked]});
+  }
+
+  async function restoreDelta(change, direction) {
+    const context = caseContext(), view = state.graphView, revision = view.revision, graph = state.graph;
+    const current = () => isCurrentCase(context) && isCurrentCase(change.context) && !state.graphLoading
+      && graph === state.graph && view === state.graphView && revision === view.revision;
+    if (!current()) return false;
+    if (change.kind==='membership') return restoreMembership(change,direction);
+    let read;
+    do { read = await readGraphData(false, context); }
+    while (read && current() && read.sequence !== graphRequestSequence);
+    if (!current() || !read) return false;
+    if ((read.graph.resolution_revision ?? null) !== change.resolutionRevision) {
+      await loadGraph(false, context);
+      if (isCurrentCase(context)) { invalidateResolution(); applyGraphOverview(); }
+      return false;
+    }
+    const memberKey = ids => JSON.stringify([...ids].sort(order));
+    const tracked = read.graph.tracked_ids;
+    const sameMembership = change.digest
+      ? change.digest === read.graph.membership_digest && change.digest === state.lastGraph.membership_digest
+      : Array.isArray(tracked) && memberKey(tracked) === memberKey(change.trackedIds);
+    if (!sameMembership || !Array.isArray(tracked) || memberKey(state.tracked) !== memberKey(tracked)) {
+      throw new Error('画布追踪已变更，请刷新后重试');
+    }
+
+    const after = direction > 0;
+    const newPositions = [];
+    for (const row of change.nodes) {
+      const item = view.nodeItems.get(row[0]) || graph.findById?.(row[0]);
+      const live = item?.getModel(), was = movePosition(row, !after, change.delta);
+      if (!live || live.x !== was.x || live.y !== was.y) return false;
+      newPositions.push([row[0], movePosition(row, after, change.delta)]);
+    }
+    for (const [key, before, afterState] of change.edges) {
+      if (JSON.stringify(edgeMoveGeometry(key)) !== JSON.stringify(after ? before : afterState)) return false;
+    }
+    const original = capture(), previous = { graph: state.lastGraph, sequence: publishedGraphSequence };
+    const camera = change.camera[after ? 1 : 0];
+    if (!change.edges.length && newPositions.length && graph.findById
+      && newPositions.every(([id]) => graph.findById(id)?.updatePosition)
+      && sameGraphData(read.graph)) {
+      try {
+        restoreMovedNodes(newPositions, camera, read.sequence);
+        // The visible graph is retained, so advance its independent wire
+        // baseline too. Otherwise repeated travel would keep an evicted key.
+        if (typeof graphFrames !== 'undefined' && graphFrames.has(read.graph)) {
+          graphFrames.set(state.lastGraph,graphFrames.get(read.graph));
+        }
+      } catch (error) {
+        try { applyHistorySnapshot(original, previous, new Set(state.graphSelection?.ids || [])); }
+        catch (_) { uncertain(context); }
+        throw error;
+      }
+      return isCurrentCase(context);
+    }
+    const target = { ...original, ...camera,
+      positions: { ...original.positions, ...Object.fromEntries(newPositions) },
+      edgeBendPos: { ...original.edgeBendPos }, edgeLabelPos: { ...original.edgeLabelPos },
+      edgeSnapshotLabels: { ...original.edgeSnapshotLabels }, autoRoutes: { ...original.autoRoutes } };
+    const fields = ['edgeBendPos', 'edgeLabelPos', 'edgeSnapshotLabels', 'autoRoutes'];
+    for (const [key, before, afterState] of change.edges) {
+      const values = after ? afterState : before;
+      fields.forEach((field, i) => {
+        if (values[i] === null) delete target[field][key];
+        else target[field][key] = values[i];
+      });
+    }
+    const selectedIds = new Set(state.graphSelection?.ids || []);
+    try {
+      applyHistorySnapshot(target, read, selectedIds);
+      // Derived label coordinates are deliberately absent from the delta.
+      for (const [key] of change.edges) {
+        const edge = state.graphView.edgeItems.get(key);
+        if (edge) cacheEdgeLabel(edge);
+      }
+    } catch (error) {
+      if (isCurrentCase(context)) {
+        try { applyHistorySnapshot(original, previous, selectedIds); }
+        catch (_) { uncertain(context); }
+      }
+      throw error;
+    }
+    await refreshRows(context);
+    return isCurrentCase(context);
+  }
+
+  // The default arc and automatic label come from the endpoints. Keeping
+  // two copies in every display edit can exhaust the entire undo budget.
+  function captureHistory() {
+    const snapshot=capture({includeDerived:false});
+    if (snapshot.trackedIds.length>=8000 && state.lastGraph.membership_digest) {
+      snapshot.membershipDigest=state.lastGraph.membership_digest;
+    }
+    return snapshot;
+  }
+  const history = window.FundsCanvasHistory.create({ capture:captureHistory, restore, restoreDelta,
+    snapshotDelta:membershipDelta, onChange:update, packSnapshots:true });
+
+  // A graph publication replaces its tracked Set. Pointer gestures only
+  // change availability, so keep the immutable sorted projection per Set.
+  const memberLists = new WeakMap();
+  function confirmedList(tracked) {
+    let result = memberLists.get(tracked);
+    if (!result) {
+      result = Object.freeze([...new Set(Array.from(tracked, String))].sort(order));
+      memberLists.set(tracked, result);
+    }
+    return result;
+  }
   function membershipSnapshot() {
     const current = isCurrentCase(membershipContext);
-    const confirmed = new Set(current ? [...state.tracked].map(String) : []);
-    const desired = new Set(confirmed), pending = new Set();
+    const confirmed = current ? confirmedList(state.tracked) : Object.freeze([]);
+    const desired = current && membershipDesired.size ? new Set(confirmed) : null;
+    const pending = new Set();
     if (current) {
       for (const id of membershipActive.keys()) pending.add(id);
       for (const [id, intent] of membershipDesired) {
@@ -365,7 +678,7 @@
     if (current) for (const [id, failure] of membershipFailures) failures[id] = failure.message;
     return Object.freeze({ token: membershipToken, bindingToken: membershipToken,
       context: Object.freeze({ ...membershipContext }),
-      confirmedIds: Object.freeze([...confirmed].sort(order)), desiredIds: Object.freeze([...desired].sort(order)),
+      confirmedIds: confirmed, desiredIds: desired ? Object.freeze([...desired].sort(order)) : confirmed,
       pendingIds: Object.freeze([...pending].sort(order)), failures: Object.freeze(failures),
       busy: current && (membershipDraining || history.status().busy),
       available: current && !!state.caseId && !state.graphLoading && !!state.graph && !gesture && !mainAccountsBlocked() });
@@ -436,15 +749,16 @@
               for (const [id, intent] of batch) intent.included ? desired.add(Number(id)) : desired.delete(Number(id));
               return replaceTracked(context, expected, [...desired].sort(order));
             }, () => {
-              state.positions = copy(before.positions);
+              state.positions = copyPositions(before.positions);
               // Keep the complete camera, including offscreen additions.
               state.forceFit = false; state.justAdded = null;
-            });
+            }, before);
             if (!result || token !== membershipToken || !isCurrentCase(context)) return;
             try {
               if (before.resolutionRevision === (state.lastGraph.resolution_revision ?? null)) restoreCamera(before);
               revealMembership(new Set(batch.filter(([, intent]) => intent.included).map(([id]) => Number(id))));
-              state.graph?.paint(); scheduleGraphViewport(); scheduleGraphLabels();
+              state.graph?.paint(); scheduleGraphViewport();
+              if (!state.graphView.clipIndex) scheduleGraphLabels();
             } catch (error) { uncertain(context); throw error; }
             for (const [id, intent] of batch) {
               if (membershipDesired.get(id) === intent) membershipDesired.delete(id);
@@ -664,7 +978,7 @@
   function beginDisplayGesture() {
     if (gesture || history.status().busy || state.graphLoading || !state.caseId || layoutJob || mainAccountsBlocked()) return null;
     const token = {};
-    gesture = { context: caseContext(), before: capture(), token };
+    gesture = { context: caseContext(), before: captureHistory(), token };
     update();
     return token;
   }
@@ -685,13 +999,69 @@
       event.preventDefault(); event.stopImmediatePropagation(); return;
     }
     if (state.graphSelection && event.type === 'mousedown') return;
-    gesture = { context: caseContext(), before: capture() };
+    gesture = { context: caseContext(), before: captureHistory() };
   }
   function endGesture(label = '调整节点或连线') {
     const current = gesture; gesture = null;
-    if (current && isCurrentCase(current.context) && !history.status().busy) {
-      const after = capture();
+    if (current?.before && isCurrentCase(current.context) && !history.status().busy) {
+      const after = captureHistory();
       if (geometry(current.before) !== geometry(after)) history.record(label, current.before, after);
+    }
+    update();
+  }
+
+  function startGeometryMove(event) {
+    const { ids, key } = event.detail || {};
+    if (!ids && !key) { startGesture(event); return; }
+    if (history.status().busy || state.graphLoading || layoutJob) {
+      event.preventDefault(); event.stopImmediatePropagation(); return;
+    }
+    state.graphCamera?.resize?.();
+    const graph = state.graph, view = state.graphView, keys = new Set(key ? [key] : []), nodes = [];
+    for (const id of ids || []) {
+      const item = view.nodeItems.get(id) || graph.findById?.(id), model = point(item?.getModel());
+      if (!model) continue;
+      nodes.push({ item, id, x: model.x, y: model.y });
+      for (const key of view.index?.incidentEdges.get(id) || []) keys.add(key);
+    }
+    const edges = new Map();
+    for (const key of keys) {
+      const before = edgeMoveGeometry(key);
+      if (before.some(value => value !== null)) edges.set(key, copy(before));
+    }
+    gesture = { context: caseContext(), graph, view, revision: view.revision, nodes, keys, edges,
+      digest: state.lastGraph.membership_digest,
+      trackedIds: state.lastGraph.membership_digest ? undefined : [...state.tracked].sort(order),
+      resolutionRevision: state.lastGraph.resolution_revision ?? null, camera: captureCamera() };
+    update();
+  }
+
+  function endGeometryMove(event) {
+    const move = gesture;
+    const label = event.type === 'funds:edge-drag-end'
+      ? (event.detail?.removed ? '调整连线折点' : '调整连线或标注') : '移动选中节点';
+    if (!move?.nodes) { endGesture(label); return; }
+    gesture = null;
+    if (isCurrentCase(move.context) && state.graph === move.graph && state.graphView === move.view
+      && move.revision === move.view.revision && !history.status().busy && event.detail?.committed) {
+      const { dx = 0, dy = 0 } = event.detail, nodes = [], edges = [];
+      for (const { item, id, x, y } of move.nodes) {
+        const after = point(item.getModel());
+        if (!after || (after.x === x && after.y === y)) continue;
+        const row = [id, x, y];
+        if (x + dx !== after.x || y + dy !== after.y) row.push(after.x, after.y);
+        nodes.push(row);
+      }
+      const emptyEdge = [null, null, null, null];
+      for (const key of move.keys) {
+        const before = move.edges.get(key) || emptyEdge, after = edgeMoveGeometry(key);
+        if (before === emptyEdge && after.every(value => value === null)) continue;
+        if (JSON.stringify(before) !== JSON.stringify(after)) edges.push([key, before, after]);
+      }
+      if ((nodes.length || edges.length) && history.recordDelta(label, {
+        context: move.context, resolutionRevision: move.resolutionRevision, digest:move.digest, trackedIds:move.trackedIds,
+        delta: [dx, dy], nodes, edges, camera: [move.camera, captureCamera()],
+      })) return; // recordDelta already notified update() after appending.
     }
     update();
   }
@@ -704,7 +1074,7 @@
     // Selected-edge line type owns its command; wrapping it again nests history.
     wrap('#edgeLabelGroup .edge-ck, #toolbarDisplayExtra .edge-ck', 'onchange', '更改连线标注');
     wrap('#showIdCk', 'onchange', '切换证件号显示'); wrap('#showPhotoCk', 'onchange', '切换照片显示');
-    wrap('#graphLabelMode', 'onchange', '更改标注模式');
+    wrap('#graphLabelMode', 'onchange', '更改方向箭头');
     $('#btnBulkTrack').onclick = () => {
       const ids = window.FundsTableDrafts?.selectedIds?.()
         ?? $$('#flowTbody .flow-ck').filter(node => node.checked).flatMap(flowObservationIds).map(String);
@@ -725,7 +1095,7 @@
     const container = $('#graphContainer');
     container.addEventListener('mousedown', startGesture, true);
     container.addEventListener('dblclick', event => {
-      if (history.status().busy || state.graphLoading || layoutJob) return;
+      if (state.graphSelection || history.status().busy || state.graphLoading || layoutJob) return;
       const context = caseContext(), before = capture();
       Promise.resolve().then(() => {
         if (!isCurrentCase(context) || history.status().busy) return;
@@ -736,19 +1106,23 @@
     window.addEventListener('mouseup', () => {
       // Window listeners registered at pointer-down run after this listener.
       // Let the selection controller commit its preview before ending history.
-      if (state.graphSelection?.status?.()?.dragging || gesture?.token) return;
+      if (gesture?.nodes || state.graphSelection?.status?.()?.dragging || gesture?.token) return;
       Promise.resolve().then(() => endGesture());
     });
-    window.addEventListener('funds:selection-drag-start', startGesture);
-    window.addEventListener('funds:edge-drag-start', startGesture);
-    window.addEventListener('funds:selection-drag-end', () => endGesture('移动选中节点'));
-    window.addEventListener('funds:edge-drag-end', () => endGesture('调整连线或标注'));
+    window.addEventListener('funds:selection-drag-start', startGeometryMove);
+    window.addEventListener('funds:edge-drag-start', startGeometryMove);
+    window.addEventListener('funds:selection-drag-end', endGeometryMove);
+    window.addEventListener('funds:edge-drag-end', endGeometryMove);
     window.addEventListener('keydown', event => {
       if (!homePageActive() || event.altKey || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || window.FundsToolbarMenu?.isOpen()) return;
       const target = event.target;
       if (target?.closest?.('input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="searchbox"],.flow-column-resize,#btnFlowColumnsReset')) return;
       if ($$('.modal,dialog,[role="dialog"]').some(node => node.open || (!node.hidden && node.style.display !== 'none' && node.getClientRects().length))) return;
       const key = event.key.toLowerCase();
+      if (gesture || state.graphSelection?.hasPointer?.() || state.graphSelection?.panMode?.()) {
+        if (container.contains(target) && ['delete','backspace'].includes(key)) event.preventDefault();
+        return;
+      }
       if ((key === 'delete' || key === 'backspace') && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         if (!container.contains(target)) return;
         event.preventDefault();
@@ -771,7 +1145,11 @@
       if (key !== 'z' && key !== 'y') return;
       event.preventDefault(); travel(key === 'y' || event.shiftKey);
     });
-    window.addEventListener('funds:graph-metric', () => update());
+    // Geometry completion emits its own synchronous end event with the final
+    // history state. The intermediate metric still describes a locked gesture.
+    window.addEventListener('funds:graph-metric', event => {
+      if (event.detail?.phase !== 'node-drag' || !gesture) update();
+    });
     window.addEventListener('funds:main-accounts-state', () => update());
     window.addEventListener('funds:account-state', () => update());
     window.addEventListener('funds:import-state', () => update());

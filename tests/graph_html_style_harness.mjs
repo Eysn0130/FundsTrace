@@ -775,29 +775,41 @@ const financial = {cnt:1,total:'10.00',amount_totals:[{currency:'CNY',amount:'10
 const ledger = {count:1,records:[{signed_amount:'-5.00',source_direction:'出',economic_effect:'unknown'}]};
 const mixed = {...financial,source_ledger:ledger,source_ledger_label:'来源记账 · -5.00 · 资金影响未确定'};
 const sourceOnly = {kind:'source_ledger',cnt:0,total:null,amount_totals:[],source_ledger:ledger,source_ledger_label:mixed.source_ledger_label};
-assert.equal(labelContext.edgeLabel(financial),'1笔·¥10.00');
-assert.equal(labelContext.edgeLabel(mixed),'1笔·¥10.00');
+assert.equal(labelContext.edgeLabel(financial),'¥10.00\n1笔');
+assert.equal(labelContext.edgeLabel(mixed),'¥10.00\n1笔');
 assert.equal(labelContext.edgeLabel(sourceOnly),'');
 labelContext.state.edgeLabels = new Set(['money','time','summary','currency']);
 assert.equal(labelContext.edgeLabel(sourceOnly),'');
+const allSummaries = ['原始摘要'.repeat(13), '第二条', '第三条'];
+const fields = {...financial, amount_totals: [{currency:'CNY',amount:'9999999999999999.99'},{currency:'USD',amount:'0.01'}],
+  summaries:allSummaries, tmin:'2026-12-01 08:10:11.123456',tmax:'2026-12-02 09:10:11.123456'};
+assert.equal(labelContext.edgeLabel(fields),[
+  'CNY 9,999,999,999,999,999.99','USD 0.01','1笔',...allSummaries,
+  '2026-12-01 08:10:11.123456 ~ 2026-12-02 09:10:11.123456'
+].join('\n'));
+labelContext.state.edgeLabels = new Set(['time']);
+assert.equal(labelContext.edgeLabel(financial),'','an enabled field with no source value must not reveal disabled money or counts');
+labelContext.state.edgeLabels = new Set();
+assert.equal(labelContext.edgeLabel(financial),'','all disabled fields yield an empty label');
+labelContext.state.edgeLabels = new Set(['money','time','summary','currency']);
 const sourceSnapshot = plain(oldData);
 sourceSnapshot.edges = [
   {...oldData.edges[0],label:labelContext.edgeLabel(mixed),data:mixed},
   {...oldData.edges[0],source:'SYN-B',target:'SYN-A',label:labelContext.edgeLabel(sourceOnly),data:sourceOnly},
 ];
 vm.runInNewContext(withData(sourceSnapshot),context);
-assert.equal(text(graph.edges[0]).attr('text'),'1笔·¥10.00');
+assert.equal(text(graph.edges[0]).attr('text'),'CNY 10.00\n1笔');
 assert.ok(!text(graph.edges[1])?.attr('text'));
 assert.equal(graph.edges[1].model.data.source_ledger.records[0].signed_amount,'-5.00');
 
 for (const [data, expectedLabel] of [
-  [{cnt:2,total:'74.82',amount_totals:[{currency:'CNY',amount:'74.82'}],funds:{status:'bounded',confirmed_event_count:0,unresolved_observation_count:2,observation_count:2}},'2笔·¥74.82'],
-  [{cnt:2,total:'74.82',amount_totals:[{currency:'CNY',amount:'74.82'}],funds:{status:'bounded',observation_count:2},source_observation_notice:{observation_count:2}},'2笔（同笔待核）·原额合计¥74.82'],
-  [{cnt:2,total:'107.00',amount_totals:[{currency:'CNY',amount:'107.00'}],funds:{status:'bounded',confirmed_event_count:1,unresolved_observation_count:1,observation_count:3}},'2笔·¥107.00'],
+  [{cnt:2,total:'74.82',amount_totals:[{currency:'CNY',amount:'74.82'}],funds:{status:'bounded',confirmed_event_count:0,unresolved_observation_count:2,observation_count:2}},'¥74.82\n2笔'],
+  [{cnt:2,total:'74.82',amount_totals:[{currency:'CNY',amount:'74.82'}],funds:{status:'bounded',observation_count:2},source_observation_notice:{observation_count:2}},'原额合计¥74.82\n2笔（同笔待核）'],
+  [{cnt:2,total:'107.00',amount_totals:[{currency:'CNY',amount:'107.00'}],funds:{status:'bounded',confirmed_event_count:1,unresolved_observation_count:1,observation_count:3}},'¥107.00\n2笔'],
   // A same-side pair judged one across two edges: an edge whose only record counts on
   // the other edge says so alone; an edge with payments of its own keeps its label.
   [{cnt:0,total:'0.00',amount_totals:[],funds:{status:'bounded',observation_count:0},counted_elsewhere:1},'已计入另一连线'],
-  [{cnt:1,total:'10.00',amount_totals:[{currency:'CNY',amount:'10.00'}],funds:{status:'bounded',observation_count:1},counted_elsewhere:1},'1笔·¥10.00'],
+  [{cnt:1,total:'10.00',amount_totals:[{currency:'CNY',amount:'10.00'}],funds:{status:'bounded',observation_count:1},counted_elsewhere:1},'¥10.00\n1笔'],
 ]) {
   labelContext.state.edgeLabels = new Set(['money']);
   const label = labelContext.edgeLabel(data);

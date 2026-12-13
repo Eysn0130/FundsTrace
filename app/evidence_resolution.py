@@ -1170,9 +1170,9 @@ def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=N
     ids = sorted({row.get(key) for row in rows if row.get(key)})
     if not ids:
         return rows
-    placeholders = ",".join("?" for _ in ids)
     details = {row["entity_id"]: _display_details(row["details_json"]) for row in db.q_raw(
-        f"select entity_id,details_json from resolution_entities where case_id=? and entity_id in ({placeholders})", [case_id, *ids])}
+        "select entity_id,details_json from resolution_entities where case_id=? "
+        "and entity_id in (select unnest(?::varchar[]))", [case_id, ids])}
     for row in rows:
         account = row.get(key) or ""
         item = details.get(account)
