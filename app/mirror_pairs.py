@@ -1783,6 +1783,94 @@ def _reciprocal_gaps(case_id, found, references, classes):
             for r in (a, b)}
 
 
+def _reciprocal_card_postings(case_id, first, second):
+    """Return the independent same-statement basis for reciprocal postings.
+
+    Only consulted for an otherwise isolated same-number match. Each side
+    must identify its own account and card independently in the original.
+    """
+    from .services.trial_pair_comparison import _matching_reference
+    links = db.q_raw("""select s.flow_id,s.source_id,s.source_row from flow_sources s
+        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        join import_sources i on i.case_id=s.case_id and i.source_id=s.source_id
+        where s.case_id=? and s.flow_id in (?,?)
+        qualify row_number() over (partition by s.flow_id,i.sha256,i.size_bytes,i.parser_version,
+            i.sheet,i.mode,i.mapping_json,i.readings_json,s.source_row order by s.source_id)=1
+        limit 3""", [case_id, first, second])
+    if (len(links) != 2 or {r["flow_id"] for r in links} != {first, second}
+            or links[0]["source_id"] != links[1]["source_id"]):
+        return None
+    source = links[0]["source_id"]
+    lo, hi = sorted(r["source_row"] for r in links)
+    ids = {r["source_row"]: r["flow_id"] for r in links}
+    rows = db.q_raw("""select member_path,record_no,
+            json_extract_string(details_json,'$.source_ledger_evidence') evidence,
+            json_extract_string(details_json,'$.source_field_evidence') numbered,
+            json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+            json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited
+        from import_records where case_id=? and source_id=? and record_no between ? and ?
+          and record_no in (?,?) and disposition in ('imported','duplicate')""", [case_id, source, lo, hi, lo, hi])
+    if len(rows) != 2 or rows[0]["member_path"] != rows[1]["member_path"] or not all(r["evidence"] for r in rows):
+        return None
+    entries = {e["direction"]: e for e in (json.loads(r["evidence"]) for r in rows)}
+    if set(entries) != {"in", "out"} or not all(
+            e["kind"] == "financial" and e["reported_status"] in {"source_reported_success", "unknown"}
+            and e["header_scope"] and e["source_currency"] and re.fullmatch(r"[0-9]{1,128}", e["own_card"] or "")
+            and not counterparty.is_placeholder(e["own_card"]) and e["own_card"] != e["row"]["self_account"]
+            for e in entries.values()):
+        return None
+    debit, credit = entries["out"], entries["in"]
+    a, b = debit["row"], credit["row"]
+    if not (debit["header_scope"] == credit["header_scope"]
+            and debit["source_currency"] == credit["source_currency"]
+            and a["trade_time"] and a["trade_time"] == b["trade_time"]
+            and a["trade_time_utc"] == b["trade_time_utc"]
+            and a["amount"] == b["amount"] and _plain_serial(a) and _plain_serial(b)
+            and _matching_reference(a["trade_no"], b["trade_no"]) and not re.search(r"[xX]{3,}", a["trade_no"])
+            and debit["own_card"] != credit["own_card"]
+            and debit["own_card"] == b["payer_account"] and credit["own_card"] == a["payee_account"]):
+        return None
+
+    # Recheck the very same visible card qualification for the receipt.
+    cards = db.q_raw("""select flow_id, self_card own_card from flow_source_card_projection
+        where case_id=? and flow_id in (?,?)""", [case_id, first, second])
+    if {(r["flow_id"], r["own_card"]) for r in cards} != {
+            (ids[r["record_no"]], json.loads(r["evidence"])["own_card"]) for r in rows}:
+        return None
+    precise = (all(e["reported_status"] == "source_reported_success" for e in entries.values())
+               and all(time_precision.writes_seconds(r) for r in rows)
+               and datetime.fromisoformat(a["trade_time"]).time() != time.min)
+    # Check the journal as well as the effective rows. A row with missing
+    # direction may not have a flow link yet, and cannot be ruled out here.
+    member = rows[0]["member_path"]
+    if db.q_raw("""select 1 from import_records where case_id=? and source_id=? and member_path=?
+            and disposition in ('unresolved','review') limit 1""", [case_id, source, member]):
+        return None
+    if precise:
+        return "同表同刻同额、双方卡号互指"
+    # With no second-level clock, the additional voucher and serial must
+    # identify exactly these two rows together, even across other amounts.
+    vouchers = [[(cell["column_index"], cell["raw"]) for cell in json.loads(r["numbered"] or "[]")
+                 if cell["role"] == "independent_voucher_reference" and cell.get("raw")] for r in rows]
+    if len(vouchers[0]) != 1 or vouchers[0] != vouchers[1]:
+        return None
+    column, value = vouchers[0][0]
+    if (not _plain_serial({"trade_no": value}) or not _matching_reference(value, value)
+            or value.strip() == _plain_serial(a) or re.search(r"[xX]{3,}", value)):
+        return None
+    with db.raw_rows("""select json_extract_string(details_json,'$.source_field_evidence') numbered
+            from import_records where case_id=? and source_id=? and member_path=? and record_no not in (?,?)
+              and disposition in ('imported','duplicate')
+              and json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),
+                  '$.row.trade_no')=?""", [case_id, source, member, lo, hi, a["trade_no"]]) as others:
+        for row in others:
+            if any(cell["role"] == "independent_voucher_reference" and cell["column_index"] == column
+                   and (cell.get("raw") or "").strip() == value.strip()
+                   for cell in json.loads(row["numbered"] or "[]")):
+                return None
+    return "同表同额、双方卡号互指且独立凭证号相同"
+
+
 def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
@@ -1974,6 +2062,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 elif all(row["id"] in dated or row["id"] in dated.minute for row in (payer, payee)):
                     weak_numbers[payer["id"]] = "coarse_ledger_clocks"
                 else:
+                    continue
+                if (isolated_window and _clock(payer) == _clock(payee)
+                        and payer["self_source_card"] and payee["self_source_card"]
+                        and _reciprocal_card_postings(case_id, payer["id"], payee["id"])):
+                    weak_numbers.pop(payer["id"])
                     continue
                 if isolated_window:
                     isolated.append((payer, payee))
@@ -3290,6 +3383,7 @@ class _Classes:
         return mirror_relations.ledger_claims(self.case_id)
 
     @cached_property
+    @db.read_lock()
     def reused_serial_rows(self):
         """A repeated number in one issuing account, side and source region.
 
@@ -3299,51 +3393,64 @@ class _Classes:
         """
         supports = defaultdict(set)
         observations = defaultdict(lambda: defaultdict(list))
+        # Keep the journal's large JSON blobs out of the join. A source
+        # member may have hundreds of thousands of records.
+        links = defaultdict(dict)
         with db.raw_rows("""
             with candidates as (
                 select self_account, self_account=payer_account paying, trim(trade_no) serial
                 from flows where case_id=? and self_account in (payer_account,payee_account)
                   and trade_no is not null and trim(trade_no)<>''
                 group by all having count(*)>1
-            ), originals as (
-                select r.source_id,r.member_path,f.id,trim(f.trade_no) serial,c.serial is not null repeated,
-                    json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
-                    case when c.serial is not null then json_extract_string(r.details_json,'$.source_time_evidence') end time_evidence,
-                    json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
-                from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-                join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
-                join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-                left join candidates c on c.self_account=f.self_account and c.paying=(f.self_account=f.payer_account)
-                    and c.serial=trim(f.trade_no)
-                where f.case_id=? and r.disposition in ('imported','duplicate')
-                  and exists(select 1 from candidates k where k.self_account=f.self_account
-                             and k.paying=(f.self_account=f.payer_account))
             )
-            select source_id,member_path,id,serial,repeated,time_evidence,time_evidence_limited,
-                json_extract_string(evidence, ['$.header_scope','$.row.self_account','$.direction',
-                    '$.row.payer_bank','$.row.payee_bank','$.row.trade_no','$.row.trade_time','$.row.trade_time_utc',
-                    '$.row.amount','$.row.balance','$.source_currency','$.row.payer_account','$.row.payee_account']) fields
-            from originals where evidence is not null
+            select s.source_id,s.source_row,f.id,trim(f.trade_no) serial,c.serial is not null repeated
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+            left join candidates c on c.self_account=f.self_account and c.paying=(f.self_account=f.payer_account)
+                and c.serial=trim(f.trade_no)
+            where f.case_id=? and f.trade_no is not null and trim(f.trade_no)<>''
+              and exists(select 1 from candidates k where k.self_account=f.self_account
+                         and k.paying=(f.self_account=f.payer_account))
         """, [self.case_id, self.case_id]) as rows:
             for row in rows:
-                region, account, direction, payer_bank, payee_bank, number, wall, utc, *values = row["fields"]
-                serial = _plain_serial({"trade_no": number})
-                if not region or not serial or direction not in ("in", "out") or not account or serial != row["serial"]:
-                    continue
-                bank = payer_bank if direction == "out" else payee_bank
-                scope = row["source_id"], row["member_path"], region, account, direction, bank
-                supports[scope].add(row["id"])
-                if not row["repeated"]:
-                    continue
-                low = high = datetime.fromisoformat(utc or wall).replace(tzinfo=None) if utc or wall else None
-                if low is not None and not low.microsecond:
-                    if not utc and low.time() == time.min:
-                        high = datetime.combine(low.date(), time.max)
-                    elif not low.second and not time_precision.writes_seconds(row):
-                        high = low.replace(second=59, microsecond=999999)
-                    else:
-                        high = low.replace(microsecond=999999)
-                observations[scope, serial][self.rep(row["id"])].append((values, bool(utc), low, high))
+                links[row["source_id"]][row["source_row"]] = row["id"], row["serial"], row["repeated"]
+        for source, records in links.items():
+            numbers = sorted(records)
+            for offset in range(0, len(numbers), 2048):
+                page = numbers[offset:offset + 2048]
+                rows = db.q_raw("""
+                    select member_path,record_no,
+                        json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+                        json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
+                        json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),
+                            ['$.header_scope','$.row.self_account','$.direction','$.row.payer_bank','$.row.payee_bank',
+                             '$.row.trade_no','$.row.trade_time','$.row.trade_time_utc','$.row.amount','$.row.balance',
+                             '$.source_currency','$.row.payer_account','$.row.payee_account']) fields
+                    from import_records where case_id=? and source_id=? and record_no between ? and ?
+                      and record_no in (select unnest(?::bigint[])) and disposition in ('imported','duplicate')
+                """, [self.case_id, source, page[0], page[-1], page])
+                for row in rows:
+                    if row["fields"] is None:
+                        continue
+                    flow_id, original, repeated = records[row["record_no"]]
+                    region, account, direction, payer_bank, payee_bank, number, wall, utc, *values = row["fields"]
+                    serial = _plain_serial({"trade_no": number})
+                    if not region or not serial or direction not in ("in", "out") or not account or serial != original:
+                        continue
+                    bank = payer_bank if direction == "out" else payee_bank
+                    scope = source, row["member_path"], region, account, direction, bank
+                    supports[scope].add(flow_id)
+                    if not repeated:
+                        continue
+                    low = high = datetime.fromisoformat(utc or wall).replace(tzinfo=None) if utc or wall else None
+                    if low is not None and not low.microsecond:
+                        if not utc and low.time() == time.min:
+                            high = datetime.combine(low.date(), time.max)
+                        elif not low.second and not time_precision.writes_seconds(row):
+                            high = low.replace(second=59, microsecond=999999)
+                        else:
+                            high = low.replace(microsecond=999999)
+                    observations[scope, serial][self.rep(flow_id)].append((values, bool(utc), low, high))
         affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
         return {flow_id for scope in affected for flow_id in supports[scope]}
 
@@ -4183,6 +4290,7 @@ def groups_for_rows(case_id, flow_ids):
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则"}
 
 
+@db.read_lock()
 def rule_pairs(case_id, flow_ids):
     """``{record: {"peer_id", "rule", "same_serial", "statement"}}`` for these records the 120-second,
     same-day or three-day rule folded with a record of the other ledger. Every review reads this one
@@ -4218,7 +4326,8 @@ def rule_pairs(case_id, flow_ids):
                     coarse.add(row[key])
             classes = classes or _Classes(case_id)
             if len(coarse) == 2 or not classes.reused_serial_rows.isdisjoint(clocks):
-                basis += "，双方余额依记账顺序闭合（原行流水号相同）"
+                proof = _reciprocal_card_postings(case_id, row["flow_id"], row["peer_id"])
+                basis += f"，{proof or '双方余额依记账顺序闭合'}（原行流水号相同）"
             else:
                 basis += "，流水号相同"
         elif row["rule"] == "three_day":

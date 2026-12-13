@@ -597,7 +597,9 @@ def test_closed28_csv_compares_same_account_opposite_observations_with_missing_p
 @pytest.mark.parametrize("variant", [
     "verified", "third_reference", "third_reference_unresolved", "ambiguous_card_owner", "card_present_as_account",
     "different_counterparty", "same_direction", "different_time", "date_only", "different_currency", "different_amount",
-    "reordered_header",
+    "reordered_header", "date_only_distinct_vouchers", "date_only_repeated_serial",
+    "date_only_masked", "date_only_mask_letters", "date_only_mask_card", "date_only_unknown_side",
+    "date_only_voucher_reused",
 ])
 def test_closed_feedback_original_correspondence_excludes_competition_and_preserves_event_boundary(
         client, database, make_case, monkeypatch, variant):
@@ -628,8 +630,21 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
         nearby["交易卡号"] = card_a
     if variant == "card_present_as_account":
         nearby["交易账号"] = card_b
-    if variant == "date_only":
+    if variant.startswith("date_only"):
         first["交易时间"] = second["交易时间"] = "2037-02-01"
+        if variant == "date_only_distinct_vouchers":
+            second["凭证号"] = "SYN-OTHER-VOUCHER"
+        elif variant == "date_only_repeated_serial":
+            first["凭证号"] = second["凭证号"] = first["交易流水号"]
+        elif variant in {"date_only_masked", "date_only_mask_letters"}:
+            first["凭证号"] = second["凭证号"] = "****1234" if variant == "date_only_masked" else "XXXX1234"
+        elif variant == "date_only_mask_card":
+            first["交易卡号"] = second["交易对手账卡号"] = "XXXX9111"
+            second["交易卡号"] = first["交易对手账卡号"] = "XXXX9112"
+        elif variant == "date_only_unknown_side":
+            nearby = {**second, "收付标志": "未释义", "交易余额": "70.00"}
+        elif variant == "date_only_voucher_reused":
+            nearby = {**second, "交易金额": "9.37", "交易余额": "70.00"}
     second.update({
         "different_counterparty": {"交易对手账卡号": card_other},
         "same_direction": {"收付标志": "出"},
@@ -678,11 +693,13 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     # card_present_as_account folds too, but the nearby row (B's card written as the account, 18.73 from
     # card_a one second later) is a record of the same ends and money inside 120 seconds: it competes, so the
     # comparison keeps its own question (review of 42f79ac, mirror_pairs.rule_conclusions).
-    # v20: both date-only rows write the very same serial (SYN-FEEDBACK-REF), one on each side of the
-    # relation: proof by the same number folds them; the coverage boundary only limits the same-day lone pair.
+    # The two date-only postings require a distinct matching voucher besides
+    # the serial and reciprocal cards. Repeating the serial is not corroboration.
     folded = variant in {"verified", "third_reference", "third_reference_unresolved",
                          "different_time", "reordered_header", "date_only"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
+    if variant == "date_only":
+        assert "独立凭证号相同" in response["two_ledger_rule"]["statement"]
     if variant != "verified":
         assert "observation_correspondence" not in response
         return

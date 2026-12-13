@@ -104,3 +104,19 @@ def test_reuse_requires_incompatible_original_cells(client, make_case, first, se
     assert len(current) == 2
     assert bool(mirror_pairs._Classes(cid).reused_serial_rows) is reused
     assert sorted(item["mirror_role"] or "" for item in current) == (["", ""] if reused else ["folded", "kept"])
+
+
+def test_same_number_on_different_journal_pages_still_disproves_uniqueness(client, database, make_case):
+    from datetime import datetime, timedelta
+
+    cid = make_case("SYN journal page split")
+    start = datetime(2041, 3, 1, 9)
+    debits = [row(str(start + timedelta(seconds=i)), A, Z, "借", 1, 5000 - i,
+                  "SYN-REUSE" if i in {0, 2048} else f"SYN-OWN-{i}") for i in range(2049)]
+    debits.append(row("09:00:01", A, B, "借", 17, 2935, "SYN-ROW-17"))
+    register(client, cid, book("SYN-a.csv", debits), timeout=180)
+    register(client, cid, book("SYN-b.csv", [row("09:00:12", B, A, "贷", 17, 117, "SYN-ROW-17")]), timeout=180)
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2051
+    assert len(mirror_pairs._Classes(cid).reused_serial_rows) == len(debits)
+    assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
+    assert database.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"] == 1
