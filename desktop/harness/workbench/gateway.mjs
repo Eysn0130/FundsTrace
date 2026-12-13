@@ -10,6 +10,7 @@ import { listOutputs, resolveOutput, renameOutput, trashOutput, saveCanvas, read
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
 const relayHeaders = ['accept','accept-language','content-type','content-length','range','if-none-match','if-modified-since'];
+const businessHeaders = ['x-fundstrace-review','x-fundstrace-graph','x-fundstrace-preview-id'];
 const upgradeHeaders = ['connection','upgrade','sec-websocket-key','sec-websocket-version','sec-websocket-protocol'];
 const prefix = '/__agent/';
 const assets = new Map([['loader.js', 'loader.js']].map(([route, name]) => [prefix + route, new URL(name, import.meta.url)]));
@@ -231,9 +232,17 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // Bound documents are loaded only by the app itself (a second guard behind Main's request rules).
     const site = req.headers['sec-fetch-site'];
     if (binding && site && site !== 'same-origin' && site !== 'none') { res.writeHead(403).end(); return; }
+    // This port serves renderers only. Main talks directly to the sidecar.
+    // Preserve that distinction even if a client supplied no fetch metadata.
+    const pageHeaders = {[desktopHeader]:bootstrap, 'sec-fetch-site':site || 'same-origin'};
+    if (!binding) {
+      for (const name of businessHeaders) {
+        if (req.headers[name] !== undefined) pageHeaders[name] = req.headers[name];
+      }
+    }
     const next = binding
       ? forward(req,binding.host.port,'/'+target.slice(binding.path.length),{'x-ft-harness':binding.host.peer})
-      : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
+      : forward(req,backend.port,target,pageHeaders);
     if (binding) track(binding,next);
     next.on('response',response=>{
       if (binding && view.binding !== binding && view.tools !== binding) { response.destroy(); res.writeHead(410).end(); return; }

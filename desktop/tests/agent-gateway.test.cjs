@@ -155,3 +155,30 @@ test('a pending tools restart is cancelled when the window is forgotten during s
   await Promise.all([done, pending]);
   assert.equal(starts, 1, 'no orphan Host is started after its last reference has gone');
 });
+
+test('the workbench preserves business request identities and cannot act as Main', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = http.createServer((req,res) => {
+    if (req.headers['x-fundstrace-desktop'] !== 'test-only-bootstrap') return res.writeHead(403).end();
+    if (req.url.startsWith('/__desktop/')) {
+      res.writeHead(req.headers['sec-fetch-site'] ? 403 : 200).end(); return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(['review','graph','preview-id'].map(name=>req.headers['x-fundstrace-'+name])));
+  });
+  await new Promise(resolve => api.listen(0,'127.0.0.1',resolve));
+  const backendOrigin = 'http://127.0.0.1:' + api.address().port;
+  const gateway = await createGateway({backendOrigin, bootstrap:'test-only-bootstrap'});
+  try {
+    const headers = gateway.headersFor(7);
+    const data = await fetch(gateway.origin+'/api/graph', {headers:{...headers,
+      'X-FundsTrace-Review':'syn-review','X-FundsTrace-Graph':'syn-graph','X-FundsTrace-Preview-Id':'syn-preview'}});
+    assert.deepEqual(await data.json(), ['syn-review','syn-graph','syn-preview']);
+    assert.equal((await fetch(gateway.origin+'/__desktop/agent-model',{headers})).status,403);
+    assert.equal((await fetch(backendOrigin+'/__desktop/agent-model',
+      {headers:{'x-fundstrace-desktop':'test-only-bootstrap'}})).status,200);
+  } finally {
+    await gateway.dispose();
+    await new Promise(resolve => api.close(resolve));
+  }
+});
