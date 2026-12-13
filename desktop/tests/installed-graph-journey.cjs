@@ -14,7 +14,7 @@ const MAPPING = Object.freeze({ trade_no: '交易流水号', trade_time: '交易
 const CANVAS = 'SYN installed saved graph';
 const ANNOTATION = Object.freeze({ id: ACCOUNTS[3], text: 'SYN installed note\nVerified exact cents',
   anchor: 'above', dx: 0, dy: 0, size: 16, fontFamily: 'Microsoft YaHei', color: '#e3a12b' });
-const JOURNEY_STEPS = new Set(['csv-open', 'csv-file-input', 'csv-preview', 'csv-verify',
+const JOURNEY_STEPS = new Set(['csv-open', 'csv-file-input', 'csv-preview', 'csv-verify', 'query-open', 'query-fill', 'query-search', 'query-reset',
   'graph-facts', 'finder-open', 'finder-query', 'finder-locate', 'finder-close',
   'graph-visible', 'node-label-auto', 'node-label-pan-out', 'node-label-pan-return',
   'node-label-partial-zoom', 'node-label-partial', 'node-label-partial-leave', 'node-label-partial-return',
@@ -1184,8 +1184,28 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       assert.equal(await evaluate(`state.lastGraph.nodes.length === 0 && state.lastGraph.edges.length === 0 && state.tracked.size === 0`), true);
     });
     await check('installedQueryExact', async () => {
-      await fill('#fKw', SUMMARIES[1]); await clickElement(`document.querySelector('#btnSearch')`);
+      step = 'query-open';
+      // Closing the import view and restoring the ledger are separate from
+      // publishing its rows. Use the visible controls to reopen saved views.
+      for (const selector of ['#btnSidebarToggle[aria-expanded="false"]',
+        '.tab[data-tab="search"]:not(.active)', '#btnQueryToggle[aria-expanded="false"]']) {
+        const control = `document.querySelector(${JSON.stringify(selector)})`;
+        if (await evaluate(`!!${control}`)) await clickElement(control);
+      }
+      step = 'query-fill';
+      await until(() => evaluate(`(() => {
+        const field = document.querySelector('#fKw');
+        if (!field || field.disabled || field.closest('[inert]')) return false;
+        field.scrollIntoView({block:'nearest', inline:'nearest'});
+        const box = field.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 &&
+          document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field;
+      })()`), 10000);
+      await fill('#fKw', SUMMARIES[1]);
+      step = 'query-search';
+      await clickElement(`document.querySelector('#btnSearch')`);
       await until(() => evaluate(`state.search.total === 1 && document.querySelector('#flowTbody tr[data-id]')?.dataset.id === ${JSON.stringify(flowIds[1])}`), 10000);
+      step = 'query-reset';
       await clickElement(`document.querySelector('#btnReset')`);
       await until(() => evaluate(`state.search.total === 3 && document.querySelectorAll('#flowTbody tr[data-id]').length === 3`), 10000);
     });
