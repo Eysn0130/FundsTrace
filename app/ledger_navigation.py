@@ -464,7 +464,7 @@ def _proven(case_id, account, anchor, direction):
             foreign_dated = _dated(case_id, foreign)
             foreign_minutes = _minutes(case_id, foreign)
             if any(_overlap((low, high), _clock_span(row, foreign_dated, foreign_minutes)) for row in foreign):
-                return pending("no_exact_amount", window)
+                return {**pending("no_exact_amount", window), "_currency_break": True}
         # Another ledger of the case may record the account's money moving between the anchor and the chosen
         # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
         # the step is then not proven (second external review of 2026-12-10, item 1).
@@ -497,7 +497,9 @@ def _proven(case_id, account, anchor, direction):
             decisions.append(decision)
             if len({(item["status"], item["rule"], tuple(int(row["id"]) for row in item["rows"])) for item in decisions}) > 1:
                 return pending("order_unknown", [*today, *earlier])
-    return decisions[0]
+    # A currency break in any possible ordering also vetoes a balance
+    # proposal, even when every ordering has the same public pending code.
+    return next((item for item in decisions if item.get("_currency_break")), decisions[0])
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in

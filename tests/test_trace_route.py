@@ -578,3 +578,18 @@ def test_zero_entry_cannot_end_the_competition_interval(client, make_case):
     anchor = rows_by(client, cid)[B, A, "100.03"]
     assert trace(client, cid, anchor)["picked_ids"] == []
     assert graph(client, cid)["trace_pending"]
+
+
+def test_withdrawn_cancellation_history_cannot_keep_a_live_balance_route_blocked(client, make_case):
+    from test_table_cancellations import source, round_trip
+    from test_cross_source_support import register, withdraw
+    cid, anchor, out, _ = _case(client, make_case)
+    assert trace(client, cid, anchor)["picked_ids"] == out
+    other = register(client, cid, ("other.zip", source(round_trip())[1]))
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='cancelled'", [cid]) == [{"n": 2}]
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert withdraw(client, cid, other) == 200
+    _reopen()
+    restored = graph(client, cid)
+    assert set(restored["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert not restored["trace_pending"]

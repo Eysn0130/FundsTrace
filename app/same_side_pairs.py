@@ -135,20 +135,30 @@ def _candidates(case_id):
 def _rows(case_id, flow_ids):
     """``{flow id: [row]}``: each active table source row with its identity and number cells."""
     found = defaultdict(list)
+    # Import transactions retain the declared build side. Joining an entire
+    # journal on the right would build a hash table holding every row's JSON.
+    # First select narrow active links, then stream the journal against them.
     for row in db.q_raw(f"""
+            with links as materialized (
+                select fs.case_id,fs.flow_id,fs.source_id,fs.source_row
+                from flow_sources fs
+                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+            ), selected as materialized (
+                select k.*,fl.trade_no flow_trade_no from flows fl join links k
+                  on k.case_id=fl.case_id and k.flow_id=fl.id where fl.case_id=?
+            )
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
-                   fl.trade_no flow_trade_no,
+                   fs.flow_trade_no,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
-            from flow_sources fs
-            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            from import_records r
+            join selected fs on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-            join flows fl on fl.case_id=fs.case_id and fl.id=fs.flow_id
-            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
-            order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
+            where r.case_id=? and r.disposition in ('imported','duplicate')
+            order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids), case_id, case_id]):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
                            int(row["source_row"]))
         row["kind"] = import_posting_overlap.same_side_kind(row["parser_version"])

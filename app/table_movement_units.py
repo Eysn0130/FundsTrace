@@ -177,6 +177,38 @@ _SCALE_TAIL = re.compile(r"缩[小减]|扩大|放大|倍|乘以|除以|[全整]�
                          r"(?:^|[,;。])(?:以|按)?(?:人民币|美元|cny|rmb|usd)?(?:[十百千万亿]*[分角厘元]|[0-9.]+倍)(?:$|[,;。])", re.I)
 
 
+_ORDER_TEXT = re.compile(r"[A-Za-z0-9一-鿿() ,、·—.:;_/#@+*\-]{1,128}")
+_MEASURE = re.compile(
+    r"金额|金額|余额|餘額|发生额|發生額|数额|数值|数字|数目|原值|小数|[数总]额|币别|币值|本位币|本币|币制|"
+    r"乘|除(?![去掉开]工资)|增减|缩放|减半|加倍|上调|下调|移位|进位|折合|系数|折成|取整|取值|汇总|统一|"
+    r"本笔|全单|每行|表内|各行|整份|本表|本文件|本列|此列|此表|表中|计数|表格|"
+    r"(?:按|以|为|是)(?:人民币|美元|[美欧]分|[十百千万亿]*元|[角分厘])|"
+    r"(?i:amount|balance|unit|factor|scale|ratio|percent|currency)")
+
+
+def _reference_description(tail):
+    """A receipt label or bank reference cannot assign a value to a financial field."""
+    words = re.sub(r"\s+", "", tail)
+    if _MEASURE.search(words) or not _ORDER_TEXT.fullmatch(tail):
+        return False
+    # Structured identifiers, organisation names and dated descriptions.
+    # A unit word alone or an unqualified numeric conversion is not a label.
+    if re.fullmatch(r"(?:美元|人民币|[万千百亿]元|[角分厘])", words):
+        return False
+    if re.fullmatch(r"(?:还款|本金)[+](?:利息|手续费)|[0-9]+(?:[.]\d+)?[万千百]元?[一-鿿]{0,6}(?:利息|货款|钱)"
+                    r"|[0-9]+[万千百]元?[一-鿿]{0,3}[0-9]+元[一-鿿]{1,4}[0-9]+元", words):
+        return True
+    if re.fullmatch(r"[一-鿿()、·—-]{2,64}", words):
+        # Branches, organisations, store names and short labels often
+        # contain numerals. Neither a bare unit nor a scale is a name.
+        if re.fullmatch(r"[零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億]+[元圆角分厘]?", words):
+            return False
+        return (not re.search(r"[角厘]|[十百千万亿]元|[美欧日港]元|人民币|(?:按|以|为|是)[十百千万亿分]", words)
+                or words.endswith(("公司", "银行", "支行", "分行", "利息")))
+    return bool(re.search(r"[0-9A-Za-z]", words) and re.search(r"[一-鿿]", words)
+                and not re.match(r"[0-9]+(?:[.][0-9]+)?[分角厘元万亿]", words))
+
+
 def _business_note(value, *, reference_slot=False):
     """Recognize complete activity labels or an account notice followed by a separate reference."""
     text = unicodedata.normalize("NFKC", value).strip()
@@ -196,18 +228,18 @@ def _business_note(value, *, reference_slot=False):
     if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
         return False
     if re.search(r"[一-鿿]", tail):
-        # Free prose after a slash does not authorize a scale. A simple
-        # order label can stand on its own; richer payment descriptions
-        # need a repeated reference slot on a bank statement.
         if re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9-]*[0-9])?(?:服务单|订单|商户参考|转账|货款)", tail):
             return True
-        if re.fullmatch(r"[0-9]{6,16},[一-鿿()]{2,48}(?:银行|公司|分行|支行|中心)", tail):
+        # These are document references, not statements about an amount.
+        # An amount label is only recognized as a dated transaction title
+        # ending at the label itself. No trailing operation can be attached.
+        if reference_slot and re.fullmatch(r"付?(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}日[一-鿿]{1,4}金额", tail):
             return True
-        if not reference_slot or re.search(r"(?i)amount|balance|unit|factor|scale|ratio|percent|currency", tail):
-            return False
-        if re.search(r"(?i)^(?:美元|人民币|[万千百亿]元|[角分厘])$|(?:按|以|为|是)(?:人民币|美元|[美欧]分|[十百千万亿]*元|[角分厘])", tail):
-            return False
-        return bool(re.fullmatch(r"[一-鿿0-9A-Za-z() ,、·—.:;_/#@+*\-]+", tail))
+        if reference_slot and re.fullmatch(r"[一-鿿]余额[0-9]+", tail):
+            return True
+        if re.fullmatch(r"[0-9]{6,16},[一-鿿()]{2,48}(?:银行|公司|分行|支行|中心)", tail):
+            return not _MEASURE.search(tail)
+        return bool(reference_slot and _reference_description(tail))
     # A slash and a number on their own are ambiguous. Only accept a
     # reference slot corroborated by a parallel bank notice in this column.
     if not reference_slot or re.fullmatch(r"10*|[0-9]+[.][0-9]+", tail):

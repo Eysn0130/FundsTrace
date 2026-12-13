@@ -627,6 +627,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
 @pytest.mark.parametrize("other,accepted", [
     ("08", True), ("SYN-8301", True), ("商户参考", True),
     ("senderId=0000000000@paymentId=00230134@confirmId=01000000", True),
+    ("交易金额除100后入账", False), ("交易金额已除100", False), ("交易金额乘10后显示", False),
     ("100", False), ("USD", False), ("按分计", False), ("余额÷100", False),
     ("amountId=0000000000@paymentId=00230134@confirmId=01000000", False)])
 def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, accepted):

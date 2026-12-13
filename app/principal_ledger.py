@@ -201,12 +201,17 @@ def read(case_id, account, currency, start, end):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or
     # reliable interval/account binding. Do not silently remove their history.
-    if db.q_raw("select 1 from import_records where case_id=? and disposition='cancelled' limit 1", [case_id]):
+    if db.q_raw("""select 1 from import_records r left join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition='cancelled' and o.active is distinct from false limit 1""", [case_id]):
         reasons.append("cancellation_availability_not_established")
     # An unparsed financial record has no reliable account/interval binding.
     # A caller's completeness assertion cannot override a known source gap.
     # Historical feedback v1 calls the same unresolved financial state review.
-    if db.q_raw("select 1 from import_records where case_id=? and disposition in ('review','unresolved') limit 1", [case_id]):
+    if db.q_raw("""select 1 from import_records r left join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('review','unresolved')
+            and o.active is distinct from false limit 1""", [case_id]):
         reasons.append("unresolved_source_records")
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
