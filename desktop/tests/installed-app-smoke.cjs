@@ -692,6 +692,35 @@ async function portClosed(port) {
     socket.setTimeout(1000, () => finish(false));
   });
 }
+// The workbench origin can be Main's gateway. Bind the directly spawned
+// backend independently, before the caption or updater can end this launch.
+async function observeInstalledBackend(installRoot, instance, origin) {
+  const pid = instance.child.pid, port = Number(new URL(origin).port);
+  assert.ok(!instance.done && Number.isSafeInteger(pid) && pid > 0);
+  const executable = path.win32.join(installRoot, 'resources', 'backend', 'funds-trace-backend.exe')
+    .replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+  const filter = `ParentProcessId=${pid} AND ExecutablePath='${executable}'`;
+  async function count(signal) {
+    // Pass WQL as data, never PowerShell source. No command lines, headers
+    // or process identifiers are returned to the report.
+    const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      '@(Get-CimInstance Win32_Process -Filter $env:FUNDS_TRACE_CI_BACKEND_FILTER -Property ProcessId -ErrorAction Stop).Count'],
+    { env:{...process.env, FUNDS_TRACE_CI_BACKEND_FILTER:filter}, signal, windowsHide:true, maxBuffer:4096 });
+    assert.match(stdout.trim(), /^(?:0|[1-9]\d*)$/);
+    return Number(stdout.trim());
+  }
+  assert.equal(await count(AbortSignal.timeout(15000)), 1);
+  assert.ok(!instance.done);
+  return async () => {
+    assert.ok(instance.done);
+    const signal = AbortSignal.timeout(15000);
+    return until(async () => {
+      const [remaining, closed] = await Promise.all([count(signal), portClosed(port)]);
+      signal.throwIfAborted();
+      return remaining === 0 && closed;
+    }, 15000);
+  };
+}
 async function assertStartupData(userRoot, freshStartup) {
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'), SENTINEL);
   if (freshStartup) {
@@ -873,6 +902,8 @@ async function restorePresentationPreferences(snapshot) {
         // backend. Keep that real business page paused before any resume.
         return { ...item, origin };
       }, 30000));
+      stage = 'installedStartupCloseBackendReleased';
+      const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
       report.startupClose = { businessRendererPausedBeforeScript:true, backendOriginObserved:true,
         keptPausedForNativeClose:false };
       await check('installedStartupCloseNativeCaption', async () => {
@@ -887,7 +918,7 @@ async function restorePresentationPreferences(snapshot) {
       await check('installedStartupCloseCleanExit', async () => {
         assert.deepEqual(await bounded(primary.exited,30000),{code:0,signal:null});
       });
-      await check('installedStartupCloseBackendReleased', () => until(() => portClosed(Number(new URL(page.origin).port)),15000));
+      await check('installedStartupCloseBackendReleased', waitForBackendRelease);
       await check('installedStartupCloseNoPageExceptions', async () => {
         assert.ok(!instrumentationFailed); assert.equal(errorCount,0);
       });
@@ -996,6 +1027,8 @@ async function restorePresentationPreferences(snapshot) {
       })()`), true);
     });
     await check('noPageExceptions', async () => { assert.ok(!instrumentationFailed); assert.equal(errorCount, 0); });
+    stage = 'backendReleasedAfterClose';
+    const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
     await check('normalClose', async () => {
       const close = report.nativeClose = await nativeStartupWindow(config.installRoot, primary.child.pid, { action:'CaptionClose' });
       assert.equal(close.status, 'passed');
@@ -1003,7 +1036,7 @@ async function restorePresentationPreferences(snapshot) {
       assert.deepEqual(await bounded(primary.exited, 30000), { code:0, signal:null });
       assert.equal(errorCount, 0);
     });
-    await check('backendReleasedAfterClose', () => until(() => portClosed(Number(new URL(page.origin).port)), 15000));
+    await check('backendReleasedAfterClose', waitForBackendRelease);
     await check('clientCreatedDefaultData', async () => {
       const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
       assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
@@ -1059,6 +1092,7 @@ async function restorePresentationPreferences(snapshot) {
   await check('authenticatedWorkspaceLoaded', async () => {
     // The renderer's own normal fetch exercises Main's exact-origin request policy.
     // Return booleans only; never ask CDP for network headers or Main state.
+    assert.equal(await evaluate("fetch('/__desktop/agent-model').then(response => response.status === 403)"), true);
     assert.equal(await evaluate(`(async () => {
       const response = await fetch('/api/v1/cases'); if (!response.ok) return false;
       const value = await response.json(), allowed = new Set(${JSON.stringify([SEED_CASE, CREATED_CASE, ...COMPATIBILITY_CASES])});
@@ -1387,6 +1421,8 @@ async function restorePresentationPreferences(snapshot) {
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
   });
+  stage = 'backendReleasedAfterClose';
+  const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
   if (updateFixture) report.updateCycle = await runInstalledUpdateJourney({
     fixture: updateFixture, primary, evaluate, clickElement, cdp, page, check, screenshot: config.screenshot,
   });
@@ -1412,7 +1448,7 @@ async function restorePresentationPreferences(snapshot) {
     assert.deepEqual(await bounded(primary.exited, 30000), { code: 0, signal: null });
     assert.equal(errorCount, 0);
   });
-  await check('backendReleasedAfterClose', () => until(() => portClosed(Number(new URL(page.origin).port)), 15000));
+  await check('backendReleasedAfterClose', waitForBackendRelease);
   if (rememberedPresentation) {
     await check('installedPresentationRestoredAfterRelaunch', async () => {
       cdp.close();
@@ -1469,10 +1505,11 @@ async function restorePresentationPreferences(snapshot) {
         nativeRestore:restored.interaction,persistedNormalBoundsUnchanged:true,
         sidebarWidth:await evaluate(`document.querySelector('#left').getBoundingClientRect().width`),
         caption:await probe.checkBody(page,restored),sameUserRestart:true };
+      const waitForRestartedBackendRelease = await observeInstalledBackend(config.installRoot, restarted, page.origin);
       await evaluate('window.close()', titlebarPage).catch(() => {});
       assert.deepEqual(await bounded(restarted.exited, 30000), {code:0,signal:null});
       assert.equal(errorCount, 0);
-      await until(() => portClosed(Number(new URL(page.origin).port)), 15000);
+      await waitForRestartedBackendRelease();
     });
   }
   report.status = 'passed';

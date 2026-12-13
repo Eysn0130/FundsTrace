@@ -145,6 +145,7 @@ async function checkFrozenBackend() {
       return {http:r.status,pending:v.pending,count:new Set(v.questions.map(q=>q.position)).size,
         deciding:v.questions.some(q=>q.state==='deciding'),
         reasons:v.questions.map(q=>q.reason),
+        ruleOnly:v.questions.filter(q=>q.reason==='field_rule_only').map(q=>q.field).sort(),
         offered:v.decisions.map(d=>[d.field,d.column,d.basis,d.status]),
         confirmOnly:v.decisions.every(d=>d.admission==='confirm_required')};
     })()`);
@@ -158,7 +159,7 @@ async function checkFrozenBackend() {
   console.log('FTQA preview outcomes',JSON.stringify(result.reasons),'confirmation required',result.confirmOnly);
   assert.equal(result.confirmOnly,true);
   assert.deepEqual(result.offered,[['direction',3,'model_header_choice','suggested']]);
-  assert.equal(result.reasons.filter(r=>r==='answer_shape_undecidable').length,2);
+  assert.deepEqual(result.ruleOnly,['counter_account','counter_name']);
   phase('only synthetic column 3 suggested as direction, two counterpart questions retained');
   assert(result.reasons.every(reason=>!reason || !/timeout|interrupted|(?:model|decision)_error|runtime_failed|not_enabled|unserved/.test(reason)));
   assert.equal(await stats(),true);
