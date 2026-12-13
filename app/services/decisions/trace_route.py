@@ -177,7 +177,12 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     anchor, *outgoing = rows
     account = anchor["self_account"]
     interval = trace_group_evidence.prepare(case_id, account, rows, strict_source_clock=True)
-    group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True)
+    # _originals verified each source-ledger sign independently of the
+    # counterparty column. Use only those directions for a read-only bound.
+    directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
+                  if share_only else None)
+    group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
+                                          proved_directions=directions)
     ids = [str(row["id"]) for row in rows]
     joint = group["conditional_group_share"]
     if not joint or not group["checks"]["order"] or group.get("_range_record_ids") != ids:
