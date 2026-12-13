@@ -306,3 +306,28 @@ def test_large_journal_uses_one_snapshot_writer_and_restores_parallelism(
     assert seen == [("2.0 GiB", 1)]
     assert db.q_raw("select current_setting('threads') n")[0]["n"] == 3
     assert _limit() == "1.0 GiB" and status(client, cid)["state"] == "current"
+
+
+def test_trace_memory_failure_is_not_hidden_by_a_secondary_transaction_error(
+        client, database, make_case, monkeypatch, machine):
+    from app.services import imports, tracing
+
+    cid = make_case("SYN re-read with an exhausted trace query")
+    load(client, cid, HEADER + ROWS)
+    prior = _kept(cid)
+    unreported = set(imports._unreported)
+    upgrade(monkeypatch)
+
+    def abort(*args):
+        raise db.duckdb.OutOfMemoryException("SYN bounded trace")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tracing, "after_import", abort)
+        upgrade_reread.run_pending()
+    failure = status(client, cid)
+    assert failure["state"] == "failed" and "内存不足" in failure["message"]
+    assert set(imports._unreported) == unreported and _kept(cid) == prior
+    assert not _temporary() and _limit() == "1.0 GiB"
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
+    upgrade_reread.wait_idle(30)
+    assert status(client, cid)["state"] == "current"

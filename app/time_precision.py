@@ -50,23 +50,8 @@ def day_only(case_id, stamps):
     """
     midnight = {key: stamp for key, stamp in stamps.items()
                 if stamp is not None and transaction_time.parsed(stamp).time() == time.min}
-    evidence, ids = {}, sorted(map(int, midnight))
-    for offset in range(0, len(ids), CHUNK):
-        evidence.update((row["flow_id"], row) for row in db.q_raw("""
-            select fs.flow_id,
-                json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-                json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
-                json_extract_string(r.details_json,'$.sheet') sheet
-            from flow_sources fs
-            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-            qualify row_number() over (partition by fs.flow_id order by
-                (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
-            [case_id, ids[offset:offset + CHUNK]]))
-    return {key for key, stamp in midnight.items() if of(stamp, evidence.get(int(key)) or {})[0] != "time"}
+    locators = evidence(case_id, midnight)
+    return {key for key, stamp in midnight.items() if of(stamp, locators.get(int(key)) or {})[0] != "time"}
 
 
 def unsettled(case_id, point, source_sql, params, end=None):
@@ -86,16 +71,18 @@ def unsettled(case_id, point, source_sql, params, end=None):
 _SECONDS = re.compile(r"\d{1,2}[:：时]\d{1,2}[:：分]\d{1,2}")
 
 
+@db.read_lock()
 def evidence(case_id, ids):
-    """{flow id: its retained time evidence locator} for ``ids``."""
+    """Choose each locator before projecting the original time cells.
+
+    The window ranks compact keys only. A join carrying all journal JSON
+    can exhaust memory during an upgrade even for a handful of selected IDs.
+    """
     found = {}
-    ids = sorted(int(value) for value in ids)
+    ids = sorted(set(map(int, ids)))
     for offset in range(0, len(ids), CHUNK):
-        found.update((row["flow_id"], row) for row in db.q_raw("""
-            select fs.flow_id,
-                json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-                json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
-                json_extract_string(r.details_json,'$.sheet') sheet
+        chosen = db.q_raw("""
+            select fs.flow_id,fs.source_id,fs.source_row
             from flow_sources fs
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
@@ -104,7 +91,21 @@ def evidence(case_id, ids):
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
             qualify row_number() over (partition by fs.flow_id order by
                 (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
-            [case_id, ids[offset:offset + CHUNK]]))
+            [case_id, ids[offset:offset + CHUNK]])
+        by_source = {}
+        for link in chosen:
+            by_source.setdefault(link["source_id"], {})[link["source_row"]] = link["flow_id"]
+        for source, positions in by_source.items():
+            for row in db.q_raw("""
+                    select record_no,
+                        json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+                        json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
+                        json_extract_string(details_json,'$.sheet') sheet
+                    from import_records where case_id=? and source_id=? and record_no between ? and ?
+                      and record_no in (select unnest(?::bigint[]))""",
+                    [case_id, source, min(positions), max(positions), list(positions)]):
+                key = positions[row.pop("record_no")]
+                found[key] = {"flow_id": key, **row}
     return found
 
 

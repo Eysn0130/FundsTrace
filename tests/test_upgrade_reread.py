@@ -140,8 +140,11 @@ def old_case(client, database, make_case):
     return cid
 
 
+@pytest.mark.parametrize("partitioned", [False, True])
 def test_an_upgrade_rereads_the_case_and_the_previous_revision_is_inspectable_and_restorable(
-        client, database, old_case, monkeypatch):
+        client, database, old_case, monkeypatch, partitioned):
+    if partitioned:
+        monkeypatch.setattr(upgrade_reread, "_DIFF_ROWS", 1)
     cid = old_case
     before = facts(database, cid)
     references = tracked(database, cid)

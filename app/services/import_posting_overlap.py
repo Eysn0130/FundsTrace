@@ -2145,13 +2145,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     select = ",".join("v." + name for name in fields)
     # Preserve the active source link: neither an unlinked legacy display
     # row nor another case can nominate a posting.
+    # Resolve the narrow matching keys before reading any journal JSON.
+    # On a large prior batch, hashing the complete journal can exhaust the
+    # buffer budget even for a preview that has no overlapping postings.
+    omitted = " and f.source_id not in (select unnest(?::varchar[]))" if excluded else ""
     cursor = db.con().execute(f"""
-        select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
-               json_exists(r.details_json,'$.source_text_bindings'),
-               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
-               json_extract_string(r.details_json,'$.occurrence_scope'),
-               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}'),f.disposition,
-               json_exists(r.details_json,'$.{same_ledger_repeat.DETAIL_FIELD}')
+        with selected as materialized (
+        select v.case_id,v.id,{select},f.source_id,f.source_row,f.disposition link_disposition
         from flows v semi join (
           select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
             unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
@@ -2161,12 +2161,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
           and coalesce(v.payer_account,'')=w.payer and coalesce(v.payee_account,'')=w.payee
         join flow_sources f on f.case_id=v.case_id and f.flow_id=v.id
         join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-        join import_sources s on s.case_id=f.case_id and s.source_id=f.source_id
-        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        where v.case_id=? {omitted}
+        )
+        select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
+               json_exists(r.details_json,'$.source_text_bindings'),
+               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
+               json_extract_string(r.details_json,'$.occurrence_scope'),
+               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}'),v.link_disposition,
+               json_exists(r.details_json,'$.{same_ledger_repeat.DETAIL_FIELD}')
+        from import_records r
+        join selected v on r.case_id=v.case_id and r.source_id=v.source_id and r.record_no=v.source_row
+        join import_sources s on s.case_id=v.case_id and s.source_id=v.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
-        where v.case_id=? and r.disposition in ('imported','duplicate')
-        """ + (" and f.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-        [*args, case, *([sorted(excluded)] if excluded else [])])
+        where r.case_id=? and r.disposition in ('imported','duplicate')""",
+        [*args, case, *([sorted(excluded)] if excluded else []), case])
     history = defaultdict(list)
     previous = {}
     # Registered record keys of table sources, and the sources registered as
@@ -3703,16 +3711,18 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
           select flow_id from links group by flow_id
           having bool_or(withdrawn and disposition='imported') and bool_or(not withdrawn)
              and not bool_or(not withdrawn and disposition='imported')
+        ), chosen as materialized (
+          select l.*,f.case_id,f.self_account,f.self_name,f.payer_account,f.payer_name,f.payee_account,f.payee_name
+          from flows f join (select l.* from links l join shared using(flow_id)) l on f.id=l.flow_id
+          where f.case_id=? and coalesce(f.self_account,'')<>''
         )
         select l.flow_id,l.source_id,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,r.details_json,
                s.mapping_json,s.parser_version,s.sha256 source_sha256,s.size_bytes,
-               f.self_account,f.self_name,f.payer_account,f.payer_name,f.payee_account,f.payee_name
-        from links l join shared using(flow_id)
-        join flows f on f.case_id=? and f.id=l.flow_id
-        join import_sources s on s.case_id=f.case_id and s.source_id=l.source_id
-        left join import_records r on r.case_id=f.case_id and r.source_id=l.source_id and r.record_no=l.record_no
+               l.self_account,l.self_name,l.payer_account,l.payer_name,l.payee_account,l.payee_name
+        from import_records r right join chosen l
+          on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.record_no
+        join import_sources s on s.case_id=l.case_id and s.source_id=l.source_id
         left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        where coalesce(f.self_account,'')<>''
         order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case, case])
     flows, sources, stated = {}, {}, {}
     for (fid, src, withdrawn, disposition, member, number, sha, details, mapping, profile, source_sha, size,

@@ -3587,8 +3587,9 @@ def _run(import_id, prepared=None):
                  [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
         # The data commit has returned. If the report below fails, a later
         # request of this process publishes it once this thread has exited.
-        with _unreported_lock:
-            _unreported[import_id] = threading.current_thread()
+        if not getattr(db._transaction_state, "depth", 0):
+            with _unreported_lock:
+                _unreported[import_id] = threading.current_thread()
         # Destinations between main accounts the rule proves are drawn without a
         # click (F31). Its own transaction: a failure never undoes the import.
         # Only this batch's steps are considered, and a record the user removed
@@ -3614,6 +3615,11 @@ def _run(import_id, prepared=None):
                 # The owed steps are drawn in the background right away, chunk by chunk.
                 tracing.refresh_later(session["case_id"])
         except Exception as error:
+            # During a re-read, tracing joins the still-open case transaction.
+            # A failed nested query has already marked it rollback-only.
+            if (getattr(db._transaction_state, "depth", 0)
+                    and getattr(db._transaction_state, "rollback_only", False)):
+                raise
             diagnostics.record("import_trace_failed", error=error, import_id=import_id)
             # The import stands; its tracing waits for the next start or opening of the case.
             try:
@@ -3621,6 +3627,9 @@ def _run(import_id, prepared=None):
                     tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
                                        [item["account"] for item in receipt.get("main_detected", [])])
             except Exception as marking:
+                if (getattr(db._transaction_state, "depth", 0)
+                        and getattr(db._transaction_state, "rollback_only", False)):
+                    raise
                 diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
@@ -3632,7 +3641,9 @@ def _run(import_id, prepared=None):
     except Exception as error:
         # Only an upgrade re-read runs this job inside another transaction.
         # Let its owner roll back and record the reason before issuing more SQL.
-        if getattr(db._transaction_state, "depth", 0) and isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)):
+        if (getattr(db._transaction_state, "depth", 0)
+                and (getattr(db._transaction_state, "rollback_only", False)
+                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)))):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else

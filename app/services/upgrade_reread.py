@@ -197,6 +197,7 @@ _KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_n
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100
 _ROW_GROUP = 20000
+_DIFF_ROWS = 65536
 REREAD_BUSY = "正在自动重读升级后的原件，请稍后再预览"
 # Until case packages split large tables (F61), a re-read that would take the
 # case's source records past what one package member holds waits for the user:
@@ -515,17 +516,25 @@ def _diff():
     multiset = lambda hi, lo: (f"struct_pack(n := count(*) filter (where counted), h := sum({hi}) filter (where counted), "
                                f"l := sum({lo}) filter (where counted), un := count(*) filter (where not counted), "
                                f"uh := sum({hi}) filter (where not counted), ul := sum({lo}) filter (where not counted))")
-    db.x(f"""create temp table reread_keys as
+    # Keep all observations of a physical row together. The hash routes
+    # work only; equality and all sums still use the complete original key.
+    size = db.q_raw("""select greatest((select count(*) from reread_before),
+                                       (select count(*) from reread_after)) n""")[0]["n"]
+    buckets = max(1, (size + _DIFF_ROWS - 1) // _DIFF_ROWS)
+    for index in range(buckets):
+        where = f"where hash({_K}) % {buckets} = {index}" if buckets > 1 else ""
+        write = "create temp table reread_keys as" if index == 0 else "insert into reread_keys"
+        db.x(f"""{write}
         with fb as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
-                    from reread_bflows group by {_K}),
+                    from reread_bflows {where} group by {_K}),
              fa as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
-                    from reread_aflows group by {_K}),
+                    from reread_aflows {where} group by {_K}),
              rb as (select {_K}, struct_pack(n := count(*), h := sum(record_hi), l := sum(record_lo)) ri
-                    from (select distinct {_K}, record_hi, record_lo from reread_before) group by {_K}),
+                    from (select distinct {_K}, record_hi, record_lo from reread_before {where}) group by {_K}),
              ra as (select {_K}, struct_pack(n := count(*), h := sum(record_hi), l := sum(record_lo)) ri
-                    from (select distinct {_K}, record_hi, record_lo from reread_after) group by {_K}),
-             keys as (select {_K} from reread_before union select {_K} from reread_after),
-             money as (select distinct {_K}, true is_content from reread_unmatched),
+                    from (select distinct {_K}, record_hi, record_lo from reread_after {where}) group by {_K}),
+             keys as (select {_K} from reread_before {where} union select {_K} from reread_after {where}),
+             money as (select distinct {_K}, true is_content from reread_unmatched {where}),
              compared as (select keys.*, money.is_content, fb.fi bfi, fa.fi afi, fb.di bdi, fa.di adi, rb.ri bri, ra.ri ari
                           from keys left join money using ({_K}) left join fb using ({_K}) left join fa using ({_K})
                           left join rb using ({_K}) left join ra using ({_K}))
