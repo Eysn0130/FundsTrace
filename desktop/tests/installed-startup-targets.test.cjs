@@ -11,7 +11,7 @@ const { titlebarTarget } = require('./installed-titlebar-journey.cjs');
 // both renderers start blank, then one becomes the local file and one the app.
 function targetHarness() {
   const source = fs.readFileSync(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
-  const start = source.indexOf('    cdp.onEvent(message => {');
+  const start = source.indexOf('    let startupFrames;');
   const end = source.indexOf("    await cdp.send('Target.setAutoAttach'", start);
   assert.ok(start >= 0 && end > start);
   const calls = [], urls = new Map();
@@ -31,6 +31,8 @@ function targetHarness() {
   });
   vm.runInContext(source.slice(start, end), context);
   return { calls, sessions, heldBusinessSessions, urls,
+    watchFrames(receive) { context.receive = receive; vm.runInContext('startupFrames = receive', context); },
+    emit(message) { callback(message); },
     attach(id, url) { callback({method:'Target.attachedToTarget',params:{sessionId:id,targetInfo:{targetId:id,type:'page',url}}}); },
     pause(id) { callback({method:'Debugger.paused',sessionId:id,params:{}}); },
     blockInfo() { let resolve; infoGate = new Promise(yes => { resolve = yes; }); return resolve; },
@@ -94,4 +96,16 @@ test('installed startup accepts only complete numeric Main milestones, once each
   assert.deepEqual({ ...times }, { 'session-bound': 22050 });
   stream.emit('data', 'ready","sinceLaunchMs":23000}\n[startup] {"phase":"input-ready","sinceLaunchMs":10}\n');
   assert.deepEqual({ ...times }, { 'session-bound': 22050, 'input-ready': 23000 });
+});
+
+
+test('starting frame observation preserves the target listener and its error checks', async () => {
+  const h = targetHarness(), events = [];
+  h.watchFrames(message => events.push(message.method));
+  h.attach('startup', 'file:///C:/SYN/FundsTrace/resources/app.asar/startup/index.html');
+  await h.flush();
+  h.emit({method:'Runtime.bindingCalled', sessionId:'startup', params:{name:'__fundsTraceStartupFrame'}});
+  assert.deepEqual(events, ['Target.attachedToTarget', 'Runtime.bindingCalled']);
+  assert.ok(h.sessions.has('startup'));
+  assert.ok(h.healthy());
 });
