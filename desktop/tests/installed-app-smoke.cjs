@@ -804,7 +804,9 @@ async function restorePresentationPreferences(snapshot) {
       assert.ok(!primary.done); return primary.debugUrl;
     }, 30000);
     cdp = await connect(debugUrl);
+    let startupFrames;
     cdp.onEvent(message => {
+      startupFrames?.(message);
       if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
         || message.method === 'Target.targetCrashed'
         || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') errorCount += 1;
@@ -926,6 +928,7 @@ async function restorePresentationPreferences(snapshot) {
       report.startup.motionPreference = { environmentReducedMotion, tested:'no-preference', emulatedForInspection:true };
       const probe = await createInstalledStartupProbe({ cdp, target:startup, evaluate, until,
         screenshotPrefix:config.screenshot ? `${config.screenshot.slice(0, -4)}.startup` : undefined });
+      startupFrames = probe.receive;
       report.startup.nativeWindows = await nativeStartupBounds(config, primary, startup);
       report.startup.waiting = await probe.observeWaitingAndLayout();
       await releaseStartupInspection();
