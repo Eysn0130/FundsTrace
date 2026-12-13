@@ -177,6 +177,19 @@ _SCALE_TAIL = re.compile(r"缩[小减]|扩大|放大|倍|乘以|除以|[全整]�
                          r"(?:^|[,;。])(?:以|按)?(?:人民币|美元|cny|rmb|usd)?(?:[十百千万亿]*[分角厘元]|[0-9.]+倍)(?:$|[,;。])", re.I)
 
 
+# A parallel reference elsewhere in the column says nothing about the
+# scale of this row. Exclude instructions, ratios and currency assignments
+# before even considering organisation names or transaction references.
+_CURRENCY_CODE = "(?:" + "|".join(sorted(source._ISO_CURRENCIES | {"RMB"})) + ")"
+_REFERENCE_INSTRUCTION = re.compile(
+    r"记[账帐]|列[账帐]|记为|记作|实[际際]|显示|导出|填报|收支|交易[额額]|收付[额額]|"
+    r"计入|记入|入[账帐]|计[为作]|均[以按]|(?:按|以|为|是|用|采用)[十百千万亿圆角分厘]|"
+    r"分之|百分|千分|万分|成数|(?:零|一|二|三|四|五|六|七|八|九|[0-9])成|"
+    r"原数|实数|系数|计算|每项|记载|一律|采[用纳]|按[照原]|全额|每个|缩|比例|"
+    rf"(?:^|[按以为是用计记取列额值付收支或:,]){_CURRENCY_CODE}(?![0-9A-Za-z])|"
+    rf"(?<![0-9A-Za-z]){_CURRENCY_CODE}$", re.I)
+
+
 _ORDER_TEXT = re.compile(r"[A-Za-z0-9一-鿿() ,、·—.:;_/#@+*\-]{1,128}")
 _MEASURE = re.compile(
     r"金额|金額|余额|餘額|发生额|發生額|数额|数值|数字|数目|原值|小数|[数总]额|币别|币值|本位币|本币|币制|"
@@ -215,8 +228,19 @@ def _business_note(value, *, reference_slot=False):
     inspection = _INSPECTION.fullmatch(text)
     if inspection:
         return unit_suspicion.pure(inspection[1])
-    if _CASH_FEE.fullmatch(text):
+    if (_CASH_FEE.fullmatch(text)
+            or re.fullmatch(r"(?:理事|会员)?单位会费[0-9]+(?:[.][0-9]{2})?元", text)
+            or re.fullmatch(r"收费项目:对公人民币转账[和与及、]汇款[(][一-鿿]{1,3}汇[)]"
+                            r"-对公资金划转本行(?:同城|异地)\s+客户编号[0-9]+", text)):
         return True
+    # 单位 denotes a corporate client in this tariff. 面额 describes
+    # the card, not a scale on either money column of the statement.
+    tariff = re.fullmatch(r"((?:结算|存款)[一-鿿]{1,6})业务手续费[(]单位[)]", text)
+    if tariff:
+        return unit_suspicion.pure(tariff[1]) and not _MEASURE.search(tariff[1])
+    if re.fullmatch(r"[一-鿿]{2}:[一-鿿]{1,5}面额[一-鿿]{1,4}卡费用备注:[一-鿿]{1,8}", text):
+        return (unit_suspicion.pure(text.replace("零钱包", "").replace("钱", ""))
+                and not _MEASURE.search(text) and not _REFERENCE_INSTRUCTION.search(text))
     notice = _DISCLAIMER.fullmatch(text)
     if not notice or not unit_suspicion.pure(notice[1]):
         return False
@@ -227,7 +251,31 @@ def _business_note(value, *, reference_slot=False):
         return False
     if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
         return False
+    compact = re.sub(r"\s+", "", tail)
+    if _REFERENCE_INSTRUCTION.search(compact):
+        return False
+    # Only an entire list of alphanumeric references can explain a
+    # slash. In particular the numerator need not be a number.
+    if "/" in compact:
+        parts = compact.partition(",")
+        references = parts[2].split("/")
+        if (not parts[1] or "/" in parts[0] or not re.fullmatch(r"[一-鿿]+|[0-9]{6,16}", parts[0])
+                or not all(re.fullmatch(r"[a-zA-Z0-9]+(?:[+][0-9]+)?[一-鿿]*", part)
+                           and re.search("[a-zA-Z]", part) for part in references)):
+            return False
+    if re.search(r"[0-9]:[0-9]", compact):
+        return False
+    if "*" in compact and not re.fullmatch(
+            r"[一-鿿]+[0-9]+(?:[.][0-9]+|[万千百]|[一-鿿]+[0-9]+)[*][0-9]+[.][0-9]+", compact):
+        return False
     if re.search(r"[一-鿿]", tail):
+        # A rate on one exchange and the name of a purchased currency
+        # describe the transaction. Neither can assign a ledger-wide unit.
+        if any(currency in compact for currency in unit_suspicion._CURRENCY_NAMES):
+            if (re.search(r"按|以|用|为|是|[:/]|[额額]|计|账|帐", compact)
+                    or not (re.search(r"[0-9]+[*][0-9]+[.][0-9]+$", compact)
+                            or "买" in compact and re.search(r"[0-9]", compact))):
+                return False
         if re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9-]*[0-9])?(?:服务单|订单|商户参考|转账|货款)", tail):
             return True
         # These are document references, not statements about an amount.

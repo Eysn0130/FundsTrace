@@ -627,6 +627,12 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
 @pytest.mark.parametrize("other,accepted", [
     ("08", True), ("SYN-8301", True), ("商户参考", True),
     ("senderId=0000000000@paymentId=00230134@confirmId=01000000", True),
+    ("实付数按原数/100计算", False), ("实付数仅为原数的百分之一", False), ("CNY,1/100", False),
+    ("实付数*0.01", False), ("以实收数的千分之一表示", False), ("账单数值调为原数的一成", False),
+    ("交易额按1:100记账", False), ("导出交易额仅显示实际的1/100", False),
+    ("收支以港币记账", False), ("本期收支按HKD列账", False), ("每项1/100", False),
+    ("收付均使用欧元", False), ("交易额*100", False), ("账务按千计", False),
+    ("10000000,以港币记账银行", False), ("1:100", False), ("按港币", False),
     ("交易金额除100后入账", False), ("交易金额已除100", False), ("交易金额乘10后显示", False),
     ("100", False), ("USD", False), ("按分计", False), ("余额÷100", False),
     ("amountId=0000000000@paymentId=00230134@confirmId=01000000", False)])
@@ -647,3 +653,17 @@ def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, acc
 @pytest.mark.parametrize("note", ["本行取现，手续费3.25元，金额按分计", "本行取款，手续费3.25万元", "本行取款100元"])
 def test_the_cash_fee_label_cannot_authorize_a_scale_or_rewrite_the_amount(note):
     assert read(csv_bytes(records([note, "", "", ""])))[0] == []
+
+
+@pytest.mark.parametrize("note", [
+    "理事单位会费650元", "单位会费2000元",
+    "收费项目：对公人民币转账和汇款（普通汇）-对公资金划转本行异地 客户编号12345678",
+    "结算服务业务手续费（单位）", "存款账户业务手续费(单位)",
+    "用途：不同面额充值卡费用备注：零钱包",
+])
+def test_fee_description_is_not_a_table_unit(note):
+    raw = csv_bytes(records([note, "", "", ""]))
+    assert read(raw, reading=1)[0] == []
+    assert read(raw, reading=2)[0] == AMOUNTS
+    for extra in ("；全表按分计", "，交易金额减半", " 以美元记账"):
+        assert read(csv_bytes(records([note + extra, "", "", ""])), reading=2)[0] == []
