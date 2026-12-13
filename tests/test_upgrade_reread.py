@@ -36,7 +36,7 @@ BLOCKED = "升级后这个案件又有新的导入或认定，不能一键退回
 UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退回"
 
 
-def load(client, cid, text, name="statement.csv", mapping=None):
+def load(client, cid, text, name="statement.csv", mapping=None, *, mark_accounts=None):
     base = f"/api/v1/cases/{cid}"
     blob = text.encode() if isinstance(text, str) else text
     ready = client.post(base + "/imports/preview", files={"file": (name, blob)}).raise_for_status().json()
@@ -44,6 +44,8 @@ def load(client, cid, text, name="statement.csv", mapping=None):
         ready = client.post(base + f"/imports/{ready['import_id']}/preview", json={
             "mode": ready["mode"], "mapping": mapping(ready["mapping"])}).raise_for_status().json()
     submission = {"mode": ready["mode"], "mapping": ready["mapping"]}
+    if mark_accounts is not None:
+        submission["mark_accounts"] = mark_accounts
     if ready.get("layout_review"):
         submission["ready_revision"] = ready["layout_review"]["revision"]
     client.post(base + f"/imports/{ready['import_id']}/commit", json=submission).raise_for_status()
@@ -2041,3 +2043,78 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     assert counted(client, cid) == (3, "150.00")
     assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
     assert facts(database, cid) == before
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
+        client, database, make_case, monkeypatch, marked):
+    from app import event_resolution
+
+    cid = make_case("SYN replacement projections")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    if marked:
+        client.post("/api/main-accounts", json={"case_id": cid, "account": "000101"}).raise_for_status()
+    before = facts(database, cid)
+    assert counted(client, cid) == (4, "260.00")
+    upgrade(monkeypatch)
+    rebuild = event_resolution.rebuild
+    sizes = []
+
+    def record(case_id, *args, **kwargs):
+        sizes.append(database.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"])
+        return rebuild(case_id, *args, **kwargs)
+
+    monkeypatch.setattr(event_resolution, "rebuild", record)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert sizes == ([1, 0, 1, 2] if marked else [0, 1, 2])
+    assert counted(client, cid) == (6, "300.00")
+    assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid]) == [{"n": 6}]
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+    assert counted(client, cid) == (4, "260.00")
+
+
+def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN partial replacement")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, other_carrier(HEADER + ROWS), "SYN-carrier.csv", mark_accounts=[])
+    left_for_review(database, cid, "SYN-carrier.csv")
+    before = facts(database, cid)
+    called = []
+    original = imports._withdraw_batch
+
+    def withdraw(case_id, batch_id, **options):
+        called.append(options.get("defer_projection", False))
+        return original(case_id, batch_id, **options)
+
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert called == [True, True]
+    owned = attribution(database, cid)
+    assert all(len(row["importing"]) == 1 for row in owned)
+    assert sorted(row["importing"][0] for row in owned if row["links"] == 2) == [
+        "SYN-carrier.csv:2", "SYN-carrier.csv:4"]
+    assert counted(client, cid) == (6, "300.00")
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+
+
+def test_saved_settlement_pair_keeps_the_intermediate_recheck(database, make_case, monkeypatch):
+    from app.services import trial_pair_decision
+
+    cid = make_case("SYN prior settlement")
+    database.x("insert into resolved_events(case_id,event_id,evidence_json) values (?,?,?)",
+               [cid, "SYN-old", json.dumps({"policy": trial_pair_decision.POLICY})])
+    calls = []
+
+    def withdraw(case_id, batch_id, *, defer_projection=False):
+        calls.append((case_id, batch_id, defer_projection))
+
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    with database.transaction():
+        upgrade_reread._withdraw_originals(cid, [11, 12])
+    assert calls == [(cid, 11, False), (cid, 12, False)]
