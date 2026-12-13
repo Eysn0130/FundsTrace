@@ -321,15 +321,29 @@ def test_the_user_can_split_a_pair_the_rule_folded_and_take_it_back(client, make
         "select verdict from mirror_decisions where case_id=? order by seq", [cid])] == ["separate", "same"]
 
 
-def test_a_split_rule_pair_travels_in_the_case_package(client, make_case):
+@pytest.mark.parametrize("scoped,layer", [(False, 8), (True, 9)], ids=["closed-ledgers", "clearing-cells"])
+def test_a_split_rule_pair_travels_in_the_case_package(client, make_case, scoped, layer):
     from test_mirror_pending_groups import decide, export_import, package_meta
-    cid, kept, _ = rule_pair_case(client, make_case)
+    if scoped:
+        # The clearing register also contributes portable number cells.
+        cid, kept, _ = rule_pair_case(client, make_case)
+    else:
+        # Keep the original two files and the mirror-only package layer.
+        cid = rule_pair_case(client, make_case, scoped=False)
+        assert_open_window(client, cid, 2)
+        plain_bookends(client, cid, (1000, 500), (899, 601))
+        assert edges(graph(client, cid)) == [(1, "100.00")]
+        [kept] = [item["id"] for item in listing(client, cid)["items"] if item["mirror_role"] == "kept"]
     [group] = modal_groups(client, cid, kept)
+    assert (group["verdict"], group["facts"]["rule"]) == ("same", "120s")
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert layered(meta) == 8 and "mirror_decisions.parquet" in names
-    assert edges(track_all(client, restored)) == [(2, "200.00")]
+    assert layered(meta) == layer and "mirror_decisions.parquet" in names
+    assert edges(graph(client, restored)) == [(2, "200.00")]
+    assert graph(client, restored)["mirror_pending"] == []
+    assert edges(track_all(client, restored)) == ([(2, "200.00")] if scoped
+                                                 else [(2, "2.00"), (2, "2.00"), (2, "200.00")])
 
 
 def test_a_rule_pair_can_also_be_named_as_a_pair(client, make_case):

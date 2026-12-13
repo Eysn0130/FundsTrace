@@ -1537,7 +1537,8 @@ def _instruction_conflict(payer, payee, *, independent_of=None):
                 # To rule out an alternative assignment, check the very
                 # clause being compared. A copied serial with a separate
                 # note (or an unseparated trailing remark) is no witness.
-                if independent_of is not None and (_fold_text(value) in independent_of or len(value.split()) != 1):
+                if independent_of is not None and (
+                        _fold_text(value) in independent_of or len(value.split()) != 1 or _INSTRUCTION_STATE.fullmatch(value)):
                     continue
                 if kind:
                     # Keep the complete number as written, including case and separators.

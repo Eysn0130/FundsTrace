@@ -138,6 +138,7 @@ def test_unposted_row_in_another_source_competes_at_its_own_precision(
     (("订单号 PY-5610", "订单号 PY-5611"), True),
     (("转账", "转账"), False), (("转账", "货款"), False),
     (("本次付款指令：状态已受理", "本次付款指令：状态已完成"), False),
+    pytest.param(("本次付款指令编号：状态已受理", "本次付款指令编号：状态已完成"), False, id="status-as-id"),
     (("订单号 CLEAR-902", "订单号 CLEAR-903"), False),
     (("本次付款行交易流水号 CLEAR-902", "本次付款行交易流水号 CLEAR-903"), False),
     *[pytest.param((f"本次付款指令编号：CLEAR-902{suffix}", f"本次付款指令编号：CLEAR-903{suffix}"),
