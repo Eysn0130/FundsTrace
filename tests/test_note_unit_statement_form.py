@@ -628,6 +628,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
     ("08", True), ("SYN-8301", True), ("商户参考", True),
     ("senderId=0000000000@paymentId=00230134@confirmId=01000000", True),
     ("扣除工资800元后是2500元", True), ("扣除工资800元后每格是100元", False),
+    ("实付数每100计1元", False), ("按每100折1元", False), ("每千算一元", False),
     ("本期交易值按0.01元计", False), ("每格代表0.01元", False),
     ("原单每个数相当于一角", False), ("一个格表示100元", False),
     ("实付数按原数/100计算", False), ("实付数仅为原数的百分之一", False), ("CNY,1/100", False),
