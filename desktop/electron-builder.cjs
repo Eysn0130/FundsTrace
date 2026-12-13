@@ -45,10 +45,19 @@ module.exports = {
     const resources = context.packager.getResourcesDir(context.appOutDir);
     const { verifyStage, verifyNode } = require('./harness/runtime/verify.cjs');
     if (context.electronPlatformName !== process.platform) throw new Error('Pack the Harness on its own platform (its receipts are per target)');
+    const runtime = process.platform === 'win32' ? harnessStage : path.join(resources, 'harness-runtime');
+    if (process.platform !== 'win32') {
+      // electron-builder skips node_modules, so copy the stage as a whole.
+      await fs.promises.rm(runtime, { recursive: true, force: true });
+      await fs.promises.cp(harnessStage, runtime, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
+    }
+    await verifyStage(runtime, { mode: 'full' });
+    // The panel mounts its command menu before selecting the first Session. Generate it directly in the
+    // delivered UI, independently of any ignored preview files on the build machine.
+    const { buildCommandMenu } = require('../scripts/agent_preview/native-ui/build.cjs');
+    await buildCommandMenu(runtime, path.join(resources, 'harness-adapter', 'ui', 'dsh'));
     if (process.platform === 'win32') {
-      // Windows ships the archives (runtime-unpack.cjs and the backend unpack them); the build unpacked each once and
-      // compared it with its tree. The Harness tree is read in full here, and the archives must be the receipt's bytes.
-      await verifyStage(harnessStage, { mode: 'full' });
+      // Windows ships archives matching their receipts. The build has already checked their contents.
       const receipts = JSON.parse(await fs.promises.readFile(path.join(runtimeArchives, 'runtime-archives.json'), 'utf8'));
       for (const kind of ['harness', 'review']) {
         const { archive, sha256 } = receipts[kind];
@@ -65,12 +74,6 @@ module.exports = {
       await fs.promises.mkdir(path.dirname(reviewNode));
       await fs.promises.copyFile(path.join(reviewRuntime, path.basename(reviewNode)), reviewNode);
       await verifyNode(reviewNode);
-    } else {
-      // The stage is a node_modules tree, which electron-builder will not copy as an extra resource: copied whole here.
-      const runtime = path.join(resources, 'harness-runtime');
-      await fs.promises.rm(runtime, { recursive: true, force: true });
-      await fs.promises.cp(harnessStage, runtime, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
-      await verifyStage(runtime, { mode: 'full' });
     }
     await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));

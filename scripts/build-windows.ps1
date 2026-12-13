@@ -77,6 +77,8 @@ try {
     if (-not $VcRuntime) { $VcRuntime = Join-Path $ProjectRoot 'build/desktop/vc-runtime' }
     if (-not (Test-Path -LiteralPath (Join-Path $VcRuntime 'crt-receipt.json') -PathType Leaf)) { throw 'Collect the Visual C++ runtime first (scripts/harvest-vc-runtime.ps1).' }
     Invoke-Checked { & $PythonExe scripts/llama_runtime.py stage build/desktop/llama --crt $VcRuntime --receipt build/desktop/llama-receipt.json }
+    # afterPack compiles the Agent menu from the verified Harness tree, including for the private update fixture.
+    Invoke-Checked { npm.cmd --prefix scripts/agent_preview/native-ui ci --ignore-scripts }
     Push-Location desktop
     try {
         Invoke-Checked { npm.cmd ci }
