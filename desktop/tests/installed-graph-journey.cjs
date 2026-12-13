@@ -411,14 +411,46 @@ function assertAutomaticLeafLabel(snapshot, id) {
   assertAutomaticNodeLabel(snapshot, id);
   assert.equal(snapshot.edges.filter(edge => edge.source === id || edge.target === id).length, 1);
 }
+function assertClippedLabel(snapshot, id, expectedText) {
+  assert.equal(snapshot.labelsSettled, true);
+  assert.equal(snapshot.clipFull, false);
+  assert.equal(snapshot.clipNodeIds.includes(id), false);
+  const node = snapshot.renderedNodes.find(item => item.id === id);
+  assert.equal(node.drawnInContainer, false);
+  assert.equal(node.groupVisible, false);
+  assert.equal(node.clipped, true);
+  assert.ok(expectedText && expectedText.includes(id));
+  assert.equal(node.fundsLabel, expectedText);
+  assert.equal(node.label, expectedText);
+  assert.equal(node.labelShape?.text, expectedText);
+  assert.equal(node.labelShape?.drawn, false);
+  // The entire body and its anchored text must leave the visible canvas,
+  // not just the node centre. A hidden in-frame label is a regression.
+  for (const box of [node.bodyBounds, node.labelShape.bounds]) {
+    assert.ok(box && Object.values(box).every(Number.isFinite)
+      && box.maxX > box.minX && box.maxY > box.minY);
+    assert.ok(box.maxX < 0 || box.minX > snapshot.viewport.width
+      || box.maxY < 0 || box.minY > snapshot.viewport.height);
+  }
+}
+function assertVisibleAmounts(snapshot) {
+  for (const [index, expected] of ['¥12,345,678,901,234.01\n1笔', '¥0.02\n1笔'].entries()) {
+    const edge = snapshot.renderedEdges.find(item => item.source === ACCOUNTS[index] && item.target === ACCOUNTS[index + 1]);
+    assert.equal(edge.fundsLabel, expected);
+    assert.equal(edge.labelShape?.text, expected);
+    assert.equal(edge.labelShape?.drawn, true);
+    const box = edge.labelBounds;
+    assert.ok(box && box.minX >= 0 && box.minY >= 0 && box.maxX > box.minX && box.maxY > box.minY
+      && box.maxX <= snapshot.viewport.width && box.maxY <= snapshot.viewport.height);
+  }
+}
 function assertPartialViewportLabels(snapshot, flowIds) {
   assertTrackedGraph(snapshot, flowIds, 2);
   assert.equal(snapshot.labelsSettled, true);
   assert.equal(snapshot.clipFull, false);
   assert.deepEqual(sorted(snapshot.clipNodeIds), sorted(ACCOUNTS.slice(1, 3)));
   assert.deepEqual(sorted(snapshot.renderedNodes.map(node => node.id)), sorted(ACCOUNTS.slice(0, 3)));
-  const outside = snapshot.renderedNodes.find(node => node.id === ACCOUNTS[0]);
-  assert.equal(outside.drawnInContainer, false);
+  assertClippedLabel(snapshot, ACCOUNTS[0], 'SYN sender 0\nSYN-INST-A');
   for (const id of ACCOUNTS.slice(1, 3)) {
     assertAutomaticNodeLabel(snapshot, id);
     const body = snapshot.renderedNodes.find(node => node.id === id).bodyBounds;
@@ -538,6 +570,13 @@ const GRAPH_PROBE = `(() => {
     return !!shape && !shape.get('destroyed') && shape.get('visible') !== false
       && group.get('visible') !== false && (bounds?.width > 0 || bounds?.height > 0);
   };
+  const label = item => {
+    const group = item.getContainer();
+    const text = group.get('children').find(shape => shape.get('name') === 'text-shape');
+    return text ? { text: text.attr('text'), bounds: bounds(text),
+      drawn: !text.get('destroyed') && text.get('visible') !== false && group.get('visible') !== false
+        && text.get('isInView') === true && text.attr('opacity') !== 0 && text.attr('fillOpacity') !== 0 } : null;
+  };
   return { ready: !state.graphLoading && state.graphInited && !layoutJob
       && !window.FundsCanvasEditor.history.status().busy,
     binding: { caseId: String(state.caseId),
@@ -571,18 +610,17 @@ const GRAPH_PROBE = `(() => {
       ids: edge.ids.map(String), total: edge.total, cnt: edge.cnt, amount_totals: edge.amount_totals })),
     renderedNodes: state.graph.getNodes().map(item => {
       const model = item.getModel(), client = state.graph.getClientByPoint(model.x, model.y);
-      const text = item.getContainer().get('children').find(shape => shape.get('name') === 'text-shape');
-      return { id: model.id, drawnInContainer: drawn(item) && client.x >= box.left && client.x <= box.right
+      return { id: model.id, groupVisible: item.getContainer().get('visible') !== false,
+        clipped: state.graphView.clipped?.has(item) === true, drawnInContainer: drawn(item) && client.x >= box.left && client.x <= box.right
         && client.y >= box.top && client.y <= box.bottom, x: model.x, y: model.y,
         fundsLabel: model.fundsLabel, label: model.label, bodyBounds: bounds(item.getKeyShape()),
-        labelShape: text ? { text: text.attr('text'), bounds: bounds(text),
-          drawn: !text.get('destroyed') && text.get('visible') !== false
-            && item.getContainer().get('visible') !== false } : null };
+        labelShape: label(item) };
     }),
     renderedEdges: state.graph.getEdges().map(item => {
-      const model = item.getModel(); return { source: model.source, target: model.target, type: model.type,
+      const model = item.getModel(), labelShape = label(item);
+      return { source: model.source, target: model.target, type: model.type, fundsLabel: model.fundsLabel, labelShape,
         ids: model.data.ids.map(String), amount_totals: model.data.amount_totals, drawn: drawn(item),
-        labelBounds: bounds(item.getContainer().get('children').find(shape => shape.get('name') === 'text-shape')) };
+        labelBounds: labelShape?.bounds || null };
     }) };
 })()`;
 
@@ -686,6 +724,9 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     }, 10000);
     const before = await evaluate(GRAPH_PROBE);
     assertAutomaticLeafLabel(before, id);
+    assertVisibleAmounts(before);
+    const expectedText = 'SYN recipient 1\nSYN-INST-C';
+    assert.equal(before.renderedNodes.find(node => node.id === id).fundsLabel, expectedText);
     // Pan the leaf towards its outer side of the graph, leaving another node
     // inside G6's canvas-drag boundary. Pick a blank parallel strip so neither
     // direction can sweep the pointer over a node and force its label by hover.
@@ -699,10 +740,10 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
         maxX: Math.max(...envelopes.map(bounds => bounds.maxX)),
         minY: Math.min(...envelopes.map(bounds => bounds.minY)), maxY: Math.max(...envelopes.map(bounds => bounds.maxY)) };
       const directions = [
-        { axis: 'x', sign: 1, room: target.minX - extents.minX, distance: box.width - target.minX + 80 },
-        { axis: 'x', sign: -1, room: extents.maxX - target.maxX, distance: target.maxX + 80 },
-        { axis: 'y', sign: 1, room: target.minY - extents.minY, distance: box.height - target.minY + 80 },
-        { axis: 'y', sign: -1, room: extents.maxY - target.maxY, distance: target.maxY + 80 },
+        { axis: 'x', sign: 1, room: target.minX - extents.minX, distance: box.width - target.minX + 180 },
+        { axis: 'x', sign: -1, room: extents.maxX - target.maxX, distance: target.maxX + 180 },
+        { axis: 'y', sign: 1, room: target.minY - extents.minY, distance: box.height - target.minY + 180 },
+        { axis: 'y', sign: -1, room: extents.maxY - target.maxY, distance: target.maxY + 180 },
       ].sort((a,b) => b.room - a.room);
       for (const direction of directions) {
         const horizontal = direction.axis === 'x', length = horizontal ? box.width : box.height;
@@ -725,19 +766,18 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     step = 'node-label-pan-out';
     const start = strip.sign > 0 ? strip.low : strip.high, end = strip.sign > 0 ? strip.high : strip.low;
     const capacity = Math.abs(end[strip.axis] - start[strip.axis]), gestures = [];
-    // The first moving event initializes G6's origin. Compensate its one-step
-    // delta while leaving an 80-pixel margin beyond the visible canvas.
-    for (let remaining = strip.distance * 12 / 11; remaining > 0;) {
+    // FundsTrace measures from the press. Move the entire group beyond
+    // the 120 CSS pixel overscan and leave room for the indexed envelope.
+    for (let remaining = strip.distance; remaining > 0;) {
       const amount = Math.min(capacity, remaining), to = { ...start, [strip.axis]: start[strip.axis] + strip.sign * amount };
       gestures.push({ from: start, to }); await dragCanvas(start, to); remaining -= amount;
     }
-    await until(() => evaluate(`(() => {
-      const item = state.graph.findById(${JSON.stringify(id)}), model = item.getModel();
-      const point = state.graph.getClientByPoint(model.x,model.y), box = document.querySelector('#graphContainer').getBoundingClientRect();
-      return (point.x < box.left || point.x > box.right || point.y < box.top || point.y > box.bottom)
-        && model.label === undefined;
-    })()`), 10000);
-    assertTrackedGraph(await evaluate(GRAPH_PROBE), ids, 2);
+    await until(() => evaluate(`state.graphView.viewportFrame == null && !state.graphView.panDeferred
+      && state.graphView.clipResult?.nodeIds.has(${JSON.stringify(id)}) === false`), 10000);
+    const outside = await evaluate(GRAPH_PROBE);
+    assertTrackedGraph(outside, ids, 2);
+    assertClippedLabel(outside, id, expectedText);
+    assert.deepEqual(nodePositions(outside), nodePositions(before));
     step = 'node-label-pan-return';
     for (const gesture of gestures.reverse()) await dragCanvas(gesture.to, gesture.from);
     await until(async () => {
@@ -746,15 +786,14 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     }, 10000);
     const after = await evaluate(GRAPH_PROBE);
     assertAutomaticLeafLabel(after, id);
+    assert.equal(after.renderedNodes.find(node => node.id === id).labelShape.text, expectedText);
+    assertVisibleAmounts(after);
     assertGraph(after, ids, 2);
     assert.deepEqual(after.renderedNodes.map(node => [node.id,node.x,node.y]),
       before.renderedNodes.map(node => [node.id,node.x,node.y]));
     assert.equal(after.camera.length, before.camera.length);
-    // G6 begins a drag on its first moving event, which may consume that
-    // event's delta. Allow one pointer step of return error while requiring
-    // identical zoom/rotation and no perpendicular camera movement.
-    const dragStep = capacity / 12, translation = strip.axis === 'x' ? 6 : 7;
-    after.camera.forEach((value, i) => assert.ok(Math.abs(value - before.camera[i]) <= (i === translation ? dragStep + 1 : .01)));
+    const translation = strip.axis === 'x' ? 6 : 7;
+    after.camera.forEach((value, i) => assert.ok(Math.abs(value - before.camera[i]) <= (i === translation ? 1 : .01)));
   }
   async function partialViewportNodeLabels(ids, appendZoom) {
     step = 'node-label-partial-zoom';
@@ -845,8 +884,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       const completeEnvelope = id => {
         const actual = state.graph.findById(id).getContainer().getCanvasBBox(), reference = references[id];
         const a = state.graph.getCanvasByPoint(reference.minX,reference.minY), b = state.graph.getCanvasByPoint(reference.maxX,reference.maxY);
-        // A label already released after zoom must still reserve its complete
-        // pre-wheel envelope when planning how to bring it back into view.
+        // Reserve both the previous and current label envelopes. Neither
+        // screen-dependent decoration may be lost in the return gesture.
         return { minX: Math.min(actual.minX,a.x,b.x), minY: Math.min(actual.minY,a.y,b.y),
           maxX: Math.max(actual.maxX,a.x,b.x), maxY: Math.max(actual.maxY,a.y,b.y) };
       };
@@ -859,8 +898,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
         { axis: 'x', delta: -Math.max(24,target.maxX + 160), min: 4 - bounds.minX, max: box.width - 4 - bounds.maxX },
         { axis: 'y', delta: Math.max(24,box.height + 160 - target.minY), min: 4 - bounds.minY, max: box.height - 4 - bounds.maxY },
         { axis: 'y', delta: -Math.max(24,target.maxY + 160), min: 4 - bounds.minY, max: box.height - 4 - bounds.maxY },
-      ].map(choice => ({ ...choice, delta: choice.delta * 12 / 11 }))
-        .filter(choice => choice.delta >= choice.min && choice.delta <= choice.max)
+      ].filter(choice => choice.delta >= choice.min && choice.delta <= choice.max)
         .sort((a,b) => Math.abs(a.delta) - Math.abs(b.delta));
       for (const choice of choices) {
         const horizontal = choice.axis === 'x', length = horizontal ? box.width : box.height;
@@ -887,8 +925,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       gestures.push({ from, to }); await dragCanvas(from,to); remaining -= amount;
     }
     await until(() => evaluate(`state.graphView.viewportFrame == null && state.graphView.labelTimer == null && !state.graphView.zoomSettling`), 10000);
-    // The clipping index also reserves a conservative envelope for missing
-    // text. If that extends past the measured pre-wheel group, advance through
+    // The clipping index also reserves a conservative label envelope.
+    // If it extends past the measured pre-wheel group, advance through
     // bounded real gestures while independently preserving both retained labels.
     for (let i = 0; i < 8 && await evaluate(`state.graphView.clipResult?.nodeIds.has(${JSON.stringify(ACCOUNTS[0])})`); i += 1) {
       const current = await evaluate(GRAPH_PROBE), delta = Math.sign(plan.delta) * 40;
@@ -932,7 +970,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     const returned = await evaluate(GRAPH_PROBE);
     unchanged(returned);
     assert.equal(returned.zoom, zoomed.zoom);
-    returned.camera.forEach((value,i) => assert.ok(Math.abs(value - zoomed.camera[i]) <= (i === translation ? capacity / 12 + 1 : .01)));
+    returned.camera.forEach((value,i) => assert.ok(Math.abs(value - zoomed.camera[i]) <= (i === translation ? 1 : .01)));
     for (const id of ACCOUNTS.slice(0, 2)) assertAutomaticNodeLabel(returned, id);
     // Leave the following journeys at the same ordinary Fit reading frame.
     await clickElement(`document.querySelector('#btnFit')`);
@@ -940,6 +978,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     const restored = await evaluate(GRAPH_PROBE);
     unchanged(restored);
     for (const id of ACCOUNTS.slice(0, 3)) assertAutomaticNodeLabel(restored, id);
+    assertVisibleAmounts(restored);
     assert.ok(Number.isFinite(restored.zoom) && restored.zoom > 0 && restored.zoom <= 1.6);
   }
   const editedEdge = `${ACCOUNTS[0]}=>${ACCOUNTS[1]}`;
@@ -1388,6 +1427,6 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
 
 module.exports = { ACCOUNTS, AMOUNTS, SUMMARIES, REQUIRED_CHECKS, fixtureCsv, assertGraph, assertEdgeTypes,
   assertNoAnnotation, assertAnnotation, assertWorkspaceRestored, assertAnnotationFollow, assertAutomaticLeafLabel, assertPartialViewportLabels,
-  assertImportCompletion, assertAutomaticImportPreview, assertAutomaticImportCompletion, AUTOMATIC_IMPORT_PROBE,
+  assertClippedLabel, assertVisibleAmounts, assertImportCompletion, assertAutomaticImportPreview, assertAutomaticImportCompletion, AUTOMATIC_IMPORT_PROBE,
   assertFinderResults, FINDER_PROBE,
   safeJourneyFailure, runInstalledGraphJourney };

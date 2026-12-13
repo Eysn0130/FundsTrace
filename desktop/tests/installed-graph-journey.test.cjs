@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { fixtureCsv, assertGraph, assertEdgeTypes, assertNoAnnotation, assertAnnotation, assertAnnotationFollow,
-  assertWorkspaceRestored, assertAutomaticLeafLabel, assertPartialViewportLabels, assertImportCompletion,
+  assertWorkspaceRestored, assertAutomaticLeafLabel, assertPartialViewportLabels, assertVisibleAmounts, assertImportCompletion,
   assertAutomaticImportPreview, assertAutomaticImportCompletion, AUTOMATIC_IMPORT_PROBE,
   assertFinderResults, FINDER_PROBE,
   runInstalledGraphJourney, safeJourneyFailure, REQUIRED_CHECKS } = require('./installed-graph-journey.cjs');
@@ -423,7 +423,10 @@ test('partial viewport acceptance requires settled unforced labels on every reta
         bodyBounds: { minX: x, minY: 100, maxX: x + 40, maxY: 140 },
         labelShape: { text, drawn: true, bounds: { minX: x - 20, minY: 150, maxX: x + 60, maxY: 180 } } });
     }
-    Object.assign(value.renderedNodes.find(node => node.id === 'SYN-INST-A'), { drawnInContainer: false,
+    const text = 'SYN sender 0\nSYN-INST-A';
+    Object.assign(value.renderedNodes.find(node => node.id === 'SYN-INST-A'), {
+      drawnInContainer: false, clipped: true, groupVisible: false, label: text, fundsLabel: text,
+      labelShape: { text, drawn: false, bounds: { minX: -300, minY: 150, maxX: -140, maxY: 180 } },
       bodyBounds: { minX: -240, minY: 100, maxX: -200, maxY: 140 } });
     return value;
   }
@@ -434,6 +437,13 @@ test('partial viewport acceptance requires settled unforced labels on every reta
     value => { value.clipNodeIds.push('SYN-INST-A'); },
     value => { value.clipFull = true; },
     value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').drawnInContainer = true; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').groupVisible = true; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').clipped = false; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').label = undefined; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').labelShape.drawn = true; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').labelShape.bounds.maxX = 8; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').labelShape.text = 'SYN-INST-A'; },
+    value => { value.renderedNodes.find(node => node.id === 'SYN-INST-A').bodyBounds.maxX = 20; },
     value => { value.renderedNodes.find(node => node.id === 'SYN-INST-C').bodyBounds.minX = -1; },
     value => { value.labelsSettled = false; },
     value => { value.labelContext.hoveredAccount = 'SYN-INST-A'; },
@@ -441,6 +451,28 @@ test('partial viewport acceptance requires settled unforced labels on every reta
   ]) {
     const value = snapshot(); mutate(value);
     assert.throws(() => assertPartialViewportLabels(value, ['71','72','73']));
+  }
+});
+
+test('an exact graph total cannot conceal a missing, clipped or rounded relationship label', () => {
+  const snapshot = observed();
+  snapshot.viewport = { width: 900, height: 600 };
+  for (const [i, text] of ['¥12,345,678,901,234.01\n1笔', '¥0.02\n1笔'].entries()) {
+    Object.assign(snapshot.renderedEdges[i], { fundsLabel: text, labelShape: { text, drawn: true },
+      labelBounds: { minX: 100 + i * 360, maxX: 350 + i * 360, minY: 200, maxY: 260 } });
+  }
+  assert.doesNotThrow(() => assertVisibleAmounts(snapshot));
+  for (const mutate of [
+    value => { value.renderedEdges[0].labelShape.text = '¥12,345,678,901,234.00\n1笔'; },
+    value => { value.renderedEdges[1].labelShape.text = '¥0.02'; },
+    value => { value.renderedEdges[0].labelShape.drawn = false; },
+    value => { value.renderedEdges[1].labelShape = null; },
+    value => { value.renderedEdges[0].fundsLabel = ''; },
+    value => { value.renderedEdges[1].labelBounds.maxX = 901; },
+  ]) {
+    const variant = structuredClone(snapshot);
+    mutate(variant);
+    assert.throws(() => assertVisibleAmounts(variant));
   }
 });
 
