@@ -32,6 +32,19 @@ try {
   // As Main and the gateway do on a new user folder: clean-up first (nothing exists yet), then the start.
   await startHost.purge([{id: 1, created_at: '2026-12-01 08:00:00'}]);
   const caseKey = '1-2026-12-01 08:00:00', name = caseHomeName(caseKey), home = path.join(caseRoot, name);
+  // Abort between copying settings and starting the Host, while the
+  // composition is checked. A later open must not inherit any key copy.
+  const cancelled = new AbortController();
+  const placeholder = path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', '.env');
+  await writeFile(placeholder, 'SYNTHETIC_TEST_ONLY=1\n', {mode: 0o600});
+  await assert.rejects(startHost({caseId:'1', caseKey, identity:caseKey, signal:cancelled.signal,
+    onPhase: phase => { if (phase === 'defaultDump') cancelled.abort(); }}), {name:'AbortError'});
+  assert.equal(cancelled.signal.aborted, true);
+  for (const name of ['.env', '.credentials.yaml']) {
+    assert.equal(await exists(path.join(home, 'dsh', name)), false);
+    assert.equal(await exists(path.join(homeFor(settingsRoot, SETTINGS_IDENTITY), 'dsh', name)), true);
+  }
+  await rm(placeholder);
   let host = await startHost({caseId: '1', caseKey, identity: caseKey, signal: new AbortController().signal});
   assert.equal(path.dirname(host.work), home, 'the case home is named for its case incarnation');
   assert.equal(host.timings.reused, undefined, 'a first start runs the composition check');

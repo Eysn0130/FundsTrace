@@ -91,22 +91,8 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     idle.unref?.();
   };
   async function launch() {
-    try { return await launchOnce(); }
-    catch (error) {
-      // A carried-over layer from an earlier version that this Harness cannot start with is set aside (kept, not
-      // deleted) and the settings start fresh, so the settings page and the case conversations still work.
-      if (retired || !await access(path.join(settingsHome, UNVERIFIED)).then(() => true, () => false)) throw error;
-      const profile = path.join(settingsHome, 'dsh', 'profiles', 'web');
-      // If it cannot be moved (a file held open), nothing is cleared: the next start tries again.
-      try { await rename(profile, profile + '.earlier-' + new Date().toISOString().replace(/[:.]/g, '-')); }
-      catch { throw error; }
-      for (const seed of SEEDS) await rm(path.join(settingsHome, seed.marker), {force: true});
-      await rm(path.join(settingsHome, UNVERIFIED), {force: true});
-      console.warn('[agent-workbench] earlier settings could not start and were set aside:', error?.message);
-      return launchOnce();
-    }
-  }
-  async function launchOnce() {
+    // A failed start does not prove an invalid profile. Retry the same
+    // user layer on the next request, preserving permission and log choices.
     if (stopping) await stopping;
     if (retired) throw Error('Harness stopped');
     controller = new AbortController();

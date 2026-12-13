@@ -189,7 +189,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false;
+    let released=false, copiedKeys=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
     try {
@@ -230,6 +230,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
       for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
         await rm(path.join(home,'dsh',name),{force:true});
+        copiedKeys=true;
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
       // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
@@ -310,8 +311,13 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
       return {timings,port,peer,work,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
-    } catch(error) {try{await stop();}finally{release();}throw error;}
-    } catch(error) { release(); throw error; }
+    } catch(error) { await stop(); throw error; }
+    } catch(error) {
+      // A cancelled initialization or a rejected policy can fail after
+      // copying the case credentials but before spawning a child.
+      try { if (copiedKeys) await dropKeys(home); } finally { release(); }
+      throw error;
+    }
   };
   // cases: the full list from GET /api/cases (null when it could not be read).
   startHost.purge=async cases=>{
