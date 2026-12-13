@@ -354,3 +354,12 @@ it('shows a retry for an unavailable runtime without counting model work during 
   expect(retry.closest('td')?.dataset.reason).toBe('model_not_enabled');
   expect(screen.queryByText(/正在智能识别/)).toBeNull();
 });
+
+it('opens the separate time selector for a suggested time-of-day column', async () => {
+  const time = { ...decision('model_header_choice'), field: 'time_part' as const, position: 'source:0:1:c2' };
+  const client = clientFor([{ planned: true, decisions: [time] }]);
+  show(client);
+  fireEvent.click(await screen.findByRole('button', { name: '改选交易时刻' }));
+  expect(document.activeElement).toBe(screen.getByLabelText('映射时间补充'));
+  expect(client.commit).not.toHaveBeenCalled();
+});

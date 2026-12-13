@@ -871,7 +871,17 @@
                   "self_account",
                   "self_name",
                   "counter_account",
-                  "counter_name"
+                  "counter_name",
+                  "trade_time",
+                  "time_part",
+                  "amount",
+                  "income_amt",
+                  "expense_amt",
+                  "currency",
+                  "balance",
+                  "trade_no",
+                  "summary",
+                  "channel"
                 ],
                 "type": "string"
               },
@@ -953,7 +963,17 @@
                   "self_account",
                   "self_name",
                   "counter_account",
-                  "counter_name"
+                  "counter_name",
+                  "trade_time",
+                  "time_part",
+                  "amount",
+                  "income_amt",
+                  "expense_amt",
+                  "currency",
+                  "balance",
+                  "trade_no",
+                  "summary",
+                  "channel"
                 ],
                 "type": "string"
               },
@@ -1046,11 +1066,21 @@
             "enum": [
               "direction",
               "self_account",
-              "self_card",
               "self_name",
               "counter_account",
-              "counter_card",
-              "counter_name"
+              "counter_name",
+              "trade_time",
+              "time_part",
+              "amount",
+              "income_amt",
+              "expense_amt",
+              "currency",
+              "balance",
+              "trade_no",
+              "summary",
+              "channel",
+              "self_card",
+              "counter_card"
             ],
             "title": "Field",
             "type": "string"
@@ -4250,7 +4280,17 @@
               "self_account",
               "self_name",
               "counter_account",
-              "counter_name"
+              "counter_name",
+              "trade_time",
+              "time_part",
+              "amount",
+              "income_amt",
+              "expense_amt",
+              "currency",
+              "balance",
+              "trade_no",
+              "summary",
+              "channel"
             ],
             "title": "Field",
             "type": "string"

@@ -14,7 +14,8 @@ from .queue import OVER_BUDGET, Decision
 
 # Historical field questions. Keep their material digests reproducible.
 MATERIAL_VERSION = "import-columns-v1"
-COLUMN_VERSION = "import-column-use-v2"
+FIVE_FIELD_VERSION = "import-column-use-v2"
+COLUMN_VERSION = "import-column-use-v3"
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
 # (this material, both first answers agreeing): for the five fields asked here
@@ -40,6 +41,21 @@ _TARGETS = {
     "counter_name": "每笔流水的对方户名",
 }
 FIELDS = tuple(_TARGETS)
+# The wider vocabulary belongs only to the physical-column question.
+# Neither the frozen field questions nor their proof and memory channels grow.
+COLUMN_TARGETS = {
+    **_TARGETS,
+    "trade_time": "本笔交易的日期或完整交易时间",
+    "time_part": "与交易日期分列的本笔交易时分秒",
+    "amount": "原币交易发生金额，不含余额、费用和折算额",
+    "income_amt": "分列记账的本方收入金额",
+    "expense_amt": "分列记账的本方支出金额",
+    "currency": "本笔交易金额的币种",
+    "balance": "本笔交易后的本方账面余额，不含可用余额",
+    "trade_no": "本笔交易的流水号，不含账号、卡号和独立凭证号",
+    "summary": "本笔交易的摘要、用途或附言",
+    "channel": "本笔交易的渠道或办理方式",
+}
 
 
 class Column(NamedTuple):
@@ -78,12 +94,13 @@ class ColumnMaterial(NamedTuple):
     open_columns: frozenset
 
 
-def column_material(column, columns, fields, *, header_row, sample_rows):
+def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION):
     """Ask what one physical column means. Keep each original string intact.
 
     A wide table can omit other columns for context budget, never the target.
     The row numbers are physical positions supplied by the original reader.
     """
+    targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
     by_column = {item.column: item for item in columns}
     if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
             or any(type(n) is not int or n <= 0 for n in by_column)
@@ -91,13 +108,13 @@ def column_material(column, columns, fields, *, header_row, sample_rows):
             or any(type(n) is not int or n <= header_row for n in sample_rows)
             or list(sample_rows) != sorted(set(sample_rows))
             or any(len(item.values) != len(sample_rows) for item in columns)
-            or not set(fields) <= _TARGETS.keys()):
+            or version not in (FIVE_FIELD_VERSION, COLUMN_VERSION) or not set(fields) <= targets.keys()):
         raise ValueError("invalid physical column question")
     if by_column[column].decided is not None:
         return "column_already_decided"
     if not fields:
         return "no_open_columns"
-    options = {field: _TARGETS[field] for field in FIELDS if field in fields}
+    options = {field: label for field, label in targets.items() if field in fields}
     options[NEW_COLUMN] = "新增原列，明确不属于以上待选字段，仅保留原值"
     options[ABSTAIN] = "原件依据不足，待人工核对"
     question = f"第{column}列对应哪个待选字段？只选一项。明确无对应字段选NEW，无法判断选NONE。"
@@ -119,7 +136,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows):
         remaining -= len(line) + 1
     text = "\n".join([intro, *(lines[n] for n in sorted(lines))])
     opened = frozenset(n for n in lines if by_column[n].decided is None)
-    digest = sha256(json.dumps([COLUMN_VERSION, text, question, options], ensure_ascii=False,
+    digest = sha256(json.dumps([version, text, question, options], ensure_ascii=False,
                                separators=(",", ":")).encode()).hexdigest()
     counts = {"columns_total": len(columns), "columns_sent": len(lines), "sample_rows": len(sample_rows),
               "columns_omitted": len(columns) - len(lines), "values_truncated": 0, "headings_truncated": 0}

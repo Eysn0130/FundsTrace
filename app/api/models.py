@@ -926,8 +926,13 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+ImportColumnField = Literal["direction", "self_account", "self_name", "counter_account", "counter_name",
+                            "trade_time", "time_part", "amount", "income_amt", "expense_amt",
+                            "currency", "balance", "trade_no", "summary", "channel"]
+
+
 class ImportModelMapping(ContractModel):
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: ImportColumnField
     member_path: str
     header_row: int
     column: int
@@ -2072,8 +2077,7 @@ class ColumnUseDecision(ContractModel):
     kind: Literal["column_use_decision"]
     version: Literal[1]
     scope: ColumnUseScope
-    field: Literal["direction", "self_account", "self_card", "self_name", "counter_account", "counter_card",
-                   "counter_name"]
+    field: Literal[ImportColumnField, "self_card", "counter_card"]
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # remembered_confirmation: the column the user confirmed under the same
@@ -2141,8 +2145,7 @@ class ColumnQuestionState(ContractModel):
     position: str
     member_path: str
     header_row: int
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"] | (
-        Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")])
+    field: ImportColumnField | Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")]
     column: Annotated[int, Field(ge=1)] | None = None
     state: Literal["deciding", "decided", "undecided"]
     reason: str | None = None
@@ -2177,8 +2180,7 @@ class ColumnUseAskRequest(ContractModel):
     revision: Annotated[str, Field(min_length=1, max_length=64)]
     member_path: Annotated[str, Field(min_length=1, max_length=1024)]
     header_row: Annotated[int, Field(ge=1)]
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"] | (
-        Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")])
+    field: ImportColumnField | Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")]
 
 
 class ColumnUseAsked(ContractModel):

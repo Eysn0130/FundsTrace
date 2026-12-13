@@ -7914,13 +7914,58 @@ def _model_region(path, header_row):
 # A field is not the model's to fill where a rule column covers it in any form
 # (the same coverage the import queue asks by).
 _MODEL_COVERS = {
-    "direction": frozenset({"direction", "income_amt", "expense_amt", "payer_account", "payee_account",
-                            "payer_name", "payee_name"}),
+    "direction": frozenset({"direction", "income", "expense", "debit", "credit", "income_amt", "expense_amt",
+                            "payer_account", "payee_account", "payer_name", "payee_name"}),
     "self_account": frozenset({"self_account", "self_card"}),
     "self_name": frozenset({"self_name"}),
     "counter_account": frozenset({"counter_account", "counter_card", "payer_account", "payee_account"}),
     "counter_name": frozenset({"counter_name", "payer_name", "payee_name"}),
+    "trade_time": frozenset({"trade_time"}),
+    "time_part": frozenset({"time_part"}),
+    "amount": frozenset({"amount", "income_amt", "expense_amt", "income", "expense", "credit", "debit"}),
+    "income_amt": frozenset({"amount", "income_amt", "income", "credit"}),
+    "expense_amt": frozenset({"amount", "expense_amt", "expense", "debit"}),
+    "balance": frozenset({"balance"}),
+    "currency": frozenset({"currency"}),
+    "trade_no": frozenset({"trade_no", "voucher_reference"}),
+    "summary": frozenset({"summary", "remark"}),
+    "channel": frozenset({"channel"}),
 }
+# A hint allows a single question in an established region. It never assigns
+# a field or authorizes a vote, a remembered mapping or a model-only replay.
+_MODEL_CONFIRM_HEADINGS = {
+    "trade_time": re.compile(r"(?:本笔|本次|交易|业务|发生|交易发生)(?:日期时间|日期|时间|时点|时间戳)|(?:txn|trade|transaction)datetime"),
+    "time_part": re.compile(r"(?:本笔|本次|交易|业务|发生|交易发生)?(?:时点|时刻|时间补充|时分秒|时分)|(?:txn|trade|transaction)clock"),
+    "amount": re.compile(r"(?:本笔|本次|原币|实际|账面|记账|本方)?(?:交易)?(?:发生额|数额|金额)|(?:trade|transaction|txn)amt"),
+    "income_amt": re.compile(r"(?:本笔|本次|交易|本方)?(?:存入|入账|贷方|收入|转入)(?:发生)?(?:金额|数额|额)|(?:inflow|credit)amt"),
+    "expense_amt": re.compile(r"(?:本笔|本次|交易|本方)?(?:取出|出账|借方|支出|转出)(?:发生)?(?:金额|数额|额)|(?:outflow|debit)amt"),
+    "balance": re.compile(r"(?:账面|当前|本次|结存|本笔交易后|交易后)(?:账面)?余额|(?:ledger|book|current|account)balance"),
+    "currency": re.compile(r"(?:本笔|原币|交易|记账|资金|交易金额)?(?:币别|币种|货币)(?:名称|代码|代号|简称|码)?|(?:txn|trade|transaction)(?:currency|ccy)"),
+    "trade_no": re.compile(r"(?:本笔|银行|系统|记账|账务|业务|交易)?流水(?:编号|序列号|序号|标识|号|代码)?|(?:txn|trade|transaction)(?:id|no|serial)"),
+    "summary": re.compile(r".{0,16}(?:摘要|附言|附注|附记|用途|事由|备注|交易描述|交易内容|交易说明|memo|narrative|description)(?:信息|内容|说明|栏)?"),
+    "channel": re.compile(r".{0,16}(?:渠道|通道|办理方式|支付方式|结算方式|交易类别|业务类别|channel)(?:名称|类型|信息)?"),
+}
+
+
+def _model_confirm_headings(heading, profile):
+    """Only roles compatible with the raw heading and its exact declared scale."""
+    if profile not in STRUCTURE_PROFILES or table_source_roles.query_condition(heading):
+        return ()
+    base, factor, unit = _header_parts(heading, profile)
+    if unit != "元/默认基础单位":
+        # The legacy fallback folds punctuation in unregistered aliases.
+        # Do not treat malformed "(分]" or "(-分)" as an explicit scale.
+        text = unicodedata.normalize("NFKC", heading).strip()
+        parts = re.fullmatch(r"(.*?)\s*(?:\(([^()\[\]]+)\)|\[([^()\[\]]+)\])", text)
+        if not parts or factor is None:
+            return ()
+        declared = re.sub(r"^单位\s*:\s*", "", (parts[2] or parts[3]).strip())
+        if _unit_token(declared) != unit or _UNIT.get(unit) != factor:
+            return ()
+    return tuple(field for field, pattern in _MODEL_CONFIRM_HEADINGS.items()
+                 if (unit == "元/默认基础单位" or field in table_financial.MONEY_FIELDS) and pattern.fullmatch(base))
+
+
 # Own identity from a model only under a heading of exactly this shape: the own
 # side, an optional qualifier, then the account or the name itself.
 _MODEL_OWN_HEADINGS = {
@@ -7933,8 +7978,12 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
         index = column - 1
-        if field not in MODEL_COLUMN_FIELDS or not 0 <= index < len(headers) or not labels[index]:
+        if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("模型列用途超出本表区")
+        if field in _MODEL_CONFIRM_HEADINGS and (
+                basis != "manual_override" or field not in _model_confirm_headings(_text(headers[index]), profile)
+                or field == "trade_no" and query_owner):
+            raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
             raise ModelColumnError("模型列用途与规则已核的原列冲突")
         if any(item["index"] == index for items in candidates.values() for item in items):
@@ -7962,6 +8011,10 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
                               "basis": basis, "mapping_evidence_basis": basis}]
+        if field in {"trade_time", "time_part"}:
+            candidates[field][0].update(time_role=_source_time_role(base),
+                                        time_corroborates=base in _TIME_CORROBORATION_HEADERS,
+                                        zoned_time=profile in ZONED_PROFILES)
 
 
 def _mapping_basis(item):

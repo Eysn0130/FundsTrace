@@ -123,7 +123,8 @@ def admit(case_id, import_id, session, request, choices, revision):
                  if receipt not in {item["receipt_id"] for item in rejected}]
     _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])
     for entry in entries:
-        if entry["basis"] == CONFIRMED and entry["decision"].get("header_sha256"):
+        if (entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
+                and entry["decision"].get("header_sha256")):
             _remember(entry)
     for _receipt, staged in withdrawn:
         import_agreement.withdraw(staged.get("header_sha256"), staged["field"], staged["column"])
@@ -164,8 +165,17 @@ def _staged(case_id, import_id, session, choice, revision):
     scope = staged["scope"]
     if rows[0]["preview_revision"] != revision or scope["preview_revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
-    if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import.MODEL_COLUMN_FIELDS:
+    if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import._MODEL_COVERS:
         raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
+    if staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
+        from .decisions import import_columns
+
+        if not choice.confirmed_by_user:
+            raise ServiceError(422, "column_decision_unproven", "请在映射格确认这项建议后使用")
+        if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
+                or staged["proof"]["kind"] != "none"
+                or staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION):
+            raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
     if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] != import_agreement.PROOF_KIND):
         raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
     if staged["field"] == "direction" and not choice.rejected_by_user:

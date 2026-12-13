@@ -13,9 +13,10 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import logging
+import re
 import threading
 
-from ... import analysis_snapshot, db
+from ... import analysis_snapshot, db, table_financial, table_import
 from ..cases import ServiceError
 from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
@@ -34,16 +35,7 @@ NEW_COLUMN_SUGGESTED = "new_column_suggested"
 registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED}, kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
-_LEDGER_AMOUNTS = frozenset({"amount", "income_amt", "expense_amt", "income", "expense", "debit", "credit"})
-# A field is open in a region when no rule candidate covers it.
-_COVERS = {
-    "direction": frozenset({"direction", "income", "expense", "debit", "credit", "income_amt", "expense_amt",
-                            "payer_account", "payee_account", "payer_name", "payee_name"}),
-    "self_account": frozenset({"self_account", "self_card"}),
-    "self_name": frozenset({"self_name"}),
-    "counter_account": frozenset({"counter_account", "counter_card", "payer_account", "payee_account"}),
-    "counter_name": frozenset({"counter_name", "payer_name", "payee_name"}),
-}
+_LEDGER_AMOUNTS = table_import._MODEL_COVERS["amount"]
 # Direction and own identity are often given outside the columns (a declaration,
 # split amounts, the file name); they are asked only where rows lack them.
 _NEEDS = {"direction": frozenset({"missing_direction", "invalid_direction"}),
@@ -62,12 +54,10 @@ QUESTION_LIMIT = "question_limit"
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
 registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
-# An account or name answer whose column does not look like the field is not
-# offered (import_agreement.field_shape); the cell stays the user's choice. A
-# heading alias the rules lack usually takes such a column back.
+# An answer whose whole column does not fit is never offered.
 SHAPE_VETO = "answer_shape_mismatch"
 registry.register_reasons({SHAPE_VETO, import_proofs.DIRECTION_CONFLICT}, kind="improvable")
-# Fewer than five written rows, or the column could not be read back whole:
+# Too few values for this role, or the column could not be read back whole:
 # the shape cannot be told (coordinator, 2026-12-11: two codes, two classes).
 SHAPE_UNTOLD = "answer_shape_undecidable"
 registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
@@ -127,14 +117,21 @@ def _region_reasons(summary, regions, whole_file):
     return reasons
 
 
-def _open_fields(unique, reasons, present=frozenset()):
+def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     """Fields no rule column covers. `present` holds every field with any rule candidate:
     tied candidates stay with the rules and the user (the write entry refuses them too)."""
     held = {field for fields in unique.values() for field in fields}
-    if _LEDGER_TIME not in held or not held & _LEDGER_AMOUNTS:
+    if _LEDGER_TIME in held and held & _LEDGER_AMOUNTS:
+        possible = set(import_columns.FIELDS) | hints
+    elif held & _LEDGER_AMOUNTS and "missing_time" in reasons:
+        possible = hints & {"trade_time"}
+    elif _LEDGER_TIME in held and "missing_amount" in reasons:
+        possible = hints & {"amount"}
+    else:
         return []
-    return [field for field in import_columns.FIELDS
-            if not (held | present) & _COVERS[field] and (field not in _NEEDS or reasons & _NEEDS[field])]
+    return [field for field in import_columns.COLUMN_TARGETS
+            if field in possible and not (held | present) & table_import._MODEL_COVERS[field]
+            and (field not in _NEEDS or reasons & _NEEDS[field])]
 
 
 def _present_fields(summary):
@@ -271,17 +268,27 @@ def _layout(case_id, import_id, preview):
     documents = {doc["member_path"]: doc for doc in summary.get("documents", ())}
     open_cells = []
     for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1])):
-        fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()))
-        if not fields:
-            continue
         member, header = key
         document = documents[member]
         labels = document.get("region_columns", {}).get(str(header))
         if not isinstance(labels, list):
             labels = document["columns"]
         targets = [n for n in range(1, len(labels) + 1) if n not in reserved.get(key, {})]
-        if targets:
-            open_cells.append((key, fields, targets))
+        if not targets:
+            continue
+        # Complete ledgers often have dozens of unrelated metadata columns.
+        # A missing optional field opens only the physical columns with a
+        # relevant heading. Never read the source on this request path.
+        hints = {n: table_import._model_confirm_headings(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
+                 for n in targets}
+        fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
+                              hints={field for names in hints.values() for field in names})
+        if not fields:
+            continue
+        askable = set(fields) - RULE_ONLY_FIELDS
+        if not askable.intersection(import_columns.FIELDS):
+            targets = [n for n in targets if askable.intersection(hints[n])]
+        open_cells.append((key, fields, targets))
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
@@ -312,7 +319,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
                        for field in fields if field in RULE_ONLY_FIELDS)
         fields = tuple(field for field in fields if field not in RULE_ONLY_FIELDS)
-        if not fields:
+        if not fields or not targets:
             continue
         room = MAX_ITEMS - len(asks)
         skipped.extend((prefix + f"c{n}", (member, header, f"C{n}"), QUESTION_LIMIT) for n in targets[room:])
@@ -362,7 +369,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return RULE_ONLY
         return Evidence(binding, asked.sha256)
 
-    # The answer column's shape (account and name fields), judged when the answer
+    # The answer column's shape, judged when the answer
     # is in and before adoption: reading the whole region back can take as long
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
@@ -444,7 +451,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if proof.kind != import_proofs.NONE:
                 decision = replace(decision, payload={**decision.payload, "proof": {
                     "kind": proof.kind, "version": proof.version, "counts": proof.counts}})
-        if field in import_agreement.SHAPED:
+        if field in table_import._MODEL_CONFIRM_HEADINGS:
+            region = _whole_region(case_id, import_id, scope)
+            shapes[column] = ("stale" if region is None else "too_few" if not region
+                              else _field_shape(field, column, region, policy))
+        elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
         return decision
@@ -461,7 +472,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return NEW_COLUMN_SUGGESTED
         if field in RULE_ONLY_FIELDS:
             return RULE_ONLY
-        if field in import_agreement.SHAPED:
+        if field in import_agreement.SHAPED or field in table_import._MODEL_CONFIRM_HEADINGS:
             # Judged in `answer`; a column it did not judge is not offered.
             shape = shapes.get(column)
             if shape == "stale":
@@ -471,7 +482,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if shape != "fits":
                 return SHAPE_UNTOLD
         header = _header_digest(headings)
-        # A review vote never proves a column. No v2 question has an
+        # A review vote never proves a column. No physical-column question has an
         # independent admission calibration. Even whole-column proof here
         # is supporting evidence for the person deciding in the preview.
         staged = {
@@ -508,8 +519,8 @@ def _region_binding(case_id, import_id, scope):
                                            "region_last_row")}}
 
 
-def _whole_column(case_id, import_id, scope, column):
-    """The answer column's ledger cells over the whole region, read back from the retained original;
+def _whole_region(case_id, import_id, scope):
+    """The ledger cells over the whole region, read back from the retained original;
     None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
     row unknown, past the evidence read's cell limit, or the original gone): the shape cannot be told
     from a sample, so the answer is then not offered."""
@@ -524,7 +535,87 @@ def _whole_column(case_id, import_id, scope, column):
         return None if refused.args[:1] == ("stale",) else ()
     except ValueError:
         return ()
-    return region.cells.get(column, ())
+    return region
+
+
+def _whole_column(case_id, import_id, scope, column):
+    region = _whole_region(case_id, import_id, scope)
+    return region.cells.get(column, ()) if region else region
+
+
+def _field_shape(field, column, region, profile):
+    """Veto an incompatible suggestion before it can reach a mapping cell.
+
+    The model never supplies a unit, a value, a direction or a replacement
+    for another role. The ordinary parser checks the complete mapping again
+    on the user's repreview, including documentary units and row conflicts.
+    """
+    heading = region.headings.get(column, "")
+    if (column in region.decided or field not in table_import._model_confirm_headings(heading, profile)
+            or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
+        return "misfits"
+    cells = region.cells.get(column, ())
+    if not any(text and text.strip() for text in cells):
+        return "too_few"
+    if field in {"summary", "channel", "trade_no"}:
+        # Empty optional cells are allowed, but never a missing physical
+        # cell or the text of a formula in place of its stored result.
+        return "fits" if all(text is not None and not text.lstrip().startswith("=") for text in cells) else "misfits"
+    if field == "currency":
+        # A second, still unassigned currency statement is evidence too.
+        # Never silence a conflict by binding just the model's preference.
+        currencies = [n for n, label in region.headings.items() if n != column
+                      and "currency" in table_import._model_confirm_headings(label, profile)]
+    if field in table_financial.MONEY_FIELDS:
+        _, factor, unit = table_import._header_parts(heading, profile)
+        money = {"index": 0, "factor": factor, "unit": unit,
+                 "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}
+        units = [n for n, role in region.decided.items() if role == field + "_unit"]
+        candidates = {field: [money], field + "_unit": [{"index": n + 1} for n in range(len(units))]}
+    dates = [n for n, role in region.decided.items() if role == "trade_time"]
+    opposite = {"income_amt": "expense_amt", "expense_amt": "income_amt"}.get(field)
+    other = [n for n, role in region.decided.items() if role == opposite]
+    flags = [n for n, role in region.decided.items() if role == "direction"]
+    if (field == "time_part" and len(dates) != 1) or (opposite and len(other) != 1):
+        return "misfits"
+    for i, cell in enumerate(cells):
+        if cell is None:
+            return "misfits"
+        text = cell.strip()
+        if field == "currency":
+            currency = table_import._source_currency(text) if text else "CNY"
+            if currency not in table_import._ISO_CURRENCIES or any(
+                    table_import._source_currency(peer.strip()) != currency
+                    for n in currencies if (peer := region.cells[n][i]) and peer.strip()):
+                return "misfits"
+        elif not text:
+            continue
+        elif field == "trade_time":
+            if table_import._time(text) is None:
+                return "misfits"
+        elif field == "time_part":
+            date = region.cells[dates[0]][i]
+            if not (table_import._date_only(date) and table_import._time(date) and table_financial.clock(text)):
+                return "misfits"
+        elif field in table_financial.MONEY_FIELDS:
+            current = money
+            if units:
+                resolved, issues = table_import._financial_candidates(
+                    [text, *(region.cells[n][i] for n in units)], candidates)
+                if issues:
+                    return "misfits"
+                current = resolved[field][0]
+            amount, error = table_import._money(text, current)
+            if error or amount is None or re.fullmatch(r"\d{8,}", table_import._enum(text)):
+                return "misfits"
+            if opposite and amount:
+                # Never infer a sign convention or replace a written direction.
+                peer, error = table_import._money(region.cells[other[0]][i], {"factor": 1})
+                expected = table_import._IN if field == "income_amt" else table_import._OUT
+                if (amount < 0 or error or peer or any(table_import._enum(region.cells[n][i]) not in expected
+                                                      for n in flags if region.cells[n][i])):
+                    return "misfits"
+    return "fits"
 
 
 def _stage(case_id, import_id, revision, position, staged):
@@ -586,13 +677,16 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         if region not in remembered:
             prefix = position.rsplit(":", 1)[0]
             remembered[region] = {
-                field: n for field in scope["fields"]
+                field: n for field in scope["fields"] if field in table_import.MODEL_COLUMN_FIELDS
                 if (n := _remembered(case_id, import_id, revision, f"{prefix}:{field}", field, scope, headings))
             }
         known = remembered[region]
         column = int(code[1:])
         fields = tuple(field for field in scope["fields"] if field not in known)
         if column in known.values() or not fields:
+            continue
+        if (known and not set(fields).intersection(import_columns.FIELDS)
+                and not set(fields).intersection(table_import._model_confirm_headings(headings[column], policy))):
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
