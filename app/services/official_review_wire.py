@@ -282,10 +282,15 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
     slot = "messages" if is_chat else "input"
     opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
     body = {**approved, slot: [opening, *approved[slot][1:]]}
-    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens"}):
+    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
+    if is_chat and body.get("tools"):
+        # The gate binds exactly one call and its evidence to each turn.
+        # Ask llama-server for that shape, and still reject parallel replies.
+        body["parallel_tool_calls"] = False
+        added.append("parallel_tool_calls")
     if answer_budget is not None:
         # Keep the same local context allowance as the thinking experiment.
         # Do not send a reasoning budget in non-thinking mode.
@@ -318,7 +323,9 @@ def without_reasoning(raw):
     """
     frames = []
     for line in raw.splitlines():
-        if not line.strip():
+        # llama-server sends an empty SSE comment while a long turn runs.
+        # It carries no response, tool argument, model identity or completion.
+        if not line.strip() or line == b":":
             continue
         if not line.startswith(b"data:"):
             raise ValueError("Invalid chat stream")
@@ -341,7 +348,9 @@ def _chat_terminal(raw):
     # recheck model, and at least one frame must name it.
     done = named = False
     for line in raw.splitlines():
-        if not line.strip():
+        # llama-server sends an empty SSE comment while a long turn runs.
+        # It carries no response, tool argument, model identity or completion.
+        if not line.strip() or line == b":":
             continue
         if done or not line.startswith(b"data:"):
             raise ValueError("Invalid chat stream")
