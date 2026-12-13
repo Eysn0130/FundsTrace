@@ -382,7 +382,7 @@ _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account
 # reissue) is not this transfer's: not read when 原 stands between the label and the previous separator
 # (second external review of 2026-12-10, item 5; advisor review of c017792).
 _NAMED_SERIAL = re.compile(rf"(付款|收款)(?:银行|行|方|人)?(?:交易)?流水号?\.?[\s:#]*{_NUMBER}")
-_CLAUSE_BREAKS = re.compile(r"[;,，。、\n]")
+_CLAUSE_BREAKS = re.compile(r"[;；,，。、\n]")
 # An ordinal of the transfer (第1期, 第二笔, 3期; not 共2期, nor 第三方): two records naming one order but different
 # ordinals are two payments of it (item 4). Never evidence for a pair.
 _ORDINAL = ("ordinal",)
@@ -1517,31 +1517,35 @@ def _cells(payer, payee):
     return cells
 
 
-# Only a single identifier, never a nested status, timestamp or other key/value.
-_INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(?:号|编号)?\s*:\s*([\w-]+)")
+_INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(号|编号)?\s*[:：]\s*(.+)")
+_INSTRUCTION_STATE = re.compile(r"(?:状态|进度|时间|结果|备注).*|(?:已|未|正在|待)?(?:受理|提交|执行|完成|处理|结算|支付|确认|成功|失败|撤销|退回|拒绝)中?")
 
 
 def _instruction_conflict(payer, payee):
-    """Current instructions can contradict a proposed pair, never identify it on their own.
+    """Compare like declarations, never a processing state with an instruction ID.
 
-    A receipt may explicitly give this payment's payer-bank serial, even
-    when the named line is absent from an excerpt (and vice versa). Do not
-    compare an original transaction's serial on a refund or a reissue.
+    The bank may name this transfer's other serial even when that row
+    is missing from the excerpt. A refund's original serial is not it.
     """
     instructions = []
     for row, other, role in ((payer, payee, "收款"), (payee, payer, "付款")):
-        stated = set()
-        for clause in _CLAUSE_BREAKS.split(_fold_text(row.get("summary"))):
+        numbers, labels = set(), set()
+        for clause in _CLAUSE_BREAKS.split(row.get("summary") or ""):
             text = clause.strip()
             if match := _INSTRUCTION.fullmatch(text):
-                stated.add(match[1])
+                kind, value = match.groups()
+                if kind:
+                    # Keep the complete number as written, including case and separators.
+                    numbers.add(value)
+                elif re.fullmatch(r"[\w-]+", value) and not _INSTRUCTION_STATE.fullmatch(value):
+                    labels.add(value)
             if text.startswith(("本次", "本笔")):
-                match = _NAMED_SERIAL.fullmatch(text[2:].strip())
+                match = _NAMED_SERIAL.fullmatch(_fold_text(text[2:].strip()))
                 serial = _plain_serial(other)
                 if match and match[1] == role and serial and match[2] != _fold_text(serial):
                     return True
-        instructions.append(stated)
-    return all(instructions) and instructions[0] != instructions[1]
+        instructions.append((numbers, labels))
+    return any(a and b and a != b for a, b in zip(*instructions))
 
 
 def _silent(payer, payee):
