@@ -132,7 +132,7 @@ The colored `import-file-type-txt.svg`, `import-file-type-tsv.svg`, `import-file
 
 ## Embedded DeepSeek Harness settings runtime
 
-The FundsTrace desktop settings runtime uses the upstream DeepSeek Harness 0.2.2-rc.5 distribution. The target's original package files and third-party license files are retained in `resources/harness-runtime`. The matching Node 24.21.0 runtime retains its license in `resources/harness-node/LICENSE`. The settings category icons `sun.svg`, `messages.svg` and `keyboard.svg` are Tabler Icons v3.35.0, covered by `static/ui-icons/LICENSE`. The browser shortcut adapter in `static/conversation-shortcuts.js` includes the upstream shortcut configuration notice. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+The FundsTrace desktop settings runtime uses the upstream DeepSeek Harness 0.2.3-alpha.4 distribution. The target's original package files and third-party license files are retained in `resources/harness-runtime`. The matching Node 24.21.0 runtime retains its license in `resources/harness-node/LICENSE`. The settings category icons `sun.svg`, `messages.svg` and `keyboard.svg` are Tabler Icons v3.35.0, covered by `static/ui-icons/LICENSE`. The browser shortcut adapter in `static/conversation-shortcuts.js` includes the upstream shortcut configuration notice. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 ## Source-only Agent workbench preview
 
