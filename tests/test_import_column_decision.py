@@ -479,3 +479,21 @@ def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make
     assert current["planned"] is True and current["pending"] == 0 and current["questions"] == []
     assert [(d["field"], d["column"]) for d in current["decisions"]] == [("direction", 3)]
     assert seen == []
+
+
+def test_remembered_direction_is_checked_against_the_new_original(client, make_case, models):
+    seen, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status()
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    other = make_case("SYN different column under same title")
+    changed = OPEN_DIRECTION + "2026-01-01 10:09:00,4.00,20260821,SYN-A,SYN-E\n".encode()
+    later = preview(client, other, changed)
+    assert import_queue.settle(client.app, 10)
+    assert not [item for item in staged(client, other, later).json()["decisions"] if item["field"] == "direction"]
+    assert attempts(other)["c3"] == ("undecided", "answer_shape_mismatch")
+    assert any(asked_column(text) == "C3" for _, text in seen)
+    assert "direction" not in later["mapping"]

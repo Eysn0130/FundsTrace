@@ -59,10 +59,10 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 # Review votes are recorded, not adopted, until measured on held-out material.
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
-# Frozen 0.75 routing gate: 61/61 direction columns on held-out layouts
+# Before whole-column checks: 61/61 direction labels on held-out layouts
 # (60 strong agreements and one weak agreement confirmed independently).
 # Only one weak positive: no eligibility for automatic adoption.
-DIRECTION_HINT_VERSION = "direction-confirm-v1"
+DIRECTION_HINT_VERSION = "direction-confirm-v2"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -401,10 +401,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
 
-    def answered(provider, evidence):
-        def active():
-            return not service._cancelled_now(item) and _live(case_id, import_id, revision)
+    def active():
+        return not service._cancelled_now(item) and _live(case_id, import_id, revision)
 
+    def answered(provider, evidence):
         decision = import_columns.answer(provider, asked, active=active)
         if isinstance(decision, str) or evidence.binding["review"] == "none":
             return decision
@@ -472,6 +472,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return decision
         if field not in scope["fields"] or column != target_column:
             return "column_already_decided"
+        if field == "direction" and decision.gate.passed:
+            # Weak matches have already passed the stricter paired-marker
+            # check. A strong agreement can also describe a one-sided file.
+            cells = _whole_column(case_id, import_id, scope, column)
+            if cells is None or not active():
+                return "stale"
+            if not _flag_shape(cells, require_pair=False):
+                return SHAPE_VETO if cells else SHAPE_UNTOLD
         if (field == "direction" and column in asked.open_columns
                 and import_proofs.direction_heading(headings[column])):
             try:
@@ -586,13 +594,32 @@ def _whole_column(case_id, import_id, scope, column):
     return region.cells.get(column, ()) if region else region
 
 
-def _flag_shape(cells):
-    """A pair of short markers, with both directions represented in the same alphabet."""
+_DIRECTION_MARKERS = (
+    {"入", "出"}, {"进", "出"}, {"收", "支"}, {"收入", "支出"}, {"收", "付"},
+    {"入账", "出账"}, {"转入", "转出"}, {"收款", "付款"}, {"收方", "付方"},
+    {"存入", "支取"}, {"存现", "取现"}, {"存款", "取款"}, {"进账", "出账"},
+    {"借", "贷"}, {"借方", "贷方"}, {"借记", "贷记"}, {"c", "d"}, {"j", "d"},
+    {"cr", "dr"}, {"crdt", "dbit"}, {"credit", "debit"}, {"in", "out"}, {"income", "expense"},
+)
+
+
+def _flag_shape(cells, *, require_pair=True):
+    """Check one marker vocabulary without assigning a polarity to its codes."""
     if not cells or any(not isinstance(value, str) or not value.strip() for value in cells):
         return False
     symbols = {table_import._enum(value) for value in cells}
-    return symbols in ({"入", "出"}, {"进", "出"}, {"收入", "支出"}, {"收", "付"},
-                       {"借", "贷"}, {"c", "d"}, {"j", "d"}, {"cr", "dr"}, {"in", "out"})
+    if require_pair and len(symbols) != 2:
+        return False
+    if any(symbols <= pair for pair in _DIRECTION_MARKERS):
+        return True
+    # Some original cells carry both a code and the printed direction.
+    # Never treat an arbitrary binary column or a reused code as a flag.
+    if len(symbols) != 2:
+        return False
+    coded = [re.fullmatch(r"([a-z0-9]{1,3})([-:])([一-鿿]{1,2})", value) for value in symbols]
+    left, right = coded
+    return bool(left and right and left[1] != right[1] and left[2] == right[2]
+                and {left[3], right[3]} in _DIRECTION_MARKERS)
 
 
 def _field_shape(field, column, region, profile):
@@ -697,6 +724,9 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
     # The same heading row, but a column a rule now decides is the rule's.
     if (column not in headings or column in scope["decided"]
             or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
+        return None
+    if field == "direction" and not _flag_shape(
+            _whole_column(case_id, import_id, scope, column), require_pair=False):
         return None
     if not _live(case_id, import_id, revision):
         return column

@@ -292,3 +292,29 @@ def test_only_the_whole_marker_column_can_be_suggested_after_a_weak_match(
         assert not result["decisions"]
     assert "direction" not in view["mapping"]
     assert not db.q_raw("select 1 from flows where case_id=?", [case])
+
+
+@pytest.mark.parametrize("tail,allowed", [("D", True), ("J", True), ("20260821", False), ("", False), ("支", False)])
+def test_strong_direction_agreement_checks_even_unsampled_rows(client, make_case, runtime, tail, allowed):
+    provider = Answers({"d1-2b": ("direction", .98), "d3-nano": ("direction", .99)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION.replace(b"4.00,D,", f"4.00,{tail},".encode()))
+    assert import_queue.settle(client.app, 15)
+    result = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                        params={"revision": view["ready_evidence"]["revision"]}).raise_for_status().json()
+    assert bool(result["decisions"]) is allowed
+    assert not provider.prompts
+    assert "direction" not in view["mapping"]
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])
+
+
+@pytest.mark.parametrize("cells, permitted", [
+    (("取款", "存款"), True), (("收", "支"), True), (("D:借", "C:贷"), True),
+    (("1-借", "2-贷", "1-借"), True), (("A-收入", "B-支出"), True),
+    (("A-收入", "A-支出"), False), (("A-收入", "B:支出"), False),
+    (("A-收入", "B-支出", "未处理"), False), (("0", "1"), False),
+    (("支出", "贷"), False), (("D:借", "C:贷", ""), False),
+])
+def test_direction_shape_needs_one_consistent_codebook(cells, permitted):
+    assert import_queue._flag_shape(cells) is permitted
