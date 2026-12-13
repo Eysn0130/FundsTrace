@@ -16,7 +16,7 @@ export async function seedDefaults(home, service) {
   let seeded = false;
   for (const seed of SEEDS) {
     const marker = path.join(home, seed.marker);
-    if (await access(marker).then(() => true, () => false)) continue;
+    if (await exists(marker)) continue;
     // The value first, read back; the marker only once it holds (a start interrupted in between seeds again).
     let field = (await service.read())?.fields?.[seed.id];
     if (!field) throw Error('Missing setting ' + seed.id);
@@ -38,8 +38,11 @@ export async function seedDefaults(home, service) {
 // old layer (permission, session log) is the user's: FundsTrace's default for it is not written over it.
 export const MIGRATION_MARKER = 'fundstrace-migrated-rc5';
 const UNVERIFIED = 'fundstrace-migrated-rc5-unverified';
+async function exists(file) {
+  try { await access(file); return true; }
+  catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
+}
 export async function migrateLegacySettings({legacyHome, settingsHome}) {
-  const exists = file => access(file).then(() => true, () => false);
   const marker = path.join(settingsHome, MIGRATION_MARKER);
   if (await exists(marker)) return 'done before';
   const source = path.join(legacyHome, 'dsh', 'profiles', 'web');
@@ -57,7 +60,10 @@ export async function migrateLegacySettings({legacyHome, settingsHome}) {
     await cp(path.join(legacyHome, 'agents'), path.join(settingsHome, 'agents'), {recursive: true, force: false, errorOnExist: false, verbatimSymlinks: true}).catch(error => { if (error?.code !== 'ENOENT') throw error; });
     // Earlier users keep the permission they had: FundsTrace's 完全权限 default is for new installs only. The session
     // log default (off) is skipped only when the old layer sets it explicitly.
-    const patch = await readFile(path.join(incoming, 'cordis.patch.yml'), 'utf8').catch(() => '');
+    const patch = await readFile(path.join(incoming, 'cordis.patch.yml'), 'utf8').catch(error => {
+      if (error?.code === 'ENOENT') return '';
+      throw error;
+    });
     const entry = id => (patch.split(/^(?=- )/m).find(block => new RegExp('^- id: ["\']?' + id + '["\']?\\s*$', 'm').test(block)) || '');
     const seeds = ['fundstrace-defaults-v2'];
     if (/^\s+enabled:\s*(true|false)\s*$/m.test(entry('session-log-deepseek'))) seeds.push('fundstrace-defaults-v3');
@@ -72,7 +78,7 @@ export async function migrateLegacySettings({legacyHome, settingsHome}) {
   return result;
 }
 
-const seededIn = async home => (await Promise.all(SEEDS.map(seed => access(path.join(home, seed.marker)).then(() => true, () => false)))).every(Boolean);
+const seededIn = async home => (await Promise.all(SEEDS.map(seed => exists(path.join(home, seed.marker))))).every(Boolean);
 
 // The settings Host runs on demand: started by the settings page (or a case before the defaults exist) and stopped
 // after it has been idle for idleMs. settingsHome is its home folder (homeFor in host.mjs, same identity).

@@ -616,8 +616,7 @@ else {
           const { workbenchSettings, SETTINGS_IDENTITY, migrateLegacySettings } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
           // Settings, keys and agents of installed versions before 0.2.1 (userData/agent-harness) are carried over once.
           if (app.isPackaged) await migrateLegacySettings({legacyHome:path.join(app.getPath('userData'), 'agent-harness'),
-            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)})
-            .catch(error => console.warn('[agent-workbench] earlier settings not carried over:', error?.message));
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
             settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
           origin = agentGateway.origin;

@@ -128,3 +128,20 @@ test('a transient failure cannot replace the migrated profile or reset its permi
     }
   } finally { await settings.dispose(); }
 });
+
+test('a failed migration cannot mark an old profile as a new installation', async t => {
+  const { migrateLegacySettings, MIGRATION_MARKER } = await load();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-migration-retry-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const legacyHome=path.join(root,'prior'), settingsHome=path.join(root,'current');
+  const patch = path.join('dsh','profiles','web','cordis.patch.yml');
+  fs.mkdirSync(path.join(legacyHome,patch), {recursive:true});
+  await assert.rejects(migrateLegacySettings({legacyHome,settingsHome}));
+  assert.equal(fs.existsSync(path.join(settingsHome,MIGRATION_MARKER)),false);
+  assert.equal(fs.existsSync(path.join(settingsHome,'dsh','profiles','web')),false);
+  fs.rmdirSync(path.join(legacyHome,patch));
+  fs.writeFileSync(path.join(legacyHome,patch),'permission: workspace-write\n');
+  assert.equal(await migrateLegacySettings({legacyHome,settingsHome}),'carried over');
+  assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),'permission: workspace-write\n');
+  assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
+});
