@@ -2752,6 +2752,10 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                             member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
+            if (is_table and not layout and overrides and chosen_mapping
+                    and table_import.query_holder_requires_region(
+                        parsed[0].attrs.get("table_plan") or {}, columns, chosen_mapping, profile)):
+                raise ServiceError(422, "invalid_mapping", "查询条件中的户名须按表区核对，不能整份文件改选")
             if (reference_trial is not None and not (reference_rule and expected_numbers is not None)
                     and parsed[5]["accepted"] <= reference_trial["previous_accepted"]):
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")

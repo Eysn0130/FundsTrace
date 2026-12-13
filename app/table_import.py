@@ -7114,6 +7114,10 @@ def _holder_name_column(headers, candidates, profile, region_rows):
     if len(direct or query) != 1 or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names):
         return
     [index] = direct or query
+    # A narrower vocabulary must not turn an unresolved v3 tie into a
+    # unique holder or replace an explicitly labelled name with a query.
+    if any(i != index and _ORDINARY_ROLES.get(_norm(name)) == "self_name" for i, name in enumerate(names)):
+        return
     # The owner has to come from this region's own account or card, not a
     # query, an unqualified number, the file name or another table.
     own = [item["index"] for field in ("self_account", "self_card") for item in candidates.get(field, ())
@@ -9149,6 +9153,26 @@ def directional_money_source_role(heading):
 def _mapping_headers(columns, profile):
     headers = [label.removesuffix(f" [列{index + 1}]") for index, label in enumerate(columns)]
     return headers if _columns(headers, profile) == columns else columns
+
+
+def query_holder_requires_region(plan, columns, mapping, profile):
+    """A whole-file choice must not turn query subjects in other regions into holders."""
+    column = mapping.get("self_name")
+    if not column or column not in columns:
+        return False
+    heading = _mapping_headers(columns, profile)[columns.index(column)]
+    if unicodedata.normalize("NFKC", heading) not in QUERY_NAME_HEADERS:
+        return False
+    # A proven holder echoed by another field's edit is not a new selection.
+    if not any(item["field"] == "self_name" and item["basis"] == "manual_override"
+               for item in plan.get("mapping_evidence", ())):
+        return False
+    documents = plan.get("documents", ())
+    if len(documents) != 1:
+        return True
+    [document] = documents
+    return (len(document.get("header_rows", ())) != 1 or bool(document.get("tier_parent_rows"))
+            or bool(document.get("upper_header_row")))
 
 
 def stored_counter_bank_name_columns(columns, profile):

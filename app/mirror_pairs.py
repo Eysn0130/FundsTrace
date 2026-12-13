@@ -1517,7 +1517,8 @@ def _cells(payer, payee):
     return cells
 
 
-_INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(?:号|编号)?\s*[:：]\s*(\S+)")
+# Only a single identifier, never a nested status, timestamp or other key/value.
+_INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(?:号|编号)?\s*:\s*([\w-]+)")
 
 
 def _instruction_conflict(payer, payee):

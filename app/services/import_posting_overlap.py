@@ -364,7 +364,7 @@ def _registered_readings(session):
     saved = request.get("_readings") if isinstance(request.get("_readings"), dict) else {}
     readings = {}
     version = saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY))
-    if version in (1, 2, structure.VERSION):
+    if type(version) is int and 1 <= version <= len(structure.POLICIES):
         readings[structure.RECEIPT_KEY] = structure.POLICIES[version - 1]
     if saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY)) == table.CELL_READING_VERSION:
         readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(table.CELL_READING_VERSION)
@@ -396,8 +396,10 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
         readings = _registered_readings(session)
     structure = table.table_structure_reading
     reading = structure.structured(readings)
-    if reading and readings[structure.RECEIPT_KEY] != structure.POLICY:
-        reading = 2  # The v1 and v2 header roles were the same.
+    if reading:
+        version = structure.POLICIES.index(readings[structure.RECEIPT_KEY]) + 1
+        # v1 and v2 shared a header vocabulary. Later readings added distinct roles.
+        reading = structure.session_reading(max(version, 2))
     try:
         # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \

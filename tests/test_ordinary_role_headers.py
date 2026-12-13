@@ -630,3 +630,71 @@ def test_two_pending_regions_cannot_change_each_other_through_a_whole_file_mappi
     assert [(item["cells"], item["manual_choice"]) for item in document["pending_mapping"]] == [
         ([{"row": 1, "column": 6, "value": first[5]}], False),
         ([{"row": 3, "column": 1, "value": second[0]}], False)]
+
+
+@pytest.mark.parametrize("workbook", [False, True])
+def test_query_subject_selection_cannot_spread_to_a_second_region(client, make_case, workbook):
+    cid = make_case("SYN repeated query label")
+    head = [*HEAD[:5], "姓名(查询条件)", HEAD[6]]
+    later = ["2041-01-02 10:03:04", ROW[1], ROW[2], "贷", "13.50", "合成丙", ROW[6]]
+    if workbook:
+        raw = workbook_bytes([("合成表一", [head, ROW]), ("合成表二", [head, later])])
+        view = preview(client, cid, raw, "synthetic.xlsx")
+    else:
+        view = preview(client, cid, lines(head, ROW, head, later))
+    pending = [item for doc in view["table_summary"]["documents"] for item in doc["pending_mapping"]]
+    assert len(pending) == 2 and all(not item["manual_choice"] for item in pending)
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    mapping = {**view["mapping"], "self_name": head[5]}
+    rejected = client.post(path + "/preview", json={"mode": view["mode"], "mapping": mapping,
+                           "ready_revision": view["ready_evidence"]["revision"]})
+    assert rejected.status_code == 422
+    assert _commit(client, cid, view)["result"]["ok"] == 2
+    items = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert sorted((r["amount"], r["payer_name"] or "", r["payee_name"] or "") for r in items) == [
+        ("10.01", "", "合成乙"), ("13.50", "合成乙", "")]
+
+
+def test_overlapping_import_uses_registered_v3_roles(client, make_case, monkeypatch):
+    from app.services import import_posting_overlap as overlap
+
+    cid = make_case("SYN v3 overlap")
+    head = ["交易时间", "本人账号", "对方账号", "进出标识", "交易金额", "余额", "摘要", "交易流水号", "未映射编号"]
+    first = [*ROW[:5], "1000.00", "合成交易", "REF-9901", "序列-001"]
+    second = ["2041-01-01 10:00:00", *first[1:4], "15.10", "984.90", "合成交易", "REF-9902", "序列-002"]
+    policy = "table-structure-reading-v3"
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "holder_names", lambda: False)
+        old.setattr(table_structure_reading, "POLICY", policy)
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 11)
+        old.setitem(imports._READING_GATES, "table_structure", (3, table_structure_reading.REPREVIEW))
+        view = preview(client, cid, lines(head, first), "old.csv")
+        assert _commit(client, cid, view)["result"]["readings"]["table_structure"] == policy
+    seen = []
+    original_rows = overlap._original_rows
+
+    def observe(session, *args, **kwargs):
+        originals = original_rows(session, *args, **kwargs)
+        if session.get("import_id") == view["import_id"]:
+            seen.extend(set(row[10]) for row in originals.values())
+        return originals
+
+    monkeypatch.setattr(overlap, "_original_rows", observe)
+    later = preview(client, cid, lines(head, first, second), "later.csv")
+    assert _commit(client, cid, later)["stage"] == "done"
+    assert seen and all({1, 3} <= mapped for mapped in seen)
+    saved = {"request_json": json.dumps({"_readings": {"table_structure": 3}})}
+    assert overlap._registered_readings(saved)["table_structure"] == policy
+
+
+@pytest.mark.parametrize("order", [("本人户名", "账户中文名"), ("账户中文名", "本人户名")])
+def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, order):
+    cid = make_case("SYN competing owner names")
+    head = [*HEAD[:5], HEAD[6], *order]
+    raw = lines(head, [*ROW[:5], ROW[6], "合成甲", "合成丙"])
+    view = preview(client, cid, raw)
+    assert "self_name" not in view["mapping"]
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert written["amount"] == "10.01" and not written["payer_name"]
+    assert written["payee_name"] == ROW[6]

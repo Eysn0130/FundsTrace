@@ -8,6 +8,9 @@ from test_mirror_second_review import A, B, DAY, Z, book, row, state
 
 @pytest.mark.parametrize("paid,received,fold", [
     ("本次付款指令：桂花", "本次付款指令：荷花", False),
+    ("本次付款指令编号：桂花", "本次付款指令编号：荷花", False),
+    ("本次付款指令：状态=已受理", "本次付款指令：状态=已完成", True),
+    ("本次付款指令：状态：受理", "本次付款指令：状态：成功", True),
     ("本次付款指令：桂花", "本次付款指令：桂花", True),
     ("", "本次付款行交易流水号 SYN-903", False),
     ("本次收款行交易流水号 SYN-903", "", False),
