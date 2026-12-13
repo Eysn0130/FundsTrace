@@ -39,10 +39,6 @@ windows = pytest.mark.skipif(not (FILES and NODE) or sys.platform != "win32",
 WAIT = 10 if sys.platform == "darwin" else 20
 
 
-@pytest.fixture(autouse=True)
-def windows_review_switched_on(monkeypatch):
-    """The Windows container ships switched off. These checks are its evidence, so they switch it on."""
-    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
 ONE_PAGE = gate.ONE_PAGE
 ROWS = ["timer", "llm", "session-projection", "session", "session-data-persisted", "system-prompt", "tools",
         "tool-registry-native", "agent", "agent-loop", "agent-default-model", "llm-pi-ai", "mcp-fundstrace",
@@ -382,9 +378,12 @@ def test_support_files_in_the_repository_are_the_registered_ones():
         assert sha256((PROFILE.parent / name).read_bytes()).hexdigest() == digest
 
 
-def test_windows_review_ships_switched_off():
-    # Read from the source: the fixture above switches the loaded module on.
-    assert re.findall(r"^WINDOWS_REVIEW = (\w+)$", Path(host.__file__).read_text(), re.M) == ["False"]
+def test_nonrelease_windows_review_requires_isolated_qa_artifact():
+    assert host.WINDOWS_REVIEW is True
+    workflow = (ROOT / ".github/workflows/windows-candidate.yml").read_text()
+    assert "name: fundstrace-nonrelease-review-qa-" in workflow
+    assert "name: fundstrace-windows-x64-candidate-" not in workflow
+    assert 'raise SystemExit("Review isolation QA builds cannot be released")' in workflow
 
 
 @windows

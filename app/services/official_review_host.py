@@ -143,9 +143,9 @@ class LocalOfficialReviewHost:
 
 UNAVAILABLE = "review_isolation_unavailable"
 _SECONDS = 90
-# The Windows container stays switched off until its zero-egress evidence has been
-# taken as a standard user and reviewed. One commit of its own turns it on.
-WINDOWS_REVIEW = False
+# Non-release QA branch only. The workflow blocks release transfers and uses a
+# separate artifact name. The release branch remains off pending interactive W2.
+WINDOWS_REVIEW = True
 # Inside the Windows container: the module loaders keep paths as given, and the
 # support module answers the realpath calls the container token is refused.
 _NODE_FLAGS = ("--preserve-symlinks", "--preserve-symlinks-main", "--import")

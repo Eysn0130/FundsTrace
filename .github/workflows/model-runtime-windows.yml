@@ -204,7 +204,7 @@ jobs:
               $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.event -ne 'workflow_dispatch' -or
               $run.conclusion -ne 'success' -or $run.head_sha -cne $env:GITHUB_SHA) { throw 'Unexpected candidate' }
           $dir = Join-Path $env:RUNNER_TEMP 'tested-installer'
-          gh run download $env:CANDIDATE_RUN -n "fundstrace-windows-x64-candidate-$env:CANDIDATE_RUN" -D $dir
+          gh run download $env:CANDIDATE_RUN -n "fundstrace-nonrelease-review-qa-$env:CANDIDATE_RUN" -D $dir
           if ($LASTEXITCODE) { throw 'Download failed' }
           $version = (Get-Content -Raw desktop/package.json | ConvertFrom-Json).version
           if ($version -notmatch '^0\.[12]\.[0-9]+$') { throw 'Unsupported version' }

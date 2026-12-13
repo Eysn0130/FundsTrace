@@ -96,7 +96,7 @@ jobs:
               assert re.fullmatch(r'[0-9a-f]{64}', value.get('RECHECK_SHA256', '')), 'Require a frozen candidate SHA-256'
               assert re.fullmatch(r'[1-9][0-9]{0,15}', value.get('RECHECK_BYTES', '')) and int(value['RECHECK_BYTES']) <= 2**53 - 1, 'Require a frozen candidate byte count'
           if transfer:
-              assert re.fullmatch(r'[1-9][0-9]*', value['TRANSFER_RUN_ID']) and re.fullmatch(r'v0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)', value['DRAFT_TAG']), 'Require both a candidate run and draft tag'
+              raise SystemExit("Review isolation QA builds cannot be released")
   update-fixture-probe:
     needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe != 'none') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
@@ -257,7 +257,7 @@ jobs:
       - name: Retain explicit candidate and safe evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fundstrace-windows-x64-candidate-${{ github.run_id }}
+          name: fundstrace-nonrelease-review-qa-${{ github.run_id }}
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
