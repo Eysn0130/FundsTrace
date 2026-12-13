@@ -7228,7 +7228,7 @@ function renderSuggestions(rows) {
       const description = `ctx-clue-${role}-${index}`;
       return `<div class="sg-entry"><button class="sg-item" type="button" data-key="${role}-${index}" data-ids="${esc(ids.join(','))}"
         aria-pressed="false" aria-describedby="${description}"><span class="sg-main"><b>${esc(item.name || '未提供户名')}</b></span>
-        <span class="sg-score"><span class="sr-only">证据评分 </span><b>${esc(complete && item.score != null ? `${item.score}/100` : '—')}</b></span>
+        <span class="sg-score sg-check-rate">核对通过率 <b>${esc(complete && item.score != null ? `${item.score}%` : '—')}</b></span>
         <span class="sg-basis">${role === 'source' ? '转入 ' : '转出 '}${esc(contextAccount(selection.data.anchor, role === 'source' ? 'payer' : 'payee'))}${complete && item.total != null ? ` · ${fmtCount(item.cnt)} 笔 ${moneyHtml(item.total, item.currency)}` : ''}</span>
         <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
         ${fieldCheck}</span></button>

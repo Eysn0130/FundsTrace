@@ -1531,6 +1531,10 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-matches .sg-main b { display: block; padding-inline-end: 60px; font-size: 13px; line-height: 18px; font-weight: 650; }
 .context-matches .sg-main .mono, .context-matches .sg-basis { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .context-matches .sg-score { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; color: var(--money-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.context-matches .sg-item[data-key] { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; }
+.context-matches .sg-item[data-key] .sg-main b { padding-inline-end: 0; }
+.context-matches .sg-check-rate { position: static; line-height: 18px; font-size: 12px; }
+.context-matches .sg-item[data-key] > :is(.sg-basis, .sg-evidence, .sg-field-receipt) { grid-column: 1 / -1; }
 .context-matches .sg-score b { color: inherit; font-weight: 550; }
 .context-matches .sg-judgment { margin: 0; padding: 0 8px 8px 10px; color: var(--text-primary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .context-matches .sg-judgment:empty { padding: 0; }

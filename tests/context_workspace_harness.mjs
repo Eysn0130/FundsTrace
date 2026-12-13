@@ -514,6 +514,7 @@ test('source and target cards show only the scoped Qwen explanation, with one re
   const card = sourceCard(h);
   await card.click(); await flush();
   assert.equal(cardJudgment(card), '还要核对本方余额，才能追查这笔钱。');
+  assert.equal(card.querySelector('.sg-score').textContent.trim(), '核对通过率 83%');
   assert.match(card.querySelector('.sg-evidence').textContent, /核对通过 5\/6 项，待核对侧余额/);
   assert.equal(card.parentElement.querySelectorAll('.sg-judgment').length, 1);
   await card.click(); await card.click(); await flush();
