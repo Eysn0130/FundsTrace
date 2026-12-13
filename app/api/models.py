@@ -2105,6 +2105,13 @@ class ColumnApplyRequest(ContractModel):
     ready_revision: ReadyEvidenceRevision | None = None
 
 
+class ColumnMappingReview(ContractModel):
+    """Open a replacement for manual review only. No authority to commit or adopt."""
+    manual_review: Literal[True]
+    preview_only: Literal[True]
+    ready_revision: ReadyEvidenceRevision
+
+
 class ColumnApplyResult(ContractModel):
     """The session that replaces the source. `committed`: its import started at
     once (only the user's own confirmations); otherwise `preview` waits for the

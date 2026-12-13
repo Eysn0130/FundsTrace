@@ -23,6 +23,7 @@ export type CleanupResult = { "dry_run": boolean; "eligible": number; "deleted":
 export type ColumnApplyRequest = { "column_decisions": Array<ColumnDecisionChoice>; "preview_only"?: boolean; "ready_revision"?: (string | null); };
 export type ColumnApplyResult = { "import_id": string; "committed": boolean; "preview": ImportPreview; "changed": Array<"rows_changed">; };
 export type ColumnDecisionChoice = { "receipt_id": string; "confirmed_by_user"?: boolean; "rejected_by_user"?: boolean; };
+export type ColumnMappingReview = { "manual_review": true; "preview_only": true; "ready_revision": string; };
 export type ColumnMemory = { "entries": Array<ColumnMemoryEntry>; };
 export type ColumnMemoryEntry = { "header_sha256": string; "field": "direction" | "self_account" | "self_name" | "counter_account" | "counter_name"; "column": number; "heading_sha256": string; "confirmed_at": string; };
 export type ColumnQuestionState = { "position": string; "member_path": string; "header_row": number; "field": "direction" | "self_account" | "self_name" | "counter_account" | "counter_name"; "state": "deciding" | "decided" | "undecided"; "reason"?: (string | null); "reason_class"?: ("improvable" | "undecidable" | "unfinished" | null); };

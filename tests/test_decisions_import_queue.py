@@ -480,3 +480,19 @@ def test_a_column_that_cannot_be_read_whole_is_not_offered(client, make_case, mo
 
 def test_a_region_without_a_known_last_row_is_not_offered():
     assert import_queue._whole_column(1, "x", {"region_last_row": None}, 5) == ()
+
+
+def test_physical_headers_bound_columns_even_when_the_second_region_is_beyond_preview(client, make_case):
+    cid = make_case("SYN second ledger below the sample")
+    header = "本方账号,查询对象名称,交易时间,对方账号,未判姓名,交易金额,余额,借贷标志,币种,备注"
+    def line(i):
+        return f"00110010001,合成甲,2040-02-01 09:{i:02}:00,00999123881,合成乙,1.00,567.99,借,CNY,合成"
+    data = "\n".join([header, *map(line, range(8)), header, *map(line, range(20, 25))])
+    view = preview(client, cid, data.encode())
+    assert view["table_summary"]["documents"][0]["header_rows"] == [1, 10]
+    asks, _ = import_queue.plan(cid, view["import_id"], view)
+    scopes = [scope for _, (_, _, field), _, scope, _ in asks if field == "counter_name"]
+    assert [(s["header_row"], s["region_last_row"]) for s in scopes] == [(1, 9), (10, 15)]
+    for scope, expected in zip(scopes, (8, 5)):
+        cells = import_queue._whole_column(cid, view["import_id"], scope, 5)
+        assert len(cells) == expected and set(cells) == {"合成乙"}

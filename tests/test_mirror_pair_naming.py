@@ -326,3 +326,22 @@ def test_a_stale_or_changed_request_names_its_reason(client, make_case):
 def test_a_page_of_a_group_that_changed_names_the_reason(client, make_case):
     cid, _, _ = voucher_case(client, make_case)
     refused(client.get(f"/api/v1/cases/{cid}/mirror-groups/{'f' * 32}/pairs"), 409, "mirror_group_changed")
+
+
+def test_whole_separate_can_be_corrected_one_pair_at_a_time_after_reopening(client, make_case):
+    cid, graph, rows = voucher_case(client, make_case)
+    [group] = graph["mirror_pending"]
+    assert decide(client, cid, group, "separate", graph["analysis_revision"]).status_code == 200
+    repair, receipt = rows["设备检修", "09:30:00"], rows["设备检修", "10:00:00"]
+    ctx = client.get(f"/api/context/{repair}", params={"case_id": cid, "review": "true", "canvas_id": 0}).json()
+    [current] = [item for item in ctx["mirror_groups"] if item["group_key"] == group["group_key"]]
+    assert current["verdict"] == "separate"
+    page = current["pair_page"]
+    assert page["total"] == 2
+    assert {item["judged"] for item in page["items"]} == {"separate"}
+    assert page["items"][0]["payer"]["id"] == repair
+    assert name_pair(client, cid, current, repair, receipt, "same", graph["analysis_revision"]).status_code == 409
+    assert name_pair(client, cid, current, repair, receipt, "same", ctx["analysis_revision"]).status_code == 200
+    assert edge_of(client.get("/api/graph", params={"case_id": cid}).json()) == (2, "200.00")
+    peers = {r["id"]: r["mirror_peer_id"] for r in listing(client, cid)["items"]}
+    assert peers[receipt] == repair and peers[repair] == receipt

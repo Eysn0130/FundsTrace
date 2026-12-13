@@ -228,3 +228,39 @@ describe('unverified names in query annotations', () => {
     expect(screen.queryByRole('button', { name: /改选本方户名/ })).toBeNull();
   });
 });
+
+it('shows a later physical column without borrowing a label or edit control from the first region', async () => {
+  const later = { ...decision('model_header_choice'), position: 'later', field: 'counter_name' as const,
+    scope: { ...decision('model_header_choice').scope, header_row: 10, region_last_row: 15 } };
+  const hold = { position: 'later-identity', member_path: 'table.csv', header_row: 10, field: 'self_name' as const,
+    state: 'undecided' as const, reason: 'first_disagree', reason_class: 'unfinished' as const };
+  const client = clientFor([{ decisions: [later], questions: [hold] }]);
+  client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!,
+    documents: [{ member_path: 'table.csv', header_row: 1, header_rows: [1, 10], columns,
+      region_columns: { '10': ['交易时间', '合成对端', '金额'] } }] } }));
+  show(client);
+  const check = await screen.findByRole('checkbox', { name: /对手户名，表头第 10 行第 2 列/ });
+  expect(row('合成对端').contains(check)).toBe(true);
+  expect(row(columns[1]).textContent).not.toContain('待确认');
+  expect(screen.queryByRole('button', { name: /改选对手户名|改选本方户名/ })).toBeNull();
+  expect(screen.getByText('表头第 10 行')).toBeTruthy();
+  fireEvent.click(check);
+  expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy();
+});
+
+it('reopens an automatically imported single table for review without adopting a new field', async () => {
+  const client = clientFor([]);
+  const source = { ...preview, column_questions: 0, automatic: true };
+  client.preview = vi.fn(async () => source);
+  client.job = vi.fn(async () => ({ case_id: '1', import_id: preview.import_id, stage: 'done', source_available: true,
+    result: { ok: 2, batch_id: '45', source_id: preview.import_id, table_summary: source.table_summary } })) as unknown as FundsCaseClientV1['job'];
+  client.previewLateColumns = vi.fn(async () => ({ committed: false, import_id: 'next', changed: [],
+    preview: { ...preview, automatic: false, import_id: 'next', column_questions: 0, ready_evidence: { revision: 'b'.repeat(32), all_regions_sampled: true, scopes: [] } } })) as FundsCaseClientV1['previewLateColumns'];
+  show(client);
+  fireEvent.click(await screen.findByRole('button', { name: '重新核对字段' }));
+  await screen.findByText(/确认导入后将替换原批次 45/);
+  expect(client.previewLateColumns).toHaveBeenCalledWith(preview.import_id,
+    { manual_review: true, preview_only: true, ready_revision: revision }, expect.any(AbortSignal));
+  expect(client.commit).toHaveBeenCalledTimes(1);
+  expect(client.repreview).not.toHaveBeenCalled();
+});

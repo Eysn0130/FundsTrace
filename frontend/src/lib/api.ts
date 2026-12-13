@@ -1,7 +1,7 @@
 import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, CommitRequest, RepreviewRequest, ImportSessionList, FlowSourceList, CleanupResult, WithdrawnImport, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
-import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { RereadStatus } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
@@ -86,7 +86,7 @@ export const api = {
     request<ColumnUseDecisions>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions?${new URLSearchParams({ revision })}`, { signal }),
   askColumn: (id: string, importId: string, body: ColumnUseAskRequest, signal?: AbortSignal) =>
     request<ColumnUseAsked>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions`, { ...json(body), signal }),
-  previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest, signal?: AbortSignal) =>
+  previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest | ColumnMappingReview, signal?: AbortSignal) =>
     request<ColumnApplyResult>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions/apply`,
       { ...json({ ...body, preview_only: true }), signal }),
   intakeStatus: (signal?: AbortSignal) => request<ModelTrialStatus>('/model-trial/status', { signal }),

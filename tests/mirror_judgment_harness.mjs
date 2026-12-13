@@ -526,3 +526,13 @@ test('a dormant same-pair answer reads as such in the column', () => {
   assert.match(markupHtml([dormant]), /<p class="sg-judgment">这项认定暂不生效：示例原因<\/p>/);
   assert.doesNotMatch(markupHtml([{ ...dormant, facts: { ...dormant.facts, dormant: undefined } }]), /暂不生效/);
 });
+
+test('a reopened separate group still exposes pair corrections without suggesting an already rejected pair', () => {
+  const group = { ...voucherGroup, verdict: 'separate', pair_page: { ...voucherGroup.pair_page,
+    items: voucherGroup.pair_page.items.map(item => ({ ...item, judged: 'separate' })) } };
+  const html = markupHtml([group]);
+  assert.equal([...html.matchAll(/data-mirror-pair="same"/g)].length, 2);
+  assert.equal([...html.matchAll(/data-mirror-pair="separate"[^>]*disabled/g)].length, 2);
+  assert.doesNotMatch(html, /建议配对|sg-pair suggested/);
+  assert.doesNotMatch(markupHtml([{ ...group, verdict: 'same' }]), /data-mirror-pair/);
+});

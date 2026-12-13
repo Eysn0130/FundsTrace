@@ -1,6 +1,6 @@
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
-import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { RereadStatus } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
@@ -32,7 +32,7 @@ export interface FundsCaseClientV1 {
   columnDecisions?(importId: string, revision: string, signal?: AbortSignal): Promise<ColumnUseDecisions>;
   askColumn?(importId: string, body: ColumnUseAskRequest, signal?: AbortSignal): Promise<ColumnUseAsked>;
   /** Prepare a replacement only. The normal commit takes the host lease on the new ID. */
-  previewLateColumns?(importId: string, body: ColumnApplyRequest, signal?: AbortSignal): Promise<ColumnApplyResult>;
+  previewLateColumns?(importId: string, body: ColumnApplyRequest | ColumnMappingReview, signal?: AbortSignal): Promise<ColumnApplyResult>;
   intakeStatus?(signal?: AbortSignal): Promise<ModelTrialStatus>;
   importIntake?(sourceId: string, signal?: AbortSignal): Promise<IntakeReceipt>;
   importIntakePage?(sourceId: string, member: string, page: number, signal?: AbortSignal): Promise<string>;

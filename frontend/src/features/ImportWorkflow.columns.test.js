@@ -236,3 +236,25 @@ test('a query name awaiting evidence never holds up an otherwise complete import
     expect(flow.snapshot().items[0].mapping).toEqual({ amount: 'SYN-金额' });
   } finally { flow.dispose(); }
 });
+
+test('manual review reopens with a fresh revision but never submits the old or new batch automatically', async () => {
+  const calls = [];
+  const previous = { ...preview('old'), surface: 'v1', stage: 'done', source_available: true,
+    result: { ok: 1, source_id: 'old', batch_id: '42', table_summary: { accepted: 1 } },
+    request: { ready_revision: revision, mark_accounts: [], self_accounts: [] } };
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume: previous,
+    client: {
+      previewLateColumns: async (id, body) => {
+        calls.push([id, body]);
+        return { import_id: 'review', committed: false, changed: [],
+          preview: preview('review', { automatic: false, ready_evidence: { revision: 'b'.repeat(32) } }) };
+      },
+      commit: async () => { throw new Error('no automatic commit'); },
+    } });
+  try {
+    await flow.start();
+    await Promise.all([flow.reviewMapping('1'), flow.reviewMapping('1')]);
+    expect(calls).toEqual([['old', { ready_revision: revision, manual_review: true, preview_only: true }]]);
+    expect(flow.snapshot().items[0]).toMatchObject({ phase: 'ready', importId: 'review', replacement: { batchId: '42' } });
+  } finally { flow.dispose(); }
+});

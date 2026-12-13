@@ -223,3 +223,41 @@ def test_another_case_cannot_apply(client, make_case, models):
     refused = client.post(f"/api/v1/cases/{other}/imports/{view['import_id']}/column-decisions/apply",
                           json={"column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": True}]})
     assert refused.status_code == 404
+
+
+def test_user_rechecks_a_completed_query_without_fabricating_a_model_suggestion(client, make_case, database):
+    from test_ordinary_role_headers import _commit, _query_ledger, lines
+    from test_cross_source_support import cold_reopen
+
+    cid = make_case("SYN manual account review")
+    head, rows = _query_ledger("姓名(查询条件)")
+    view = preview(client, cid, lines(head, *rows))
+    assert view["automatic"] and _commit(client, cid, view)["result"]["ok"] == 2
+    old = view["import_id"]
+    base = f"/api/v1/cases/{cid}"
+    url = f"{base}/imports/{old}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True, "ready_revision": view["ready_evidence"]["revision"]}
+    before = sessions(cid)
+    assert client.post(url, json={**body, "preview_only": False}).status_code == 422
+    assert client.post(url, json={**body, "column_decisions": []}).status_code == 422
+    assert client.post(url, json={**body, "ready_revision": "0"*32}).status_code == 409
+    assert sessions(cid) == before
+    reply = client.post(url, json=body).raise_for_status().json()
+    fresh = reply["preview"]
+    assert not reply["committed"] and not fresh["automatic"]
+    assert fresh["import_id"] != old and active_sources(cid) == [old]
+    assert "self_name" not in fresh["mapping"]
+    path = f"{base}/imports/{fresh['import_id']}/preview"
+    edit = {"mode": "B", "mapping": {**fresh["mapping"], "self_name": head[0]},
+            "ready_revision": fresh["ready_evidence"]["revision"]}
+    changed = client.post(path, json=edit).raise_for_status().json()
+    assert active_sources(cid) == [old]
+    assert client.post(path, json=edit).status_code == 409
+    result = _commit(client, cid, changed)["result"]
+    assert result["ok"] == 2 and not result.get("model_mapping")
+    cold_reopen(database)
+    assert active_sources(cid) == [fresh["import_id"]]
+    facts = client.get(f"{base}/flows?granularity=observations").json()["items"]
+    assert sorted((r["amount"], r["payer_name"], r["payee_name"]) for r in facts) == [
+        ("10.01", "合成甲", "合成乙"), ("17.39", "合成乙", "合成甲")]
+    assert client.post(url, json=body).status_code == 404

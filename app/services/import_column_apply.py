@@ -126,7 +126,10 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     old, frozen, revision = _old(case_id, import_id)
     if ready_revision is not None and ready_revision != revision:
         raise ServiceError(409, "ready_evidence_stale", "对应的导入修订已更新，请重新打开导入记录")
-    batch = _late(case_id, import_id, revision, choices)
+    manual = choices is None
+    if manual and (not preview_only or not ready_revision):
+        raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
+    batch = [] if manual else _late(case_id, import_id, revision, choices)
     earlier = import_column_decision.frozen(frozen)
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
@@ -145,6 +148,11 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != frozen.get("mapping"):
             raise _needs_review()
         changed = _rows_changed(old, current)
+        if manual:
+            # A new session with its own revision. The prior source stays active
+            # until a separate explicit commit wins the replacement transaction.
+            return {"import_id": new_id, "committed": False, "preview": {**current, "automatic": False},
+                    "changed": changed}
         second = _freeze(case_id, new_id, current, [(decision, choice.receipt_id, choice.confirmed_by_user)
                                                     for choice, decision in batch], import_id)
         request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",

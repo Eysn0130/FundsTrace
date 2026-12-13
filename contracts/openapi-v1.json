@@ -758,6 +758,34 @@
         "title": "ColumnDecisionChoice",
         "type": "object"
       },
+      "ColumnMappingReview": {
+        "additionalProperties": false,
+        "description": "Open a replacement for manual review only. No authority to commit or adopt.",
+        "properties": {
+          "manual_review": {
+            "const": true,
+            "title": "Manual Review",
+            "type": "boolean"
+          },
+          "preview_only": {
+            "const": true,
+            "title": "Preview Only",
+            "type": "boolean"
+          },
+          "ready_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Ready Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "manual_review",
+          "preview_only",
+          "ready_revision"
+        ],
+        "title": "ColumnMappingReview",
+        "type": "object"
+      },
       "ColumnMemory": {
         "additionalProperties": false,
         "description": "Column uses the user confirmed on this machine, by whole heading row (digests only).",
@@ -14184,7 +14212,7 @@
     },
     "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions/apply": {
       "post": {
-        "description": "Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them.",
+        "description": "Preview a manual correction or apply confirmed late suggestions on a retained source.",
         "operationId": "v1_apply_column_use",
         "parameters": [
           {
@@ -14212,7 +14240,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ColumnApplyRequest"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ColumnApplyRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ColumnMappingReview"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },

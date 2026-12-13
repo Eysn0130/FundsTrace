@@ -60,7 +60,7 @@ from bisect import bisect_left, bisect_right
 from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from functools import cached_property
 import hashlib
 from itertools import accumulate
@@ -71,7 +71,7 @@ import unicodedata
 from . import db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v23"
+POLICY = "ledger-mirror-pairs-v24"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1703,7 +1703,90 @@ def _world(case_id, books):
     return [row for row in rows if row["id"] not in paired]
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None):
+def _reciprocal_gaps(case_id, found, references, classes):
+    """Find independent evidence of competing postings on both sides of a serial.
+
+    Two extracts can each omit the other posting. An unexplained debit and
+    matching credit are a reason to ask, never a reason to pair other rows.
+    Only consider a single serial match without a second issued reference.
+    """
+    def independent_reference(a, b):
+        left = references.get(a["id"]) or {}
+        right = references.get(b["id"]) or {}
+        return any(set(values).intersection(right.get(scope, ())) for scope, values in left.items())
+
+    pairs = [(a, b) for a, b in found
+             if a["basis"] == b["basis"] and a["balance"] is not None and b["balance"] is not None
+             and _plain_serial(a) and _plain_serial(a) == _plain_serial(b)
+             and not independent_reference(a, b)]
+    if not pairs:
+        return set()
+    def movement(r):
+        return -r["amount"] if r["payer_account"] == r["self_account"] else r["amount"]
+
+    wanted = {row["id"] for pair in pairs for row in pair}
+    accounts = sorted({row["self_account"] for pair in pairs for row in pair})
+    rows = db.q_raw("""select id, self_account, payer_account, payee_account, amount, currency,
+        balance, trade_time, trade_time_utc,
+        case when trade_time_utc is null then 'unqualified' else 'utc' end basis
+        from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        order by coalesce(trade_time_utc,trade_time)""", [case_id, accounts])
+    # Count each payment once, including same-side judgments already in force.
+    rows = [r for r in rows if r["id"] not in classes.kept]
+    stamps = {r["id"]: r["trade_time"] for r in rows}
+    dated = _Dated(time_precision.day_only(case_id, stamps))
+    dated.minute = time_precision.whole_minutes(case_id, stamps)
+    ledgers = defaultdict(list)
+    for row in rows:
+        ledgers[row["self_account"], row["currency"], row["basis"]].append(row)
+    gaps = {}
+    for (account, currency, basis), book in ledgers.items():
+        if not any(r["id"] in wanted for r in book) or any(r["trade_time"] is None for r in book):
+            continue
+        # An unrelated clock months away does not repair a local gap. If
+        # its written interval can overlap this span, no gap is established.
+        other = "utc" if basis == "unqualified" else "unqualified"
+        competing = ledgers.get((account, currency, other), ())
+        if any(r["trade_time"] is None for r in competing):
+            continue
+        intervals = [_reach(r, dated) for r in competing]
+        starts = sorted(low for low, high in intervals)
+        stops = sorted(high for low, high in intervals)
+        # Never infer an order from file position within overlapping times.
+        groups, end = [], None
+        for r in book:
+            low, high = _reach(r, dated)
+            if end is None or low > end:
+                groups.append([])
+                end = high
+            groups[-1].append(r)
+            end = max(end, high)
+        for i in range(1, len(groups) - 1):
+            before, group, after = groups[i-1:i+2]
+            targets = [r for r in group if r["id"] in wanted]
+            if not targets or len(before) != 1 or len(after) != 1:
+                continue
+            if any(r["balance"] is None or r["amount"] is None
+                   or (r["payer_account"] == r["self_account"]) == (r["payee_account"] == r["self_account"])
+                   for r in (*before, *group, *after)):
+                continue
+            if intervals:
+                low, high = _reach(before[0], dated)[0], _reach(after[0], dated)[1]
+                ahead, behind = (_BARE_AHEAD, _BARE_BEHIND) if basis == "unqualified" else (_BARE_BEHIND, _BARE_AHEAD)
+                if bisect_right(starts, _clamped(high, behind)) > bisect_left(stops, _clamped(low, -ahead)):
+                    continue
+            with localcontext() as context:
+                context.prec = 50
+                gap = after[0]["balance"] - before[0]["balance"] - movement(after[0]) - sum(map(movement, group))
+                for r in targets:
+                    count, remainder = divmod(gap, movement(r))
+                    if count > 0 and remainder == 0:
+                        gaps[r["id"]] = count
+    return {r["id"] for a, b in pairs if a["id"] in gaps and gaps[a["id"]] == gaps.get(b["id"])
+            for r in (a, b)}
+
+
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
@@ -1914,7 +1997,13 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             else:
                 wait("ledger_unclosed", rest)
                 found.extend(chosen)
+    gaps = _reciprocal_gaps(case_id, found, references, classes)
+    if balance_conflicts is not None:
+        balance_conflicts.update(gaps)
     for payer, payee in found:
+        if payer["id"] in gaps:
+            wait("reciprocal_balance_gaps", (payer, payee))
+            continue
         _record_order(proof_order, payer, payee, dated)
         if payer["id"] in dated or payee["id"] in dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
@@ -3479,8 +3568,9 @@ def rebuild(case_id):
                    for two in group["pairs"]]
     withheld = set()
     short_order, long_order = defaultdict(list), defaultdict(list)
+    balance_conflicts = set()
     found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld,
-                   proof_order=short_order)
+                   proof_order=short_order, balance_conflicts=balance_conflicts)
     serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld,
@@ -3492,6 +3582,10 @@ def rebuild(case_id):
         three, groups = _pending(case_id, (used - disputed) | held, set(), frozenset(apart), classes,
                                  serials, withheld | disputed)
     _note_serials(case_id, groups, serials)
+    for group in groups:
+        if balance_conflicts.intersection(group["members"]):
+            group["facts"]["reciprocal_balance_gaps"] = True
+            group["score"] = 50
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     # Until judged, a possible same transfer stays as the records show it

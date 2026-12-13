@@ -1386,7 +1386,8 @@ def _mirror_groups(case_id, rows, anchor_id=None):
             row["context_relation"] = "pair_candidate"
             rows[row["id"]] = row
     for group in groups:
-        if group["verdict"] is None and (group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
+        if group["verdict"] in (None, "separate") and (
+                group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
             anchor = anchor_id if anchor_id is not None and str(anchor_id) in group["member_ids"] else None
             group["pair_page"] = mirror_pairs.pair_page(case_id, group["group_key"], anchor=anchor)
     return groups

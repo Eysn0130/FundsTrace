@@ -808,6 +808,31 @@ class Result:
 NODE_NAME = "fundstrace-review-node.exe"
 
 
+def _check_local_dumps():
+    """WER upload exclusions do not prevent local user-mode crash dumps.
+
+    Read only policy presence. Never record a folder or change the machine's
+    dump policy. Settings for other executables do not cover our review host.
+    """
+    import winreg
+
+    path = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            for name in ("DumpFolder", "DumpCount", "DumpType", "CustomDumpFlags"):
+                try:
+                    winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    continue
+                raise Unavailable("local_dumps_configured")
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path + "\\" + NODE_NAME):
+            raise Unavailable("local_dumps_configured")
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Unavailable("local_dumps_unknown") from None
+
+
 def exclude_from_crash_reports(executable):
     """Keep Windows Error Reporting from collecting or sending a crash of the review's Node.
 
@@ -838,6 +863,8 @@ class Container:
         This lies outside every review's time. A start after an update replaces the
         files and prepares again, so the access entries are added where they were lost.
         """
+        self._prepared = None
+        _check_local_dumps()
         facts = {}
         started = time.monotonic()
         try:
@@ -949,6 +976,8 @@ class Container:
                     or facts["canary_hits"] != 0
                     or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
                 raise Unavailable("container_check")
+            # The installation may have been prepared long before this review.
+            _check_local_dumps()
             facts["step"] = "harness"
             main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
                                                                  "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),

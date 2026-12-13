@@ -27,7 +27,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -597,13 +597,14 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
              operation_id="v1_apply_column_use")
-async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest, request: Request):
-    """Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them."""
+async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest | ColumnMappingReview, request: Request):
+    """Preview a manual correction or apply confirmed late suggestions on a retained source."""
     from app.services import import_column_apply
 
+    choices = body.column_decisions if isinstance(body, ColumnApplyRequest) else None
     with imports._naming_redo_preview():
         result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
-                                                body.column_decisions, body.preview_only, body.ready_revision)
+                                                choices, body.preview_only, body.ready_revision)
     if not result["committed"]:
         _ask_columns(request, result["preview"])
     return result

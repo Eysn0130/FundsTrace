@@ -530,3 +530,49 @@ def test_packaging_names_match_the_isolation_module():
     build = (ROOT / "scripts/build-windows.ps1").read_text()
     assert isolation.NODE_NAME in build and "official_review_runtime" in build
     assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("configured, refusal", [
+    (None, None), ("other", None), ("global", "local_dumps_configured"),
+    ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
+])
+def test_local_dump_policy_is_checked_separately_from_crash_reporting(monkeypatch, configured, refusal):
+    from contextlib import nullcontext
+    base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+
+    def open_key(root, path):
+        assert root == "HKLM"
+        if configured == "denied":
+            raise PermissionError("SYN path not for diagnostics")
+        if configured is None or path != base and path != base + "\\" + (
+                isolation.NODE_NAME if configured == "review" else "other.exe"):
+            raise FileNotFoundError
+        return nullcontext(path)
+
+    def value(path, key):
+        if configured == "global" and path == base and key == "DumpFolder":
+            return "SYN private path", 1
+        raise FileNotFoundError
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key,
+                                                            QueryValueEx=value))
+    if refusal:
+        with pytest.raises(isolation.Unavailable) as stopped:
+            isolation._check_local_dumps()
+        assert stopped.value.reason == refusal and not stopped.value.facts
+    else:
+        isolation._check_local_dumps()
+
+
+def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):
+    container = isolation.Container()
+    container._prepared = (("old",), {})
+    monkeypatch.setattr(isolation, "container_sid", lambda *_: pytest.fail("must stop before granting access"))
+
+    def refuse():
+        raise isolation.Unavailable("local_dumps_configured")
+
+    monkeypatch.setattr(isolation, "_check_local_dumps", refuse)
+    with pytest.raises(isolation.Unavailable, match="local_dumps_configured"):
+        container.prepare(["old"], isolation.NODE_NAME)
+    assert container._prepared is None

@@ -10607,6 +10607,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                              else _PageSums())
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
+                if labels != document["columns"]:
+                    document.setdefault("region_columns", {})[str(index)] = labels
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
                 _pending_query_names(document, headers, candidates, profile, index)
                 disposition, reason = "non_transaction", "repeated_header"

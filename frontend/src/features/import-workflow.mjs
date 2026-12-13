@@ -352,6 +352,11 @@ export function createImportWorkflow(options) {
     if (selected.some(row => !row) || new Set(receipts).size !== receipts.length) return;
     const choices = receipts.map(receipt_id => ({ receipt_id, confirmed_by_user: true }));
     if (item.phase === 'ready') return repreview(id, choices);
+    return prepareReplacement(id, { column_decisions: choices });
+  }
+  async function prepareReplacement(id, intent) {
+    const item = items.find(row => row.id === id);
+    if (!item || !alive() || running || withdrawing || items.some(active) || item.dirty) return;
     const previous = item.job?.result;
     if (item.phase !== 'done' || !previous?.batch_id || previous.source_id !== item.importId || item.job.withdrawn
       || !options.client.previewLateColumns || !revisionFor(item) || items.some(row => row.phase === 'unknown')) return;
@@ -361,7 +366,7 @@ export function createImportWorkflow(options) {
     running = true; publish();
     try {
       const result = await options.client.previewLateColumns(item.importId,
-        { ready_revision: revisionFor(item), column_decisions: choices, preview_only: true }, lifetime.signal);
+        { ready_revision: revisionFor(item), ...intent, preview_only: true }, lifetime.signal);
       if (!current(item, token)) return;
       const value = result.preview;
       if (result.committed !== false || !result.import_id || result.import_id === item.importId ||
@@ -519,6 +524,7 @@ export function createImportWorkflow(options) {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     start, stop, query, reviewReference, withdraw, dispose, confirmColumns,
+    reviewMapping: id => prepareReplacement(id, { manual_review: true }),
     repreview: id => repreview(id),
     checkColumns(id, checked) {
       const item = items.find(row => row.id === id);

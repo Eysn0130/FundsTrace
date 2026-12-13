@@ -253,9 +253,17 @@ def _layout(case_id, import_id, preview):
                if entry["scope"]["header_rows"] == [entry["scope"]["header_row"]]
                and not entry["document"].get("tier_parent_rows")
                and entry["scope"]["member_path"] in members}
+    # The first preview samples need not reach the next physical table.
+    # Use the bound layout, never a header inferred from another member.
+    every = {(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]}
+    for entry in manifest.get("layout_members", ()):
+        scope = entry["scope"]
+        member = scope["member_path"]
+        for header in scope["header_rows"]:
+            every.add((member, header))
+            if member in members and not entry["document"].get("tier_parent_rows") and header < scope["source_rows"]:
+                regions.setdefault((member, header), entry)
     unique = _unique_fields(summary)
-    # Reasons are placed among all of the file's regions, asked or not.
-    every = [(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]]
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
     present = _present_fields(summary)
     open_cells = [(key, fields) for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
@@ -273,7 +281,12 @@ def plan(case_id, import_id, preview):
     session, manifest, revision, members, regions, unique, open_cells = layout
     profile = imports._table_profile(session)
     # The member's last original row, where the preview recorded it.
-    extent = {item["scope"]["member_path"]: item["scope"]["source_rows"] for item in manifest.get("layout_members", ())}
+    ends = {}
+    for item in manifest.get("layout_members", ()):
+        scope = item["scope"]
+        headers = scope["header_rows"]
+        for header, following in zip(headers, [*headers[1:], scope["source_rows"] + 1]):
+            ends[scope["member_path"], header] = following - 1
     asks, skipped = [], []
     for (member, header), fields in open_cells:
         entry = regions[(member, header)]
@@ -282,14 +295,16 @@ def plan(case_id, import_id, preview):
             skipped += [(f"{revision[:12]}:{members.index(member)}:{header}:{field}", (member, header, field))
                         for field in fields]
             continue
-        later = [row for (other, row) in regions if other == member and row > header]
-        last = min(later) - 1 if later else extent.get(member, max(entry["scope"]["sample_rows"], default=header))
-        rows = set(range(header, min(last, header + _SCAN_ROWS) + 1))
+        last = ends.get((member, header))
+        if last is None:
+            last = min((row - 1 for other, row in regions if other == member and row > header), default=None)
+        boundary = last if last is not None else max(entry["scope"]["sample_rows"], default=header)
+        rows = set(range(header, min(boundary, header + _SCAN_ROWS) + 1))
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, rows, profile)
         columns, sample = _columns(cells, header, unique.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
-                 "region_last_row": last if later or member in extent else None, "preview_revision": revision,
+                 "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample}
         headings = {column.column: column.heading for column in columns}
         decided = set(unique.get((member, header), {}))

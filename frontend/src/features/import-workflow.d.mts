@@ -39,6 +39,7 @@ export interface ImportWorkflow {
   select(id: string): void; stop(message?: string): void; dispose(): void;
   acceptAssisted(id: string, revision: string, value: ImportPreview): void;
   checkColumns(id: string, checked: string[]): void;
+  reviewMapping(id: string): Promise<void>;
   confirmColumns(id: string, receipts: string[]): Promise<void>;
   rejectColumn(id: string, receipt: string): Promise<void>;
   askColumn(id: string, position: string): Promise<void>;

@@ -5281,7 +5281,8 @@ function mirrorJudgmentClosed() {
 function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
   const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
-  const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
+  const conflicts = [facts.reciprocal_balance_gaps && '两侧余额均有缺口，可能缺少同额流水，请核对凭证',
+    facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
     facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
@@ -5331,7 +5332,7 @@ function mirrorSameBlocked(group, multi) {
  * item 6). */
 function mirrorPairsMarkup(group) {
   const page = group.pair_page;
-  if (!page || group.verdict) return '';
+  if (!page || (group.verdict && group.verdict !== 'separate')) return '';
   const key = esc(group.group_key);
   const origin = row => row.source_file && row.source_row != null
     ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
@@ -5339,13 +5340,14 @@ function mirrorPairsMarkup(group) {
     · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}${row.trade_no ? ` · 流水号 ${esc(row.trade_no)}` : ''}${
       row.balance != null ? ` · 余额 ${moneyHtml(row.balance, row.currency)}` : ''}${origin(row)}</span>`;
   const items = (page.items || []).map(item => {
-    const tags = [item.suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
+    const suggested = item.suggested && item.judged !== 'separate' && group.verdict !== 'separate';
+    const tags = [suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
       item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
       item.judged === 'separate' && '已认定两笔'].filter(Boolean);
     const answer = (verdict, label) => `<button type="button" class="btn small" data-mirror-pair="${verdict}" data-group="${key}"
       data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"${verdict === 'separate' && item.judged === 'separate'
         ? ' data-locked="true" disabled' : ''}>${label}</button>`;
-    return `<li class="sg-pair${item.suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
+    return `<li class="sg-pair${suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
       ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
       <span class="sg-pair-actions">${answer('same', '同一笔')}${answer('separate', '两笔')}</span></li>`;
   }).join('');
@@ -5531,7 +5533,7 @@ function mirrorGroupMarkup(selection, visible) {
     const score = Number(group.score_same) || 0;
     const unpairable = mirrorSameUnavailable(group);
     const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
-    const together = !unpairable && multi ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
+    const together = !unpairable && multi && !group.verdict ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
         data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
