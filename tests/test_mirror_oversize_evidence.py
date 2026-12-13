@@ -11,7 +11,7 @@ import itertools
 
 import pytest
 
-from mirror_order_evidence import clearing_file
+from mirror_order_evidence import clearing_file, clearing_register
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import stats
@@ -249,11 +249,15 @@ def book_case(client, make_case, payments, receipts, *, scoped=False):
     cid = make_case(f"Synthetic dense block {next(_names)}")
     # Thousands of rows a side take longer than the shared helper's default
     # wait on a slow runner; the wait only bounds a stuck import.
-    for name, own, peer, side, records in (("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", payments),
-                                           ("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", receipts)):
-        member = book(name, own, peer, side, [(clock, "100.00", balance, "转账", serial)
-                                              for clock, balance, serial in records])
-        register(client, cid, clearing_file(member, range(len(records))) if scoped else member, timeout=300)
+    a = book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借",
+             [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments])
+    b = book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷",
+             [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts])
+    if scoped:
+        register(client, cid, clearing_register((a, range(len(payments))), (b, range(len(receipts)))), timeout=300)
+    else:
+        register(client, cid, a, timeout=300)
+        register(client, cid, b, timeout=300)
     return cid
 
 

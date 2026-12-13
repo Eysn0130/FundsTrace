@@ -25,7 +25,7 @@ import itertools
 
 import pytest
 
-from mirror_order_evidence import bank_bookends, clearing_file
+from mirror_order_evidence import bank_bookends, clearing_register
 from test_cross_source_support import register
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
@@ -93,8 +93,11 @@ def plain_ledgers(client, make_case, receipts_at, swapped, payments=PAYMENTS, re
     got = [(f"2026-01-02 {receipts_at}", "100.00", balance, summary, f"SYN-XFER-{name[1:]}" if numbered else f"SYN-B-LOCAL-{name}") for name, summary, balance in receipts]
     a = book("payer.csv", A, B, "借", paid)
     b = book("payee.csv", B, A, "贷", got[::-1] if swapped else got)
-    register(client, cid, clearing_file(a, [1, 2]) if scoped else a)
-    register(client, cid, clearing_file(b, [2, 1] if swapped else [1, 2]) if scoped else b)
+    if scoped:
+        register(client, cid, clearing_register((a, [1, 2]), (b, [2, 1] if swapped else [1, 2])))
+    else:
+        register(client, cid, a)
+        register(client, cid, b)
     return cid, by_summary(payments, receipts)
 
 
@@ -280,11 +283,13 @@ def modal_groups(client, cid, anchor):
 def rule_pair_case(client, make_case, *, scoped=True):
     """One CNY 100.00 transfer, booked 30 seconds apart, with or without a clearing reference."""
     cid = make_case(f"Synthetic rule pair {next(_names)}")
-    for member in (book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1")]),
-                   book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1")])):
-        register(client, cid, clearing_file(member, [1]) if scoped else member)
+    a = book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1")])
+    b = book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1")])
     if not scoped:
+        register(client, cid, a)
+        register(client, cid, b)
         return cid
+    register(client, cid, clearing_register((a, [1]), (b, [1])))
     value = track_all(client, cid)
     assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
     roles = {item["mirror_role"]: item["id"] for item in listing(client, cid)["items"]}
@@ -533,10 +538,9 @@ def test_a_two_transfers_verdict_leaves_its_window_to_the_user(client, make_case
     for member in books:
         register(client, original, member)
     assert_open_window(client, original, 4)
-    for member in books:
-        register(client, cid, clearing_file(member, [1, 2]))
+    register(client, cid, clearing_register((books[0], [1, 2]), (books[1], [1, 2])))
     assert edges(track_all(client, cid)) == [(2, "200.00")]
-    times = {(item["self_account"], item["trade_time"][-8:]): item["id"] for item in listing(client, cid)["items"]}
+    times = {(item["raw_self_account"], item["trade_time"][-8:]): item["id"] for item in listing(client, cid)["items"]}
     p, p2 = times[(A, "10:00:00")], times[(A, "10:00:40")]
     q1, q2 = times[(B, "10:00:30")], times[(B, "10:01:00")]
     [rule] = modal_groups(client, cid, p)

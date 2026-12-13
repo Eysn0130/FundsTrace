@@ -140,6 +140,15 @@ def test_unposted_row_in_another_source_competes_at_its_own_precision(
     (("本次付款指令：状态已受理", "本次付款指令：状态已完成"), False),
     (("订单号 CLEAR-902", "订单号 CLEAR-903"), False),
     (("本次付款行交易流水号 CLEAR-902", "本次付款行交易流水号 CLEAR-903"), False),
+    *[pytest.param((f"本次付款指令编号：CLEAR-902{suffix}", f"本次付款指令编号：CLEAR-903{suffix}"),
+                   False, id=f"copied-serial-{i}")
+      for i, suffix in enumerate(("；备注", ";备注", "，备注", ",备注", "  ；  备注", " 备注"))],
+    pytest.param(("本次付款指令编号：CLEAR-902；本笔支付指令号：共同订单",
+                  "本次付款指令编号：CLEAR-903；本笔支付指令号：共同订单"), False, id="copied-with-same-instruction"),
+    pytest.param(("本次付款指令编号：CLEAR-902；本笔支付指令号：东/第3笔",
+                  "本次付款指令编号：CLEAR-903；本笔支付指令号：西/第4笔"), True, id="copied-with-different-instructions"),
+    pytest.param(("本次付款指令编号：东/第3笔；备注", "本次付款指令编号：西/第4笔；备注"),
+                 True, id="independent-with-note"),
 ])
 def test_complete_series_uses_independent_instruction_conflicts_to_rule_out_swaps(
         client, make_case, notes, expected):

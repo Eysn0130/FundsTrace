@@ -602,10 +602,14 @@ def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinar
 def test_local_numbers_alone_do_not_pair_recurring_or_simultaneous_postings(client, database, make_case, series):
     files = _crowded(40) if series == "crowded" else _recurring(20, tie=7 if series == "tie" else None)
     cid = _build_two(client, make_case, files, "FPQ", "plain")
-    before = _recurring_state(client, database, cid)
+    def check(expected):
+        stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+        assert (stats["flows"], stats["amount_totals"]) == (expected, TOTAL(expected))
+        assert not database.q_raw("select * from mirror_pairs where case_id=?", [cid])
+
     count = 82 if series == "crowded" else 80
-    assert (before["count"], before["totals"], before["paired"]) == (count, TOTAL(count), [])
-    assert len(before["mirror_dots"]) == {"recurring": 20, "tie": 21, "crowded": 1}[series]
+    check(count)
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    assert len(graph["mirror_pending"]) == {"recurring": 20, "tie": 21, "crowded": 1}[series]
     _judge_day(client, cid, 0 if series == "crowded" else 7)
-    after = _recurring_state(client, database, cid)
-    assert (after["count"], after["totals"], after["paired"]) == (count - 1, TOTAL(count - 1), [])
+    check(count - 1)

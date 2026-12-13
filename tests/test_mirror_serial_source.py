@@ -150,3 +150,31 @@ def test_same_number_on_different_journal_pages_still_disproves_uniqueness(clien
     assert len(mirror_pairs._Classes(cid).reused_serial_rows) == len(debits)
     assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
     assert database.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"] == 1
+
+
+@pytest.mark.parametrize("clock", ["00:01:00", "00:02:01"])
+@pytest.mark.parametrize("covered", [False, True], ids=["excerpt", "complete"])
+def test_a_dated_payment_and_next_day_scoped_receipt_need_the_three_day_rule(client, make_case, clock, covered):
+    cid = make_case("SYN scoped receipt after a date-only payment")
+    for name, own, other, sign, stamp, start, end in [
+        ("a.csv", A, B, "借", DAY, 1000, 957),
+        ("b.csv", B, A, "贷", f"2041-03-03 {clock}", 500, 543),
+    ]:
+        rows = [row(stamp, own, other, sign, 43, end, "SYN-902")]
+        if covered:
+            rows = [row("2041-03-01 09:00:00", own, Z, "贷", 1, start), *rows,
+                    row("2041-03-04 09:00:00", own, Z, "贷", 1, end + 1)]
+        register(client, cid, serial_book(name, rows, True, at=int(covered)))
+    assert state(client, cid) == ((5, "47.00", 0) if covered else (2, "86.00", 1))
+    ids = [int(item["id"]) for item in flows(client, cid) if item["amount"] == "43.00"]
+    assert len(ids) == 2
+    proofs = mirror_pairs.rule_pairs(cid, ids)
+    assert set(proofs) == (set(ids) if covered else set())
+    for anchor in ids:
+        response = client.get(f"/api/context/{anchor}", params={"case_id": cid, "review": True}).raise_for_status().json()
+        rule = response["review"]["pair"].get("two_ledger_rule")
+        if covered:
+            assert rule == proofs[anchor]
+            assert rule["rule"] == "three_day" and "三日规则" in rule["statement"]
+        else:
+            assert rule is None

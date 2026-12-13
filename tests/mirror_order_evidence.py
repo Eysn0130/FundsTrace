@@ -20,6 +20,19 @@ def clearing_file(member, transfers):
     return name, csv_rows(rows)
 
 
+def clearing_register(*books):
+    """One issuer's register keeps both postings on a single canvas relation.
+
+    Two independent files without bank names would create separate source-local
+    account identities. Keep those files for the unproved controls.
+    """
+    rows = []
+    for member, transfers in books:
+        _, data = clearing_file(member, transfers)
+        rows.extend(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
+    return "clearing-register.csv", csv_rows(rows)
+
+
 def bank_bookends(client, cid, payer, payee, day, before, after):
     """A separate statement from the same bank enclosing the target payments on both books."""
     rows = []

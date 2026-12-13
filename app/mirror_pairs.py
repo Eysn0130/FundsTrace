@@ -1521,7 +1521,7 @@ _INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(号|编号
 _INSTRUCTION_STATE = re.compile(r"(?:状态|进度|时间|结果|备注).*|(?:已|未|正在|待)?(?:受理|提交|执行|完成|处理|结算|支付|确认|成功|失败|撤销|退回|拒绝)中?")
 
 
-def _instruction_conflict(payer, payee):
+def _instruction_conflict(payer, payee, *, independent_of=None):
     """Compare like declarations, never a processing state with an instruction ID.
 
     The bank may name this transfer's other serial even when that row
@@ -1534,12 +1534,17 @@ def _instruction_conflict(payer, payee):
             text = clause.strip()
             if match := _INSTRUCTION.fullmatch(text):
                 kind, value = match.groups()
+                # To rule out an alternative assignment, check the very
+                # clause being compared. A copied serial with a separate
+                # note (or an unseparated trailing remark) is no witness.
+                if independent_of is not None and (_fold_text(value) in independent_of or len(value.split()) != 1):
+                    continue
                 if kind:
                     # Keep the complete number as written, including case and separators.
                     numbers.add(value)
                 elif re.fullmatch(r"[\w-]+", value) and not _INSTRUCTION_STATE.fullmatch(value):
                     labels.add(value)
-            if text.startswith(("本次", "本笔")):
+            if independent_of is None and text.startswith(("本次", "本笔")):
                 match = _NAMED_SERIAL.fullmatch(_fold_text(text[2:].strip()))
                 serial = _plain_serial(other)
                 if match and match[1] == role and serial and match[2] != _fold_text(serial):
@@ -1619,7 +1624,7 @@ def _only_matching(pairs, reach):
         text = (row.get("summary") or "").strip()
         if (order := _ORDER_NUMBER.fullmatch(_fold_text(text))) and order[1] not in serials:
             orders.append(row)
-        elif (claim := _INSTRUCTION.fullmatch(text)) and _fold_text(claim[2]) not in serials:
+        elif "指令" in text:
             instructions.add(row["id"])
     order_numbers = _order_numbers(orders)
     alternatives = TopologicalSorter()
@@ -1632,7 +1637,7 @@ def _only_matching(pairs, reach):
             if _numbers_contradict(order_numbers, payer["id"], payee["id"]):
                 continue
             if (payer["id"] in instructions and payee["id"] in instructions
-                    and _instruction_conflict(payer, payee)):
+                    and _instruction_conflict(payer, payee, independent_of=serials)):
                 continue
             alternatives.add(index, other)
     try:
@@ -1724,7 +1729,7 @@ def _world(case_id, books):
     """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
     _, paired = _reversals(case_id)
     source, params = mirror_relations.comparison_source(books)
-    rows = db.q_raw(f"""with base as (
+    rows = db.q_raw(f"""with base as not materialized (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
@@ -1742,7 +1747,7 @@ def _world(case_id, books):
                               and m.status='confirmed')
         ), keys as (
             select payer_account,payee_account,amount,currency from base
-            group by all having count(distinct self_account)>1
+            group by all having min(self_account)<>max(self_account)
         ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency)
         order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [*params, case_id])
     return [row for row in rows if row["id"] not in paired]
@@ -2250,6 +2255,12 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         if payer["id"] in gaps:
             wait("reciprocal_balance_gaps", (payer, payee))
             continue
+        # A date-only row can compete across midnight but cannot prove a
+        # same-day pair there. Even with a shared reference, leave it to
+        # the three-day rule to check coverage and both balance chains.
+        is_dated = payer["id"] in dated or payee["id"] in dated
+        if is_dated and _day(payer) != _day(payee) and payer["id"] not in weak_numbers:
+            continue
         _record_order(proof_order, payer, payee, dated)
         if payer["id"] in weak_numbers:
             # Keep the original pair as counterevidence to other windows.
@@ -2257,7 +2268,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             wait(weak_numbers[payer["id"]], (payer, payee))
             classes.retired.update((payer["cls"], payee["cls"]))
             continue
-        if payer["id"] in dated or payee["id"] in dated:
+        if is_dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
         else:
             result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
@@ -2740,7 +2751,11 @@ def _unresolved_movements(case_id):
                           if item["role"] in {"transaction", "unspecified"}}
                 if len(clocks) == 1:
                     wall, utc = clocks.pop()
-                    clock = utc or wall
+                    # A source wall clock is verbatim, including YYYYMMDDHHMMSS.
+                    # An unreadable clock cannot bound a competing movement.
+                    from .table_import import _time
+                    parsed = _time(wall) if wall else None
+                    clock = utc or (parsed.isoformat() if parsed else None)
             if not clock or "conflicting_time" in issues:
                 low, high = datetime.min, datetime.max
             else:
@@ -4114,7 +4129,10 @@ def ensure():
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.
         for row in stale:
-            with db.transaction():
+            # Like an import, this joins both complete ledgers. Keep old and
+            # new projections atomic and return the interactive budget afterwards.
+            budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
+            with budget, db.import_transaction(single_thread=True):
                 # Only a case whose counts actually change gets a new revision.
                 if rebuild(row["case_id"]):
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
