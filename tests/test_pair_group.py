@@ -235,3 +235,25 @@ def test_compact_question_retains_all_competitors_and_physical_cells():
         assert (key, line, side) == (f"R{index}", 2 + index, "付" if index <= 11 else "收")
         assert [[col, label, v] for (col, label), v in zip(packet["表"][table]["列号和表头"], values, strict=True)] == [
             row for row in originals[index][2] if row[0] != 2]
+
+
+@pytest.mark.parametrize("second", ["SYN用途", "SYN摘要", ""])
+def test_posting_checks_all_registered_summary_cells(client, make_case, second):
+    from copy import deepcopy
+    from app.services.decisions import evidence_pair
+    from test_mirror_second_review import HEAD
+
+    case = make_case("SYN several summary cells")
+    line = row("10:00:00", A, B, "借", 43, 957, "SN-P008", "SYN摘要")
+    source = register(client, case, book("debit.csv", [[*line, second]], head=[*HEAD, "用途"]))
+    flow = int(source["rows"][2]["flow_id"])
+    [posting] = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case, flow])
+    assert posting["summary"] == ("SYN摘要；SYN用途" if second == "SYN用途" else "SYN摘要")
+    records = evidence_pair.load(case, [flow], neighbours=False).records
+    original = evidence_pair.originals(case, records)[flow]
+    assert len([cell for cell in original[1] if "summary" in cell["fields"]]) == 2
+    assert pair_group._posting(posting, True, original)
+    for patch in ({"present": False}, {"value": "SYN conflicting reference"}):
+        damaged = deepcopy(original)
+        damaged[1][-1].update(patch)
+        assert not pair_group._posting(posting, True, damaged)

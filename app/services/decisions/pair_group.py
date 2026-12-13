@@ -44,14 +44,25 @@ def _posting(row, paying, original):
     if not all(len(fields.get(role, ())) == 1 and fields[role][0]["present"] for role in (
             "self_account", "counter_account", "direction", "trade_time", "amount", "currency", "balance")):
         return False
+    # Summary may be the ordered, de-duplicated text of several original
+    # columns. Verify every physical cell before using the joined value.
+    # A transaction number still requires one exact source column.
+    summaries = fields.get("summary", ())
+    if row["summary"]:
+        if not summaries or any(not cell["present"] or not isinstance(cell["value"], str) for cell in summaries):
+            return False
+        texts = (cell["value"].strip() for cell in summaries)
+        if "；".join(dict.fromkeys(text for text in texts if text)) != row["summary"]:
+            return False
     direction, basis = trace_review._review_book_direction(
         row, json.loads(locator["identity_evidence"] or "{}"), locator, fields["direction"][0]["value"], ())
     return (direction == ledger["direction"] and basis == "source_marker"
             and fields["self_account"][0]["value"].strip() == row[own]
             and fields["counter_account"][0]["value"].strip() == row[other]
             and balance_chain.eligible_heading(fields["balance"][0]["header"])
-            and all(not row[key] or len(fields.get(key, ())) == 1 and fields[key][0]["value"].strip() == row[key]
-                    for key in ("trade_no", "summary")))
+            and (not row["trade_no"] or len(fields.get("trade_no", ())) == 1
+                 and fields["trade_no"][0]["present"]
+                 and fields["trade_no"][0]["value"].strip() == row["trade_no"]))
 
 
 def _reciprocal(payer, payee):
