@@ -1,7 +1,7 @@
 """Verify balance roles at their source and prepare a mapping only where admitted."""
 import json
 
-from .. import db, table_import
+from .. import balance_chain, db, table_import
 from ..api.models import RepreviewRequest
 from ..table_mapping import identity_field
 from . import assistance, import_ready_evidence, imports
@@ -18,7 +18,7 @@ _PEER_HEADERS = frozenset({"对方帐号", "对方账号", "交易对方账号",
 _MAX_ROWS = 64
 _MAPPABLE_PROFILES = {table_import.VOUCHER_REFERENCE_PROFILE, table_import.COMPACT_DATED_CLOCK_PROFILE}
 _SOURCE_PROFILES = table_import.CSV_TAIL_ORDINARY_PROFILES | _MAPPABLE_PROFILES
-_SOURCE_ROLE_PROOF_VERSION = 2
+_SOURCE_ROLE_PROOF_VERSION = 3
 
 
 def _numeric_rows(rows, column, factor):
@@ -113,6 +113,60 @@ def _verify_source_roles(session, entry, profile):
     return _source_roles_from_grid(scope, header, physical, profile, session["mode"])
 
 
+def _short_balance_link(headings, rows, profile, column, factor, owner):
+    """One omitted cell, with a positive alignment witness beyond the balance.
+
+    The last row may corroborate an original balance, never a posting. Require
+    a following ISO currency in the same place, no currency one cell earlier,
+    and an exact, timed balance chain across the same ledger. Without these
+    checks a shifted numeric reference also looks like a balance.
+    """
+    if (profile != table_import.CSV_TAIL_COMPLETE_ROWS_PROFILE or len(rows) < 3
+            or len(rows[-1][1]) != len(headings) - 1 or factor is None
+            or not balance_chain.eligible_heading(headings[column - 1])
+            or any(len(cells) != len(headings) for _, cells in rows[:-1])):
+        return False
+    roles = table_import._candidates(headings, profile)
+    required = {"self_account", "trade_time", "amount", "direction", "currency", "counter_account"}
+    if (not required <= roles.keys() <= required | {"trade_no", "balance"}
+            or any(len(items) != 1 for items in roles.values())):
+        return False
+    pos = {name: items[0]["index"] for name, items in roles.items()}
+    iso = pos["currency"]
+    if (not column < iso < len(headings) - 1 or pos["counter_account"] != iso - 1
+            or max(pos[k] for k in required - {"counter_account", "currency"}) >= column - 1
+            or pos["self_account"] != owner - 1 or roles["amount"][0]["signed"]):
+        return False
+    sub = [i for i, label in enumerate(headings) if label == "子账户序号"]
+    known = {*pos.values(), *sub, column - 1}
+    if (len(sub) > 1 or sub and sub[0] >= column - 1
+            or known != set(range(len(headings) - 1))
+            or any(cells[-1]["value"] for _, cells in rows[:-1])):
+        return False
+    ledgers, entries = set(), []
+    for index, (number, cells) in enumerate(rows, 2):
+        raw = [cell["value"].strip() for cell in cells]
+        account, peer, currency = raw[owner - 1], raw[iso - 1], raw[iso]
+        if (number != index or currency not in table_import._ISO_CURRENCIES
+                or not import_ready_evidence._numeric_identifier_shape(account) or not account.strip("0")
+                or not import_ready_evidence._numeric_identifier_shape(peer) or not peer.strip("0")
+                or table_import._permitted_currency_value(peer.lstrip("0")) or sub and not raw[sub[0]]):
+            return False
+        ledgers.add((account, currency, raw[sub[0]] if sub else None))
+        stamp = balance_chain.clock(table_import._time(raw[pos["trade_time"]]))
+        amount, issue = table_import._money(raw[pos["amount"]], roles["amount"][0])
+        value, invalid = table_import._money(raw[column - 1], {"factor": factor})
+        marker = table_import._enum(raw[pos["direction"]])
+        if (not stamp or stamp[2] or entries and stamp[1] <= entries[-1].clock[1]
+                or issue or invalid or value is None or amount is None or amount <= 0
+                or marker not in table_import._IN | table_import._OUT):
+            return False
+        movement = amount if marker in table_import._IN else amount.copy_negate()
+        entries.append(balance_chain.Entry(value, (movement,), stamp))
+    chain = balance_chain.analyse(entries)
+    return len(ledgers) == 1 and chain.rank == tuple(range(1, len(entries) + 1))
+
+
 def _source_roles_from_grid(scope, header, physical, profile, mode, *, preserve_executable_role=False):
     rows = sorted(physical.items())
     if (any(cell["kind"] not in {"text", "empty"} for cell in header)
@@ -121,6 +175,9 @@ def _source_roles_from_grid(scope, header, physical, profile, mode, *, preserve_
     headings = [cell["value"] for cell in header]
     names = [table_import._header_parts(label, profile) for label in headings]
     evidence = []
+    # Keep the complete rows even if an unplaced tail has no usable owner.
+    complete = ([(n, cells) for n, cells in rows if len(cells) == len(header)]
+                if profile in table_import.CSV_TAIL_COMPLETE_ROW_PROFILES else rows)
 
     def record(role, column, factor, numbers, **context):
         evidence.append({"member_path": scope["member_path"], "header_row": 1, "column": column,
@@ -128,10 +185,12 @@ def _source_roles_from_grid(scope, header, physical, profile, mode, *, preserve_
                          "source_rows": numbers, "role": role, "unit_factor": format(factor, "f"),
                          "book_balance_timing": "unproved", "financial_admission": False, **context})
 
-    if (mode == "B" and (proof := _balance_column(header, rows, profile, source_only=True))
+    if (mode == "B" and (proof := _balance_column(header, complete, profile, source_only=True))
             and (profile in table_import.CSV_TAIL_ORDINARY_PROFILES or not scope["header_rows"]
                  or preserve_executable_role or _balance_column(header, rows, profile) is None)):
         column, factor, numbers, owner, owner_role = proof
+        if len(complete) < len(rows) and _short_balance_link(headings, rows, profile, column, factor, owner):
+            numbers.append(rows[-1][0])
         subaccounts = [i for i, (name, _, _) in enumerate(names, 1) if name == "子账户序号"]
         context = {owner_role: owner}
         if owner_role == "account_column" and len(subaccounts) == 1:
@@ -151,7 +210,7 @@ def _source_roles_from_grid(scope, header, physical, profile, mode, *, preserve_
         [(column, factor)] = available
         paired = any(name in _REPORTED_BALANCE_HEADERS | {"交易后余额", "本方交易后余额"} for name, _, _ in names)
         if scope["header_rows"] or paired and table_import._candidates(headings, profile).get("trade_time"):
-            if numbers := _numeric_rows(rows, column, factor):
+            if numbers := _numeric_rows(complete, column, factor):
                 record("available_balance", column, factor, numbers)
     return evidence
 
@@ -275,7 +334,8 @@ def run(case_id, import_id, body):
                         and role["column"] == claim.column and claim.source_row in role["source_rows"])]
             if not selected:
                 return outcome("balance_citation_rejected" if claim and roles else "balance_not_proved")
-            if not remembered:
+            # Rechecking an older claim must not rewrite its historical receipt.
+            if import_ready_evidence._SOURCE_BALANCE_ROLES not in stored:
                 stored[import_ready_evidence._SOURCE_BALANCE_ROLES] = _source_receipt(session, profile, manifest, roles)
                 db.x("update import_sessions set request_json=? where import_id=?", [imports._json(stored), import_id])
             records = [{"id": f"C{role['column']}", "raw": {"heading": role["heading"]},

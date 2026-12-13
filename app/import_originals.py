@@ -502,7 +502,11 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                          if profile in table_import.CSV_PHYSICAL_DIRECTION_COLUMN_PROFILES and scope
                          and scope[0] == header_number < number <= scope[1] and len(rows[number]) == len(raw_header)
                          and any(value.strip() for value in rows[number]) else None)
+        # A complete-row-only reader held the short record precisely because
+        # the gap was not proved optional. Keep its cells and table location,
+        # without assigning the header's financial roles by array offset.
         incomplete_place = profile in {table_import.CSV_REPORTED_PLACE_TAIL_PROFILE,
+                                       *table_import.CSV_TAIL_COMPLETE_ROW_PROFILES,
                                        *table_import.CSV_DIRECT_ORIGINAL_PROFILES} and len(rows[number]) != len(raw_header)
         names = table_import._columns(raw_header, profile)
         bank_roles = {}

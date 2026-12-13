@@ -892,8 +892,13 @@ def _declared_intake_notes(names, rows, note, registered, *, profile=table_impor
         matches = [column for column, name in enumerate(names, 1) if name in labels]
         return matches[0] if len(matches) == 1 else None
 
+    # A malformed record remains visible for competing declarations, but
+    # supplies no positional evidence for a descriptive field note.
+    aligned = ([(n, row) for n, row in rows if len(row) == len(names)]
+               if profile in table_import.CSV_TAIL_COMPLETE_ROW_PROFILES else rows)
+
     def values(column):
-        return {number: row[column - 1] for number, row in rows if len(row) >= column}
+        return {number: row[column - 1] for number, row in aligned if len(row) >= column}
 
     def counts(column, *, numerical=False):
         observed = values(column)
@@ -901,7 +906,7 @@ def _declared_intake_notes(names, rows, note, registered, *, profile=table_impor
         zeros = sum(bool(re.fullmatch(r"[+-]?0+(?:\.0+)?", value.strip())) if numerical
                     else value.strip() == "0" for value in known)
         return (f"第 {column} 列「{names[column - 1]}」{len(known)}行非空、{len(observed) - len(known)}行空白"
-                + (f"、{len(rows) - len(observed)}行缺原格" if len(observed) != len(rows) else "")
+                + (f"、{len(aligned) - len(observed)}行缺原格" if len(observed) != len(aligned) else "")
                 + (f"、{zeros}行原值为零" if zeros else ""))
 
     def pair(columns, following, *, numerical=False):

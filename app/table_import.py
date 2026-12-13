@@ -276,6 +276,7 @@ CSV_TAIL_REFERENCE_PROFILE = "funds-trace-table-v106"
 CSV_TAIL_METADATA_PROFILE = "funds-trace-table-v107"
 CSV_TAIL_COMPLETE_ROWS_PROFILE = "funds-trace-table-v108"
 CSV_TAIL_COUNTERPARTY_PROFILE = "funds-trace-table-v109"
+SHORT_TAB_PREFIX_PROFILE = "funds-trace-table-short-tab-prefix-v1"
 ORIGINAL_AMOUNT_TAB_PROFILE = "funds-trace-table-v160"
 COUNTER_BANK_NAME_TAB_PROFILE = "funds-trace-table-v161"
 ORIGINAL_AMOUNT_TAB_PROFILES = frozenset({ORIGINAL_AMOUNT_TAB_PROFILE, COUNTER_BANK_NAME_TAB_PROFILE})
@@ -317,7 +318,7 @@ SUBACCOUNT_RELATION_DETAIL = "reported_subaccount_relation"
 SUBACCOUNT_MATERIAL_ONLY = "reported_subaccount_material"
 ACCOUNT_MATERIAL_PROFILES = (ACCOUNT_MATERIAL_PROFILE, ACCOUNT_OPENING_SNAPSHOT_PROFILE, *reported_account_material.PROFILES)
 CSV_TAIL_COMPLETE_ROW_PROFILES = frozenset({
-    CSV_TAIL_COMPLETE_ROWS_PROFILE, CSV_TAIL_COUNTERPARTY_PROFILE, *ORIGINAL_AMOUNT_TAB_PROFILES,
+    CSV_TAIL_COMPLETE_ROWS_PROFILE, CSV_TAIL_COUNTERPARTY_PROFILE, SHORT_TAB_PREFIX_PROFILE, *ORIGINAL_AMOUNT_TAB_PROFILES,
 })
 CSV_TAIL_ORDINARY_PROFILES = frozenset({CSV_TAIL_METADATA_PROFILE, *CSV_TAIL_COMPLETE_ROW_PROFILES})
 CSV_TAIL_FINANCIAL_PROFILES = CSV_TAIL_ORDINARY_PROFILES | {CSV_TAIL_REFERENCE_PROFILE}
@@ -3608,6 +3609,12 @@ def _csv_text(raw):
 
 
 def _csv(raw, suffix, profile=IDENTITY_PROFILE):
+    if profile == SHORT_TAB_PREFIX_PROFILE:
+        # Number-cell capture and competing-row rechecks read the same
+        # unpadded records as the accepted plan, not an equal-width CSV.
+        if suffix not in {".csv", ".tsv", ".txt"} or (sheet := _short_tab_prefix(raw)) is None:
+            raise TableImportError("原件与登记时的末行缺格 TAB 表区不符")
+        return [sheet]
     text, encoding = _csv_text(raw)
     if profile in SOURCE_CONTRACT_PROFILES:
         trimmed, misaligned = {}, {}
@@ -4087,6 +4094,73 @@ def _tail_ordinary_profile(sheet):
     if suffix and all(map(_tail_observation_metadata, suffix)):
         return CSV_TAIL_METADATA_PROFILE
     return CSV_TAIL_COMPLETE_ROWS_PROFILE
+
+
+def _short_tab_prefix(raw):
+    """A single own-ledger TAB table with an unassigned short last record.
+
+    Recheck the same original on replay. The historical optional-metadata
+    reader establishes geometry only: never adopt or pad the last record.
+    """
+    from . import retained_directions, table_movement_units
+
+    with table_structure_reading.reading(False):
+        sheet = _csv_tail_sheet(raw)
+        if (not sheet or sheet["delimiter"] != "\t"
+                or _tail_ordinary_profile(sheet) != CSV_TAIL_METADATA_PROFILE):
+            return None
+        header, *rows = sheet["rows"]
+        width = sheet["present_tail_width"]
+        names = [_norm(label) for label in header]
+        if (len(header) - width != 2 or len(rows[-1]) != width or not all(names)
+                or len(set(names)) != len(names) or any(len(row) != len(header) for row in rows[:-1])):
+            return None
+        fields = _candidates(header, SHORT_TAB_PREFIX_PROFILE)
+    required = {"self_account", "counter_account", "amount", "currency", "direction", "trade_time"}
+    allowed = required | {"trade_no", "time_part", "balance", "self_name", "counter_name", "summary", "channel",
+                          "self_bank", "counter_bank"}
+    if (not required <= fields.keys() <= allowed
+            or any("查询" in name for name in names)
+            or direction_alternative_columns(header, VOUCHER_REFERENCE_PROFILE, fields)[0]
+            or any(len(items) != 1 for key, items in fields.items() if key != "trade_time")
+            or len(fields["trade_time"]) + len(fields.get("time_part", ())) > 2
+            or any(item.get("time_role") != "transaction" for item in fields["trade_time"])
+            or any(item["factor"] != 1 or item.get("signed") for key in ("amount", "balance")
+                   for item in fields.get(key, ()))):
+        return None
+    # Only known descriptive columns may accompany the financial fields.
+    # Never promote an unfamiliar unit, scale or currency declaration by
+    # guessing which words it might contain.
+    used = {item["index"] for items in fields.values() for item in items}
+    metadata = {"交易网点名称", "交易机构", "交易机构名称", "现转标志", "交易类型描述",
+                "客户号", "身份证号", "对方行号", "日志号"}
+    if any(name not in metadata for i, name in enumerate(names[:width]) if i not in used):
+        return None
+    for row in rows:
+        if table_status.receipt_material(row) or any(
+                table_movement_units._statement(cell) is not None or table_movement_units._note_unit_cue(cell)
+                or table_sign_declarations.looks_like(cell) or retained_directions._scope_readings(cell)
+                or _ENDPOINT_QUERY_USE.search(_enum(cell)) for cell in row if cell.strip()):
+            return None
+        cells = {key: _text(_value(row, items[0])) for key, items in fields.items()}
+        # _money also accepts decorated amounts. This narrow reader
+        # requires a plain decimal and takes currency only from its column.
+        if any(not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", cells[key])
+               for key in ("amount", "balance") if key in fields):
+            return None
+        issues, parts = [], {}
+        times = _financial_times(row, fields, issues, source_parts=parts)
+        amount = _money(cells["amount"], fields["amount"][0])[0]
+        if (issues or len(times) != 1 or sorted(kind for kind, _ in parts.values()) not in (["datetime"], ["clock", "date"])
+                or len(parts) != len(fields["trade_time"]) + len(fields.get("time_part", ()))
+                or len(parts) == 2 and any((kind == "clock") != (names[i] in _CLOCK_HEADERS)
+                                           for i, (kind, _) in parts.items())
+                or _enum(cells["direction"]) not in _IN | _OUT or amount is None or amount <= 0
+                or _source_currency(cells["currency"]) not in _ISO_CURRENCIES
+                or "balance" in fields and _money(cells["balance"], fields["balance"][0])[0] is None
+                or not _account_material_value(cells["self_account"]) or not _account_material_value(cells["counter_account"])):
+            return None
+    return sheet
 
 
 def _short_header_bank_fields(header):
@@ -9480,7 +9554,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         # not read by it: it records how it was decoded, not this reading.
         rows_read = plan.get("profile", profile) in READING_PROFILES and enabled
         plan[table_structure_reading.PLAN_FLAG] = rows_read
-        if enabled and not rows_read and plan.get("profile") not in CSV_DIRECT_ORIGINAL_PROFILES:
+        if enabled and not rows_read and plan.get("profile") not in (*CSV_DIRECT_ORIGINAL_PROFILES, SHORT_TAB_PREFIX_PROFILE):
             plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
@@ -9901,7 +9975,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             raise TableImportError("CSV原件与已登记的末行缺格范围不符")
         return _csv_source_only_plan(sheet)
     if profile in CSV_TAIL_FINANCIAL_PROFILES and (
-            suffix != ".csv" or mode is not None or mapping is not None or confirmed_layout is not None
+            (suffix not in {".csv", ".tsv", ".txt"} if profile == SHORT_TAB_PREFIX_PROFILE else suffix != ".csv")
+            or mode is not None or mapping is not None or confirmed_layout is not None
             or decoded_csv is not None or manual_mapping_evidence or retain_csv_format
             or voucher_reference != (verified_reference is not None)
             or profile in CSV_TAIL_ORDINARY_PROFILES and voucher_reference):
@@ -9937,6 +10012,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if sheet is None:
             raise TableImportError("原币与独立对手原栏的TAB表区与已登记原件不一致")
         sheets = [sheet]
+    elif profile == SHORT_TAB_PREFIX_PROFILE:
+        if not ordinary_source_posting or posting_selection is not None or source_column_edits or reference_policy:
+            raise TableImportError("末行缺格 TAB 仅能按原列复算")
+        sheets = _csv(raw, suffix, profile)
     elif profile in CSV_TAIL_FINANCIAL_PROFILES:
         sheet = _csv_tail_sheet(raw)
         if sheet is None or (profile == CSV_TAIL_REFERENCE_PROFILE and not _tail_reference_supported(sheet)
@@ -9964,6 +10043,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if ordinary_direct and (direct_scope := _direct_original_scope(sheet, CSV_DIRECT_ORIGINAL_PROFILE)) is not None:
                     profile = CSV_DIRECT_ORIGINAL_PROFILE
                     direct_endpoint_holds, direct_endpoint_notes = direct_scope
+                elif (recognized and physical_source and ordinary_source_posting and posting_selection is None
+                      and sheet["delimiter"] == "\t" and not source_column_edits
+                      and (prefix := _short_tab_prefix(raw)) is not None):
+                    profile, sheet = SHORT_TAB_PREFIX_PROFILE, prefix
+                    table_structure_reading.pause()
                 else:
                     return (_unclassified_physical_plan(raw, sheet) if ordinary_source_posting and posting_selection is None
                             else _csv_source_only_plan(sheet, profile=CSV_SOURCE_COLUMN_PROFILE, discover_direction=True))
@@ -10050,6 +10134,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             raise TableImportError("存取款原表与已登记的方向作用域不符")
     if profile in CSV_TAIL_FINANCIAL_PROFILES:
         if declares_events or closed_bank or direction_recheck or found_tier or trial_profile is not None:
+            if profile == SHORT_TAB_PREFIX_PROFILE and physical_source:
+                return _unclassified_physical_plan(raw, sheets[0])
             if trial_csv:
                 return _csv_source_only_plan(sheets[0])
             raise TableImportError("末行缺格资料超出原表核证范围")

@@ -1095,6 +1095,18 @@ def _table_journals(check, paths):
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    if table_import.SHORT_TAB_PREFIX_PROFILE in source_profiles.values():
+        # Row 1 is the sole header. The final physical record is row_count+1;
+        # neither it nor the two empty metadata columns can supply a number.
+        for number_table in {"source_number_cells", "source_number_unnamed_cells"} & paths.keys():
+            if check.execute(f"""select c.source_id from {number_table} c
+                    join import_sources s on s.source_id=c.source_id
+                    join import_members m on m.source_id=c.source_id and m.member_path=c.member_path
+                    where s.parser_version=? group by c.source_id
+                    having bool_or(c.header_row<>1 or c.source_row>m.row_count or c.column_index>c.header_width-2)
+                        or min(c.header_width)<>max(c.header_width) limit 1""",
+                    [table_import.SHORT_TAB_PREFIX_PROFILE]).fetchone():
+                _invalid("末行缺格 TAB 的编号原格超出已核表区")
     # The cell reading version each table source records (readings layer):
     # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
     cell_readings = {}
@@ -1355,6 +1367,16 @@ def _table_journals(check, paths):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            if source_profiles[source_id] == table_import.SHORT_TAB_PREFIX_PROFILE:
+                # One header, then every physical record. No other member,
+                # substitution of the final record or financial link for it.
+                last = number == row_count
+                if (len(by_source[source_id]) != 1 or source_row != number + 1 or not isinstance(details, dict)
+                        or details.get("sheet") != "" or details.get("source_row") != str(source_row)
+                        or last != (reason == table_import.CSV_TAIL_INCOMPLETE_REASON)
+                        or last and (details.get("validation_issues") != reason or source_ledger.FIELD in details
+                                     or "source_field_evidence" in details or "source_time_evidence" in details)):
+                    _invalid("末行缺格 TAB 的原行位置或待核范围不符")
             if pdf_observed:
                 reference = source_id, path
                 rows_seen = pdf_observations.setdefault(reference, [])
@@ -2542,6 +2564,12 @@ def _validate_package(content, directory):
                                                         and (parser_version not in table_import.STANDALONE_XLS_PROFILES or suffix == ".xls")
                                                         and (suffix in (".xlsx", ".xls")) == bool(sheet))
                                                     or suffixless_text))
+                        if parser_version == table_import.SHORT_TAB_PREFIX_PROFILE:
+                            source_format_valid = (source_format_valid and mode == "B" and sheet == ""
+                                                   and (suffix in (".csv", ".tsv", ".txt") or suffixless_text)
+                                                   and isinstance(mapping, dict)
+                                                   and {"amount", "currency", "direction", "self_account", "counter_account"}
+                                                   <= mapping.keys())
                         if parser_version == table_import.CSV_TAIL_SOURCE_PROFILE:
                             source_format_valid = (source_format_valid and mode == "B" and not mapping and not sheet
                                                    and (suffix == ".csv" or suffixless_text))

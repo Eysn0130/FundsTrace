@@ -277,3 +277,100 @@ def test_balance_placeholders_do_not_witness_source_proof_even_after_old_cached_
     source = base + "/sources/" + ready["import_id"]
     assert client.delete(source + "/operation", params={"expected_batch_id": receipt["batch_id"]}).status_code == 200
     assert not source_balance_notes(client, job) and client.get(source + "/file").content == raw
+
+
+@pytest.mark.parametrize(("heading", "role"), [
+    ("余额", "own_reported_balance"), ("当前余额", "own_reported_balance"), ("可用余额", "available_balance"),
+])
+def test_ambiguous_last_numeric_cell_never_certifies_a_balance_even_from_an_old_receipt(
+        client, database, make_case, monkeypatch, heading, role):
+    from app.services import import_ready_evidence
+
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    base = f"/api/v1/cases/{case}"
+    raw = (f"交易时间\t本方账号\t对方账号\t借贷标志\t交易金额\t{heading}\t原交易键\n"
+           "2026-03-07 11:00:00\t0010001\t0010002\t借\t10\t90\t\n"
+           "2026-03-07 12:00:00\t0010001\t0010002\t贷\t110\t005").encode()
+    view = client.post(base + "/imports/preview", files={"file": ("SYN-gap.csv", raw)}).raise_for_status().json()
+    assert view["table_summary"]["profile"] == "funds-trace-table-v108"
+    iid = view["import_id"]
+    job = base + "/imports/" + iid
+    revision = view["layout_review"]["revision"]
+    [declared] = source_balance_notes(client, job)
+    assert declared["column"] == 6 and declared["source_rows"] == [2] and declared["role"] == role
+    query = {"field": "balance", "member_path": "table.csv", "header_row": 1, "revision": revision,
+             "candidate": {"column": 6, "source_row": 3, "role": role}}
+    action = job + "/layout-review/model-trial"
+    refused = client.post(action, json=query).raise_for_status().json()
+    assert refused["state"] == "pending" and refused["reason"] == "balance_citation_rejected"
+    assert not refused.get("source_balance_roles") and refused["prepared_preview"] is None
+    query["candidate"]["source_row"] = 2
+    assert client.post(action, json=query).raise_for_status().json()["source_balance_roles"] == [declared]
+    # Simulate a pre-fix persisted claim, without changing the original.
+    stored = database.q_raw("select request_json from import_sessions where import_id=?", [iid])[0]
+    request = json.loads(stored["request_json"])
+    receipt = request[import_ready_evidence._SOURCE_BALANCE_ROLES]
+    receipt["proof_version"] = 2
+    receipt["roles"][0]["source_rows"] = [2, 3]
+    old = json.dumps(request)
+    database.x("update import_sessions set request_json=? where import_id=?", [old, iid])
+    assert source_balance_notes(client, job) == [declared]
+    assert client.post(action, json=query).raise_for_status().json()["source_balance_roles"] == [declared]
+    assert database.q_raw("select request_json from import_sessions where import_id=?", [iid]) == [{"request_json": old}]
+    query["candidate"]["source_row"] = 3
+    assert client.post(action, json=query).raise_for_status().json()["state"] == "pending"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "ready_revision": revision}
+    client.post(job + "/commit", json=body).raise_for_status()
+    assert poll(client, case, iid)["result"]["ok"] == 1
+    [frozen] = database.q_raw("select request_json from import_sessions where import_id=?", [iid])
+    assert json.loads(frozen["request_json"])[import_ready_evidence._SOURCE_BALANCE_ROLES] == receipt
+    with database._lock:
+        database._con.close()
+        database._con = None
+    assert source_balance_notes(client, job) == [declared]
+    assert database.q_raw("select request_json from import_sessions where import_id=?", [iid]) == [frozen]
+    assert client.get(f"{base}/sources/{iid}/file").content == raw
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 1
+
+
+def test_generic_intake_note_does_not_cite_a_short_row_when_the_full_balance_is_blank(
+        client, make_case, monkeypatch):
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    raw = ("交易时间\t本方账号\t对方账号\t借贷标志\t交易金额\t当前余额\t交易流水号\t原交易键\n"
+           "2026-03-07 11:00:00\t0010001\t0010002\t借\t10\t\t001\t\n"
+           "2026-03-07 12:00:00\t0010001\t0010002\t贷\t110\t005\t002").encode()
+    base = f"/api/v1/cases/{case}/imports"
+    view = client.post(base + "/preview", files={"file": ("SYN-blank.csv", raw)}).raise_for_status().json()
+    assert view["table_summary"]["profile"] == "funds-trace-table-v108"
+    job = base + "/" + view["import_id"]
+    notes = client.get(job + "/intake").raise_for_status().json()["source_field_notes"]
+    assert not source_balance_notes(client, job)
+    [generic] = [n for n in notes if "本方流水的原表余额" in n["text"]]
+    assert generic["rows"] == [2] and "0行非空、1行空白" in generic["text"]
+    assert all(3 not in n["rows"] for n in notes if n.get("money_role"))
+
+
+@pytest.mark.parametrize("change", [
+    {1: "000011"}, {2: "03"}, {3: "2041-04-03 08:00:01"}, {4: "借"},
+    {5: "0.51"}, {6: "000017"}, {7: "000156"}, {8: "USD"}, {8: "17"},
+])
+def test_partial_balance_corroboration_needs_an_independent_anchor_and_an_exact_chain(change):
+    from app import table_import
+    from app.services import import_balance_trial as balances
+
+    labels = ["本方账号", "子账户序号", "交易时间", "借贷标志", "交易金额", "当前余额", "对方账号",
+              "币种", "交易流水号", "原交易键"]
+    values = [
+        ["000010", "02", "2041-04-03 08:00:00", "借", "3.80", "8.00", "000015", "CNY", "SYN-1", ""],
+        ["000010", "02", "2041-04-03 08:00:01", "贷", "2.10", "10.10", "000016", "CNY", "SYN-2", ""],
+        ["000010", "02", "2041-04-03 08:00:02", "贷", "0.50", "10.60", "000017", "CNY", "SYN-3"],
+    ]
+    for column, text in change.items():
+        values[-1][column - 1] = text
+    header = [{"value": v, "kind": "text"} for v in labels]
+    grid = {n: [{"value": v} for v in cells] for n, cells in enumerate(values, 2)}
+    scope = {"member_path": "table.csv", "header_rows": [1]}
+    [role] = balances._source_roles_from_grid(scope, header, grid, table_import.CSV_TAIL_COMPLETE_ROWS_PROFILE, "B")
+    assert role["source_rows"] == [2, 3] and role["financial_admission"] is False

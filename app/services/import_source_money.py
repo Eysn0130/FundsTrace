@@ -91,6 +91,26 @@ def _fields(header, rows, profile, *, registered=True):
     return result
 
 
+def _scoped_roles(roles, profile, width, rows):
+    """Reject ambiguous field positions without modifying a frozen receipt."""
+    if profile not in table_import.CSV_TAIL_COMPLETE_ROW_PROFILES:
+        return roles
+    uncertain = {number for number, cells in rows if len(cells) != width}
+    if not uncertain:
+        return roles
+    result = []
+    for field in roles:
+        scoped = dict(field)
+        for key in ("value_rows", "blank_rows", "missing_rows"):
+            if key in field:
+                scoped[key] = [n for n in field[key] if n not in uncertain]
+        if field.get("unit_columns"):
+            scoped.pop("declared_unit", None)
+            scoped["unit_status"] = "unproved"
+        result.append(scoped)
+    return result
+
+
 def remember(session, request, manifest, profile):
     """Called inside the ordinary ready transaction, using the registered bytes."""
     from . import imports
@@ -120,6 +140,7 @@ def remember(session, request, manifest, profile):
     header = grid.pop(1)
     registered = scope["header_rows"] == [1]
     roles = _fields(header, grid, profile, registered=registered)
+    roles = _scoped_roles(roles, profile, len(header), grid.items())
     # Ordinary single-amount tables already carry their source mapping.
     # Record an extra interpretation where separate monetary roles or a
     # physically present, entirely unpopulated balance need to be shown.
@@ -160,7 +181,7 @@ def _text(field):
 
 def intake_notes(session, found):
     """The caller has re-opened and verified the active registered original."""
-    path, _, _, registered, profile = found
+    path, headings, rows, registered, profile = found
     request = json.loads(session["request_json"] or "{}")
     receipt = request.get(RECEIPT_KEY)
     if (not receipt or receipt.get("parser_registered_header") != registered or receipt["sha256"] != session["sha256"]
@@ -169,7 +190,7 @@ def intake_notes(session, found):
             and receipt["revision"] != request.get(import_ready_evidence._KEY, {}).get("revision")):
         return []
     notes = []
-    for field in receipt["roles"]:
+    for field in _scoped_roles(receipt["roles"], profile, len(headings), rows):
         columns = [field["column"], *field.get("unit_columns", ())] if "column" in field else []
         notes.append({"member_path": path, "header_row": 1, "columns": sorted(set(columns)),
                       "rows": field.get("value_rows", []), "text": _text(field), "money_role": field})

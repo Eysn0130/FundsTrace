@@ -183,3 +183,20 @@ def test_scoped_positive_fields_preserve_present_but_blank_neighboring_amounts()
     assert fields_after["amount"]["state"] == "unproved"
     later = [{"value": value} for value in ("续表", "", "", "", "交易流水号", "凭证号", "", "")]
     assert not import_source_money._fields(header, {**rows, 3: later}, profile)
+
+
+def test_old_short_row_money_receipt_keeps_its_bytes_without_exporting_unproved_positions():
+    import json
+    profile = table_import.CSV_TAIL_COMPLETE_ROWS_PROFILE
+    role = {"role": "balance", "state": "located", "column": 3, "value_rows": [2, 3], "blank_rows": [],
+            "missing_rows": [], "unit_columns": [4], "unit_status": "declared", "declared_unit": "CENT"}
+    receipt = {"parser_registered_header": True, "sha256": "a" * 64, "profile": profile,
+               "member_path": "table.csv", "roles": [role]}
+    raw = json.dumps({import_source_money.RECEIPT_KEY: receipt})
+    session = {"request_json": raw, "sha256": receipt["sha256"], "stage": "done"}
+    rows = [(2, ["2041-01-01", "30", "40", "分", ""]), (3, ["2041-01-02", "50", "10", "元"])]
+    found = ("table.csv", ["交易日期", "交易金额", "余额", "余额单位", "其他"], rows, True, profile)
+    [note] = import_source_money.intake_notes(session, found)
+    assert note["rows"] == [2] and note["money_role"]["value_rows"] == [2]
+    assert note["money_role"]["unit_status"] == "unproved" and "declared_unit" not in note["money_role"]
+    assert session["request_json"] == raw

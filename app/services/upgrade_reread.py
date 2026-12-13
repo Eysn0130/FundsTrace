@@ -79,13 +79,15 @@ from .cases import ServiceError
 #      intervals for opening, closing and interior balance witnesses.
 #  12  table-structure-reading-v4: keep query subjects distinct from proven
 #      holders and locate new name roles independently in each ledger region.
-REREAD_GENERATION = 12
+#  13  short-tab-prefix-v1: register only intact own-ledger rows before
+#      an incomplete final TAB record, leaving its actual cells unassigned.
+REREAD_GENERATION = 13
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {12: "7dbcccab4850d282376fe76e1aed15e8"}
+READINGS_PINNED = {13: "a3da5da4f12c95a2141dcbcb394c353e"}
 
 
 def readings_digest():

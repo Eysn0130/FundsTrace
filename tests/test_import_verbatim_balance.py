@@ -305,3 +305,24 @@ def test_unapproved_host_and_revocation_during_request_stop_before_further_reads
     revoked = client.post(action, json=body)
     assert revoked.status_code == 409 and revoked.json()["error"]["code"] == "original_balance_review_revoked"
     assert calls == [first]
+
+
+@pytest.mark.parametrize("purpose", ["balance", "units"])
+def test_read_only_review_must_not_validate_a_shiftable_balance_even_when_both_models_agree(
+        client, monkeypatch, review_source, purpose):
+    base, job, body, _, _, grant = review_source
+    grant(purpose=purpose)
+    answer = (_answer(row="R4") if purpose == "balance" else
+              {"amount": "C5", "balance": "C6", "currency": "C8", "amount_unit": "NOT_DECLARED",
+               "balance_unit": "NOT_DECLARED", "row": "R4"})
+
+    def transport(_, tag, route, payload):
+        assert route == "/v1/systemone" and tag in models._FIRST
+        return {"answers": {k: {"choice": v} for k, v in answer.items()}, "usage": {"output_tokens": 0}}
+
+    monkeypatch.setattr(models._LoopbackProvider, "_request", transport)
+    result = client.post(job + "/layout-review/model-trial", json=body).raise_for_status().json()
+    assert result["state"] == "pending" and result["prepared_preview"] is None
+    assert [r["admitted_original"] for r in result["packet"]["facts"]["local_model_replies"]] == [False, False]
+    assert result["packet"]["facts"]["local_model_source_rows"] == [2, 3, 4]
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
