@@ -975,6 +975,18 @@ def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(cl
     from test_table_currency_region_lifecycle import receipt as saved_receipt
     prior = _records(case_id, view["import_id"])
     assert prior[4]["disposition"] == "duplicate"
+    [first] = db.q_raw("select id, payer_account, payee_account from flows where case_id=? and amount=100", [case_id])
+    old_id = str(first["id"])
+    snapshot = {"nodes": [], "edges": [{"source": first["payer_account"], "target": first["payee_account"],
+                                         "data": {"ids": [old_id]}}]}
+    canvas = client.post("/api/canvases/from-flows", json={
+        "case_id": case_id, "name": "SYN re-read split", "flow_ids": [first["id"]],
+        "snapshot": snapshot}).raise_for_status().json()["canvas_id"]
+
+    def referenced():
+        restored = client.get(f"/api/canvases/{canvas}", params={"case_id": case_id}).raise_for_status().json()
+        return restored["snapshot"]["edges"][0]["data"]["ids"]
+
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
     upgrade_reread.run_pending()
     state = client.get(f"/api/v1/cases/{case_id}/reread").json()
@@ -985,9 +997,13 @@ def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(cl
     assert {record["disposition"] for record in _records(case_id, view["import_id"]).values()} == {"removed"}
     cold_reopen(db)
     assert _effective(case_id) == 4
+    successors = db.q_raw("select id from flows where case_id=? and amount=100 order by id", [case_id])
+    assert len(successors) == 2
+    assert referenced() == [str(row["id"]) for row in successors]
     assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00", "1000.00", "50.00"]
     reverted = client.post(f"/api/v1/cases/{case_id}/reread/revert")
     assert reverted.status_code == 200, reverted.text
+    assert referenced() == [old_id]
     assert _paid(client, case_id) == (3, "1150.00", [])
     assert _records(case_id, view["import_id"]) == prior
 

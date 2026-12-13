@@ -773,14 +773,25 @@ def _remap_canvases(case_id, pairs):
                 named.update(int(item) for item in data["ids"] if str(item).isdigit())
     if not named:
         return
+    # A re-read can split one observation or fold several. Preserve
+    # every successor, independent of SQL traversal and bucket order.
     mapping = pairs(sorted(named))
     for canvas_id, value in values.items():
         changed = False
         for edge in value.get("edges", ()) if isinstance(value, dict) else ():
             data = edge.get("data") if isinstance(edge, dict) else None
             if isinstance(data, dict) and isinstance(data.get("ids"), list):
-                ids = [type(item)(mapping[int(item)]) if str(item).isdigit() and int(item) in mapping else item
-                       for item in data["ids"]]
+                if not any(str(item).isdigit() and int(item) in mapping for item in data["ids"]):
+                    continue
+                ids, seen = [], set()
+                for item in data["ids"]:
+                    if not str(item).isdigit():
+                        ids.append(item)
+                        continue
+                    for target in mapping.get(int(item), (int(item),)):
+                        if target not in seen:
+                            ids.append(type(item)(target))
+                            seen.add(target)
                 changed |= ids != data["ids"]
                 data["ids"] = ids
         if changed:
@@ -860,8 +871,9 @@ def _carry_over(case_id):
         db.x("""update same_side_decision_members d set flow_id=p.new_id from reread_pairs p
                 where d.case_id=? and d.flow_id=p.old_id and p.old_id<>p.new_id and d.source_sha256=p.original
                   and d.member_path=p.member_path and d.member_sha256=p.member and d.source_row=p.source_row""", [case_id])
-    _remap_canvases(case_id, lambda ids: {row["old_id"]: row["new_id"] for row in db.q_raw(
-        "select old_id,new_id from reread_pairs where old_id<>new_id and old_id in (select unnest(?::bigint[]))", [ids])})
+    _remap_canvases(case_id, lambda ids: {row["old_id"]: row["successors"] for row in db.q_raw(
+        """select old_id,list(distinct new_id order by new_id) successors from reread_pairs
+           where old_id in (select unnest(?::bigint[])) group by old_id having bool_or(old_id<>new_id)""", [ids])})
 
 
 def hold_replacement(case_id, old_id, new_id):
@@ -1580,8 +1592,9 @@ def revert(case_id):
             where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
               and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
              [case_id, case_id, case_id])
-        _remap_canvases(case_id, lambda ids: {row["new_id"]: row["old_id"] for row in db.q_raw(
-            f"select new_id,old_id from read_parquet({mapping}) where new_id in (select unnest(?::bigint[]))", [ids])})
+        _remap_canvases(case_id, lambda ids: {row["new_id"]: row["predecessors"] for row in db.q_raw(
+            f"""select new_id,list(distinct old_id order by old_id) predecessors from read_parquet({mapping})
+                where new_id in (select unnest(?::bigint[])) group by new_id""", [ids])})
         db.con().execute("drop table if exists reread_tracked")
         summary = json.loads(row["summary_json"])
         for session in db.q_raw("select import_id,request_json from import_sessions where case_id=? and import_id in "
