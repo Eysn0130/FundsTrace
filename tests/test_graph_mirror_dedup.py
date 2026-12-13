@@ -4,8 +4,9 @@ All paired fixtures supply a common per-transfer serial. Without one the
 samples have no enclosing balance chain, so no rule may fold them. The
 independent oracle below covers this W2 subset only. Both original records
 always remain listed and tracked.
-Clocks start at 10:00: a 00:00:00 record without time evidence has date
-precision only and follows the same-day rule instead (test_ledger_mirror_pairs).
+Direct inserts have no retained time cell. Start the second-precision
+fixtures at 10:00:07 so :00 cannot be a truncated minute on both ledgers.
+The separate minute-precision control retains the original :00 timestamps.
 """
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -59,7 +60,7 @@ def seed_graph(client, database, make_case, rows):
     ids, sequence = [], Counter()
     for index, overrides in enumerate(rows):
         row = {
-            "trade_time": datetime(2026, 1, 1, 10) + timedelta(seconds=overrides.get("second", index)),
+            "trade_time": datetime(2026, 1, 1, 10, 0, 7) + timedelta(seconds=overrides.get("second", index)),
             "payer_account": "SYN-A", "payee_account": "SYN-B",
             "payer_name": "Synthetic sender", "payee_name": "Synthetic recipient",
             "amount": Decimal("100.00"), "currency": "CNY", "self_account": "SYN-A",
@@ -246,6 +247,23 @@ def test_equal_timestamps_and_null_times_are_handled_without_losing_records(clie
     ] + [{"self_account": ledger, "trade_time": None} for ledger in ["SYN-A", "SYN-B"]])
     assert len(candidates) == 4
     assert sum(row["amount"] for row in candidates) == Decimal("400.00")
+
+
+@pytest.mark.parametrize("offset", [0, 120])
+def test_two_whole_minutes_without_a_source_clock_or_balances_keep_both_originals(
+        client, database, make_case, offset):
+    cid = make_case("SYN unrecorded seconds")
+    for owner, seconds in (("SYN-A", 0), ("SYN-B", offset)):
+        database.x("""insert into flows(case_id,trade_time,payer_account,payee_account,
+            amount,currency,self_account,trade_no) values (?,?,'SYN-A','SYN-B',100,'CNY',?,'SYN-ONE')""",
+                   [cid, datetime(2026, 1, 1, 10) + timedelta(seconds=seconds), owner])
+    rebuild(database, cid)
+    ids = [item["id"] for item in database.q_raw("select id from flows where case_id=?", [cid])]
+    assert len(ids) == 2
+    client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).raise_for_status()
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    assert graph["funds"] == unresolved_funds(2, ("CNY", "200.00"))
+    assert set(graph["tracked_ids"]) == set(ids) and len(graph["mirror_pending"]) == 1
 
 
 def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, database, make_case):

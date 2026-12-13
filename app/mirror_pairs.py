@@ -71,7 +71,7 @@ import unicodedata
 from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v26"
+POLICY = "ledger-mirror-pairs-v27"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1783,92 +1783,115 @@ def _reciprocal_gaps(case_id, found, references, classes):
             for r in (a, b)}
 
 
-def _reciprocal_card_postings(case_id, first, second):
-    """Return the independent same-statement basis for reciprocal postings.
+def _voucher_cells(record):
+    return [(cell["column_index"], cell["raw"].strip()) for cell in json.loads(record["numbered"] or "[]")
+            if cell.get("role") == "independent_voucher_reference" and cell.get("raw")]
 
-    Only consulted for an otherwise isolated same-number match. Each side
-    must identify its own account and card independently in the original.
-    """
+
+def _card_basis(rows, cards, unresolved, occurrences):
+    """Check the two physical postings and their competitors in one header region."""
     from .services.trial_pair_comparison import _matching_reference
-    links = db.q_raw("""select s.flow_id,s.source_id,s.source_row from flow_sources s
-        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
-        join import_sources i on i.case_id=s.case_id and i.source_id=s.source_id
-        where s.case_id=? and s.flow_id in (?,?)
-        qualify row_number() over (partition by s.flow_id,i.sha256,i.size_bytes,i.parser_version,
-            i.sheet,i.mode,i.mapping_json,i.readings_json,s.source_row order by s.source_id)=1
-        limit 3""", [case_id, first, second])
-    if (len(links) != 2 or {r["flow_id"] for r in links} != {first, second}
-            or links[0]["source_id"] != links[1]["source_id"]):
+    entries = {r["posting"]["direction"]: r["posting"] for r in rows}
+    if set(entries) != {"in", "out"}:
         return None
-    source = links[0]["source_id"]
-    lo, hi = sorted(r["source_row"] for r in links)
-    ids = {r["source_row"]: r["flow_id"] for r in links}
-    rows = db.q_raw("""select member_path,record_no,
-            json_extract_string(details_json,'$.source_ledger_evidence') evidence,
-            json_extract_string(details_json,'$.source_field_evidence') numbered,
-            json_extract_string(details_json,'$.source_time_evidence') time_evidence,
-            json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited
-        from import_records where case_id=? and source_id=? and record_no between ? and ?
-          and record_no in (?,?) and disposition in ('imported','duplicate')""", [case_id, source, lo, hi, lo, hi])
-    if len(rows) != 2 or rows[0]["member_path"] != rows[1]["member_path"] or not all(r["evidence"] for r in rows):
-        return None
-    entries = {e["direction"]: e for e in (json.loads(r["evidence"]) for r in rows)}
-    if set(entries) != {"in", "out"} or not all(
-            e["kind"] == "financial" and e["reported_status"] in {"source_reported_success", "unknown"}
-            and e["header_scope"] and e["source_currency"] and re.fullmatch(r"[0-9]{1,128}", e["own_card"] or "")
-            and not counterparty.is_placeholder(e["own_card"]) and e["own_card"] != e["row"]["self_account"]
-            for e in entries.values()):
-        return None
+    for record in rows:
+        e = record["posting"]
+        account, card = e["row"]["self_account"], e["own_card"]
+        if (e["kind"] != "financial" or e["reported_status"] not in {"source_reported_success", "unknown"}
+                or not e["header_scope"] or not e["source_currency"] or card == account
+                or cards.get(record["flow_id"]) != card
+                or not all(re.fullmatch(r"[0-9]{1,128}", n or "") and not counterparty.is_placeholder(n)
+                           for n in (account, card))):
+            return None
     debit, credit = entries["out"], entries["in"]
     a, b = debit["row"], credit["row"]
-    if not (debit["header_scope"] == credit["header_scope"]
-            and debit["source_currency"] == credit["source_currency"]
+    if not (debit["source_currency"] == credit["source_currency"]
             and a["trade_time"] and a["trade_time"] == b["trade_time"]
             and a["trade_time_utc"] == b["trade_time_utc"]
             and a["amount"] == b["amount"] and _plain_serial(a) and _plain_serial(b)
             and _matching_reference(a["trade_no"], b["trade_no"]) and not re.search(r"[xX]{3,}", a["trade_no"])
-            and debit["own_card"] != credit["own_card"]
+            and len({a["self_account"], b["self_account"], debit["own_card"], credit["own_card"]}) == 4
             and debit["own_card"] == b["payer_account"] and credit["own_card"] == a["payee_account"]):
         return None
-
-    # Recheck the very same visible card qualification for the receipt.
-    cards = db.q_raw("""select flow_id, self_card own_card from flow_source_card_projection
-        where case_id=? and flow_id in (?,?)""", [case_id, first, second])
-    if {(r["flow_id"], r["own_card"]) for r in cards} != {
-            (ids[r["record_no"]], json.loads(r["evidence"])["own_card"]) for r in rows}:
+    # An unresolved row need not have a flow ID. A missing cell cannot
+    # exclude a competitor, but a known different currency or amount can.
+    for evidence in unresolved:
+        if evidence.get("source_currency") and evidence["source_currency"] != debit["source_currency"]:
+            continue
+        other = evidence.get("row", {})
+        if other.get("amount") and abs(Decimal(other["amount"])) != Decimal(a["amount"]):
+            continue
         return None
-    precise = (all(e["reported_status"] == "source_reported_success" for e in entries.values())
-               and all(time_precision.writes_seconds(r) for r in rows)
-               and datetime.fromisoformat(a["trade_time"]).time() != time.min)
-    # Check the journal as well as the effective rows. A row with missing
-    # direction may not have a flow link yet, and cannot be ruled out here.
-    member = rows[0]["member_path"]
-    if db.q_raw("""select 1 from import_records where case_id=? and source_id=? and member_path=?
-            and disposition in ('unresolved','review') limit 1""", [case_id, source, member]):
-        return None
-    if precise:
+    if (all(e["reported_status"] == "source_reported_success" for e in entries.values())
+            and all(time_precision.writes_seconds(r) for r in rows)
+            and datetime.fromisoformat(a["trade_time"]).time() != time.min):
         return "同表同刻同额、双方卡号互指"
-    # With no second-level clock, the additional voucher and serial must
-    # identify exactly these two rows together, even across other amounts.
-    vouchers = [[(cell["column_index"], cell["raw"]) for cell in json.loads(r["numbered"] or "[]")
-                 if cell["role"] == "independent_voucher_reference" and cell.get("raw")] for r in rows]
+    vouchers = [_voucher_cells(r) for r in rows]
     if len(vouchers[0]) != 1 or vouchers[0] != vouchers[1]:
         return None
     column, value = vouchers[0][0]
     if (not _plain_serial({"trade_no": value}) or not _matching_reference(value, value)
-            or value.strip() == _plain_serial(a) or re.search(r"[xX]{3,}", value)):
+            or value == _plain_serial(a) or re.search(r"[xX]{3,}", value)
+            or occurrences[_plain_serial(a), column, value] != 2):
         return None
-    with db.raw_rows("""select json_extract_string(details_json,'$.source_field_evidence') numbered
-            from import_records where case_id=? and source_id=? and member_path=? and record_no not in (?,?)
-              and disposition in ('imported','duplicate')
-              and json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),
-                  '$.row.trade_no')=?""", [case_id, source, member, lo, hi, a["trade_no"]]) as others:
-        for row in others:
-            if any(cell["role"] == "independent_voucher_reference" and cell["column_index"] == column
-                   and (cell.get("raw") or "").strip() == value.strip()
-                   for cell in json.loads(row["numbered"] or "[]")):
-                return None
     return "同表同额、双方卡号互指且独立凭证号相同"
+
+
+def _card_proofs(case_id, pairs):
+    """Read each common active source once, without joining journal JSON.
+
+    Extra support for just one posting neither supplies nor invalidates
+    the original two-sided witness. Never splice across header regions.
+    """
+    if not pairs:
+        return {}
+    peers = {one: other for a, b in pairs for one, other in ((a, b), (b, a))}
+    cards = {r["flow_id"]: r["self_card"] for r in db.q_raw("""select flow_id,self_card
+        from flow_source_card_projection where case_id=? and flow_id in (select unnest(?::bigint[]))
+        and self_card is not null""", [case_id, list(peers)])}
+    if not cards:
+        return {}
+    sources = defaultdict(dict)
+    for link in db.q_raw("""select s.flow_id,s.source_id,s.source_row from flow_sources s
+            join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))""", [case_id, list(cards)]):
+        sources[link["source_id"]][link["source_row"]] = link["flow_id"]
+    proofs = {}
+    for source, links in sorted(sources.items()):
+        present = set(links.values())
+        if not any(peers[key] in present for key in present):
+            continue
+        regions, open_rows, numbers = defaultdict(lambda: defaultdict(list)), defaultdict(list), defaultdict(Counter)
+        with db.raw_rows("""select member_path,record_no,disposition,
+                json_extract_string(details_json,'$.source_ledger_evidence') evidence,
+                json_extract_string(details_json,'$.source_field_evidence') numbered,
+                json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+                json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from import_records where case_id=? and source_id=?
+              and disposition in ('imported','duplicate','unresolved','review')""", [case_id, source]) as records:
+            for row in records:
+                e = json.loads(row["evidence"] or "{}")
+                region = row["member_path"], e.get("header_scope")
+                if row["disposition"] in ("unresolved", "review"):
+                    open_rows[region].append(e)
+                    continue
+                if serial := _plain_serial(e.get("row") or {}):
+                    for column, value in _voucher_cells(row):
+                        numbers[region][serial, column, value] += 1
+                flow = links.get(row["record_no"])
+                if flow is not None and region[1]:
+                    regions[region][flow].append(dict(row, posting=e, flow_id=flow))
+        for region, rows in regions.items():
+            for first, left in rows.items():
+                second = peers[first]
+                right = rows.get(second, ())
+                if first >= second or len(left) != 1 or len(right) != 1:
+                    continue
+                potential = (*open_rows[region], *open_rows[region[0], None])
+                basis = _card_basis(left + right, cards, potential, numbers[region])
+                if basis:
+                    proofs[first] = proofs[second] = basis
+    return proofs
 
 
 def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None):
@@ -2063,11 +2086,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                     weak_numbers[payer["id"]] = "coarse_ledger_clocks"
                 else:
                     continue
-                if (isolated_window and _clock(payer) == _clock(payee)
-                        and payer["self_source_card"] and payee["self_source_card"]
-                        and _reciprocal_card_postings(case_id, payer["id"], payee["id"])):
-                    weak_numbers.pop(payer["id"])
-                    continue
                 if isolated_window:
                     isolated.append((payer, payee))
             if census is not None:
@@ -2106,6 +2124,16 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 wait("ledger_unclosed", rest)
                 found.extend(chosen)
     if isolated:
+        witnesses = _card_proofs(case_id, [(a["id"], b["id"]) for a, b in isolated
+                                           if a["self_source_card"] and b["self_source_card"]
+                                           and _clock(a) == _clock(b)])
+        if witnesses:
+            for flow_id in witnesses:
+                weak_numbers.pop(flow_id, None)
+            if census is not None:
+                census[:] = [("card_pair" if a["id"] in witnesses else kind, a, b, size, alone)
+                             for kind, a, b, size, alone in census]
+            isolated = [(a, b) for a, b in isolated if a["id"] not in witnesses]
         # An isolated pair with both ledgers closed needs no shared number.
         for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
             weak_numbers.pop(payer["id"], None)
@@ -4326,7 +4354,7 @@ def rule_pairs(case_id, flow_ids):
                     coarse.add(row[key])
             classes = classes or _Classes(case_id)
             if len(coarse) == 2 or not classes.reused_serial_rows.isdisjoint(clocks):
-                proof = _reciprocal_card_postings(case_id, row["flow_id"], row["peer_id"])
+                proof = _card_proofs(case_id, [(row["flow_id"], row["peer_id"])]).get(row["flow_id"])
                 basis += f"，{proof or '双方余额依记账顺序闭合'}（原行流水号相同）"
             else:
                 basis += "，流水号相同"
