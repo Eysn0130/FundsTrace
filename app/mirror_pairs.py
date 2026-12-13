@@ -6,7 +6,9 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 
 The numbered rules below describe the historical matcher. Current rebuilds use
 proved (v21); v22 also compares exact reciprocal directory account claims via
-mirror_relations, without changing the records' own ledger keys.
+mirror_relations, without changing the records' own ledger keys. Version 23
+checks explicit contradictory instructions and reconciles the order of
+independently proved short-window and three-day pairs.
 
 1. Same payer, payee, positive amount, ISO currency and time basis; one record
    from each endpoint's own ledger (self_account is exactly that endpoint).
@@ -69,7 +71,7 @@ import unicodedata
 from . import db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v22"
+POLICY = "ledger-mirror-pairs-v23"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1515,10 +1517,36 @@ def _cells(payer, payee):
     return cells
 
 
+_INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(?:号|编号)?\s*[:：]\s*(\S+)")
+
+
+def _instruction_conflict(payer, payee):
+    """Current instructions can contradict a proposed pair, never identify it on their own.
+
+    A receipt may explicitly give this payment's payer-bank serial, even
+    when the named line is absent from an excerpt (and vice versa). Do not
+    compare an original transaction's serial on a refund or a reissue.
+    """
+    instructions = []
+    for row, other, role in ((payer, payee, "收款"), (payee, payer, "付款")):
+        stated = set()
+        for clause in _CLAUSE_BREAKS.split(_fold_text(row.get("summary"))):
+            text = clause.strip()
+            if match := _INSTRUCTION.fullmatch(text):
+                stated.add(match[1])
+            if text.startswith(("本次", "本笔")):
+                match = _NAMED_SERIAL.fullmatch(text[2:].strip())
+                serial = _plain_serial(other)
+                if match and match[1] == role and serial and match[2] != _fold_text(serial):
+                    return True
+        instructions.append(stated)
+    return all(instructions) and instructions[0] != instructions[1]
+
+
 def _silent(payer, payee):
     """The summaries say nothing against one transfer: the very same cell, or a side with no code at all."""
     ours, theirs = _cells(payer, payee)
-    return ours == theirs or not _coded(ours) or not _coded(theirs)
+    return (ours == theirs or not _coded(ours) or not _coded(theirs)) and not _instruction_conflict(payer, payee)
 
 
 def _plain_serial(row):
@@ -1564,18 +1592,44 @@ def _may_meet(row, other, dated):
     return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
 
 
-def _crossing(pairs):
-    """Whether two pairs ((payer low, high), (payee low, high)) cross the two ledgers' time order: one
-    payer certainly before the other while its payee is certainly after the other's (O(n log n))."""
-    by_end = sorted(pairs, key=lambda pair: pair[0][1])
+def _inversions(pairs, side):
+    """Indices whose opposite record precedes an earlier pair's opposite record."""
+    other = 1 - side
+    by_end = sorted(pairs, key=lambda pair: pair[side][1])
     latest, taken = None, 0
-    for (low, _), (_, payee_high) in sorted(pairs, key=lambda pair: pair[0][0]):
-        while taken < len(by_end) and by_end[taken][0][1] < low:
-            latest = max(latest, by_end[taken][1][0]) if latest is not None else by_end[taken][1][0]
+    for index, pair in sorted(enumerate(pairs), key=lambda item: item[1][side][0]):
+        while taken < len(by_end) and by_end[taken][side][1] < pair[side][0]:
+            low = by_end[taken][other][0]
+            latest = low if latest is None else max(latest, low)
             taken += 1
-        if latest is not None and latest > payee_high:
-            return True
-    return False
+        if latest is not None and latest > pair[other][1]:
+            yield index
+
+
+def _crossing(pairs):
+    """Whether two pairs certainly cross the two ledgers' time order (O(n log n))."""
+    return next(_inversions(pairs, 0), None) is not None
+
+
+def _record_order(orders, payer, payee, dated):
+    if orders is not None and payer["basis"] == payee["basis"]:
+        key = (payer["payer_account"], payer["payee_account"], payer["amount"], payer["currency"], payer["basis"])
+        orders[key].append((_reach(payer, dated), _reach(payee, dated), payer["cls"], payee["cls"]))
+
+
+def _cross_window_conflicts(short, long):
+    """Only pairs that passed their own proof can contradict another window.
+
+    A raw number outside the short window can still fail the long rule's
+    balance or scope checks. It must not disqualify an unrelated proved pair.
+    """
+    disputed = set()
+    for key in short.keys() & long.keys():
+        entries = short[key] + long[key]
+        for side in (0, 1):
+            for index in _inversions(entries, side):
+                disputed.update(entries[index][2:])
+    return disputed
 
 
 def _linked(payers, payees, dated):
@@ -1644,7 +1698,7 @@ def _world(case_id, books):
     return [row for row in rows if row["id"] not in paired]
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None):
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
@@ -1856,6 +1910,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 wait("ledger_unclosed", rest)
                 found.extend(chosen)
     for payer, payee in found:
+        _record_order(proof_order, payer, payee, dated)
         if payer["id"] in dated or payee["id"] in dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
         else:
@@ -2748,7 +2803,7 @@ def named_three_day_pair(case_id, ids):
     return frozenset(ids) in named
 
 
-def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset(), *, names_only=False):
+def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset(), *, names_only=False, proof_order=None):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
     ``pairs`` are given as _keeping takes them. The pairs _three_day folds
@@ -2838,7 +2893,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
 
     def named(payer, payee):
         ours, theirs = (payer.get("summary") or "").strip(), (payee.get("summary") or "").strip()
-        if not (ours == theirs or not ours or not theirs):
+        if not (ours == theirs or not ours or not theirs) or _instruction_conflict(payer, payee):
             return False
         if _numbers_contradict(references, payer["id"], payee["id"]):
             return False
@@ -2858,7 +2913,10 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
     pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
-    folds =[("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
+    if proof_order is not None:
+        for payer, payee in pairs:
+            _record_order(proof_order, payer, payee, dated)
+    folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
     parts = []
@@ -3415,10 +3473,19 @@ def rebuild(case_id):
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     withheld = set()
-    found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld)
+    short_order, long_order = defaultdict(list), defaultdict(list)
+    found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld,
+                   proof_order=short_order)
     serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld)
+    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld,
+                             proof_order=long_order)
+    if disputed := _cross_window_conflicts(short_order, long_order):
+        # Put both sides back in the ordinary pending groups, still bound
+        # to the user's standing decisions. Never retry the disputed folds.
+        found = [pair for pair in found if disputed.isdisjoint(pair[:2])]
+        three, groups = _pending(case_id, (used - disputed) | held, set(), frozenset(apart), classes,
+                                 serials, withheld | disputed)
     _note_serials(case_id, groups, serials)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
