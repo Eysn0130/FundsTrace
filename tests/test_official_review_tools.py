@@ -439,3 +439,20 @@ def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
     assert len(seen) == len(seen.tokenized) == 1
     assert "SYN-after-revocation" not in repr(seen.tokenized)
     assert provider.official_review_receipt is None
+
+
+def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypatch):
+    from app.services import official_review_gateway as gateway
+
+    provider = OfficialReviewProvider({}, gate.Host(None), wire.CHAT)
+    monkeypatch.setattr(provider, "_review", lambda *args, **kwargs: provider.deadline)
+    call = lambda thinking: provider.review_counterparty(gate.PROMPT, {}, None, None, None, thinking=thinking)
+    short = call(False)
+    monkeypatch.setattr(gateway, "monotonic", lambda: short - 1)
+    assert call(True) == short + wire.THINKING_SECONDS - models._SECONDS
+    assert call(True) == short + wire.THINKING_SECONDS - models._SECONDS
+    provider.deadline = short - 0.5
+    assert call(True) == short - 0.5
+    provider.deadline = short
+    monkeypatch.setattr(gateway, "monotonic", lambda: short)
+    assert call(True) == short

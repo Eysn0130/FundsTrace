@@ -371,7 +371,7 @@ class ReviewHost:
         if not 1 <= len(payload) <= 65536:
             raise ProviderError("official review input outside local budget")
         cli = self._verified()
-        seconds = _SECONDS if deadline is None else min(_SECONDS, deadline - monotonic())
+        seconds = _SECONDS if deadline is None else min(wire.THINKING_SECONDS, deadline - monotonic())
         if seconds <= 0:
             raise ReviewEnded("review_interrupted")
         with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:

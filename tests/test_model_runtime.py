@@ -328,6 +328,26 @@ def test_slow_load_waits_and_load_limit_fails(lab, monkeypatch):
     assert runtime.last_start_failure == "health"
 
 
+def test_lazy_review_load_uses_the_thinking_grant_but_obeys_a_shorter_limit(lab, monkeypatch):
+    from app.services import official_review_wire as wire
+
+    runtime = lab.runtime()
+    with runtime.lease(mr.FIRST) as provider:
+        seen = []
+        def endpoint(role, lease, deadline):
+            assert role == mr.RECHECK and lease is runtime._lease
+            seen.append(deadline)
+        monkeypatch.setattr(runtime, "_endpoint", endpoint)
+        monkeypatch.setattr(provider, "_review", lambda *a, **kw: provider.endpoints[mr.RECHECK])
+        started = time.monotonic()
+        provider.review_counterparty("SYN", {}, None, None, None, thinking=True)
+        assert seen == [provider.deadline]
+        assert started + wire.THINKING_SECONDS - 2 < seen[0] <= started + wire.THINKING_SECONDS
+        provider.endpoints.deadline = started + 1
+        provider.review_counterparty("SYN", {}, None, None, None, thinking=True)
+        assert seen[1] == started + 1
+
+
 def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
     lab.modes(**{mr.RECHECK: {"load_seconds": 30}})
     runtime = lab.runtime()

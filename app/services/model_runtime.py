@@ -22,6 +22,7 @@ import sys
 from threading import Event, Lock, Thread, Timer
 from time import monotonic, sleep
 from types import MappingProxyType, SimpleNamespace
+from weakref import ref
 
 from .desktop_model_trial import ProviderError
 
@@ -320,13 +321,19 @@ class _Endpoints(Mapping):
 
     def __init__(self, runtime, lease):
         self._runtime, self._lease = runtime, lease
-        # The provider's deadline, once it exists: a load inside the lease counts against it.
+        # Lazy Qwen loading must see the same current deadline as the
+        # gateway. An explicit load cap can only shorten that grant.
+        self.provider = None
         self.deadline = None
 
     def __getitem__(self, role):
         if role not in ROLES:
             raise KeyError(role)
-        return self._runtime._endpoint(role, self._lease, self.deadline)
+        provider = self.provider() if self.provider else None
+        if provider is None:
+            raise Unavailable("runtime_failed")
+        limit = provider.deadline if self.deadline is None else min(provider.deadline, self.deadline)
+        return self._runtime._endpoint(role, self._lease, limit)
 
     def values(self):
         # Would start every model; a caller asks for the role it needs.
@@ -486,7 +493,7 @@ class ModelRuntime:
                 endpoints = _Endpoints(self, token)
                 _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
-                endpoints.deadline = provider.deadline
+                endpoints.provider = ref(provider)
                 yield provider
             finally:
                 with self._state:

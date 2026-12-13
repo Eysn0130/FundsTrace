@@ -507,6 +507,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # Whether a review without tools carries the direct path's answer
         # constraint. The receipt names the choice. Support for the field on the
         # model server's chat and responses routes is pending a run with the real model.
+        self._initial_deadline = self.deadline
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
@@ -552,6 +553,10 @@ class OfficialReviewProvider(models._LoopbackProvider):
         `thinking` reserves the remaining local context, with reasoning stripped at the gate.
         Other requests retain the registered short-answer contract.
         """
+        # The lease starts before the first judges. Thinking can use a larger
+        # total once, never reset it on a new turn or revive an expired grant.
+        if thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+            self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
                             answer_schema=answer_schema, tools=tools, thinking=thinking)
 

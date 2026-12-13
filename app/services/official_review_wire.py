@@ -7,6 +7,8 @@ import re
 from .desktop_model_trial import _RECHECK, _SEED, _THINKING_OFF, _json
 
 
+# One absolute budget per decision, including the first answers and all MCP turns.
+THINKING_SECONDS = 300
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
 PATHS = {CHAT: "/v1/chat/completions", RESPONSES: "/v1/responses"}
