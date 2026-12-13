@@ -71,7 +71,7 @@ import unicodedata
 from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v25"
+POLICY = "ledger-mirror-pairs-v26"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1812,6 +1812,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     for row in rows:
         by_key[key(row)].append(row)
     result, found, unclosed = [], [], []
+    weak_numbers, isolated = {}, []
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
@@ -1964,8 +1965,25 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if crossing(chosen + presumed):
                 wait("number_against_order", every)
                 continue
+            isolated_window = len(every) == 2 and (not ids.intersection(dated) or _day(every[0]) == _day(every[1]))
+            for payer, payee in chosen:
+                if _shares(references, payer["id"], payee["id"]):
+                    continue
+                if classes.serial_reused(payer, payee):
+                    weak_numbers[payer["id"]] = "serial_column_reused"
+                elif all(row["id"] in dated or row["id"] in dated.minute for row in (payer, payee)):
+                    weak_numbers[payer["id"]] = "coarse_ledger_clocks"
+                else:
+                    continue
+                if isolated_window:
+                    isolated.append((payer, payee))
             if census is not None:
                 for payer, payee in chosen:
+                    if payer["id"] in weak_numbers:
+                        if isolated_window:
+                            census.append(("same_day" if ids.intersection(dated) else "order_one",
+                                           payer, payee, 1, True))
+                        continue
                     serial = _plain_serial(payer)
                     kind = ("serial" if serial is not None and serial == _plain_serial(payee) else
                             "reference" if any(set(values) & set((references.get(payee["id"]) or {}).get(scope, ()))
@@ -1994,6 +2012,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             else:
                 wait("ledger_unclosed", rest)
                 found.extend(chosen)
+    if isolated:
+        # An isolated pair with both ledgers closed needs no shared number.
+        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
+            weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
         balance_conflicts.update(gaps)
@@ -2002,6 +2024,12 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             wait("reciprocal_balance_gaps", (payer, payee))
             continue
         _record_order(proof_order, payer, payee, dated)
+        if payer["id"] in weak_numbers:
+            # Keep the original pair as counterevidence to other windows.
+            # Do not offer either row to another automatic pairing.
+            wait(weak_numbers[payer["id"]], (payer, payee))
+            classes.retired.update((payer["cls"], payee["cls"]))
+            continue
         if payer["id"] in dated or payee["id"] in dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
         else:
@@ -2018,7 +2046,9 @@ def unproven_reasons(case_id):
 
 
 def proof_census(case_id):
-    """Diagnostic for measurement (2026-12-11): Counter of the window folds by (proof kind, both ledgers
+    """Candidate diagnostics before final vetoes, not a count of accepted pairs.
+
+    Counter of window candidates by (proof kind, both ledgers
     closed around the pair by balance chains, only the order counterpart may meet), and the unproven
     reasons. Proof kinds: serial, reference, cell (a whole coded summary), order_one, order_many, same_day."""
     found, reasons = [], []
@@ -2998,8 +3028,11 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     pairs = [(payer, payee) for payer, payee in pairs if named(payer, payee)]
     if serials is not None:
         pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
+    def independent(payer, payee):
+        return _shares(references, payer["id"], payee["id"]) or not classes.serial_reused(payer, payee)
+
     if names_only:
-        return {frozenset((payer["id"], payee["id"])) for payer, payee in pairs}
+        return {frozenset((payer["id"], payee["id"])) for payer, payee in pairs if independent(payer, payee)}
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
@@ -3007,6 +3040,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     if proof_order is not None:
         for payer, payee in pairs:
             _record_order(proof_order, payer, payee, dated)
+    pairs = [(payer, payee) for payer, payee in pairs if independent(payer, payee)]
     folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
@@ -3203,6 +3237,34 @@ def same_side_representatives(case_id):
         "select flow_id,kept_id from same_side_folds where case_id=? and flow_id<>kept_id", [case_id])}
 
 
+def _different_postings(observations):
+    """Compare known facts across representatives, never two supports of one."""
+    if len(observations) < 2:
+        return False
+    previous, clocks = {}, {}
+    for supports in observations.values():
+        current, ranges = {}, {}
+        for values, basis, low, high in supports:
+            for field, value in enumerate(values):
+                if not value:
+                    continue
+                if field in previous and previous[field] != {value}:
+                    return True
+                current.setdefault(field, set()).add(value)
+            if low is not None:
+                if basis in clocks:
+                    latest, earliest = clocks[basis]
+                    if high < latest or low > earliest:
+                        return True
+                latest, earliest = ranges.get(basis, (low, high))
+                ranges[basis] = max(latest, low), min(earliest, high)
+        previous.update(current)
+        for basis, (low, high) in ranges.items():
+            latest, earliest = clocks.get(basis, (low, high))
+            clocks[basis] = max(latest, low), min(earliest, high)
+    return False
+
+
 class _Classes:
     """Same-side payments the user judged one, as the two-ledger rule reads them.
 
@@ -3215,6 +3277,7 @@ class _Classes:
 
     def __init__(self, case_id):
         self.case_id = case_id
+        self.retired = set()
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
         for flow_id, kept in self.kept.items():
@@ -3225,6 +3288,67 @@ class _Classes:
     @cached_property
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
+
+    @cached_property
+    def reused_serial_rows(self):
+        """A repeated number in one issuing account, side and source region.
+
+        Read the registered original for each support, not the representative
+        flow's serial. Distinct uploads, accounts and credit/debit sequences
+        cannot revoke each other's numbering authority.
+        """
+        supports = defaultdict(set)
+        observations = defaultdict(lambda: defaultdict(list))
+        with db.raw_rows("""
+            with candidates as (
+                select self_account, self_account=payer_account paying, trim(trade_no) serial
+                from flows where case_id=? and self_account in (payer_account,payee_account)
+                  and trade_no is not null and trim(trade_no)<>''
+                group by all having count(*)>1
+            ), originals as (
+                select r.source_id,r.member_path,f.id,trim(f.trade_no) serial,c.serial is not null repeated,
+                    json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
+                    case when c.serial is not null then json_extract_string(r.details_json,'$.source_time_evidence') end time_evidence,
+                    json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+                from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+                join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+                join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                left join candidates c on c.self_account=f.self_account and c.paying=(f.self_account=f.payer_account)
+                    and c.serial=trim(f.trade_no)
+                where f.case_id=? and r.disposition in ('imported','duplicate')
+                  and exists(select 1 from candidates k where k.self_account=f.self_account
+                             and k.paying=(f.self_account=f.payer_account))
+            )
+            select source_id,member_path,id,serial,repeated,time_evidence,time_evidence_limited,
+                json_extract_string(evidence, ['$.header_scope','$.row.self_account','$.direction',
+                    '$.row.payer_bank','$.row.payee_bank','$.row.trade_no','$.row.trade_time','$.row.trade_time_utc',
+                    '$.row.amount','$.row.balance','$.source_currency','$.row.payer_account','$.row.payee_account']) fields
+            from originals where evidence is not null
+        """, [self.case_id, self.case_id]) as rows:
+            for row in rows:
+                region, account, direction, payer_bank, payee_bank, number, wall, utc, *values = row["fields"]
+                serial = _plain_serial({"trade_no": number})
+                if not region or not serial or direction not in ("in", "out") or not account or serial != row["serial"]:
+                    continue
+                bank = payer_bank if direction == "out" else payee_bank
+                scope = row["source_id"], row["member_path"], region, account, direction, bank
+                supports[scope].add(row["id"])
+                if not row["repeated"]:
+                    continue
+                low = high = datetime.fromisoformat(utc or wall).replace(tzinfo=None) if utc or wall else None
+                if low is not None and not low.microsecond:
+                    if not utc and low.time() == time.min:
+                        high = datetime.combine(low.date(), time.max)
+                    elif not low.second and not time_precision.writes_seconds(row):
+                        high = low.replace(second=59, microsecond=999999)
+                    else:
+                        high = low.replace(microsecond=999999)
+                observations[scope, serial][self.rep(row["id"])].append((values, bool(utc), low, high))
+        affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
+        return {flow_id for scope in affected for flow_id in supports[scope]}
+
+    def serial_reused(self, payer, payee):
+        return payer["id"] in self.reused_serial_rows or payee["id"] in self.reused_serial_rows
 
     @property
     def books(self):
@@ -3570,9 +3694,9 @@ def rebuild(case_id):
                    proof_order=short_order, balance_conflicts=balance_conflicts)
     serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials, withheld,
+    three, groups = _pending(case_id, used | held | classes.retired, set(), frozenset(apart), classes, serials, withheld,
                              proof_order=long_order)
-    if disputed := _cross_window_conflicts(short_order, long_order):
+    if disputed := _cross_window_conflicts(short_order, long_order) | classes.retired:
         # Put both sides back in the ordinary pending groups, still bound
         # to the user's standing decisions. Never retry the disputed folds.
         found = [pair for pair in found if disputed.isdisjoint(pair[:2])]
@@ -4067,7 +4191,8 @@ def rule_pairs(case_id, flow_ids):
     named = sorted({int(value) for value in flow_ids})
     if not named:
         return {}
-    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no
+    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no,
+            f.trade_time,f.trade_time_utc,o.trade_time peer_time,o.trade_time_utc peer_utc
         from mirror_pairs p join flows f on f.case_id=p.case_id and f.id=p.flow_id
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
@@ -4076,14 +4201,30 @@ def rule_pairs(case_id, flow_ids):
     result = {}
     references = event_resolution.declared_references(
         case_id, sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})) if found else {}
+    classes = None
     for row in found:
         serial = _plain_serial(row)
         same_serial = serial is not None and serial == (row["peer_trade_no"] or "").strip()
         ours, theirs = references.get(row["flow_id"]) or {}, references.get(row["peer_id"]) or {}
         same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
-        # v21: a window fold is proved by one declared number, or else by order with both ledgers closed (W5).
-        basis = RULE_NAMES[row["rule"]] + ("，流水号相同" if same_serial else "，参考号相同" if same_reference
-                                           else "，依 W5 按时刻序闭合" if row["rule"] in ("120s", "same_day") else "")
+        basis = RULE_NAMES[row["rule"]]
+        if same_reference:
+            basis += "，参考号相同"
+        elif same_serial and row["rule"] != "three_day":
+            clocks = {row["flow_id"]: row["trade_time"], row["peer_id"]: row["peer_time"]}
+            coarse = time_precision.whole_minutes(case_id, clocks)
+            for key, zone in (("flow_id", "trade_time_utc"), ("peer_id", "peer_utc")):
+                if row[zone] is None and clocks[row[key]].time() == time.min:
+                    coarse.add(row[key])
+            classes = classes or _Classes(case_id)
+            if len(coarse) == 2 or not classes.reused_serial_rows.isdisjoint(clocks):
+                basis += "，双方余额依记账顺序闭合（原行流水号相同）"
+            else:
+                basis += "，流水号相同"
+        elif row["rule"] == "three_day":
+            basis += "，流水号相同且双方余额闭合"
+        else:
+            basis += "，依 W5 按时刻序闭合"
         result[int(row["flow_id"])] = {"peer_id": str(row["peer_id"]), "rule": row["rule"], "same_serial": same_serial,
                                        "statement": f"已按{basis}认定为同一笔，可改答为两笔"}
     return result

@@ -1,0 +1,106 @@
+"""A single statement can disprove the uniqueness of its transaction numbers."""
+import pytest
+
+from app import mirror_pairs
+
+from test_cross_source_support import register
+from test_ledger_mirror_pairs import listing
+from test_mirror_second_review import A, B, Z, DAY, book, flows, row, state
+
+
+@pytest.mark.parametrize("same_table", [True, False])
+def test_serial_is_not_an_independent_proof_in_a_reused_column(client, make_case, same_table):
+    cid = make_case("SYN reused issuer identifiers")
+    # A publishes a batch identifier twice for different debits. The same
+    # field's apparent one-to-one match on the extracts is not a unique ID.
+    debits = [row("09:00:00", A, Z, "借", 9, 991, "SYN-EXPORT-1"),
+              row("09:01:00", A, Z, "借", 2, 989, "SYN-EXPORT-1")]
+    match = row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")
+    register(client, cid, book("SYN-batch.csv", debits + ([match] if same_table else [])))
+    if not same_table:
+        register(client, cid, book("SYN-separate.csv", [match]))
+    register(client, cid, book("SYN-receipt.csv", [
+        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")]))
+    assert state(client, cid) == ((4, "45.00", 1) if same_table else (3, "28.00", 0))
+
+
+@pytest.mark.parametrize("own,side", [("SYN-C-0003","借"), (A,"贷")])
+def test_different_account_or_direction_keeps_its_own_numbering_scope(client, make_case, own, side):
+    cid = make_case("SYN independent serial sequences")
+    register(client, cid, book("SYN-books.csv", [
+        row("09:00:00", own, Z, side, 9, 991, "SYN-REF-BATCH"),
+        row("09:01:00", own, Z, side, 2, 989, "SYN-REF-BATCH"),
+        row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")]))
+    register(client, cid, book("SYN-receipt.csv", [
+        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")]))
+    assert state(client, cid) == (3, "28.00", 0)
+
+
+@pytest.mark.parametrize("owner", [A, "SYN-C-0003"])
+def test_cross_window_counterevidence_survives_loss_of_serial_proof(client, make_case, owner):
+    cid = make_case("SYN conflicting clocks in two windows")
+    long = [row(f"{DAY} 10:00:00.100", A, B, "借", 43, 957, "SYN-101"),
+            row("2041-02-22 07:12:01", owner, Z, "借", 7, 993, "SYN-REUSED"),
+            row("2041-02-22 07:24:01", owner, Z, "借", 4, 989, "SYN-REUSED")]
+    short = [row("2041-03-01 09:00:00", A, Z, "借", 1, 1000),
+             row(f"{DAY} 10:00:40.200", A, B, "借", 43, 914, "SYN-102"),
+             row("2041-03-03 09:00:00", A, Z, "贷", 1, 915)]
+    receipts = [row("2041-03-01 09:00:00", B, Z, "贷", 1, 500),
+                row("10:02:01", B, A, "贷", 43, 543, "SYN-102"),
+                row("10:02:41", B, A, "贷", 43, 586, "SYN-101"),
+                row("2041-03-03 09:00:00", B, Z, "贷", 1, 587)]
+    for name, rows in [("SYN-short.csv", short), ("SYN-long.csv", long), ("SYN-receipts.csv", receipts)]:
+        register(client, cid, book(name, rows))
+    assert state(client, cid) == (10, "187.00", 1)
+
+
+@pytest.mark.parametrize("number", [149, 150, 830])
+def test_coarse_clock_counterexamples_stay_independent_of_other_accounts(client, database, make_case, number):
+    from adversarial_run import same_pair
+    import adversarial_world as world
+
+    # Reversed receipt numbers on a day with two transfers, and two
+    # one-sided excerpts sharing a batch number without balances.
+    values = world.grid(7, 3000)[number]
+    assert values["precision"] in ("date", "min") and values["count"] == 2
+    violations, stats = same_pair(client, database, make_case, [(number, values)], label="isolated")
+    assert not violations and not stats["folds"]
+
+
+@pytest.mark.parametrize("number", ["", "SYN-UNIQUE-IN-RANGE"])
+def test_short_balance_proof_still_works_across_midnight(client, make_case, number):
+    cid = make_case("SYN ten seconds across midnight")
+    register(client, cid, book("SYN-a.csv", [
+        row("2041-02-24 08:00:10", A, Z, "借", 9, 991, "SYN-REUSED-X"),
+        row("2041-02-24 08:01:10", A, Z, "借", 2, 989, "SYN-REUSED-X"),
+        row("2041-03-01 08:00:10", A, Z, "借", 1, 1000),
+        row("2041-03-02 23:59:55", A, B, "借", 17, 983, number),
+        row("2041-03-04 08:00:10", A, Z, "贷", 1, 984)]))
+    register(client, cid, book("SYN-b.csv", [
+        row("2041-03-01 07:00:10", B, Z, "借", 1, 100),
+        row("2041-03-03 00:00:05", B, A, "贷", 17, 117, number),
+        row("2041-03-04 07:00:10", B, Z, "贷", 1, 118)]))
+    assert state(client, cid) == (7, "32.00", 0)
+    assert mirror_pairs.proof_census(cid)[0] == {("order_one", True, True): 1}
+    anchor = next(item["id"] for item in flows(client, cid) if item["amount"] == "17.00")
+    result = client.get(f"/api/context/{anchor}", params={"case_id": cid, "review": True}).raise_for_status().json()
+    rule = result["review"]["pair"]["two_ledger_rule"]
+    assert "闭合" in rule["statement"] and rule["same_serial"] is bool(number)
+
+
+@pytest.mark.parametrize("first,second,balance,reused", [
+    ("09:22:01", "09:22:01", 991, False),
+    ("2041-03-02 09:22", "09:22:21", "", False),
+    ("2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00", "", True),
+])
+def test_reuse_requires_incompatible_original_cells(client, make_case, first, second, balance, reused):
+    cid = make_case("SYN number scope with uncertain time or missing balance")
+    register(client, cid, book("SYN-a.csv", [
+        row(first, A, Z, "借", 9, "", "SYN-REPEATED"),
+        row(second, A, Z, "借", 9, balance, "SYN-REPEATED"),
+        row("09:32:01", A, B, "借", 17, 974, "SYN-CURRENT")]))
+    register(client, cid, book("SYN-b.csv", [row("09:32:07", B, A, "贷", 17, 117, "SYN-CURRENT")]))
+    current = [item for item in listing(client, cid)["items"] if item["trade_no"] == "SYN-CURRENT"]
+    assert len(current) == 2
+    assert bool(mirror_pairs._Classes(cid).reused_serial_rows) is reused
+    assert sorted(item["mirror_role"] or "" for item in current) == (["", ""] if reused else ["folded", "kept"])
