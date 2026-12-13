@@ -596,7 +596,8 @@ def test_v2_business_notes_retain_their_amounts_without_changing_v1(note, column
     assert read(identity)[0] == ([] if full_statement else AMOUNTS)
 
 
-@pytest.mark.parametrize("tail", ["100", "货款，金额单位：万元", "按分计", "合成订单，本表以分计", "余额×100", "交易金额(千元)"])
+@pytest.mark.parametrize("tail", ["100", "货款，金额单位：万元", "按分计", "所有交易金额均已缩小100倍",
+                                  "交易金额均为万元人民币", "交易金额均为美元", "每笔数字扩大百倍", "合成订单，本表以分计", "余额×100", "交易金额(千元)"])
 def test_v2_disclaimer_never_masks_a_second_scale(tail):
     note = "测试账户提示，余额请以账户余额为主/" + tail
     assert read(csv_bytes(records([note, "", "", ""])))[0] == []

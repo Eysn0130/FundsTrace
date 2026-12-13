@@ -170,7 +170,9 @@ _INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?
 _CASH_FEE = re.compile(r"(?:个人|企业)本币本行(?:同城|异地|跨省|省内|省外|本地)取现(?:手续)?费"
                        r"|本行(?:取款|取现),手续费[0-9]+[.][0-9]{2}元")
 _DISCLAIMER = re.compile(r"([一-鿿]{0,24}账户[一-鿿]{0,24}),余额请以账户余额为主/(.+)")
-_SCALE_TAIL = re.compile(r"单位|单价|單位|币种|幣種|计量|计价|口径|换算|折算|乘以|除以|列示|按[分角厘]|"
+_SCALE_TAIL = re.compile(r"缩[小减]|扩大|放大|倍|乘以|除以|[全整]表|全[部体]|所有|各笔|每笔|"
+                         r"(?:金[额額]|[余餘][额額]|发生额|数额|原值|数字|数值).{0,8}(?:均|为|是|按|以|采用|[万萬千百亿角分厘]|减半|[美欧港日英]元)|"
+                         r"单位|单价|單位|币种|幣種|计量|计价|口径|换算|折算|乘以|除以|列示|按[分角厘]|"
                          r"倍率|[％%‰÷×]|(?:金额|余额|发生额|数额|原值|amount|balance|scale|factor)\s*[:=*+/\-]|"
                          r"(?:^|[,;。])(?:以|按)?(?:人民币|美元|cny|rmb|usd)?(?:[十百千万亿]*[分角厘元]|[0-9.]+倍)(?:$|[,;。])", re.I)
 
@@ -194,7 +196,18 @@ def _business_note(value, *, reference_slot=False):
     if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
         return False
     if re.search(r"[一-鿿]", tail):
-        return True
+        # Free prose after a slash does not authorize a scale. A simple
+        # order label can stand on its own; richer payment descriptions
+        # need a repeated reference slot on a bank statement.
+        if re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9-]*[0-9])?(?:服务单|订单|商户参考|转账|货款)", tail):
+            return True
+        if re.fullmatch(r"[0-9]{6,16},[一-鿿()]{2,48}(?:银行|公司|分行|支行|中心)", tail):
+            return True
+        if not reference_slot or re.search(r"(?i)amount|balance|unit|factor|scale|ratio|percent|currency", tail):
+            return False
+        if re.search(r"(?i)^(?:美元|人民币|[万千百亿]元|[角分厘])$|(?:按|以|为|是)(?:人民币|美元|[美欧]分|[十百千万亿]*元|[角分厘])", tail):
+            return False
+        return bool(re.fullmatch(r"[一-鿿0-9A-Za-z() ,、·—.:;_/#@+*\-]+", tail))
     # A slash and a number on their own are ambiguous. Only accept a
     # reference slot corroborated by a parallel bank notice in this column.
     if not reference_slot or re.fullmatch(r"10*|[0-9]+[.][0-9]+", tail):
