@@ -71,14 +71,12 @@ def canvas(client, database, cid):
 
 def main_chain(client, make_case, name, before_c=None):
     """B and C are main accounts; C's import completes the step A→B→C between them."""
-    from test_proven_destinations import C
+    from test_proven_destinations import C, main_book
     cid = make_case(name)
-    imported(client, cid, statement(B, ("2026-06-12 09:00:00", A, "进", "100.00"),
-                                    ("2026-06-12 10:00:00", C, "出", "100.00", "SYN-BC-001")), "b.csv", mark_own=True)
+    imported(client, cid, main_book(B, "2026-06-12"), "b.csv", mark_own=True)
     if before_c:
         before_c(cid)
-    imported(client, cid, statement(C, ("2026-06-12 10:00:00", B, "进", "100.00", "SYN-BC-001"),
-                                    ("2026-06-12 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
+    imported(client, cid, main_book(C, "2026-06-12"), "c.csv", mark_own=True)
     return cid
 
 
@@ -444,9 +442,9 @@ def test_an_empty_window_is_reached_only_up_to_the_first_record_of_the_other_kin
     assert trace(client, cid, anchor)["decision"]["rule"] == "window_empty"
     working, decided = tracing.decide, []
 
-    def counted(case_id, account, row, direction):
+    def counted(case_id, account, row, direction, **kwargs):
         decided.append(int(row["id"]))
-        return working(case_id, account, row, direction)
+        return working(case_id, account, row, direction, **kwargs)
     monkeypatch.setattr(tracing, "decide", counted)
     imported(client, cid, statement(A, ("2026-08-05 10:00:00", E, "出", "7.00")), "late.csv")
     assert anchor not in decided

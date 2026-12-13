@@ -117,13 +117,22 @@ def test_a_card_shared_by_two_accounts_keeps_accounts_visible(client, database, 
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_mirrored_source_cards_stay_with_their_own_accounts(client, database, make_case, reverse):
+    from test_mirror_pending_groups import name_pairs
+
     cid = make_case("Synthetic mirrored source cards")
     lines = ["C-A,A,2026-01-01 10:00:00,10,90,出,B,,same,T1,CNY,01\n",
              "C-B,B,2026-01-01 10:00:00,10,90,进,A,,same,T1,CNY,01\n"]
     view = preview(client, cid, (HEADER + "".join(reversed(lines) if reverse else lines)).encode())
     job = complete(client, cid, view)
-    # Each ledger keeps its own observation and card; the statistics count the transfer once.
+    # Card aliases are visible before deciding whether the two T1 entries correspond.
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 0)
+    page = client.get(f"/api/v1/cases/{cid}/flows").json()
+    books = {item["self_account"]: item for item in page["items"]}
+    assert [item["mirror_role"] for item in page["items"]] == [None, None]
+    assert books["A"]["payer_display_account"] == "C-A" and books["B"]["payee_display_account"] == "C-B"
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["flows"], stats["amount_total"]) == (2, "20.00")
+    name_pairs(client, cid, [{"kept": books["A"]["id"], "folded": books["B"]["id"]}])
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
     books = {item["self_account"]: item for item in page["items"]}
     assert sorted(item["mirror_role"] for item in page["items"]) == ["folded", "kept"]

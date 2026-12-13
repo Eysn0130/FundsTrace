@@ -1,7 +1,7 @@
 """Strict canvas paths order each step on the transit account's ledger, like the whole-case analysis."""
 import pytest
 
-from test_analysis_ledger_clock import compared_cell, confirmed_delayed_case, day_sources, plain, run
+from test_analysis_ledger_clock import close_ledgers, compared_cell, confirmed_delayed_case, day_sources, plain, run
 from test_cross_source_support import register
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
@@ -14,7 +14,7 @@ def tracked(client, case, *, by_ledger=False):
     response = client.post("/api/track", json={"case_id": case, "flow_ids": [row["id"] for row in rows]})
     assert response.status_code == 200, response.text
     if by_ledger:
-        # A shared serial identifies the transfer; its original account identifies the posting.
+        # The serial is local to its own ledger.
         return {(row["raw_self_account"], row["trade_no"]): row for row in rows}
     return {row["trade_no"]: row for row in rows}
 
@@ -122,6 +122,7 @@ def test_same_second_folded_transfer_is_one_strict_path_in_either_import_order(c
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)
     rows = tracked(client, case, by_ledger=True)
+    close_ledgers(client, case)
     result = strict(client, case, "SYN-A", "SYN-C")
     assert checks(result) == [[("SYN-B", stamp, "own_ledger", stamp, "own_ledger", "credit_first")]]
     [check] = result["paths"][0]["hop_checks"]
@@ -231,8 +232,9 @@ def test_each_transit_account_of_a_ledger_network_is_timed_on_its_own_ledger(cli
                ("c.csv", csv_rows(c_rows))]
     for source in (reversed(ledgers) if reverse_import else ledgers):
         accepted(client, case, [source], scope_bank=None)
-    assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [case])[0]["n"] == 4
     rows = tracked(client, case, by_ledger=True)
+    close_ledgers(client, case, include_c=True)
+    assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [case])[0]["n"] == 4
     expected = [("SYN-B", (day + "10:00:30", "time", "own_ledger", rows["SYN-B", "SYN-B1"]["id"],
                            day + "10:02:00", "time", "own_ledger", rows["SYN-B", "SYN-B2"]["id"], "credit_first")),
                 ("SYN-C", (day + c_credit, "time", "own_ledger", rows["SYN-C", "SYN-B2"]["id"],

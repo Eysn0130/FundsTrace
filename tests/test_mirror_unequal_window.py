@@ -2,7 +2,8 @@
 
 The 120-second and same-day rules fold a pair of records, one from the payer's own ledger and one from the
 payee's, of the same ends, amount and currency inside the rule's window. Where the two ledgers hold equal
-counts and the same unique serial per transfer (W2), the matching serials prove the pairs. Where the counts differ (one ledger lacks a row, or holds one more) the rule cannot tell
+counts, matching scoped clearing references prove the pairs. A matching local serial alone leaves the
+excerpts open. Where the counts differ (one ledger lacks a row, or holds one more) the rule cannot tell
 which record has no counterpart: the least gap is no evidence. None of that window folds by rule; each
 record counts on its own and the set waits for judgment with a yellow dot. Worked from the rows (A pays B
 20.00; SYN-A-0001 is A's own ledger, SYN-B-0002 B's):
@@ -22,9 +23,10 @@ Carriers: each ledger alone, both in one ZIP or both in a directory, in either i
 """
 import pytest
 
+from mirror_order_evidence import clearing_file
 from test_cross_source_support import register
 from test_folder_evidence import complete as folder_complete, preview as folder_preview
-from test_ledger_mirror_pairs import track_all
+from test_ledger_mirror_pairs import listing, track_all
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
 
@@ -78,23 +80,42 @@ def _state(client, cid):
     return stats["funds"]["count"]["upper"], total["amount"], len(graph["mirror_pending"])
 
 
+EXCERPTS = {"one_one": (2, "40.00", 1), "two_two": (4, "80.00", 1), "monthly": (4, "80.00", 2)}
+
+
+def window_case(client, make_case, scene, carrier, b_first, *, scoped):
+    (a, b), expected = SCENES[scene]
+    if scoped:
+        references = [1] if scene == "one_one" else [1, 2]
+        a, b = clearing_file(a, references), clearing_file(b, references)
+    elif scene in EXCERPTS:
+        expected = EXCERPTS[scene]
+    cid = make_case(f"Synthetic unequal window {scene} {carrier} {b_first} {scoped}")
+    _carry(client, cid, carrier, *((b, a) if b_first else (a, b)))
+    assert _state(client, cid) == expected
+    items = listing(client, cid)["items"]
+    if not scoped:
+        assert len(items) == expected[0] and all(item["mirror_peer_id"] is None for item in items)
+    else:
+        by_id = {item["id"]: item for item in items}
+        assert len(items) == 2 * expected[0]
+        assert all(by_id[item["mirror_peer_id"]]["trade_no"] == item["trade_no"] for item in items)
+    return cid, expected
+
+
 @pytest.mark.parametrize("b_first", [False, True])
 @pytest.mark.parametrize("carrier", ["single", "zip", "directory"])
 @pytest.mark.parametrize("scene", SCENES)
-def test_a_window_of_unequal_counts_waits_and_equal_counts_fold(client, make_case, carrier, scene, b_first):
-    (a, b), expected = SCENES[scene]
-    cid = make_case(f"Synthetic unequal window {scene} {carrier} {b_first}")
-    _carry(client, cid, carrier, *((b, a) if b_first else (a, b)))
-    assert _state(client, cid) == expected
+def test_a_window_of_unequal_counts_waits_and_equal_counts_require_proof(client, make_case, carrier, scene, b_first):
+    window_case(client, make_case, scene, carrier, b_first, scoped=False)
+    if scene in EXCERPTS:
+        window_case(client, make_case, scene, carrier, b_first, scoped=True)
 
 
-@pytest.mark.parametrize("scene", ["one_two", "two_two"])
-def test_a_case_package_reads_the_window_alike(client, make_case, scene):
+@pytest.mark.parametrize("scene,scoped", [("one_two", False), ("two_two", False), ("two_two", True)])
+def test_a_case_package_reads_the_window_alike(client, make_case, scene, scoped):
     from test_mirror_pending_groups import export_import
-    (a, b), expected = SCENES[scene]
-    cid = make_case(f"Synthetic unequal window package {scene}")
-    _carry(client, cid, "single", a, b)
-    assert _state(client, cid) == expected
+    cid, expected = window_case(client, make_case, scene, "single", False, scoped=scoped)
     _, restored = export_import(client, cid)
     assert _state(client, restored) == expected
 
@@ -104,11 +125,8 @@ def test_the_review_reads_the_canvas_conclusion(client, make_case, monkeypatch):
     the folded pair answers by the rule from both ends."""
     from app import db
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    for scene, ruled in (("one_two", False), ("one_one", True)):
-        (a, b), _ = SCENES[scene]
-        cid = make_case(f"Synthetic unequal window review {scene}")
-        _carry(client, cid, "single", a, b)
-        track_all(client, cid)
+    for scene, ruled in (("one_two", False), ("one_one", False), ("one_one", True)):
+        cid, _ = window_case(client, make_case, scene, "single", False, scoped=ruled)
         flows = [int(row["id"]) for row in db.q_raw("select id from effective_flows where case_id=?", [int(cid)])]
         for flow in flows:
             context = client.get(f"/api/context/{flow}", params={"case_id": cid, "review": "true"}).raise_for_status().json()

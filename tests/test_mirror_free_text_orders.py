@@ -14,6 +14,7 @@ v20 (proof redesign): a summary is no positive evidence and two summaries that b
 (digits or Latin letters) and differ in any character are no proof of one transfer (text gate): such pairs
 wait with a dot. The order reading above still decides the reason and score shown for two orders.
 """
+from mirror_order_evidence import bank_bookends
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import listing
 from test_mirror_pending_groups import decide, name_pairs, refused_whole_same
@@ -52,6 +53,29 @@ def one_pair(client, make_case, payer_summary, payee_summary, *, payer_serial=No
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = graph["edges"]
     return cid, graph, edge
+
+
+def plain_bookends(client, cid, initial, final):
+    """Surround the target rows with neighbouring balances on the two original ledgers."""
+    for own, sign, before, after in zip((A, B), ("借", "贷"), initial, final, strict=True):
+        register(client, cid, book(f"{own}-coverage.csv", own, "SYN-Z", sign, [
+            ("2026-01-02 09:00:00", "1.00", f"{before}.00", "前笔"),
+            ("2026-01-02 11:00:00", "1.00", f"{after}.00", "后笔")]))
+
+
+def assert_excerpts(client, cid, graph, edge):
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    [group] = graph["mirror_pending"]
+    items = listing(client, cid)["items"]
+    assert len(items) == 2 and set(group["member_ids"]) == {item["id"] for item in items}
+    assert all(item["mirror_peer_id"] is None for item in items)
+
+
+def assert_closed(client, cid, prior):
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [edge] = graph["edges"]
+    assert set(edge["ids"]) == set(prior["ids"])
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
 
 
 # Each pair of summaries is one transfer as both banks wrote it: the very same cell, or a side with no code.
@@ -98,9 +122,11 @@ TWO_ORDERS = [
 
 @pytest.mark.parametrize("payer_summary,payee_summary", STILL_ONE)
 def test_one_transfer_still_folds(client, make_case, payer_summary, payee_summary):
-    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary,
-                              payer_serial="SYN-W2-001", payee_serial="SYN-W2-001")
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    cid, graph, edge = one_pair(client, make_case, payer_summary, payee_summary,
+                                payer_serial="SYN-W2-001", payee_serial="SYN-W2-001")
+    assert_excerpts(client, cid, graph, edge)
+    plain_bookends(client, cid, (1000, 500), (899, 601))
+    assert_closed(client, cid, edge)
 
 
 @pytest.mark.parametrize("payer_summary,payee_summary", GATED)
@@ -151,7 +177,9 @@ def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    assert_excerpts(client, cid, graph, edge)
+    bank_bookends(client, cid, payer, payee, "2026-01-01", (1000, 0), (899, 101))
+    assert_closed(client, cid, edge)
 
 
 def test_serials_accounts_and_cards_of_the_pair_are_excluded_from_order_numbers():
@@ -334,4 +362,6 @@ def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, ma
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+    assert_excerpts(client, cid, graph, edge)
+    plain_bookends(client, cid, (150, 100), (49, 201))
+    assert_closed(client, cid, edge)

@@ -2,8 +2,8 @@
 
 Zhang San's ledger (account 6217000000000001) pays 100 to Li Si's card 6222000011112222. Li Si's own
 ledger books the receipt on her account 6230000000000002, 30 seconds later. When that ledger also states
-her own card beside her own account, the card belongs to the account: the payment pairs with the receipt
-(one payment) and the canvas draws one Li Si node. Without that column nothing ties the card to the
+her own card beside her own account, the card belongs to the account and the canvas draws one Li Si
+node even before the user identifies the two records as one transfer. Without that column nothing ties the card to the
 account but the name: the two records count as recorded and wait for judgment with a yellow dot,
 instead of silently counting twice. A card a source ties to two accounts ties it to neither. All numbers
 and names are synthetic.
@@ -27,11 +27,13 @@ def _payee(card=True, cards=(CARD,), name="李四"):
     return ("li.csv", (head + "".join(rows)).encode())
 
 
-def _case(client, make_case, payee, payee_first=False):
+def _case(client, make_case, payee, payee_first=False, *, confirm=False):
     cid = make_case(f"Synthetic card alias {payee_first} {payee[1][:40]!r}")
     for book in ((payee, PAYER) if payee_first else (PAYER, payee)):
         register(client, cid, book)
     track_all(client, cid)
+    if confirm:
+        confirm_payment(client, cid, ZHANG, LI)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     edges = sorted((edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"])
@@ -42,7 +44,7 @@ def _case(client, make_case, payee, payee_first=False):
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_a_card_stated_beside_its_account_pairs_and_draws_one_node(client, make_case, payee_first):
     """On 99d0198: two payments, two edges (to the card and to the account), no dot."""
-    assert _case(client, make_case, _payee(), payee_first) == (1, [(ZHANG, LI, 1)], 0)
+    assert _case(client, make_case, _payee(), payee_first, confirm=True) == (1, [(ZHANG, LI, 1)], 0)
 
 
 @pytest.mark.parametrize("payee_first", [False, True])
@@ -91,6 +93,23 @@ def _answer(client, cid, verdict, group):
     return client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
         "group_key": group["group_key"], "member_ids": [payer, payee], "verdict": verdict,
         "analysis_revision": revision, "scope": "pair"})
+
+
+def confirm_payment(client, cid, payer, payee):
+    """F12/F15/F34 identify the accounts before a user identifies the two 100.00 postings."""
+    from funds_assertions import unresolved_funds
+
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    [edge] = graph["edges"]
+    assert sorted(node["account"] for node in graph["nodes"]) == sorted([payer, payee])
+    assert (edge["source"], edge["target"], edge["cnt"], edge["total"]) == (payer, payee, 2, "200.00")
+    assert graph["funds"] == unresolved_funds(2, ("CNY", "200.00"))
+    [group] = graph["mirror_pending"]
+    assert set(group["member_ids"]) == set(map(str, edge["ids"]))
+    response = _answer(client, cid, "same", group)
+    assert response.status_code == 200, response.text
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert stats["funds"] == unresolved_funds(2, ("CNY", "100.00"), folded=1)
 
 
 def test_a_same_answer_on_a_name_only_pair_makes_the_card_the_accounts(client, make_case):

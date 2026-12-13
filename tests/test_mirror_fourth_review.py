@@ -1,16 +1,15 @@
 """Counterexamples of the external review's fourth pass of 2026-12-10 (on 11b0b52), synthetic, kept as the
 reviewer wrote them (tests/fixtures/mirror_fourth_review.json: one case per entry, its files imported in
-order; M8's two files as one folder). Expected counts follow the world axioms of 2026-12-11 (W2 a declared
-serial or reference names one transfer; W3/W3t 120 seconds between two ledgers' clocks; W5 a balance chain
-closed in time order misses no record): a pair folds and a trace step scores only on such proof. Where the
-reviewer allowed a fold that rests on order alone between ledgers that do not close (M7-outside, edge-121,
-edge-clock-reversal), each record now counts and waits with a dot: fewer folds, never a wrong one."""
+order; M8's two files as one folder). The original W2 controls keep their counts when backed by a scoped
+clearing reference. The original excerpts are checked separately: a local serial alone cannot prove a pair.
+In M7-outside, edge-121 and edge-clock-reversal the ledgers do not close. The records wait with a dot."""
 import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
+from mirror_order_evidence import clearing_file
 from test_cross_source_support import register
 from test_folder_evidence import accepted
 from test_mirror_second_review import flows, state, trace_step
@@ -18,14 +17,20 @@ from test_mirror_second_review import flows, state, trace_step
 DATA = json.loads((Path(__file__).parent / "fixtures" / "mirror_fourth_review.json").read_text(encoding="utf-8"))
 
 
-def load(client, make_case, case):
+def load(client, make_case, case, *, scoped=False):
     cid = make_case(f"SYN fourth {case}")
     members = []
     for name, digest in DATA["cases"][case].items():
         header, body = DATA["files"][digest]
         raw = (DATA["headers"][header] + "\n" + body).encode("utf-8")
         assert hashlib.sha256(raw).hexdigest()[:16] == digest
-        members.append((name, raw))
+        member = name, raw
+        # The reviewer's two orders appear in the same order in both
+        # extracts. In S1 only the first row of each book is a transfer
+        # witnessed by the clearing issuer. USD boundaries stay unchanged.
+        if scoped and not name.endswith("-usd.csv"):
+            member = clearing_file(member, [1, None] if case.startswith("S1-") else [1, 2])
+        members.append(member)
     if case.startswith("M8"):
         accepted(client, cid, members, scope_bank=None)
     else:
@@ -66,9 +71,22 @@ SAME_PAIR = {
 }
 
 
+EXCERPTS = {
+    "M1-full": (4, "400.00", 1), "M2-full": (8, "400.00", 1), "M3-batch-full": (4, "400.00", 1),
+    "S1-offset": (4, "400.00", 1), "S1-control": (4, "400.00", 1),
+}
+
+
 @pytest.mark.parametrize("case", sorted(SAME_PAIR))
 def test_same_pair_counts(client, make_case, case):
-    assert state(client, load(client, make_case, case)) == SAME_PAIR[case]
+    cid = load(client, make_case, case)
+    if case in EXCERPTS:
+        assert state(client, cid) == EXCERPTS[case]
+        original = flows(client, cid)
+        assert len(original) == EXCERPTS[case][0]
+        assert all(item["mirror_peer_id"] is None for item in original)
+        cid = load(client, make_case, case, scoped=True)
+    assert state(client, cid) == SAME_PAIR[case]
 
 
 @pytest.mark.parametrize("case,serial", [("M4-window", "SYN-P001"), ("M7-cross-ms", "SYN-LOCAL1")])

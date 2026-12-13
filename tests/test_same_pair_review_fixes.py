@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from test_card_account_alias import _answer
+from test_card_account_alias import _answer, confirm_payment
 from test_cross_source_support import register, withdraw
 from test_ledger_mirror_pairs import track_all
 
@@ -192,7 +192,7 @@ def test_spellings_split_at_different_places_stay_two_accounts(client, make_case
 
 
 @pytest.mark.parametrize("own,expected", [
-    # The same places: one account, one payment.
+    # At the same places the two spellings share a node before the payment decision.
     ("6222 0000 1111 22", (1, 1, 0)),
     # 6222-0000-1111-2-2 against 6222-0000-1111-22: maybe one, a dot (on b57bdd9 merged, one payment).
     ("6222-0000-1111-22", (2, 2, 1)),
@@ -202,6 +202,8 @@ def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_
     cid = _case(client, make_case,
                 ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00,SYN-X1\n").encode()),
                 ("li.csv", (SER_HEAD + f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00,SYN-X1\n").encode()))
+    if own == "6222 0000 1111 22":
+        confirm_payment(client, cid, ZHANG, "62220000111122")
     count, _, edges, dots = _state(client, cid)
     assert (count, len(edges), dots) == expected
 
@@ -426,36 +428,41 @@ def test_a_same_answer_folds_a_reversal_the_rules_left(client, make_case):
 SER_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
 
 
-def _serial_books(receipts, payer_serial="SYN-A1"):
+def _serial_books(receipts, payer_serial="SYN-A1", *, reference=None):
     """A pays B 20.00 at 08:00:09 (serial ``payer_serial``); B books the receipts ``(second, serial)``."""
-    a = ("a.csv", (SER_HEAD + f"2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,{payer_serial}\n").encode())
-    rows = "".join(f"2041-03-02 08:{second // 60:02d}:{second % 60:02d},SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,{100 + 20 * n}.00,{serial}\n"
+    head, proof = SER_HEAD, ""
+    if reference:
+        head = SER_HEAD.rstrip("\n") + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+        proof = f",SYN-ISSUER,SYN-CLEAR,SYN-PAY,{reference}"
+    a = ("a.csv", (head + f"2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,{payer_serial}{proof}\n").encode())
+    rows = "".join(f"2041-03-02 08:{second // 60:02d}:{second % 60:02d},SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,{100 + 20 * n}.00,{serial}{proof}\n"
                    for n, (second, serial) in enumerate(receipts, 1))
-    return a, ("b.csv", (SER_HEAD + rows).encode())
+    return a, ("b.csv", (head + rows).encode())
 
 
-@pytest.mark.parametrize("receipts,expected", [
+@pytest.mark.parametrize("receipts,reference,expected", [
     # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): no shared serial or enclosing balances.
-    ([(15, "SYN-B1"), (140, "SYN-B3")], (3, 1)),
+    ([(15, "SYN-B1"), (140, "SYN-B3")], None, (3, 1)),
     # The mixed-column scene: receipts 6 s and 10 s after: one payment against two receipts in one window,
     # so the rule folds neither (P0-M, v19; through v18 the nearer one folded): a dot.
-    ([(15, "SYN-B1"), (19, "SYN-B3")], (3, 1)),
+    ([(15, "SYN-B1"), (19, "SYN-B3")], None, (3, 1)),
     # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial: two receipts against
     # one payment in the window, no fold, a dot (v19; through v18 the serial named rows 2 and 3 against time).
-    ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
+    ([(9, "SYN-B1"), (55, "SYN-A1")], None, (3, 1)),
     # One receipt, but no shared serial or enclosing balances.
-    ([(9, "SYN-B1")], (2, 1)),
-    # The one receipt writes A's serial: fold, the serial in its basis.
-    ([(9, "SYN-A1")], (1, 0)),
+    ([(9, "SYN-B1")], None, (2, 1)),
+    # Same local serial with and without an independent clearing reference.
+    ([(9, "SYN-A1")], None, (2, 1)),
+    ([(9, "SYN-A1")], "SYN-ORDER-982", (1, 0)),
     # The serial names the receipt time chose, yet a second receipt stands in the window: no fold, a dot
     # (v19; through v18 it folded with the serial in its basis).
-    ([(9, "SYN-A1"), (55, "SYN-B2")], (3, 1)),
+    ([(9, "SYN-A1"), (55, "SYN-B2")], None, (3, 1)),
 ])
-def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_case, receipts, expected):
+def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_case, receipts, reference, expected):
     """The bank32 scenes of the trial comparison, written with accounts (no card, no F34), through
     withdrawal, adding again and a package."""
     from app import mirror_pairs
-    a, b = _serial_books(receipts)
+    a, b = _serial_books(receipts, reference=reference)
     cid = make_case(f"Synthetic serials {receipts}")
     register(client, cid, a)
     upload = register(client, cid, b)
@@ -475,8 +482,9 @@ def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_
     ids = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]]
     folds = mirror_pairs.rule_groups(cid, ids)
     assert [group["facts"]["rule"] for group in folds] == (["120s"] if not dots else [])
-    if receipts == [(9, "SYN-A1")]:
+    if reference:
         assert folds[0]["facts"]["same_serial"] is True
+        assert "参考号相同" in mirror_pairs.rule_pairs(cid, ids)[ids[0]]["statement"]
     assert withdraw(client, cid, upload) == 200
     register(client, cid, b)
     track_all(client, cid)

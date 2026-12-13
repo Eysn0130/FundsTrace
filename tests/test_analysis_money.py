@@ -634,6 +634,11 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     ids = [str(row['id']) for row in original]
     assert client.post('/api/track', json={'case_id':case,'flow_ids':ids}).status_code == 200
     graph = client.get('/api/graph', params={'case_id':case}).json()
+    if not confirmed:
+        assert graph["funds"]["count"] == {"lower": 0, "upper": 2}
+        from test_mirror_pending_groups import confirm_local_pair
+        confirm_local_pair(client, case, ids)
+        graph = client.get("/api/graph", params={"case_id": case}).json()
     params = {'algorithms':['paths'], 'path_src':'SYN-A', 'path_dst':'SYN-B'}
     result = run(client, case, **params)
     snapshot = result['source_snapshot']
@@ -641,8 +646,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert snapshot['funds']['observation_count'] == 2
     assert snapshot['flows'] == (1 if confirmed else None)
     assert snapshot['amount_total'] == ('100.00' if confirmed else None)
-    # Without a reference the two ledgers' records of one transfer fold (ticket
-    # P0-1): still unresolved, but the upper bound counts the transfer once.
+    # A user fold limits the upper bound without confirming the event.
     assert snapshot['funds']['count'] == {'lower':int(confirmed),'upper':1}
     assert snapshot['funds'].get('folded_observation_count', 0) == (0 if confirmed else 1)
     assert snapshot['funds']['totals'] == [{'currency':'CNY','amount':'100.00' if confirmed else None,

@@ -21,17 +21,27 @@ import pytest
 from test_cross_source_support import register
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import track_all
-from test_same_side_split_edges import FILES, TOTAL, _answer_rule_pair, _judge, _keeping, _kept, _rows, _view
+from test_same_side_split_edges import (
+    FILES, TOTAL, _answer_rule_pair, _close_payment, _judge, _keeping, _kept, _rows, _view, _with_balance,
+)
 
 PAYER = FILES["P"][1]
 
 
-def _files(q_time="10:00:00", c_time="11:00:00", receipt=None):
+def _files(q_time="10:00:00", c_time="11:00:00", receipt=None, *, scoped=True):
     """E in the folder (with the payee's evidence receipt R at ``receipt``, if given), Q at ``q_time``
     (none when None) and C at ``c_time``; _build adds P."""
     folder = FILES["E"][1].decode()
     if receipt is not None:
         folder += f"2026-01-02 {receipt},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-1,SYN-XFER-01\n"
+        if scoped:
+            # E and R are posted by one source. P and C remain on the raw accounts.
+            header, payment, credit = folder.splitlines()
+            ref = ",SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-ORDER-563"
+            folder = (f"{header},参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+                      f"{payment}{ref}\n{credit}{ref}\n")
+    if q_time is not None:
+        folder = _with_balance(folder.encode()).decode()
     files = {"E": ("ledger.csv", folder.encode()),
              "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
                                   f"2026-01-02 {c_time},SYN-B-0002,SYN-C-0003,借,100.00\n").encode())}
@@ -54,7 +64,8 @@ def _build(client, make_case, files, order, label, kept, carrier=None, answer=No
     table or (``carrier``, a ZIP member time) the one member of a ZIP. The user gives ``answer`` about the
     pair the two-ledger rule folds (P with Q), if any, then judges E≡P "same"."""
     cid = make_case(f"Synthetic fact edge {label} {kept} {order} {carrier}")
-    payer = PAYER + _keeping(PAYER, kept)
+    payer = _with_balance(PAYER) if "Q" in files else PAYER
+    payer += _keeping(payer, kept)
     for name in order:
         if name == "E":
             accepted(client, cid, [files["E"]], scope_bank=None)
@@ -64,6 +75,8 @@ def _build(client, make_case, files, order, label, kept, carrier=None, answer=No
         else:
             register(client, cid, files[name])
     track_all(client, cid)
+    if "Q" in files:
+        _close_payment(client, cid)
     if answer is not None:
         _answer_rule_pair(client, cid, answer)
     _judge(client, cid)
@@ -226,6 +239,15 @@ def _strict_paths(client, cid):
 
 def _hop(check):
     return {key: check[key] for key in ("account", "credit_time", "credit_time_source", "debit_time", "order")}
+
+
+def test_the_entity_receipt_needs_more_than_its_local_serial(client, database, make_case):
+    from test_same_side_split_edges import _two_state
+    files = _files(q_time=None, receipt="10:00:20", scoped=False)
+    cid = _build(client, make_case, files, "EPC", "local", "evidence")
+    assert _two_state(client, database, cid) == {
+        "count": 3, "totals": TOTAL(3), "paired": [],
+        "mirror_dots": [["ledger.csv#2", "ledger.csv#3"]], "same_side_dots": []}
 
 
 @pytest.mark.parametrize("kept", ["evidence", "plain"])

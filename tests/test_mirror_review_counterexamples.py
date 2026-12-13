@@ -137,14 +137,16 @@ def test_a_receipt_naming_the_payer_banks_serial_proves_no_pair(client, make_cas
 
 
 @pytest.mark.parametrize("stamp", ["2041-03-03", "2041-03-02 08:05:00"])
-def test_a_reversal_outside_the_window_does_not_hold_back_a_fold(client, make_case, stamp):
-    """Item 4's controls: a date-only reversal of the next day, or a timed one five minutes on, is no
-    candidate in the 08:00 window: the pair folds, the reversal counts alone (2 records, 40.00, no dot)."""
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_reversal_outside_the_window_does_not_hold_back_a_fold(client, make_case, stamp, scoped):
+    """The reversal cannot veto an independently proved pair or corroborate a local number."""
     cid = make_case(f"SYN reversal outside {stamp}")
-    register(client, cid, book("a.csv", HEAD, [line("08:00:09", "P", ["100.00", "SYN-A1", "转账", ""])]))
-    register(client, cid, book("b.csv", HEAD, [line("08:00:39", "R", ["120.00", "SYN-A1", "转账", ""]),
-                                               line(stamp, "R", ["140.00", "SYN-B2", "转账冲正", ""])]))
-    assert state(client, cid) == (2, "40.00", 0)
+    head = HEAD + (["参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"] if scoped else [])
+    ref = ["SYN-BANK", "SYN-CLEAR", "SYN-PAY", "SYN-ORDER-571"] if scoped else []
+    register(client, cid, book("a.csv", head, [line("08:00:09", "P", ["100.00", "SYN-A1", "转账", ""]) + ref]))
+    register(client, cid, book("b.csv", head, [line("08:00:39", "R", ["120.00", "SYN-A1", "转账", ""]) + ref,
+                                               line(stamp, "R", ["140.00", "SYN-B2", "转账冲正", ""]) + [""] * len(ref)]))
+    assert state(client, cid) == ((2, "40.00", 0) if scoped else (3, "60.00", 1))
 
 
 def test_a_named_serial_no_record_writes_is_no_evidence(client, make_case):

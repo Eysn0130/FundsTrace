@@ -92,14 +92,17 @@ def test_serials_crossing_the_two_ledgers_time_order_fold_nothing(client, make_c
     assert state(client, cid) == (4, "80.00", 1)
 
 
-def test_serials_along_the_two_ledgers_time_order_fold(client, make_case):
-    """Control: the same serials in time order on both ledgers: two transfers, 40.00, no dot."""
+@pytest.mark.parametrize("scoped", [False, True])
+def test_serials_along_the_two_ledgers_time_order_fold(client, make_case, scoped):
+    """Same sequence on both sides. Distinct cross-ledger references prove the assignment."""
+    from test_mirror_second_review import referenced_book
     cid = make_case("SYN serials in order")
-    register(client, cid, book("a.csv", [row("10:00:00", A, B, "借", 20, 980, "SYN-X1"),
-                                         row("10:00:30", A, B, "借", 20, 960, "SYN-X2")]))
-    register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, 120, "SYN-X1"),
-                                         row("10:00:35", B, A, "贷", 20, 140, "SYN-X2")]))
-    assert state(client, cid) == (2, "40.00", 0)
+    refs = {"SYN-X1": "SYN-ORDER-401", "SYN-X2": "SYN-ORDER-402"} if scoped else {}
+    register(client, cid, referenced_book("a.csv", [row("10:00:00", A, B, "借", 20, 980, "SYN-X1"),
+                                                    row("10:00:30", A, B, "借", 20, 960, "SYN-X2")], refs))
+    register(client, cid, referenced_book("b.csv", [row("10:00:05", B, A, "贷", 20, 120, "SYN-X1"),
+                                                    row("10:00:35", B, A, "贷", 20, 140, "SYN-X2")], refs))
+    assert state(client, cid) == ((2, "40.00", 0) if scoped else (4, "80.00", 1))
 
 
 def scoped_gap(client, make_case, payer_reference, payee_reference, payee_day="2026-01-04"):

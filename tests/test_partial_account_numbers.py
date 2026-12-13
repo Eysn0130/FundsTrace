@@ -9,6 +9,7 @@ dot. A "same" answer reads that one record on the account. All numbers and names
 """
 import pytest
 
+from test_card_account_alias import confirm_payment
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import track_all
 
@@ -53,10 +54,8 @@ def test_one_scientific_number_under_two_names_is_two_nodes(client, make_case):
 
 @pytest.mark.parametrize("number", ["6.22200E+15", "6.22200003333444E+15"])
 def test_a_scientific_number_that_fits_one_account_of_that_name_is_that_account(client, make_case, number):
-    """The digits fit Li Si's account and the name is hers: one payment, one Li Si node, no dot. The node
-    and the record's source detail say why."""
+    """The node and the source detail explain the account match before any payment decision."""
     cid = _case(client, make_case, _payer((2, number, "李四", "100.00")), PAYEE)
-    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
     digits = number.split("E")[0].replace(".", "")
     sentence = f"按损坏号 {number} 的有效数字 {digits}（共 16 位）与户名李四，认定为账号 {LI}（规则）"
     nodes = {node["account"]: node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]}
@@ -64,6 +63,8 @@ def test_a_scientific_number_that_fits_one_account_of_that_name_is_that_account(
     [record] = [item for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
                 if item["raw_payee_account"] == number]
     assert client.get(f"/api/v1/cases/{cid}/flows/{record['id']}/sources").json()["account_readings"] == [sentence]
+    confirm_payment(client, cid, ZHANG, LI)
+    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
 def test_a_fit_under_another_name_waits_with_a_dot_and_an_answer_settles_it(client, make_case):
@@ -100,6 +101,7 @@ def test_a_long_number_a_workbook_stored_as_a_number_counts_and_is_read_on_its_a
     cid = _case(client, make_case, _workbook(int(LI[:-1] + "0"), "李四"), PAYEE)
     records = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert sorted(item["payee_display_account"] for item in records) == ["6.22200003333444E+15", LI]
+    confirm_payment(client, cid, ZHANG, LI)
     assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
@@ -169,9 +171,10 @@ def _masked(client, database, make_case, name):
 
 def test_a_masked_number_that_fits_one_account_of_that_name_is_that_account(client, database, make_case):
     cid = _masked(client, database, make_case, "李四")
-    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
     assert database.q_raw("select basis from account_partials where case_id=?", [cid]) == [
         {"basis": f"按可见位 6222…4444 与户名李四，认定为账号 {LI}（规则）"}]
+    confirm_payment(client, cid, ZHANG, LI)
+    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
 def test_a_masked_number_under_another_name_is_its_own_node_with_a_dot(client, database, make_case):

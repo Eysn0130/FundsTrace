@@ -29,6 +29,23 @@ def statement(own, *rows):
     return ("\n".join(lines) + "\n").encode()
 
 
+def main_book(own, day):
+    """Close both ledgers around B→C. A matching local serial alone cannot prove that step."""
+    if own == B:
+        rows = [(day + " 09:00:00", A, "进", "100.00"),
+                (day + " 10:00:00", C, "出", "100.00", "SYN-BC-001"),
+                (day + " 11:00:00", E, "进", "1.00")]
+        balances = ("100.00", "0.00", "1.00")
+    else:
+        assert own == C
+        rows = [(day + " 09:00:00", E, "出", "2.00"),
+                (day + " 10:00:00", B, "进", "100.00", "SYN-BC-001"),
+                (day + " 11:00:00", D, "出", "30.00")]
+        balances = ("0.00", "100.00", "70.00")
+    lines = statement(own, *rows).decode().splitlines()
+    return "".join(f"{line},{value}\n" for line, value in zip(lines, ("余额", *balances), strict=True)).encode()
+
+
 def imported(client, cid, content, filename, *, mark_own=False):
     view = preview(client, cid, content, filename)
     assert view["automatic"] is True, view
@@ -192,12 +209,10 @@ def test_the_source_side_follows_the_same_rule(client, make_case):
 
 def test_destinations_between_main_accounts_are_drawn_after_import(client, make_case):
     cid = make_case("SYN main accounts chain")
-    imported(client, cid, statement(B, ("2026-05-05 09:00:00", A, "进", "100.00"),
-                                    ("2026-05-05 10:00:00", C, "出", "100.00", "SYN-BC-001")), "b.csv", mark_own=True)
+    imported(client, cid, main_book(B, "2026-05-05"), "b.csv", mark_own=True)
     # C is not a main account yet: B's destination waits for the user.
     assert graph(client, cid)["tracked_ids"] == []
-    imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00", "SYN-BC-001"),
-                                    ("2026-05-05 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
+    imported(client, cid, main_book(C, "2026-05-05"), "c.csv", mark_own=True)
     value = graph(client, cid)
     assert {(edge["source"], edge["target"]) for edge in value["edges"]} == {(A, B), (B, C)}
     assert value["trace_pending"] == []
@@ -376,8 +391,8 @@ def test_inflows_that_cannot_start_a_step_between_main_accounts_do_not_count(cli
 @pytest.mark.parametrize("order", [("b.csv", "c.csv"), ("c.csv", "b.csv")])
 def test_steps_between_main_accounts_do_not_depend_on_import_order(client, make_case, order):
     cid = make_case(f"SYN main chain {'-'.join(order)}")
-    files = {"b.csv": statement(B, ("2026-05-22 09:00:00", A, "进", "100.00"), ("2026-05-22 10:00:00", C, "出", "100.00", "SYN-BC-001")),
-             "c.csv": statement(C, ("2026-05-22 10:00:00", B, "进", "100.00", "SYN-BC-001"), ("2026-05-22 11:00:00", D, "出", "30.00"))}
+    files = {"b.csv": main_book(B, "2026-05-22"),
+             "c.csv": main_book(C, "2026-05-22")}
     for name in order:
         imported(client, cid, files[name], name, mark_own=True)
     value = graph(client, cid)

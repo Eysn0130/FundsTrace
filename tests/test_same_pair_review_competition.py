@@ -48,16 +48,28 @@ def _answers(client, monkeypatch, case, uploads):
     return folded, answers
 
 
-def test_a_monthly_payment_of_the_same_money_is_no_competitor(client, make_case, monkeypatch):
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_monthly_payment_of_the_same_money_is_no_competitor(client, make_case, monkeypatch, scoped):
     """A pays B 20.00 on 2 March and on 2 April at 08:00:09; B books each 30 seconds later. Each pair is the
-    other's only record within 120 seconds; a month apart is outside every rule's window. Both pairs fold
+    other's only record within 120 seconds; a month apart is outside every rule's window. With independent references both pairs fold
     and every end answers by the rule (42f79ac: every end asked the models)."""
     case = make_case("Synthetic monthly payments")
-    uploads = [register(client, case, _book("a.csv", _pay("2041-03-02 08:00:09", "100.00", "SYN-A1"),
+    def monthly(name, *rows):
+        if not scoped:
+            return _book(name, *rows)
+        header = HEAD.rstrip() + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+        return name, (header + "".join(f"{r},SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-ORDER-{i:03}\n"
+                                       for i, r in enumerate(rows, 1))).encode()
+
+    uploads = [register(client, case, monthly("a.csv", _pay("2041-03-02 08:00:09", "100.00", "SYN-A1"),
                                                      _pay("2041-04-02 08:00:09", "80.00", "SYN-A2"))),
-               register(client, case, _book("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-A1"),
+               register(client, case, monthly("b.csv", _receive("2041-03-02 08:00:39", "120.00", "SYN-A1"),
                                                      _receive("2041-04-02 08:00:39", "140.00", "SYN-A2")))]
     folded, answers = _answers(client, monkeypatch, case, uploads)
+    if not scoped:
+        assert folded == answers == {}
+        assert len(client.get("/api/graph", params={"case_id": case}).json()["mirror_pending"]) == 2
+        return
     assert len(folded) == 4
     assert set(answers.values()) == {"two_ledger_rule_same"}
 

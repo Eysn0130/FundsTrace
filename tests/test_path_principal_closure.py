@@ -131,9 +131,12 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
         assert candidate["model_scope"]["boundary"] == "first_exit"
         assert last["max"] == "10.00"
     else:
-        # Without event evidence the two own-ledger BC observations fold into
-        # one path step (ticket P0-1); it still may not invent the source's
-        # opposite own entry.
+        # A local serial cannot prove the two postings one transfer. Linking
+        # BC by hand still may not invent the opposite own entry of the source.
+        assert len(value["paths"]) == 2
+        from test_mirror_pending_groups import confirm_local_pair
+        confirm_local_pair(client, cid, [r["id"] for r in observed if r["trade_no"] == "SYN-BC-SHARED"])
+        value = paths(client, cid)
         assert len(value["paths"]) == 1
         for path in value["paths"]:
             result = path["principal"]

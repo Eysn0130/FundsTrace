@@ -4,6 +4,8 @@ Expected counts are worked by hand from the synthetic ledgers below.
 """
 import pytest
 
+from decimal import Decimal
+
 from app import db, mirror_pairs
 from test_cross_source_support import register, withdraw
 from test_ledger_mirror_pairs import ledger, listing, stats
@@ -77,10 +79,23 @@ def test_a_same_verdict_still_counts_once_after_later_imports(client, make_case)
     assert canvas(client, cid) == (3, "103.00", 0)
 
 
-def judged_pair(client, make_case, name, verdict, payer_row, payee_row, *, numbered_payer=False):
+def numbered_book(name, posting, *, debit, reference):
+    from test_mirror_second_review import referenced_book, row
+    stamp, money, balance = posting
+    own, peer, sign = (A, B, "借") if debit else (B, A, "贷")
+    serial = "SYN-TRANSFER-0001" if reference else ""
+    refs = {serial: "SYN-CLEAR-0024"} if reference else {}
+    return referenced_book(name, [row(stamp, own, peer, sign, Decimal(money), balance, serial)], refs)
+
+
+def judged_pair(client, make_case, name, verdict, payer_row, payee_row, *, numbered_payer=None):
     cid = make_case(name)
-    register(client, cid, out("payer.csv", payer_row, numbered=numbered_payer))
-    register(client, cid, into("payee.csv", payee_row))
+    if numbered_payer is None:
+        register(client, cid, out("payer.csv", payer_row))
+        register(client, cid, into("payee.csv", payee_row))
+    else:
+        register(client, cid, numbered_book("payer.csv", payer_row, debit=True, reference=numbered_payer))
+        register(client, cid, numbered_book("payee.csv", payee_row, debit=False, reference=False))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
@@ -163,37 +178,48 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
     assert case_counted(client, cid) == (6, "307.00", 0)
 
 
+def scoped_canvas(client, cid):
+    """An issuer's reference links transfers, not the two source-local account nodes."""
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert len(graph["edges"]) == 2 and len(graph["tracked_ids"]) == 2
+    assert all(len(edge["ids"]) == 1 for edge in graph["edges"])
+    count = sum(edge["cnt"] for edge in graph["edges"])
+    assert graph["transaction_count"] == count
+    total = sum(Decimal(edge["total"]) for edge in graph["edges"])
+    return count, str(total), len(graph["mirror_pending"])
+
+
 def test_a_rule_may_pair_a_judged_separate_record_with_another_record(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic separate verdict and a 120-second partner", "separate",
                       ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"), numbered_payer=True)
-    assert canvas(client, cid) == (2, "200.00", 0)
+    assert scoped_canvas(client, cid) == (2, "200.00", 0)
     # A second incoming record 30 seconds after the outgoing one, not tracked.
     # The verdict only keeps 10:00:00 and 5 days later apart; the 120-second rule
     # pairs 10:00:00 with 10:00:30 as for any unjudged record.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), numbered=True))
+    register(client, cid, numbered_book("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), debit=False, reference=True))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-07 10:10:00": None}
     assert case_counted(client, cid) == (2, "200.00", 1)
     # The canvas holds the two judged records only: two transfers, nothing to ask.
-    assert canvas(client, cid) == (2, "200.00", 0)
+    assert scoped_canvas(client, cid) == (2, "200.00", 0)
 
 
 def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic same verdict and a closer record", "same",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
-    assert canvas(client, cid) == (1, "100.00", 0)
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"), numbered_payer=False)
+    assert scoped_canvas(client, cid) == (1, "100.00", 0)
     # 30 seconds after the outgoing record, not tracked. The judged pair stays
     # locked; the new record finds no unjudged partner and counts on its own.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), numbered=True))
+    register(client, cid, numbered_book("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00"), debit=False, reference=True))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-07 10:10:00": "folded", "2026-01-02 10:00:30": None}
-    assert canvas(client, cid) == (1, "100.00", 0)       # the judged transfer, counted once
+    assert scoped_canvas(client, cid) == (1, "100.00", 0)       # the judged transfer, counted once
     assert case_counted(client, cid) == (2, "200.00", 1)  # plus the new record
     assert decisions(cid) == [("same", "user")]
     # A new outgoing record pairs with the unjudged incoming one by rule.
-    register(client, cid, out("payer-more.csv", ("2026-01-02 10:00:40", "100.00", "800.00"), numbered=True))
+    register(client, cid, numbered_book("payer-more.csv", ("2026-01-02 10:00:40", "100.00", "800.00"), debit=True, reference=True))
     assert case_counted(client, cid) == (2, "200.00", 2)
-    assert canvas(client, cid) == (1, "100.00", 0)
+    assert scoped_canvas(client, cid) == (1, "100.00", 0)
 
 
 def boundary_day_case(client, make_case, name, verdict="separate"):

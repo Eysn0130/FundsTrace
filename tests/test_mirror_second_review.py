@@ -153,16 +153,25 @@ def test_a_receipt_naming_two_payments_pairs_with_neither_by_its_numbers(client,
     assert dots >= 1 and total in {"66.00", "86.00"}
 
 
-def test_a_date_only_payment_writing_a_receipts_serial_keeps_that_receipt_from_another_payment(client, make_case):
-    """Item 7: the 08:00:10 receipt's serial is the date-only payment's own: the 08:00:09 payment, one
-    second away, is no proven counterpart of it. Since v20 the same serial proves the receipt and the
-    date-only payment one transfer; the 08:00:09 payment and the 08:00:36 receipt are then the only two left
-    but lack closing records on both sides: three counted, 60.00, one dot."""
+def referenced_book(name, rows, reference_by_serial):
+    head = [*HEAD, "参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"]
+    return book(name, [entry + (["SYN-BANK", "SYN-CLEAR", "SYN-PAY", reference_by_serial[entry[9]]]
+                                if entry[9] in reference_by_serial else [""] * 4) for entry in rows], head)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_date_only_payment_writing_a_receipts_serial_keeps_that_receipt_from_another_payment(client, make_case, scoped):
+    """A date-only debit competes even with a receipt one second from a different debit."""
     cid = make_case("SYN serial of a date-only payment")
-    register(client, cid, book("a.csv", [row("08:00:09", A, B, "借", 20, 980, "SYN-P001"),
-                                         row(DAY, A, B, "借", 20, 960, "SYN-P002")]))
-    register(client, cid, book("b.csv", [row("08:00:10", B, A, "贷", 20, 120, "SYN-P002"),
-                                         row("08:00:36", B, A, "贷", 20, 140, "SYN-R998")]))
+    refs = {"SYN-P002": "SYN-SETTLED-042"} if scoped else {}
+    register(client, cid, referenced_book("a.csv", [row("08:00:09", A, B, "借", 20, 980, "SYN-P001"),
+                                                    row(DAY, A, B, "借", 20, 960, "SYN-P002")], refs))
+    register(client, cid, referenced_book("b.csv", [row("08:00:10", B, A, "贷", 20, 120, "SYN-P002"),
+                                                    row("08:00:36", B, A, "贷", 20, 140, "SYN-R998")], refs))
+    if not scoped:
+        assert state(client, cid) == (4, "80.00", 1)
+        assert not any(peers(client, cid).values())
+        return
     found = peers(client, cid)
     assert found["SYN-P001"] is found["SYN-R998"] is None and found["SYN-P002"] == "SYN-P002"
     assert state(client, cid) == (3, "60.00", 1)
@@ -179,13 +188,15 @@ def test_a_date_only_record_of_the_day_before_competes_in_a_window_past_midnight
     assert state(client, cid) == (3, "60.00", 1)
 
 
-def test_a_date_only_record_of_the_day_before_is_outside_a_later_window(client, make_case):
-    """Control: at 00:02:05 the day before lies past 120 seconds: the pair folds, the reversal counts."""
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_date_only_record_of_the_day_before_is_outside_a_later_window(client, make_case, scoped):
+    """After 00:02:05 the previous day's reversal cannot veto a proven pair."""
     cid = make_case("SYN midnight outside")
-    register(client, cid, book("a.csv", [row("2041-03-03 00:02:05", A, B, "借", 20, 100, "SYN-P100")]))
-    register(client, cid, book("b.csv", [row("2041-03-03 00:02:10", B, A, "贷", 20, 120, "SYN-P100"),
-                                         row(DAY, B, A, "贷", 20, 140, "SYN-R101", kind="转账冲正")]))
-    assert state(client, cid) == (2, "40.00", 0)
+    refs = {"SYN-P100": "SYN-SETTLED-145"} if scoped else {}
+    register(client, cid, referenced_book("a.csv", [row("2041-03-03 00:02:05", A, B, "借", 20, 100, "SYN-P100")], refs))
+    register(client, cid, referenced_book("b.csv", [row("2041-03-03 00:02:10", B, A, "贷", 20, 120, "SYN-P100"),
+                                                    row(DAY, B, A, "贷", 20, 140, "SYN-R101", kind="转账冲正")], refs))
+    assert state(client, cid) == ((2, "40.00", 0) if scoped else (3, "60.00", 1))
 
 
 JHEAD = [*HEAD, "支付唯一编号"]

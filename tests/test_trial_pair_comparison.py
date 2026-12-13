@@ -683,20 +683,10 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
         after = client.get(base + "/flows", params={"granularity": "observations"}).raise_for_status().json()
         assert after == prior and after["funds"]["confirmed_event_count"] == 0
         return
-    # Review ruling of 2026-12-04 on S2b: a pair the two-ledger rules folded is answered by that rule in
-    # every review (compare: same_by_rule; native pair: two_ledger_rule_same), never as pending.
-    # The first two rows (18.73 at 11:12:13, cards beside accounts, F34) meet on one relation and fold by the
-    # 120-second rule unless: the nearby row states card_a beside another account (a card of two accounts
-    # names neither, F48); the second names another counterparty or the same direction (no two-ledger pair);
-    # or both are date-only on the only day of each ledger (the same-day rule never folds on a coverage
-    # boundary). The second row 2 seconds later still folds (within 120 seconds, the only candidate).
-    # card_present_as_account folds too, but the nearby row (B's card written as the account, 18.73 from
-    # card_a one second later) is a record of the same ends and money inside 120 seconds: it competes, so the
-    # comparison keeps its own question (review of 42f79ac, mirror_pairs.rule_conclusions).
-    # The two date-only postings require a distinct matching voucher besides
-    # the serial and reciprocal cards. Repeating the serial is not corroboration.
-    folded = variant in {"verified", "third_reference", "third_reference_unresolved",
-                         "different_time", "reordered_header", "date_only"}
+    # With opaque status 09 the pair needs reciprocal cards, identical
+    # recorded time and a separate voucher. A third use of both numbers
+    # defeats uniqueness, even if the third posting has no known side.
+    folded = variant in {"verified", "reordered_header", "date_only"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant == "date_only":
         assert "独立凭证号相同" in response["two_ledger_rule"]["statement"]
@@ -873,7 +863,7 @@ def test_canvas_source_actions_need_two_original_local_balance_transitions(
 
 
 @pytest.mark.parametrize("variant", [
-    "text", "numeric_money", "numeric_clock", "numeric_identifier", "formula_reference", "multiple_sheets",
+    "text", "numeric_money", "text_voucher", "numeric_money_voucher", "numeric_clock", "numeric_identifier", "formula_reference", "multiple_sheets",
     "reordered_header", "expanded_limit", "changed_source",
 ])
 def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
@@ -906,7 +896,9 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
         record(card_b, account_b, "000098", 38, "出", "22.00", "40.00", "SYN-XLS-B-PRIOR"),
         record(card_b, account_b, "000098", 45, "进", "16.00", "74.73", "SYN-XLS-B-NEXT"),
     ]
-    if variant == "numeric_money":
+    if variant.endswith("_voucher"):
+        rows[0]["凭证号"] = rows[1]["凭证号"] = "SYN-XLS-VOUCHER"
+    if variant in {"numeric_money", "numeric_money_voucher"}:
         for row in rows:
             row["交易金额"], row["交易余额"] = map(Decimal, (row["交易金额"], row["交易余额"]))
     if variant == "numeric_clock":
@@ -943,7 +935,7 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
         original = trial_pair_comparison.read_registered_feedback_table(case, source)
         pairs = trial_pair_comparison.canvas_ledger_pairs(case, picked)
     response = client.post(route + "/review/compare", json=compare)
-    if variant not in {"text", "numeric_money"}:
+    if variant not in {"text", "numeric_money", "text_voucher", "numeric_money_voucher"}:
         assert original is None and pairs == []
         if variant == "changed_source":
             assert response.status_code == 409
@@ -961,12 +953,15 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
     compared = response.raise_for_status().json()
     assert compared["observation_correspondence"]["reference_column"] == 21
     assert compared["observation_correspondence"]["status_column"] == 16
-    # Review ruling of 2026-12-04 on S2b: a pair the two-ledger rules folded is answered by that rule in
-    # every review (compare: same_by_rule; native pair: two_ledger_rule_same), never as pending.
-    # A's 18.73 to card_b and B's 18.73 from card_a at 09:11:40 (cards beside accounts, F34) are each other's
-    # only records within 120 seconds and write the same serial SYN-XLS-MIRROR: folded, the serial in its basis.
-    assert (compared["status"], compared["two_ledger_rule"]["rule"], compared["two_ledger_rule"]["same_serial"],
-            compared["event_attribution"]) == ("same_by_rule", "120s", True, "unknown")
+    # Local before/after balances establish a correspondence, not a complete
+    # 120-second ledger. A slip is not a separately declared voucher.
+    assert compared["event_attribution"] == "unknown"
+    if variant.endswith("_voucher"):
+        rule = compared["two_ledger_rule"]
+        assert (compared["status"], rule["rule"], rule["same_serial"]) == ("same_by_rule", "120s", True)
+        assert "独立凭证号相同" in rule["statement"]
+    else:
+        assert compared["status"] == "pending" and "two_ledger_rule" not in compared
     assert client.get(base + "/flows").raise_for_status().json()["funds"]["confirmed_event_count"] == 0
     assert client.get(base + f"/sources/{source}/file").content == raw
     assert client.delete(base + f"/sources/{source}/operation",

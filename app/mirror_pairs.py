@@ -1609,18 +1609,18 @@ def _only_matching(pairs, reach):
     if 2 * len(pairs) > GROUP_LIMIT:
         return False
     # A posting's own serial copied into a note is not independent.
-    # Only compare entire current instruction or order declarations made
-    # on both ledgers. Generic wording and one-sided labels stay silent.
+    # Read each declaration on its own row. A proposed pair may have
+    # only one label, yet both sides of a competing edge may explicitly
+    # name different orders. Only that competing edge can be removed.
     orders, instructions = [], set()
-    serials = {_fold_text(row.get("trade_no")) for pair in pairs for row in pair}
-    for payer, payee in pairs:
-        text = (payer.get("summary") or "").strip()
-        if not text or text != (payee.get("summary") or "").strip():
-            continue
+    rows = [row for pair in pairs for row in pair]
+    serials = {_fold_text(row.get("trade_no")) for row in rows}
+    for row in rows:
+        text = (row.get("summary") or "").strip()
         if (order := _ORDER_NUMBER.fullmatch(_fold_text(text))) and order[1] not in serials:
-            orders.extend((payer, payee))
+            orders.append(row)
         elif (claim := _INSTRUCTION.fullmatch(text)) and _fold_text(claim[2]) not in serials:
-            instructions.update((payer["id"], payee["id"]))
+            instructions.add(row["id"])
     order_numbers = _order_numbers(orders)
     alternatives = TopologicalSorter()
     for index, (payer, _) in enumerate(pairs):

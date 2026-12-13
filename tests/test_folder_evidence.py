@@ -300,6 +300,24 @@ def test_resolution_write_failure_rolls_back_whole_import_and_retry_is_explicit(
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 1
 
 
+def _confirm_folder_pair(client, cid, rows, observed_total):
+    """Two banks' independent serials leave both rows on one relation until the user decides."""
+    from test_mirror_pair_naming import name_pair
+
+    pending = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    [edge] = pending["edges"]
+    assert len(pending["nodes"]) == 2 and (edge["cnt"], edge["total"]) == (2, observed_total)
+    assert_unresolved_funds(edge["funds"], 2, [("CNY", observed_total)])
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == (2, observed_total)
+    assert stats["funds"] == edge["funds"]
+    [group] = pending["mirror_pending"]
+    ids = {row["raw_self_account"]: row["id"] for row in rows}
+    assert set(group["member_ids"]) == set(ids.values())
+    response = name_pair(client, cid, group, ids["SYN-A"], ids["SYN-B"], "same", pending["analysis_revision"])
+    assert response.status_code == 200, response.text
+
+
 def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
@@ -310,6 +328,7 @@ def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mi
                            ("accounts.csv", table("account", [account(bank="Synthetic bank A"), account(number="SYN-B", card="SYN-C2", bank="Synthetic bank B")]))], scope_bank=None)
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
+    _confirm_folder_pair(client, cid, flows, "200.00")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(flows) == 2 and [row["amount"] for row in flows] == ["100.00", "100.00"]
@@ -344,6 +363,7 @@ def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_
     assert rows[0]["payee_account"] == rows[1]["payee_account"]
     assert rows[0]["raw_payee_account"] == "SYN-CB" and rows[1]["raw_payee_account"] == "SYN-B"
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in rows]}).status_code == 200
+    _confirm_folder_pair(client, cid, rows, "20.50")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     # Shared entity, no event; the two own-ledger records fold (P0-1).
     assert len(graph["nodes"]) == 2 and graph["edges"][0]["cnt"] == 1

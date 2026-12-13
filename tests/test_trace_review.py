@@ -911,8 +911,13 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     assert funds["annotations"]["forward"]["times"][0].startswith("2026-01-02")
     assert all(row.get("context_relation") != "anchor" and not row["review_roles"] for row in result["rows"])
     assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])
-    # The two own-ledger records of one transfer now fold (ticket P0-1): no
-    # pending badge, one kept and one light (folded) row linked to each other.
+    assert sum(row.get("pair_badge") == "pending" for row in result["rows"]) == 2
+    from test_mirror_pending_groups import confirm_local_pair
+    confirm_local_pair(client, cid, [r["id"] for r in result["rows"] if r["trade_no"] == "SYN-V6-PENDING"])
+    current = graph(client, cid)
+    payload.update(analysis_revision=current["analysis_revision"], membership_digest=current["membership_digest"])
+    result = client.post("/api/context/edge", json=payload).raise_for_status().json()
+    assert result["review"]["directional_funds"] == funds
     assert not any(row.get("pair_badge") == "pending" for row in result["rows"])
     mirrors = [row for row in result["rows"] if row.get("mirror_role")]
     assert {row["balance"] for row in mirrors} == {"8400.00", "10100.00"}

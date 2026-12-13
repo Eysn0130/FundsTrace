@@ -4,8 +4,9 @@ E is the payer's record in an evidence folder: its endpoints resolve to typed
 entities. P is the payer's plain-table record of the same payment, on the raw
 accounts; E and P are a same-side pending pair (numbers SYN-1-23 and SYN123
 may be one). Q is the payee's ledger record 20 seconds later; C is a plain
-onward payment SYN-B-0002 → SYN-C-0003. Before any verdict: E alone, P and Q
-one transfer by the two-ledger rule, C: 300 in all. After the user judges
+onward payment SYN-B-0002 → SYN-C-0003. With only the local numbers all four
+records count. Once the two ledgers close: E alone, P and Q one transfer by
+the two-ledger rule, C: 300 on the canvas. After the user judges
 E≡P: one payment of 100 (200 with C), met by Q through either record of the class, counted on
 one edge whichever record came first, the other edge still a connection, and
 the path SYN-A-0001 → SYN-C-0003 still found. Expected values are worked by
@@ -37,16 +38,40 @@ KEPT = {"plain": b"", "evidence": b"\n\n"}
 TOTAL = lambda count: [{"currency": "CNY", "amount": f"{count}00.00"}]
 
 
+def _with_balance(blob):
+    header, payment = blob.decode().splitlines()
+    return f"{header},余额\n{payment},900.00\n".encode()
+
+
+def _close_payment(client, cid):
+    """Prove P–Q independently of the serial, without putting the witnesses on the canvas."""
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_totals"]) == (4, TOTAL(4))
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    named = _named(client, cid)
+    assert sorted(named[str(key)] for key in group["member_ids"]) == ["payee.csv", "payer.csv"]
+    register(client, cid, ("witnesses.csv", (
+        "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+        "2026-01-02 09:30:00,SYN-A-0001,SYN-Z-0009,借,1.00,1000.00\n"
+        "2026-01-02 10:30:00,SYN-A-0001,SYN-Z-0009,借,1.00,899.00\n"
+        "2026-01-02 09:30:00,SYN-B-0002,SYN-Z-0009,借,1.00,500.00\n"
+        "2026-01-02 10:30:00,SYN-B-0002,SYN-Z-0009,借,1.00,599.00\n").encode()))
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == (7, "304.00")
+
+
 def _build(client, make_case, order, label, kept="plain"):
     cid = make_case(f"Synthetic split payment {label} {kept} {order}")
     for name in order:
         if name == "E":
-            accepted(client, cid, [FILES["E"]], scope_bank=None)
+            accepted(client, cid, [(FILES["E"][0], _with_balance(FILES["E"][1]))], scope_bank=None)
         elif name == "P":
-            register(client, cid, (FILES["P"][0], FILES["P"][1] + KEPT[kept]))
+            payer = _with_balance(FILES["P"][1])
+            register(client, cid, (FILES["P"][0], payer + _keeping(payer, kept)))
         else:
             register(client, cid, FILES[name])
     track_all(client, cid)
+    _close_payment(client, cid)
     return cid
 
 
@@ -78,7 +103,14 @@ def _view(client, cid):
     canvas = client.post("/api/canvas/investigation/paths", json={
         "case_id": cid, "start_account": "SYN-A-0001", "end_account": "SYN-C-0003"})
     assert paths.status_code == 200 and canvas.status_code == 200, paths.text + canvas.text
-    return {"count": stats["funds"]["count"]["upper"], "totals": stats["amount_totals"], "edges": edges,
+    # Four independent 1.00 postings are in the case only. Verify both scopes.
+    count = graph["transaction_count"]
+    case_count, case_total = {2: (6, "204.00"), 3: (7, "304.00")}[count]
+    assert (stats["funds"]["count"]["upper"], stats["amount_totals"]) == (
+        case_count, [{"currency": "CNY", "amount": case_total}])
+    window = client.post("/api/canvas/investigation/time", json={"case_id": cid}).raise_for_status().json()
+    assert window["transaction_count"] == graph["funds"]["count"]["upper"] == count
+    return {"count": count, "totals": window["summary"]["amount_totals"], "edges": edges,
             "same_side_dots": same_side, "mirror_dots": mirror,
             "paths": paths.json()["count"], "canvas_paths": len(canvas.json()["paths"])}
 
@@ -126,6 +158,24 @@ def _judged(view, kept):
             == ((1, "100.00"), (0, "0.00"))), view
     assert payment[other][5] == len(payment[other][4]), view
     assert (view["paths"], view["canvas_paths"]) == (1, 1), view
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+def test_a_same_side_verdict_does_not_prove_the_opposite_local_serial(client, database, make_case, kept):
+    cid = make_case("Synthetic uncorroborated two-edge payment")
+    accepted(client, cid, [FILES["E"]], scope_bank=None)
+    register(client, cid, (FILES["P"][0], FILES["P"][1] + KEPT[kept]))
+    for key in ("Q", "C"):
+        register(client, cid, FILES[key])
+    track_all(client, cid)
+    assert _two_state(client, database, cid) == {
+        "count": 4, "totals": TOTAL(4), "paired": [],
+        "mirror_dots": [["payee.csv#2", "payer.csv#2"]], "same_side_dots": [[["ledger.csv#2", "payer.csv#2"]]]}
+    _judge(client, cid)
+    assert _kept(client, database, cid, kept)
+    assert _two_state(client, database, cid) == {
+        "count": 3, "totals": TOTAL(3), "paired": [],
+        "mirror_dots": [["payee.csv#2", "payer.csv#2"]], "same_side_dots": []}
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
@@ -409,6 +459,35 @@ def _recurring(days, tie=None):
             "Q": ("payee.csv", "".join(payee).encode())}
 
 
+def _clearing_orders(files, *, tie=None):
+    """Independent clearing orders for the P–Q series and the extra E–R receipt.
+
+    In a declared table account identities are source-local. P names its
+    bank and account; Q's counterparty column can name an account or card,
+    resolved here by P's explicit account. The folder does not name A's
+    bank: its relation stays distinct. No economic event is confirmed.
+    """
+    result = {}
+    for key, (name, blob) in files.items():
+        header, *rows = blob.decode().splitlines()
+        if key == "Q":
+            header = header.replace("对方账号", "交易对手账卡号")
+        lines = [header + ",本方开户银行,对手开户银行,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"]
+        for index, row in enumerate(rows):
+            if key == "F":
+                banks = "SYN-BANK-B," if index % 2 else ",SYN-BANK-B"
+                # Both statements quote the same order for the disputed
+                # receipt. Different orders would already distinguish E and P.
+                order = f"SYN-PAYMENT-{1000 + index // 2}" if index // 2 == tie else ""
+            else:
+                banks = "SYN-BANK-A,SYN-BANK-B" if key == "P" else "SYN-BANK-B,SYN-BANK-A"
+                order = f"SYN-PAYMENT-{1000 + index}"
+            reference = f"SYN-ISSUER,SYN-CLEAR,SYN-PAY,{order}" if order else ",,,"
+            lines.append(f"{row},{banks},{reference}")
+        result[key] = name, ("\n".join(lines) + "\n").encode()
+    return result
+
+
 def _keeping(blob, kept):
     """Trailing blank lines for the payer's plain file whose digest sorts first ("plain": its record is
     kept) or last ("evidence"): the record kept follows the original rows' member digests, not the import
@@ -452,7 +531,7 @@ def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, 
     """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); v19 60 → 59. From v20
     day 7's payment, judged one across two relations, leaves only day 7's window waiting: 60 → 60, the
     other 19 days stay folded."""
-    files = _recurring(days)
+    files = _clearing_orders(_recurring(days))
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
         before = _recurring_state(client, database, cid)
@@ -472,7 +551,7 @@ def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, 
 def test_a_tie_in_the_payments_own_window_among_recurring_transfers_still_waits(client, database, make_case, kept):
     """Day 7's R is booked 20 seconds after E, as Q is: the rule folds E≡R and P≡Q (59 in all). After
     E≡P the payment could be either receipt: that day's two pairs wait (60), every other day stays folded."""
-    files = _recurring(20, tie=7)
+    files = _clearing_orders(_recurring(20, tie=7), tie=7)
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
         before = _recurring_state(client, database, cid)
@@ -505,10 +584,10 @@ def _crowded(count):
 @pytest.mark.parametrize("kept", sorted(KEPT))
 def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinary_one(client, database, make_case, kept):
     """40 payments and 40 receipts at one second (80 records): the rule folds them by their shared
-    serials. Through v19, after E≡P_0 the component held the payment instead of P_0 and folded the same 40
+    clearing orders. Through v19, after E≡P_0 the component held the payment instead of P_0 and folded the same 40
     pairs (42 → 41). From v20 the payment judged one across two relations leaves its whole window waiting
     (no rule folds a joint payment): 42 → 81, as on 4ef2fc7; a cost to measure, the user answers it."""
-    files = _crowded(40)
+    files = _clearing_orders(_crowded(40))
     for order in TWO_ORDERS:
         cid = _build_two(client, make_case, files, order, kept, _keeping(files["P"][1], kept))
         before = _recurring_state(client, database, cid)
@@ -517,3 +596,16 @@ def test_an_oversized_component_in_the_payments_own_window_settles_as_an_ordinar
         assert _kept(client, database, cid, kept), (order, kept)
         after = _recurring_state(client, database, cid)
         assert (after["count"], after["paired"]) == (81, []) and after["mirror_dots"], (order, kept)
+
+
+@pytest.mark.parametrize("series", ["recurring", "tie", "crowded"])
+def test_local_numbers_alone_do_not_pair_recurring_or_simultaneous_postings(client, database, make_case, series):
+    files = _crowded(40) if series == "crowded" else _recurring(20, tie=7 if series == "tie" else None)
+    cid = _build_two(client, make_case, files, "FPQ", "plain")
+    before = _recurring_state(client, database, cid)
+    count = 82 if series == "crowded" else 80
+    assert (before["count"], before["totals"], before["paired"]) == (count, TOTAL(count), [])
+    assert len(before["mirror_dots"]) == {"recurring": 20, "tie": 21, "crowded": 1}[series]
+    _judge_day(client, cid, 0 if series == "crowded" else 7)
+    after = _recurring_state(client, database, cid)
+    assert (after["count"], after["totals"], after["paired"]) == (count - 1, TOTAL(count - 1), [])

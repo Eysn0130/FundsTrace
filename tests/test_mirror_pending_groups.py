@@ -54,6 +54,14 @@ def refused_whole_same(response):
     assert response.json()["error"]["code"] == "mirror_pair_scope_required"
 
 
+def confirm_local_pair(client, cid, ids):
+    """Check both observations are counted before the user links them."""
+    left, right = map(str, ids)
+    by_id = {str(r["id"]): r for r in listing(client, cid)["items"]}
+    assert left != right and all(by_id[key]["mirror_role"] is None for key in (left, right))
+    name_pairs(client, cid, [{"kept": left, "folded": right}])
+
+
 def name_pairs(client, cid, pairs, verdict="same"):
     """Answer the given (kept, folded) pairs one by one (scope "pair"), as the
     modal's pair list does; each request names the group holding the pair now."""

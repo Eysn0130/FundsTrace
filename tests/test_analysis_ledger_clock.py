@@ -169,6 +169,30 @@ def test_report_lists_every_outgoing_leg_of_a_split(client, make_case):
     assert table.count("0.00–10.00") == 6 and "0.00–60.00" in table
 
 
+def close_ledgers(client, case, *, include_c=False):
+    """Check the original local serials, then enclose their clocks with independent postings.
+
+    A, B and (in the three-hop case) C each start at 100.00. A pays 41.07,
+    the transit accounts receive and spend 41.07 in either order. The two
+    extra 0.01 debits per account go to a dead end outside the search window.
+    """
+    original = (5, "205.35", 2) if include_c else (3, "123.21", 1)
+    stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == original[:2]
+    assert not stats["funds"].get("folded_observation_count", 0)
+    witnesses = []
+    for own in (["SYN-A", "SYN-B", "SYN-C"] if include_c else ["SYN-A", "SYN-B"]):
+        closing = "58.92" if own == "SYN-A" else "99.99"
+        for stamp, balance in [("09:00:00", "100.00"), ("11:00:00", closing)]:
+            entry = plain(own, own, "SYN-Z", "2026-06-02 " + stamp, f"{own}-{stamp}", balance)
+            witnesses.append({**entry, "交易金额": "0.01"})
+    _, support = accepted(client, case, [("witnesses.csv", csv_rows(witnesses))], scope_bank=None)
+    stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == ((9, "123.27") if include_c else (6, "82.18"))
+    assert stats["funds"]["folded_observation_count"] == original[2]
+    return support["batch_id"]
+
+
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_folded_two_ledger_transfer_is_timed_on_the_transit_ledger(client, database, make_case, payee_first):
     case = make_case("Synthetic mirrored credit")
@@ -185,6 +209,7 @@ def test_folded_two_ledger_transfer_is_timed_on_the_transit_ledger(client, datab
         {**row("SYN-B", "SYN-A", "SYN-B", "2026-06-02 10:01:30", "SYN-A1", "100.00"), "记账顺序号": "2"}]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)
+    batch = close_ledgers(client, case)
     assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [case])[0]["n"] == 2
     result, html, _ = run(client, case, "SYN-A", "SYN-C", minimum="41.07", window=5)
     [path] = result["paths"]["paths"]
@@ -193,6 +218,10 @@ def test_folded_two_ledger_transfer_is_timed_on_the_transit_ledger(client, datab
     assert (path["start_time"], path["end_time"]) == ("2026-06-02 10:00:00", "2026-06-02 10:01:00")
     assert result["fast_flows"]["pairs"] == []
     assert "（时序不连续）" in html
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": case}).status_code == 200
+    stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == (3, "123.21")
+    assert not database.q_raw("select * from mirror_pairs where case_id=?", [case])
 
 
 @pytest.mark.parametrize(("orders", "split", "status", "order"), [
@@ -234,6 +263,7 @@ def test_same_second_folded_transfer_is_ordered_by_the_transit_ledger(client, da
                                     plain("SYN-B", "SYN-B", "SYN-C", stamp, "SYN-B2", "100.00", "2")]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)
+    close_ledgers(client, case)
     assert database.q_raw("select count(*) n from mirror_pairs where case_id=?", [case])[0]["n"] == 2
     result, _, _ = run(client, case, "SYN-A", "SYN-C", minimum="41.07", window=5)
     [path] = result["paths"]["paths"]

@@ -1,8 +1,9 @@
-"""Large and small rule components require the same evidence (v21).
+"""Large and small rule components require the same independent evidence.
 
-The synthetic issuer provides one shared serial per transfer except for explicitly
-unnumbered pairs. Local row labels Pnnn/Qnnn identify the two observations
-independently of import order. In a dense block a missing serial is not made up
+A local serial alone cannot prove two excerpts. The synthetic clearing
+issuer witnesses each transfer except for explicitly missing references.
+Local row labels Pnnn/Qnnn identify the two observations independently
+of import order. In a dense block a missing reference is not made up
 from a summary, the nearest clock, or a declared posting order. Each unproved
 record counts separately. The v8 startup control includes a crossed pairing.
 """
@@ -10,6 +11,7 @@ import itertools
 
 import pytest
 
+from mirror_order_evidence import clearing_file
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import stats
@@ -71,6 +73,36 @@ def track(client, cid, serials, items=None):
     return graph(client, cid)
 
 
+def assert_unproved(client, cid, size):
+    count, totals, folded = stats(client, cid)
+    assert (count["upper"], totals, folded) == (size, [{"currency": "CNY", "amount": f"{100 * size}.00"}], 0)
+    original = flows(client, cid)
+    assert len(original) == size
+    assert all(item["mirror_peer_id"] is None for item in original.values())
+    return original
+
+
+def witnessed_case(client, make_case, payments, receipts, *, unwitnessed):
+    """Keep both bank exports intact, and separately check the issuer's own register.
+
+    The register describes posting times, amounts and ledger identities but does not
+    claim one bank event time. Each issued reference follows its posting through
+    any input permutation. The excerpts alone never prove those references.
+    """
+    original = build(client, make_case, payments, receipts)
+    assert_unproved(client, original, len(payments) + len(receipts))
+    cid = make_case(f"Synthetic clearing register {next(_names)}")
+    rows, references = [], []
+    for own, peer, side, records in (("SYN-A", "SYN-B", "借", payments), ("SYN-B", "SYN-A", "贷", receipts)):
+        for serial, clock, balance, summary, order in records:
+            rows.append({"本方账号": own, "对方账号": peer, "借贷标志": side, "交易时间": clock, "交易金额": "100.00",
+                         "交易币种": "CNY", "本笔交易后账面余额": balance, "记账顺序号": str(order),
+                         "交易流水号": serial, "摘要": summary})
+            references.append(None if order in unwitnessed else order)
+    accepted(client, cid, [clearing_file(("register.csv", csv_rows(rows)), references)], scope_bank=None)
+    return cid
+
+
 # 1. Shared order numbers in a component of 66 ------------------------------
 
 def orders_case(order, size=33, missing=(2,)):
@@ -87,6 +119,23 @@ def orders_case(order, size=33, missing=(2,)):
     return payments, receipts
 
 
+def test_bank_event_conflicts_still_block_a_clearing_reference(client, make_case):
+    from app import event_resolution
+
+    # A bank event has one instant. These two statements supply complete
+    # bank identities but disagree by 60 seconds for each declared event.
+    cid = make_case("Synthetic incompatible bank event clocks")
+    payments, receipts = orders_case("in-order", size=3, missing=())
+    members = [clearing_file((name, csv_rows(ledger(own, records))), [1, 2, 3])
+               for name, own, records in (("a.csv", "SYN-A", payments), ("b.csv", "SYN-B", receipts))]
+    accepted(client, cid, members, scope_bank=None)
+    assert event_resolution.summary(cid)["conflict_entries"] == 6
+    assert_unproved(client, cid, 6)
+    # The clearing register's missing bank details do not confer proof either.
+    without = witnessed_case(client, make_case, payments, receipts, unwitnessed={1, 2, 3})
+    assert_unproved(client, without, 6)
+
+
 def truth(size, missing=()):
     return {frozenset((f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}")) for n in range(1, size + 1) if n not in missing}
 
@@ -95,7 +144,7 @@ def truth(size, missing=()):
 @pytest.mark.parametrize("size", [3, 33], ids=["6-members", "66-members"])
 def test_a_shared_order_number_is_never_taken_by_a_record_naming_none(client, make_case, order, size):
     # Three payments and three receipts are the same case under 64 records.
-    cid = build(client, make_case, *orders_case(order, size))
+    cid = witnessed_case(client, make_case, *orders_case(order, size), unwitnessed={2})
     value = track(client, cid, ["SYN-A-P003", "SYN-B-Q003"])
     assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
     # P002 and Q002 have no shared serial and no bookends enclosing the window.
@@ -111,7 +160,7 @@ def test_a_shared_order_number_is_never_taken_by_a_record_naming_none(client, ma
 @pytest.mark.parametrize("order", ["in-order", "reversed"])
 def test_two_pairs_without_numbers_keep_both_candidates_open(client, make_case, order):
     # Review of 4ec3ccf, low 3: P002/Q002 and P017/Q017 both name no order.
-    cid = build(client, make_case, *orders_case(order, missing=(2, 17)))
+    cid = witnessed_case(client, make_case, *orders_case(order, missing=(2, 17)), unwitnessed={2, 17})
     for n in (2, 3, 16, 17, 18):
         value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
         if n in (2, 17):
@@ -135,8 +184,9 @@ def test_date_only_payments_keep_the_receipt_naming_their_order(client, make_cas
     receipts += [(f"SYN-B-Q{n:03d}" if n == 2 else f"SYN-XFER-{n:03d}", f"2026-01-03 09:00:{n - 1:02d}", f"{1000 + 100 * n}.00", summary(n), n)
                  for n in range(1, size + 1)]
     receipts += [("SYN-B-Q999", "2026-01-04 09:30:00", "2.00", "转账", size + 1)]
-    cid = build(client, make_case, [(*row[:4], order) for order, row in enumerate(payments, 1)],
-                [(*row[:4], order) for order, row in enumerate(receipts, 1)])
+    cid = witnessed_case(client, make_case, [(*row[:4], order) for order, row in enumerate(payments, 1)],
+                         [(*row[:4], order) for order, row in enumerate(receipts, 1)],
+                         unwitnessed={1, 3, size + 2})
     for n in (2, 3):
         value = track(client, cid, [f"SYN-A-P{n:03d}", f"SYN-B-Q{n:03d}"])
         # The unnumbered pair lies among more than six date-only records.
@@ -149,7 +199,7 @@ def test_date_only_payments_keep_the_receipt_naming_their_order(client, make_cas
 
 def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, database):
     from app import analysis_snapshot, mirror_pairs
-    cid = build(client, make_case, *orders_case("in-order", missing=()))
+    cid = witnessed_case(client, make_case, *orders_case("in-order", missing=()), unwitnessed=set())
     items = flows(client, cid)
     ids = {number: int(item["id"]) for number, item in items.items()}
     # v8 paired P002 with Q003 and P003 with Q002 (each payment the kept row).
@@ -192,17 +242,18 @@ def test_one_second_bursts_are_not_proved_by_posting_order(client, make_case, si
 
 # 3. Dense blocks with or without shared serials (review of 4ec3ccf, 中1) --
 
-def book_case(client, make_case, payments, receipts):
+def book_case(client, make_case, payments, receipts, *, scoped=False):
     """Plain own-ledger CSVs: (time, balance, serial)."""
     from test_cross_source_support import register
     from test_mirror_free_text_orders import book
     cid = make_case(f"Synthetic dense block {next(_names)}")
     # Thousands of rows a side take longer than the shared helper's default
     # wait on a slow runner; the wait only bounds a stuck import.
-    register(client, cid, book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借",
-                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments]), timeout=300)
-    register(client, cid, book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷",
-                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts]), timeout=300)
+    for name, own, peer, side, records in (("payer.csv", "SYN-A-0001", "SYN-B-0002", "借", payments),
+                                           ("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", receipts)):
+        member = book(name, own, peer, side, [(clock, "100.00", balance, "转账", serial)
+                                              for clock, balance, serial in records])
+        register(client, cid, clearing_file(member, range(len(records))) if scoped else member, timeout=300)
     return cid
 
 
@@ -215,11 +266,22 @@ def at(seconds):
 def test_one_transfer_a_second_received_a_minute_later_folds_every_pair(client, make_case, size):
     # 2000 a side: over 480,000 pairs within 120 seconds, past v9's first
     # listing limit; each payment is booked 60 seconds before its receipt.
-    cid = book_case(client, make_case, [(at(n), f"{900000 - 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)],
-                    [(at(60 + n), f"{1000 + 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)])
+    payments = [(at(n), f"{900000 - 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)]
+    receipts = [(at(60 + n), f"{1000 + 100 * n}.00", f"SYN-XFER-{n:04d}") for n in range(size)]
+    # Swapping any neighbouring receipts would give delays of 61 and 59
+    # seconds with exactly the same two balances. Check every row first.
+    original = book_case(client, make_case, payments, receipts)
+    unpaired = assert_unproved(client, original, 2 * size)
+    value = track(client, original, ["SYN-A-P0000", "SYN-B-Q0000"], unpaired)
+    assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+    cid = book_case(client, make_case, payments, receipts, scoped=True)
     count, totals, folded = stats(client, cid)
     assert (count["upper"], totals, folded) == (size, [{"currency": "CNY", "amount": f"{100 * size}.00"}], size)
     items = flows(client, cid)
+    assert len(items) == 2 * size
+    for n in range(size):
+        p, q = items[f"SYN-A-P{n:04d}"], items[f"SYN-B-Q{n:04d}"]
+        assert (p["mirror_peer_id"], q["mirror_peer_id"]) == (q["id"], p["id"])
     for n in (0, size // 2, size - 1):
         value = track(client, cid, [f"SYN-A-P{n:04d}", f"SYN-B-Q{n:04d}"], items)
         assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []

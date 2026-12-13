@@ -13,8 +13,8 @@ A pays B 20.00 at 08:00:09 (A's ledger). B's ledger is varied. Expected values a
   change the 120-second rule folded A's payment with the receipt and the reversal stood apart: 2, 40.00,
   no dot).
 - lookalike: B's receipt at 08:00:39 says 撤销预约原交易流水号：SYN-A1. 撤销 of a 预约 (an appointment) is
-  no transaction's reversal for S0, which marks nothing, so it is an ordinary record and the 120-second
-  rule folds it with A's payment: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
+  no transaction's reversal for S0. With local serials only the two records wait, 40.00. With a
+  common clearing reference the rule folds them: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
   reversal: 2, 40.00, a dot; after the merge that recognition was already unreachable, now it is gone).
 
 Carriers: each ledger alone, both in one ZIP or both in a directory, in either import order.
@@ -33,6 +33,16 @@ A_ROW = "2041-03-02 08:00:09,SYN-A-0001,合成甲,SYN-B-0002,合成乙,借,20.00
 
 def _book(name, *rows):
     return name, (HEAD + "".join(row + "\n" for row in rows)).encode()
+
+
+def _clearing(book, *references):
+    """Add only the transfers' independent orders. A competing reversal has no order."""
+    name, blob = book
+    header, *rows = blob.decode().splitlines()
+    lines = [header + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"]
+    for row, order in zip(rows, references, strict=True):
+        lines.append(row + (f",SYN-BANK,SYN-CLEAR,SYN-PAY,{order}" if order else ",,,,"))
+    return name, ("\n".join(lines) + "\n").encode()
 
 
 A = _book("a.csv", A_ROW)
@@ -74,7 +84,15 @@ def test_the_rules_read_only_s0s_marks_in_every_carrier_and_order(client, make_c
     book, expected = SCENES[scene]
     cid = make_case(f"Synthetic reversal marks {scene} {carrier} {b_first}")
     _carry(client, cid, carrier, *((book, A) if b_first else (A, book)))
-    assert _state(client, cid) == expected
+    assert _state(client, cid) == ((2, "40.00", 1) if scene == "lookalike" else expected)
+    if scene in {"lookalike", "compete"}:
+        # In both controls an ordinary receipt now has sufficient proof.
+        # Only the additional unproved reversal prevents it from folding.
+        a = _clearing(A, "SYN-ORDER-907")
+        b = _clearing(book, "SYN-ORDER-907", *([""] if scene == "compete" else []))
+        scoped = make_case(f"Synthetic clearing reversal marks {scene} {carrier} {b_first}")
+        _carry(client, scoped, carrier, *((b, a) if b_first else (a, b)))
+        assert _state(client, scoped) == expected
 
 
 def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case):
@@ -89,7 +107,11 @@ def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case
     b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-A1,转账,")
     cid = make_case("Synthetic proven pair kept as flows")
     register(client, cid, a)
-    upload = register(client, cid, b)
+    register(client, cid, b)
+    assert _state(client, cid) == (4, "80.00", 2)
+    cid = make_case("Synthetic two independent clearing orders")
+    register(client, cid, _clearing(a, "SYN-ORDER-124", "SYN-ORDER-907"))
+    upload = register(client, cid, _clearing(b, "SYN-ORDER-124", "SYN-ORDER-907"))
     assert _state(client, cid) == (2, "40.00", 0)
     reversal = upload["rows"][3]
     assert (upload["rows"][2]["source_row"], reversal["source_row"]) == (2, 3)

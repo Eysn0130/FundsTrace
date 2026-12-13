@@ -73,6 +73,11 @@ def _book(name, *rows, header=NUMBERED):
     return name, (header + "\n".join(rows) + "\n").encode()
 
 
+def _settled(name, *rows):
+    header = NUMBERED.rstrip() + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+    return _book(name, *(f"{r},SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-ORDER-{i:03}" for i, r in enumerate(rows, 1)), header=header)
+
+
 def _graph(client, cid):
     return client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
 
@@ -84,8 +89,8 @@ def test_reciprocal_books_keep_each_edge_and_its_own_physical_rows(client, make_
 
     cid = make_case("Synthetic crossed directory edges")
     _folder(client, cid,
-            _book("payer.csv", PAY + ",,", "2026-01-02 11:00:30,SYN-A-0001,甲,SYN-B-0002,乙,借,0.07,USD,SYN-XFER-002,,"),
-            _book("payee.csv", RECEIVE + ",,", "2026-01-02 11:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,0.07,USD,SYN-XFER-002,,"))
+            _settled("payer.csv", PAY + ",,", "2026-01-02 11:00:30,SYN-A-0001,甲,SYN-B-0002,乙,借,0.07,USD,SYN-XFER-002,,"),
+            _settled("payee.csv", RECEIVE + ",,", "2026-01-02 11:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,0.07,USD,SYN-XFER-002,,"))
     track_all(client, cid)
     graph = _graph(client, cid)
     assert_unresolved_funds(graph["funds"], 4, [("CNY", "100.01"), ("USD", "0.07")], folded=2)
@@ -169,7 +174,7 @@ def test_a_competing_own_book_revokes_the_fold_until_withdrawn(client, make_case
     from test_ledger_mirror_pairs import counted, track_all
 
     cid = make_case("Synthetic competing directory ledger")
-    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE + ",,"))
+    _folder(client, cid, _settled("payer.csv", PAY + ",,"), _settled("payee.csv", RECEIVE + ",,"))
     track_all(client, cid)
     assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
     before = _graph(client, cid)
@@ -190,7 +195,7 @@ def test_directory_verdict_survives_reopen_and_package_without_migrating_nodes(c
     from test_mirror_pending_groups import decide, export_import
 
     cid = make_case("Synthetic v21 directory upgrade")
-    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE + ",,"))
+    _folder(client, cid, _settled("payer.csv", PAY + ",,"), _settled("payee.csv", RECEIVE + ",,"))
     ids = track_all(client, cid)
     original = _graph(client, cid)
     [node, *others] = sorted(row["account"] for row in original["nodes"])

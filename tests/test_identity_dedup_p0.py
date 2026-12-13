@@ -170,6 +170,18 @@ def _book(own, own_name, other, other_name, direction):
                                "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "csv")
 
 
+def _bookends(client, case_id, day, balances):
+    """Independent 1.00 credits before and after the target window on each original ledger."""
+    rows = [BOOK_HEAD]
+    for index, (own, owner, opening, closing) in enumerate(balances):
+        for time, balance in (("08:00:00", opening), ("12:00:00", closing)):
+            rows.append([own, owner, "SYN-Z", "SYN third party", "贷", "1.00", balance, f"{day} {time}",
+                         f"SYN-CONTEXT-{index}-{time}", "CNY", "synthetic credit"])
+    result = _import(client, case_id, "bookends.csv", _table(rows, "csv"))
+    assert (result["ok"], result["rows_dup"]) == (2 * len(balances), 0)
+    return result
+
+
 @pytest.mark.parametrize("payer_first", [True, False])
 def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first):
     """Payer's book and payee's book state the same number, second, amount and a coincidentally equal balance."""
@@ -183,8 +195,15 @@ def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(clie
     items = _flows(client, case_id)
     assert sorted(item["self_account"] for item in items) == ["SYN-L-A", "SYN-L-B"]
     assert {(item["payer_account"], item["payee_account"], item["amount"]) for item in items} == {("SYN-L-A", "SYN-L-B", "100.00")}
-    # Whether the two books describe one transfer is a statistics decision: counted once, both rows kept.
-    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    ids = [item["id"] for item in items]
+    pending = _graph(client, case_id, ids)
+    [edge] = pending["edges"]
+    assert (edge["cnt"], edge["total"], len(edge["ids"])) == (2, "200.00", 2)
+    assert len(pending["mirror_pending"]) == 1
+    # 600 - 100 = 500 and 400 + 100 = 500. Only the two original entries are selected.
+    context = _bookends(client, case_id, "2026-02-03", [
+        ("SYN-L-A", "SYN payer", "600.00", "501.00"), ("SYN-L-B", "SYN payee", "400.00", "501.00")])
+    [edge] = _graph(client, case_id, ids)["edges"]
     assert (edge["cnt"], edge["total"], len(edge["ids"])) == (1, "100.00", 2)
 
     first_owner = books[0][2]
@@ -193,6 +212,9 @@ def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(clie
     withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{origin['source_id']}/operation",
                               params={"expected_batch_id": str(receipts[0]["batch_id"])})
     assert withdrawn.status_code == 200, withdrawn.text
+    [remaining] = [item for item in _flows(client, case_id) if item["id"] in ids]
+    assert remaining["self_account"] == books[1][2] and remaining["mirror_role"] is None
+    assert client.delete(f"/api/batches/{context['batch_id']}", params={"case_id": case_id}).status_code == 200
     [remaining] = _flows(client, case_id)
     assert remaining["self_account"] == books[1][2]
     assert remaining["balance"] == "500.00"
@@ -212,7 +234,16 @@ def test_an_own_ledger_and_its_counterparties_ledgers_fold_once_on_one_node(clie
         ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
     items = _flows(client, case_id)
     assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
-    graph = _graph(client, case_id, [item["id"] for item in items])
+    ids = [item["id"] for item in items]
+    pending = _graph(client, case_id, ids)
+    assert sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in pending["edges"]) == [
+        ("SYN-O-A", "009922", 2, "200.00"), ("SYN-O-C", "009922", 2, "60.00")]
+    assert pending["transaction_count"] == 4 and len(pending["mirror_pending"]) == 2
+    # The two incoming entries take the same 009922 book from 500 to 600 to 630.
+    _bookends(client, case_id, "2026-04-10", [
+        ("SYN-O-A", "SYN payer", "500.00", "401.00"), ("SYN-O-C", "SYN other", "100.00", "71.00"),
+        ("009922", "SYN own", "500.00", "631.00")])
+    graph = _graph(client, case_id, ids)
     nodes = {node["account"]: node for node in graph["nodes"]}
     assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
     assert nodes["009922"].get("status") is None
