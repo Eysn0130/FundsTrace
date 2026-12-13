@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 
 import adversarial_world as world
 
@@ -29,13 +29,16 @@ def _import(client, cid, name, blob, timeout=600):
 
 
 def origins(database, cid):
-    """flow id -> (filename, physical row)."""
+    """All physical witnesses for each flow, including repeated observations."""
     rows = database.q("""
         select fs.flow_id, s.filename, r.source_row from flow_sources fs
         join import_records r on r.case_id = fs.case_id and r.source_id = fs.source_id and r.record_no = fs.source_row
         join import_sources s on s.source_id = fs.source_id
         where fs.case_id = ?""", [cid])
-    return {row["flow_id"]: (row["filename"], row["source_row"]) for row in rows}
+    places = defaultdict(set)
+    for row in rows:
+        places[row["flow_id"]].add((row["filename"], row["source_row"]))
+    return places
 
 
 def folds(database, cid):
@@ -57,18 +60,25 @@ def same_pair(client, database, make_case, specs, *, label="gate"):
         for name, blob in files.items():
             _import(client, cid, name, blob)
         where = origins(database, cid)
-        for flow, peer, rule in folds(database, cid):
-            one, two = manifest.get(where.get(flow)), manifest.get(where.get(peer))
-            stats["folds"] += 1
-            if one is None or two is None or one[0] != two[0]:
-                violations.append({"kind": "foreign", "flow": one, "peer": two, "rule": rule})
+        directions = Counter(folds(database, cid))
+        for (flow, peer, rule), count in directions.items():
+            assert count == directions[peer, flow, rule] == 1
+            if flow > peer:
                 continue
-            cell = by_number[one[0]]
-            if one[1] is None or one[1] != two[1]:
+            stats["folds"] += 1
+            sides = [{manifest.get(place) for place in where[key]} for key in (flow, peer)]
+            if any(not side or None in side for side in sides) or len({r[0] for side in sides for r in side if r}) != 1:
+                stats["wrong:foreign"] += 1
+                violations.append({"kind": "foreign", "rows": sides, "rule": rule, "outside": []})
+                continue
+            cell = by_number[next(iter(sides[0]))[0]]
+            rows = sides[0] | sides[1]
+            if (any(len(side) != 1 for side in sides) or {r[2] for r in rows} != {"payer", "payee"}
+                    or len({r[1] for r in rows}) != 1 or any(r[1] is None for r in rows)):
                 bucket = sorted(cell.outside) or ["in_axiom"]
                 stats["wrong:" + "+".join(bucket)] += 1
-                violations.append({"kind": "merge", "cell": cell.number, "values": cell.values, "outside": sorted(cell.outside),
-                                   "rule": rule, "rows": [one, two]})
+                violations.append({"kind": "merge", "cell": cell.number, "values": cell.values,
+                                   "outside": sorted(cell.outside), "rule": rule, "rows": list(rows)})
             else:
                 stats["right"] += 1
     return violations, stats
@@ -80,14 +90,15 @@ def trace(client, database, make_case, specs, *, label="gate"):
     import adversarial_trace as tworld
     from app import ledger_navigation
     from app.services import tracing
-    from decimal import Decimal
     cells = {number: tworld.build(number, values) for number, values in specs}
     cid = make_case(f"SYN adversarial trace {label}")
     files, manifest = tworld.render(list(cells.values()))
     for name in sorted(files):
         _import(client, cid, name, files[name])
     where = origins(database, cid)
-    tag_of = {flow: manifest[place] for flow, place in where.items() if place in manifest}
+    tags = {flow: {manifest[place] for place in places if place in manifest} for flow, places in where.items()}
+    assert all(len(values) <= 1 for values in tags.values())
+    tag_of = {flow: next(iter(values)) for flow, values in tags.items() if values}
     flow_of = {value: flow for flow, value in tag_of.items()}
     violations, stats = [], Counter()
     for number, cell in cells.items():
@@ -105,20 +116,23 @@ def trace(client, database, make_case, specs, *, label="gate"):
             if decision["status"] != "proven":
                 stats[f"{direction}:{decision['status']}"] += 1
                 continue
-            proof = (ledger_navigation.proof(cid, account, row, decision, direction) or {}
-                     if hasattr(ledger_navigation, "proof") else {})
+            proof = ledger_navigation.proof(cid, account, row, decision, direction) or {}
             chosen = [tag_of.get(int(item["id"]), (None, None))[1] for item in decision["rows"]]
             score = proof.get("score")
             bucket = "+".join(sorted(cell.outside)) or "in_axiom"
             stats[f"{direction}:{score}"] += 1
-            if score == 100:
-                red, target = ("anchor", "out")
-                truth = tworld.certain(cell, red, target)
+            truth = tworld.unique(cell, anchor_tag, direction)
+            ok = score in (70, 95, 100) and truth is not None and chosen == [truth]
+            if score in (70, 100) or "lower" in proof or "upper" in proof:
+                minimum = tworld.certain(cell, "anchor", "out")
+                maximum = tworld.possible(cell, "anchor", "out")
+                truth = (minimum, maximum)
                 expected = ["out"] if direction == "target" else ["anchor"]
-                ok = chosen == expected and truth is not None and Decimal(str(proof.get("certain"))) == truth
-            else:
-                truth = tworld.unique(cell, anchor_tag, direction)
-                ok = chosen == [truth]
+                total = next(event.amount for event in cell.events if event.tag == "out")
+                ok = (ok and chosen == expected and minimum is not None and maximum is not None
+                      and proof.get("lower") == format(minimum, ".2f") and proof.get("upper") == format(maximum, ".2f")
+                      and proof.get("certain") == (format(minimum, ".2f") if minimum else None)
+                      and score == (100 if minimum == total else 70 if minimum else 95))
             if not ok:
                 stats[f"wrong:{bucket}"] += 1
                 violations.append({"kind": "trace", "cell": number, "values": cell.values, "outside": sorted(cell.outside),

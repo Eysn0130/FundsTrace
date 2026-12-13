@@ -4,7 +4,7 @@ A cell traces account 甲 (A). The truth is 甲's own timeline on its own clock:
 100.00 from 丙 (C), possibly a round trip of 500.00 with 乙 (B), and an outflow of 100.00 to 丙. The round
 trip is shown in 甲's ledger, in 乙's ledger (with 乙's clock skew and a precision), in a clearing table
 with no own column, as a row with no time, or nowhere. A score of 100 must state the certain share the
-two-colour rule finds on the visible union of the truth timeline; a score of 95 must name the one record
+two-colour rule finds on the visible union of the truth timeline; the upper bound cannot exceed the surviving funds; a score of 95 must name the one record
 of the anchor's amount the truth window holds. A cell whose round trip is shown nowhere while 甲's
 balances still chain breaks W5; a skew past 120 seconds breaks W3t: such cells are counted apart.
 """
@@ -182,6 +182,21 @@ def certain(cell, red_tag, target_tag):
             spent = min(red, event.amount)
             red -= spent
             white -= event.amount - spent
+    return None
+
+
+def possible(cell, source_tag, target_tag):
+    """Maximum visible contribution. Each later balance caps what can remain."""
+    owner = cell.account("A")
+    balance, remaining = Decimal("1.00"), None
+    for row in visible(cell):
+        if row.tag == target_tag:
+            return None if remaining is None else min(row.amount, remaining)
+        balance += row.amount if row.payee == owner else -row.amount
+        if row.tag == source_tag:
+            remaining = row.amount
+        if remaining is not None:
+            remaining = min(remaining, balance)
     return None
 
 
