@@ -380,7 +380,7 @@ def test_support_files_in_the_repository_are_the_registered_ones():
 
 def test_nonrelease_windows_review_requires_isolated_qa_artifact():
     assert host.WINDOWS_REVIEW is True
-    workflow = (ROOT / ".github/workflows/windows-candidate.yml").read_text()
+    workflow = (ROOT / ".github/workflows/windows-candidate.yml").read_text(encoding="utf-8")
     assert "name: fundstrace-nonrelease-review-qa-" in workflow
     assert "name: fundstrace-windows-x64-candidate-" not in workflow
     assert 'raise SystemExit("Review isolation QA builds cannot be released")' in workflow
