@@ -683,6 +683,26 @@ async function viewportMatrix(name, target, inspect, controls, reachableControls
     });
   }
 }
+async function revealSidebarForResize() {
+  // Returning from the case list can leave the graph in focus mode.
+  // Its sidebar edge receives the click while the separator is inert.
+  if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`)) {
+    await clickElement(`document.querySelector('#btnSidebarToggle')`);
+  }
+  const handle = await until(() => evaluate(`(() => {
+    const node = document.querySelector('#workspaceSidebarResize'), rect = node.getBoundingClientRect();
+    const sidebar = document.querySelector('#left');
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 4;
+    const current = Number(node.getAttribute('aria-valuenow'));
+    if (sidebar.inert || rect.width <= 0 || rect.height <= 0 || !current ||
+        node.getAttribute('aria-orientation') !== 'vertical' ||
+        Math.abs(sidebar.getBoundingClientRect().width - current) > 1 ||
+        [sidebar,node.parentElement].some(el => el.getAnimations().some(a => a.playState === 'running'))) return null;
+    return {x,y,hit:document.elementFromPoint(x,y)===node,current,maximum:Number(node.getAttribute('aria-valuemax'))};
+  })()`), 5000);
+  assert.equal(handle.hit, true, 'PRESENTATION_SEPARATOR_REACHABLE');
+  return handle;
+}
 async function portClosed(port) {
   return new Promise(resolve => {
     const socket = net.connect({ host: '127.0.0.1', port });
@@ -1367,13 +1387,7 @@ async function restorePresentationPreferences(snapshot) {
     assert.deepEqual(resized.interaction, {source:'SendInput-native-resize-edge',userResizeObserved:true});
     assertNativeWindowBounds(resized, {...size,minWidth:minimum.width,minHeight:minimum.height});
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    const handle = await evaluate(`(() => {
-      const node = document.querySelector('#workspaceSidebarResize'), rect = node.getBoundingClientRect();
-      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 4;
-      return {x,y,hit:document.elementFromPoint(x,y)===node,
-        current:Number(node.getAttribute('aria-valuenow')),maximum:Number(node.getAttribute('aria-valuemax'))};
-    })()`);
-    assert.equal(handle.hit, true, 'PRESENTATION_SEPARATOR_REACHABLE');
+    const handle = await revealSidebarForResize();
     const right = handle.current + 20 <= handle.maximum;
     const delta = right ? 20 : -20, sidebarWidth = handle.current + delta;
     report.presentationMemory = { scope:'installed-EXE-native-window-edge-and-sidebar-pointer-drag; same-isolated-Windows-user',
@@ -1494,6 +1508,7 @@ async function restorePresentationPreferences(snapshot) {
       assertNativeWindowBounds(restored, {...expected.bounds,minWidth:expected.minimum.width,minHeight:expected.minimum.height});
       for (const key of ['x','y']) assert.ok(Math.abs(restored.electronWindow[key] / restored.scaleFactor - expected.bounds[key]) <= 2,
         'PRESENTATION_NATIVE_POSITION_RESTORED');
+      await revealSidebarForResize();
       await until(() => evaluate(`window.FundsDesktopPreferences.getItem('fund_sidebar_width') === '${expected.sidebarWidth}'
         && Math.abs(document.querySelector('#left').getBoundingClientRect().width - ${expected.sidebarWidth}) <= 1`), 5000);
       const persisted=await until(async () => {
