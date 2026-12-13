@@ -122,15 +122,16 @@ def test_unsampled_values_cannot_supply_a_financial_choice_or_an_account_as_mone
     data = _ledger("账面余额,记账币别,交易时点,客方卡号", [
         *[f"101.21,CNY,10:30:00,622200001234000{n}" for n in range(3)],
         "6222000012345678,???,25:61:00,6222000012340004"])
-    # A direction gap makes the unknown account another question in this
-    # region. Choosing the open balance field for it must still fail.
+    # A missing direction never makes an unrecognized card an eligible
+    # question or a source of samples for another field.
     data = data.replace("借贷标志".encode(), "收支符".encode())
     case = make_case()
     view = preview(client, case, data)
     assert _decisions(client, case, view) == []
     assert not any("6222000012345678" in text for _, text in seen)
     assert {key: reason for key, (_, reason) in attempts(case).items() if key != "c3"} == {
-        f"c{n}": import_queue.SHAPE_VETO for n in range(7, 11)}
+        f"c{n}": import_queue.SHAPE_VETO for n in range(7, 10)}
+    assert not any(asked_column(text) == "C10" or "622200001234000" in text for _, text in seen)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 

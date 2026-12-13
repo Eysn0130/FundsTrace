@@ -27,15 +27,26 @@ DOMAIN = "import"
 # A preview of a directory can hold many regions; past this many questions the
 # rest stay with the rules and the user (each preview asks the same first ones).
 MAX_ITEMS = 256
-# Rule-only fields have their own manual question even when other fields in
-# the same region can still be proposed. No field is excluded by default.
-RULE_ONLY_FIELDS: frozenset[str] = frozenset()
+# Side attribution failed on original headings, too. Keep these roles in
+# the deterministic mapper and offer unresolved positions to the user.
+RULE_ONLY_FIELDS = import_agreement.SHAPED
+_IDENTITY_HEADING = re.compile(
+    r"账[户卡]?号|帐[户卡]?号|卡号|户名|姓名|户主|持卡人|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
+    r"|account(?:no|number|name)?$|card(?:no|number|holder)?$|(?:payer|payee|customer)name$")
+_IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_account", "payee_account",
+                                    "payer_name", "payee_name"}
+
+
+def _private_identity(heading):
+    return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED)
+                and _IDENTITY_HEADING.search(table_import._norm(heading)))
+
+
 RULE_ONLY = "field_rule_only"
 NEW_COLUMN_SUGGESTED = "new_column_suggested"
 registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED}, kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
-_LEDGER_AMOUNTS = table_import._MODEL_COVERS["amount"]
 # Direction and own identity are often given outside the columns (a declaration,
 # split amounts, the file name); they are asked only where rows lack them.
 _NEEDS = {"direction": frozenset({"missing_direction", "invalid_direction"}),
@@ -121,9 +132,10 @@ def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     """Fields no rule column covers. `present` holds every field with any rule candidate:
     tied candidates stay with the rules and the user (the write entry refuses them too)."""
     held = {field for fields in unique.values() for field in fields}
-    if _LEDGER_TIME in held and held & _LEDGER_AMOUNTS:
+    amounts = table_import._MODEL_COVERS["amount"]
+    if _LEDGER_TIME in held and held & amounts:
         possible = set(import_columns.FIELDS) | hints
-    elif held & _LEDGER_AMOUNTS and "missing_time" in reasons:
+    elif held & amounts and "missing_time" in reasons:
         possible = hints & {"trade_time"}
     elif _LEDGER_TIME in held and "missing_amount" in reasons:
         possible = hints & {"amount"}
@@ -286,6 +298,7 @@ def _layout(case_id, import_id, preview):
         if not fields:
             continue
         askable = set(fields) - RULE_ONLY_FIELDS
+        targets = [n for n in targets if not _private_identity(labels[n - 1].removesuffix(f" [列{n}]"))]
         if not askable.intersection(import_columns.FIELDS):
             targets = [n for n in targets if askable.intersection(hints[n])]
         open_cells.append((key, fields, targets))
@@ -349,6 +362,10 @@ def plan(case_id, import_id, preview, *, layout=None):
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, runtime):
+    # Preserve original numbering and compare other relevant columns without
+    # lending the models a rule-only identity as a target or context.
+    if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
+        columns = [item for item in columns if item.decided not in _IDENTITY_ROLES and not _private_identity(item.heading)]
     asked = import_columns.column_material(target_column, columns, scope["fields"],
                                            header_row=scope["header_row"], sample_rows=scope["sample_rows"])
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,

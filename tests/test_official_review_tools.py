@@ -409,7 +409,7 @@ def test_malformed_reasoning_never_becomes_an_answer(reasoning):
 
 def agent_review(runtime, replies, prompt, offers, read, fresh, binding, **kwargs):
     """Play one product investigation through the real loopback MCP gateway."""
-    assert kwargs["tools"] and kwargs["thinking"] is True
+    assert kwargs["tools"] and kwargs["thinking"] is False
     assert binding and not offers and read is None
     fresh()
     host = gate.Host(lambda session: session.review(prompt=prompt), prompt=prompt, context_window=8192)
@@ -460,3 +460,30 @@ def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypat
     provider.deadline = short
     monkeypatch.setattr(gateway, "monotonic", lambda: short)
     assert call(True) == short
+
+
+def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thinking_wire():
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        initial = provider.deadline
+        provider.begin_decision()
+        deadline = provider.deadline
+        assert deadline == initial + (wire.THINKING_SECONDS - models._SECONDS)
+        provider.begin_decision()
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
+                                              tools=(tool,), thinking=False, tool_budget=1)
+        assert answer == gate.ANSWER and ran == ["G1"] and provider.deadline == deadline
+    receipt = provider.official_review_receipt
+    assert receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert len(seen) == 2
+    for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
+        assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
+        assert "reasoning_budget_tokens" not in sent and "reasoning_budget_tokens" not in recorded
+        assert 8192 > sent["max_tokens"] == recorded["max_tokens"] > 256
+    assert seen[1]["max_tokens"] < seen[0]["max_tokens"]
+    expired = OfficialReviewProvider({}, gate.Host(gate.Session.review), wire.CHAT)
+    expired.deadline = 0
+    expired.begin_decision()
+    assert expired.deadline == 0 and not expired.decision

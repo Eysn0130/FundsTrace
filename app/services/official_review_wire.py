@@ -272,7 +272,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
     return expected if payload == expected else None
 
 
-def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None):
+def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -286,6 +286,13 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
+    if answer_budget is not None:
+        # Keep the same local context allowance as the thinking experiment.
+        # Do not send a reasoning budget in non-thinking mode.
+        if (not is_chat or thinking_budget is not None or type(answer_budget) is not int
+                or answer_budget < max(_PREDICT, body["max_tokens"])):
+            raise ValueError("Invalid local answer budget")
+        body["max_tokens"] = answer_budget
     if thinking_budget is not None:
         # The pinned host always requests 256. Validate that native envelope
         # unchanged; only the gate may spend the remaining local context.

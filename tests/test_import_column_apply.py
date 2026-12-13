@@ -7,7 +7,7 @@ import time
 from app import db
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
-from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged  # noqa: F401
+from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged, historical_identity_questions  # noqa: F401
 from test_folder_evidence import complete
 from test_import_column_decision import OPEN_ACCOUNTS, OPEN_DIRECTION, repreview
 
@@ -25,7 +25,7 @@ def imported_with_a_late_answer(client, case, rule):
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
-        if client.get(url, params=params).raise_for_status().json()["pending"] == 2:
+        if client.get(url, params=params).raise_for_status().json()["pending"] == 1:
             break
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 0
@@ -141,7 +141,7 @@ def sessions(case):
     return db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"]
 
 
-def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models):
+def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models, historical_identity_questions):
     case = make_case()
     models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
     view = preview(client, case, OPEN_ACCOUNTS)
@@ -279,20 +279,20 @@ def test_commit_before_question_planning_preserves_only_the_frozen_preview(clien
     view = preview(client, case, OPEN_DIRECTION)
     try:
         assert started.wait(5)
-        assert view["column_questions"] == 2
+        assert view["column_questions"] == 3
         assert complete(client, case, view, ready=True)["stage"] == "done"
     finally:
         proceed.set()
     assert import_queue.settle(client.app, 20)
     progress = staged(client, case, view).raise_for_status().json()
     assert progress["planned"] and progress["pending"] == 0
-    assert len(progress["questions"]) == 2 and len(seen) == 4
+    assert len(progress["questions"]) == 3 and len(seen) == 2
     [answer] = progress["decisions"]
     assert answer["column"] == 3 and answer["status"] == "suggested"
     assert answer["admission"] == "confirm_required"
 
 
-def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(client, make_case, models):
+def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(client, make_case, models, historical_identity_questions):
     from app.services.decisions import evidence_import
     import pytest
 

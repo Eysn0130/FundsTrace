@@ -323,6 +323,9 @@ class DecisionQueue:
         provider = None
         try:
             with runtime.lease(item.roles) as provider:
+                from ..official_review_gateway import OfficialReviewProvider
+                if isinstance(provider, OfficialReviewProvider):
+                    provider.begin_decision()
                 decision = item.answer(provider, item.snapshot)
         except (ProviderError, TimeoutError, InterruptedError) as error:
             reason = getattr(error, "reason", None)

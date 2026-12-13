@@ -86,6 +86,7 @@ class _ReviewExchange:
             raise ValueError("Thinking is registered only for local chat reviews")
         self.thinking = thinking
         self.thinking_budget = None
+        self.answer_budget = None
         self.provider = provider
         self.prompt = prompt
         self.pages = tuple(offers)
@@ -173,7 +174,7 @@ class _ReviewExchange:
                      and self.provider.answer_format == "json_schema")
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
-                                                  thinking_budget=self.thinking_budget)
+                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget)
         self.before_request()
         if self.closed:
             raise ValueError("Review is closed")
@@ -182,6 +183,8 @@ class _ReviewExchange:
         if withdrawn:
             self.requests[-1]["tools_withdrawn"] = True
         self.answer_constrained = self.answer_constrained or constrain
+        if self.answer_budget is not None:
+            self.requests[-1]["max_tokens"] = self.answer_budget
         if self.thinking:
             self.requests[-1]["max_tokens"] = self.thinking_budget
             self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
@@ -410,7 +413,7 @@ class _ReviewExchange:
         """
         window = getattr(self.provider.host, "context_window", None)
         if window is None:
-            if not self.thinking:
+            if not self.thinking and not self.provider.decision:
                 return
             window = models._CONTEXT
         stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
@@ -434,6 +437,8 @@ class _ReviewExchange:
             self._refuse(stage, "Review text exceeds the model's context")
         if self.thinking:
             self.thinking_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
+        elif self.provider.decision and self.provider.protocol == wire.CHAT:
+            self.answer_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
 
     def receipt(self, result):
         self.before_request()
@@ -509,6 +514,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # constraint. The receipt names the choice. Support for the field on the
         # model server's chat and responses routes is pending a run with the real model.
         self._initial_deadline = self.deadline
+        self.decision = False
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
@@ -518,6 +524,17 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
         self.last_tool_failure = None
         self._forwarding = None
+
+    def begin_decision(self):
+        """One absolute deadline for both first answers and every review turn.
+
+        A wide table may already need more than the short trial allowance
+        before either reviewer is called. Never renew a shortened or expired
+        lease and never reset the deadline when switching models.
+        """
+        if not self.decision and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+            self.deadline += wire.THINKING_SECONDS - models._SECONDS
+            self.decision = True
 
     def _request(self, tag, route, payload):
         result = super()._request(tag, route, payload)

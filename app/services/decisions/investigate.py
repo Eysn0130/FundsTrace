@@ -363,7 +363,7 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         return AgentResult(None, "investigation_tool_failed")
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
-                                             tools=lent, answer_schema=schema, thinking=True)
+                                             tools=lent, answer_schema=schema, thinking=False)
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:

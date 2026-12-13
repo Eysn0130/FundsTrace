@@ -19,7 +19,11 @@ from ..model_runtime import Unavailable
 from . import gates
 
 
-REVIEW_VERSION = "review-agent-v4"
+# Single-factor comparison on the same 110 original questions: off 102
+# correct, 512-token thinking 98, full thinking 98. The intermediate
+# budget had already missed more than eight. Temperature zero tied the
+# best result. Receipt and original checks remain independent of this choice.
+REVIEW_VERSION = "review-agent-v5-no-thinking"
 RECHECK = "qwen35-4b"
 
 
@@ -90,7 +94,7 @@ def choice(provider, text, question, options, *, active=None):
               "required": ["choice"], "additionalProperties": False}
     try:
         check = None if active is None else freshness(active)
-        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=True)
+        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=False)
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:

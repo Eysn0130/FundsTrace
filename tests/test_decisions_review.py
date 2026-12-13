@@ -62,7 +62,7 @@ class Provider:
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
                             tools=(), thinking=False):
-        assert thinking
+        assert thinking is False
         self.prompts.append((prompt, offers, read, fresh, binding, answer_schema))
         if tools:
             replies = [calls("column_profile", {"column": 3}), calls("declarations", {}, "call_2"),
@@ -141,13 +141,13 @@ class Answers(Provider):
 
 @pytest.mark.parametrize("reply, expected", [
     ({"choice": "direction"}, ("undecided", "review_vote_unmeasured", False, 1)),
-    ({"choice": "counter_account"}, ("undecided", "review_disagree", False, 1)),
+    ({"choice": "NEW"}, ("undecided", "review_disagree", False, 1)),
     ({"choice": "NONE"}, ("undecided", "review_abstained", False, 1)),
     ({"choice": "C9"}, ("failed", "review_invalid", False, 1)),
 ])
 def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(client, make_case, runtime, reply, expected):
-    # The account choice is below the gate. Review agreeing with it is no second vote.
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.6)}, reply)
+    # The new-column choice is below the gate. Review agreeing with it is no second vote.
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.6)}, reply)
     runtime(provider)
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
@@ -156,7 +156,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
     # Only the split was reviewed; the abstaining questions were not.
     assert "首判候选" not in provider.prompts[0][0]
     assert provider.prompts[0][4] is None
-    if reply["choice"] in {"direction", "counter_account", "NONE"}:
+    if reply["choice"] in {"direction", "NEW", "NONE"}:
         assert len(provider.prompts) == 2
         assert "首判候选" in provider.prompts[1][0] and provider.prompts[1][4]["case_id"] == int(case)
         assert provider.prompts[1][4]["import_id"] == view["import_id"]
@@ -172,7 +172,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
 
 
 def test_without_the_review_host_the_split_stays_with_the_first_answers(client, make_case, runtime):
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"}, host=Host("review_isolation_unavailable"))
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.9)}, {"choice": "direction"}, host=Host("review_isolation_unavailable"))
     runtime(provider, review_state="unavailable")
     case = make_case()
     preview(client, case, NO_DIRECTION)
@@ -196,7 +196,7 @@ def test_a_host_that_fails_during_review_keeps_the_question_open(client, make_ca
 def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case, runtime):
     from app.services.model_runtime import Unavailable
 
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, Unavailable("insufficient_memory"))
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.9)}, Unavailable("insufficient_memory"))
     runtime(provider)
     case = make_case()
     preview(client, case, NO_DIRECTION)
@@ -205,7 +205,7 @@ def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case
 
 
 def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_case, runtime):
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"},
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.9)}, {"choice": "direction"},
                        host=Host("review_isolation_unavailable"))
     runtime(provider)  # status says ready when the question is bound
     case = make_case()
@@ -216,7 +216,7 @@ def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_cas
 
 def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, runtime, monkeypatch):
     monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"})
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.9)}, {"choice": "direction"})
     runtime(provider)
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
@@ -232,7 +232,7 @@ def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, m
     monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
     # Column 4 is the own account by rule. Neither the target nor the field
     # can be proposed by a review, even with the synthetic measurement switch.
-    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.6)},
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.6)},
                        {"choice": "self_account"})
     runtime(provider)
     case = make_case()
@@ -247,7 +247,7 @@ def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, m
 @pytest.mark.parametrize("firsts, expected", [
     ((("direction", 0.49), ("direction", 0.68)), "review_disagree"),
     ((("direction", 0.90), ("direction", 0.68)), "review_vote_unmeasured"),
-    ((("direction", 0.46), ("counter_name", 0.67)), "review_disagree"),
+    ((("direction", 0.46), ("NEW", 0.67)), "review_disagree"),
 ])
 def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
         client, make_case, runtime, firsts, expected):
@@ -260,7 +260,8 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     blind, lookup = provider.prompts
     assert blind[4] is None and "首判候选" not in blind[0]
     assert '待判 R1C3表头="标记" 样值 R2C3="J" R4C3="D" R5C3="J"' in blind[0]
-    assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3, 5]
+    assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3]
+    assert "SYN-A" not in lookup[0] and "SYN-B" not in lookup[0]
     assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
         "column_profile", "declarations"]
     [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])

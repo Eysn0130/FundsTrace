@@ -5,7 +5,7 @@ import json
 from app import db
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
-from test_decisions_import_queue import DIRECTION, asked_column, attempts, by_field, models, staged  # noqa: F401
+from test_decisions_import_queue import DIRECTION, asked_column, attempts, by_field, models, staged, historical_identity_questions  # noqa: F401
 from test_folder_evidence import complete
 
 # The direction column's heading is not a rule alias; its values are.
@@ -283,7 +283,7 @@ def test_a_redo_after_a_program_update_waits_with_nothing_written(client, make_c
     assert len(seen) == asked
 
 
-def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
+def test_one_batch_confirms_every_cell_or_none(client, make_case, models, historical_identity_questions):
     from test_decisions_import_queue import COUNTER_ACCOUNT
 
     _, rule = models
@@ -373,14 +373,14 @@ def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
     rule["answer"] = late
     view = preview(client, case, OPEN_DIRECTION)
     # The region has three open fields and two unresolved physical columns.
-    assert view["column_questions"] == 2
+    assert view["column_questions"] == 3
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
         waiting = client.get(url, params=params).raise_for_status().json()
-        if waiting["pending"] == 2:
+        if waiting["pending"] == 1:
             break
-    assert waiting["pending"] == 2 and waiting["decisions"] == []
+    assert waiting["pending"] == 1 and waiting["decisions"] == []
     # The rules' result is imported without waiting for the models.
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done"
@@ -397,7 +397,7 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
-    assert view["column_review_positions"] == 2
+    assert view["column_review_positions"] == 3
 
 
 def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):
