@@ -248,28 +248,52 @@ def _candidates(case_id):
 
 
 def _rule_candidates(case_id, books=None):
+    return _two_ledger_rows(case_id, books, cross_basis=False)
+
+
+def _two_ledger_rows(case_id, books, *, cross_basis):
+    """Find the complete two-sided keys before expanding the selected observations.
+
+    The proof world admits conflicts and possible matches across time bases.
+    Ordinary rule keys require one basis and exclude conflicts. Neither path
+    filters out same-side copies before deciding which ledgers meet.
+    """
     source, params = mirror_relations.comparison_source(books)
-    return db.q_raw(f"""with base as (
-            select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+    key = "payer_account,payee_account,amount,currency"
+    excluded = "m.status='confirmed'" if cross_basis else "m.status in ('confirmed','conflict')"
+    basis = "case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis"
+    if not cross_basis:
+        key += ",basis"
+    conflict = "" if not cross_basis else """,exists (
+            select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+              and m.status='conflict') in_conflict"""
+    # The import planner retains the written join order. Building with
+    # IDs on the right avoids retaining all display cells during grouping.
+    with nullcontext() if db.in_read_snapshot() else db.transaction():
+        chosen = db.q_raw(f"""with base as materialized (
+                select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+                       {basis}
+                from {source} f
+                where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
+                  and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+                  and f.payer_account<>f.payee_account
+                  and f.self_account in (f.payer_account,f.payee_account)
+                  and coalesce(f.trade_time_utc,f.trade_time) is not null
+                  and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                                  and {excluded})
+            ), keys as (
+                select {key} from base group by all having min(self_account)<>max(self_account)
+            ) select b.id from base b join keys k using ({key})""", [*params, case_id])
+        if not chosen:
+            return []
+        return db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
-                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-            from {source} f
-            where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
-              and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-              and f.payer_account<>f.payee_account
-              and f.self_account in (f.payer_account,f.payee_account)
-              and coalesce(f.trade_time_utc,f.trade_time) is not null
-              and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and m.status in ('confirmed','conflict'))
-              -- Every record of a same-side payment the user judged one stays:
-              -- the payment meets the other ledger through any of them (_Classes).
-        ), keys as (
-            select payer_account,payee_account,amount,currency,basis from base
-            group by all having count(distinct self_account)>1
-        ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency,basis)
-        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [*params, case_id])
+                {basis}{conflict}
+            from {source} f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+            order by coalesce(f.trade_time_utc,f.trade_time),f.id""",
+                        [*params, case_id, [row["id"] for row in chosen]])
 
 
 def _shift(value, delta):
@@ -1729,28 +1753,7 @@ def _sweep(union, payers, payees, dated, widen):
 def _world(case_id, books):
     """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
     _, paired = _reversals(case_id)
-    source, params = mirror_relations.comparison_source(books)
-    rows = db.q_raw(f"""with base as not materialized (
-            select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
-                f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
-                f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
-                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
-                exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                        and m.status='conflict') in_conflict
-            from {source} f
-            where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
-              and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-              and f.payer_account<>f.payee_account
-              and f.self_account in (f.payer_account,f.payee_account)
-              and coalesce(f.trade_time_utc,f.trade_time) is not null
-              and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and m.status='confirmed')
-        ), keys as (
-            select payer_account,payee_account,amount,currency from base
-            group by all having min(self_account)<>max(self_account)
-        ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency)
-        order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [*params, case_id])
+    rows = _two_ledger_rows(case_id, books, cross_basis=True)
     return [row for row in rows if row["id"] not in paired]
 
 

@@ -1069,6 +1069,11 @@ def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
 
+def serial_write(case_id, limit, *, incoming=0):
+    """Budget 5 KiB per journal row before allowing parallel import workers."""
+    return (_record_count(case_id) + incoming) * 5120 >= limit
+
+
 def _large(case_id):
     """Too large to re-read without the user's word until case packages split large tables (F61)."""
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
@@ -1138,7 +1143,7 @@ def reread_case(case_id):
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
         with (db.memory_headroom("upgrade_reread") as limit, _rolled_back_cleanly(),
-              db.import_transaction(single_thread=low_memory or _record_count(case_id) * 5120 >= limit)):
+              db.import_transaction(single_thread=low_memory or serial_write(case_id, limit))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active

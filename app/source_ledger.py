@@ -209,11 +209,13 @@ def install_source_views(connection):
         own_account varchar not null,own_card varchar not null,
         primary key(case_id,flow_id,role,own_account,own_card))""")
     refresh_index(connection)
+    # The import planner builds the right side. Stream flows and build
+    # only the card records, not all postings for each card view.
     connection.execute("""create or replace view flow_source_card_aliases as
         select c.*,coalesce(e.entity_id,c.own_account) account,
             coalesce(e.card_state,'')<>'conflict' and
               count(distinct c.own_card) over(partition by c.case_id,c.flow_id,c.role,c.own_account)=1 display_eligible
-        from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+        from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
         left join resolved_endpoints e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
         where c.own_card<>c.own_account and c.own_account=case c.role
             when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end""")
@@ -228,7 +230,7 @@ def install_source_views(connection):
     # Both numbers are read by their spelling key (F15, account_keys).
     connection.execute("""create or replace view card_account_bindings as
         select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+        from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
         where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
@@ -253,7 +255,7 @@ def install_source_views(connection):
             min(c.own_card) filter(where c.role='payee') payee_card,
             case when count(distinct c.own_card) filter(where c.own_account=f.self_account)=1
                 then min(c.own_card) filter(where c.own_account=f.self_account) end self_card
-        from flow_source_card_aliases c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+        from flows f join flow_source_card_aliases c on f.case_id=c.case_id and f.id=c.flow_id
         where c.display_eligible group by c.case_id,c.flow_id""")
 
 

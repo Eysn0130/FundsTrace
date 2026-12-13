@@ -3340,7 +3340,12 @@ def _run(import_id, prepared=None):
         # A re-read already owns its transaction and memory budget. Ordinary
         # imports need the same bounded headroom until the receipt commits.
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("import")
-        with budget, db.import_transaction() as con:
+        from . import upgrade_reread
+        # The final ledger rebuild reads the entire case, not just the
+        # new batch. Use the same worker budget as an upgrade re-read.
+        with (budget as limit,
+              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                  session["case_id"], limit, incoming=processed_total)) as con):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3351,7 +3356,6 @@ def _run(import_id, prepared=None):
                                   [session["case_id"], replaced])
                 if not active:
                     raise ServiceError(409, "reread_source_changed", "这份原件的旧登记已经变化，请关闭后重新核对")
-                from . import upgrade_reread
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
                 _withdraw_batch(session["case_id"], active[0]["batch_id"])

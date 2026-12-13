@@ -162,7 +162,7 @@ def test_a_revert_failing_in_an_aborted_transaction_reports_its_own_error(
     upgrade_reread.run_pending()
     assert status(client, cid)["state"] == "current"
     before, seen_events = _kept(cid), len(_events())
-    monkeypatch.setattr(upgrade_reread, "_remap_canvases", lambda *args: _abort_statement())
+    monkeypatch.setattr(upgrade_reread, "_remap_canvases", lambda *args, **kwargs: _abort_statement())
     import duckdb
     with pytest.raises(duckdb.Error) as raised:
         upgrade_reread.revert(cid)
