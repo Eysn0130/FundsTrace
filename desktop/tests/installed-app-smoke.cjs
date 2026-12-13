@@ -1110,7 +1110,8 @@ async function restorePresentationPreferences(snapshot) {
     }
   });
   await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check,
-    createdCase: CREATED_CASE, seedCase: SEED_CASE,
+    // test-windows-installer.ps1 seeds all four fields before the long journey.
+    createdCase: CREATED_CASE, seedCase: SEED_CASE, seededLabels: true,
     captureGraph: config.screenshot ? () => check('installedGraphScreenshot', async () => {
       const result = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true,
         captureBeyondViewport: false }, page.sessionId);

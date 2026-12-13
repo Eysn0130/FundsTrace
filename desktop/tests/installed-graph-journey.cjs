@@ -433,8 +433,12 @@ function assertClippedLabel(snapshot, id, expectedText) {
       || box.maxY < 0 || box.minY > snapshot.viewport.height);
   }
 }
-function assertVisibleAmounts(snapshot) {
-  for (const [index, expected] of ['¥12,345,678,901,234.01\n1笔', '¥0.02\n1笔'].entries()) {
+function assertVisibleAmounts(snapshot, seededLabels = false) {
+  const labels = seededLabels
+    ? ['CNY 12,345,678,901,234.01\n1笔\nSYN installed chain first\n2026-01-01 10:00:00',
+      'CNY 0.02\n1笔\nSYN installed chain second\n2026-01-01 10:01:00']
+    : ['¥12,345,678,901,234.01\n1笔', '¥0.02\n1笔'];
+  for (const [index, expected] of labels.entries()) {
     const edge = snapshot.renderedEdges.find(item => item.source === ACCOUNTS[index] && item.target === ACCOUNTS[index + 1]);
     assert.equal(edge.fundsLabel, expected);
     assert.equal(edge.labelShape?.text, expected);
@@ -624,7 +628,7 @@ const GRAPH_PROBE = `(() => {
     }) };
 })()`;
 
-async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph }) {
+async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph, seededLabels = false }) {
   let step = null, flowIds;
   let cloneTypeFailure=null,cloneFailureSnapshot=null,clonePreClone=null;
   const key = async (name, code, virtual, modifiers = 0) => {
@@ -724,7 +728,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     }, 10000);
     const before = await evaluate(GRAPH_PROBE);
     assertAutomaticLeafLabel(before, id);
-    assertVisibleAmounts(before);
+    assertVisibleAmounts(before, seededLabels);
     const expectedText = 'SYN recipient 1\nSYN-INST-C';
     assert.equal(before.renderedNodes.find(node => node.id === id).fundsLabel, expectedText);
     // Pan the leaf towards its outer side of the graph, leaving another node
@@ -787,7 +791,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     const after = await evaluate(GRAPH_PROBE);
     assertAutomaticLeafLabel(after, id);
     assert.equal(after.renderedNodes.find(node => node.id === id).labelShape.text, expectedText);
-    assertVisibleAmounts(after);
+    assertVisibleAmounts(after, seededLabels);
     assertGraph(after, ids, 2);
     assert.deepEqual(after.renderedNodes.map(node => [node.id,node.x,node.y]),
       before.renderedNodes.map(node => [node.id,node.x,node.y]));
@@ -978,7 +982,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     const restored = await evaluate(GRAPH_PROBE);
     unchanged(restored);
     for (const id of ACCOUNTS.slice(0, 3)) assertAutomaticNodeLabel(restored, id);
-    assertVisibleAmounts(restored);
+    assertVisibleAmounts(restored, seededLabels);
     assert.ok(Number.isFinite(restored.zoom) && restored.zoom > 0 && restored.zoom <= 1.6);
   }
   const editedEdge = `${ACCOUNTS[0]}=>${ACCOUNTS[1]}`;

@@ -462,6 +462,20 @@ test('an exact graph total cannot conceal a missing, clipped or rounded relation
       labelBounds: { minX: 100 + i * 360, maxX: 350 + i * 360, minY: 200, maxY: 260 } });
   }
   assert.doesNotThrow(() => assertVisibleAmounts(snapshot));
+  assert.throws(() => assertVisibleAmounts(snapshot, true));
+  const seeded = structuredClone(snapshot);
+  for (const [i, text] of ['CNY 12,345,678,901,234.01\n1笔\nSYN installed chain first\n2026-01-01 10:00:00',
+    'CNY 0.02\n1笔\nSYN installed chain second\n2026-01-01 10:01:00'].entries()) {
+    seeded.renderedEdges[i].fundsLabel = seeded.renderedEdges[i].labelShape.text = text;
+  }
+  assert.doesNotThrow(() => assertVisibleAmounts(seeded, true));
+  assert.throws(() => assertVisibleAmounts(seeded));
+  for (const field of ['CNY ', '0.02', '1笔', 'SYN installed chain second', '10:01:00']) {
+    const variant = structuredClone(seeded);
+    const edge = variant.renderedEdges[1];
+    edge.fundsLabel = edge.labelShape.text = edge.fundsLabel.replace(field, '');
+    assert.throws(() => assertVisibleAmounts(variant, true));
+  }
   for (const mutate of [
     value => { value.renderedEdges[0].labelShape.text = '¥12,345,678,901,234.00\n1笔'; },
     value => { value.renderedEdges[1].labelShape.text = '¥0.02'; },
