@@ -23,8 +23,9 @@ BATCH_STEP_LIMIT = 10
 # The tracing rule's version: a case decided by another one, or whose
 # re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
 # window only).
-# Recheck existing user traces for closed balances and unposted competitors.
-TRACE_POLICY = "trace-window-v6"
+# Recheck closed balances, including two-ended books and changes to
+# the set of complete copies supporting the same posting.
+TRACE_POLICY = "trace-window-v7"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1046,10 +1047,12 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
 
 
 def _journal_changes(case_id, batch_id):
-    """An unposted movement may affect a route without changing either posted endpoint."""
+    """A new journal gap or changed original support can invalidate a route
+    even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
-            and r.disposition in ('unresolved','review','cancelled') limit 1""", [case_id, batch_id]):
+            and (r.disposition in ('unresolved','review','cancelled','duplicate')
+                 or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         return set()
     return {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
             join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id

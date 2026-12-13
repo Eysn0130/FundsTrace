@@ -610,7 +610,7 @@ def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, 
     assert step["conditional_range"]
     proof = step["proof"]
     assert proof["lower"] == proof["upper"] == "50.03"
-    assert proof["score"] < 100 and "对方" in proof["sentence"]
+    assert proof["grade"] == "balance_range" and proof["score"] < 100 and "对方" in proof["sentence"]
     assert [(r["lower"], r["upper"], r["source_row"]) for r in proof["allocations"]] == [
         ("20.01", "20.01", 4), ("30.02", "30.02", 5)]
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
@@ -619,10 +619,11 @@ def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, 
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
-def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client, make_case):
+@pytest.mark.parametrize("first_peer", [B, C])
+def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client, make_case, first_peer):
     cid = make_case("SYN names both endpoints and local account")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
-                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 10:00:00", first_peer, "出", "20.01"),
                  ("2026-05-01 11:00:00", D, "出", "30.02"))
     lines = ["交易时间,本方账号,付款账号,收款账号,收付标志,交易金额,交易币种,余额"]
     for line in raw.decode().splitlines()[1:]:
@@ -633,10 +634,14 @@ def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client,
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor = ids[B, A, "100.03"]
-    debit = [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+    debit = [ids[A, first_peer, "20.01"], ids[A, D, "30.02"]]
     detail = trace(client, cid, anchor, x=1)
     assert detail["picked_ids"] == debit
     assert detail["decision"]["rule"] == "verified_balance_route"
+    from app.services import trace_review
+    evidence = trace_review._stored(cid, list(map(int, debit)))
+    assert all(evidence[int(key)]["business_status"] == "verified" and
+               evidence[int(key)]["citation"]["column"] == 4 for key in debit)
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
 
 
@@ -662,3 +667,27 @@ def test_repeated_book_preserves_the_same_proved_route(client, make_case, damage
     _reopen()
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert step["route_actor"] == "rule" and step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+
+
+@pytest.mark.parametrize("withdraw_original", [False, True])
+def test_route_follows_its_remaining_copy_without_losing_the_card(client, make_case, withdraw_original):
+    cid, anchor, out, original = _case(client, make_case)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == out
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    second = imported(client, cid, raw.replace(b"\n", b"\r\n"), "second.csv")
+
+    def verified():
+        [step] = review(client, cid, anchor)["review"]["trace_steps"]
+        assert step["status"] == "proven" and step["route_result"] == "destination"
+        assert step["row_ids"] == out and step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+        view = graph(client, cid)
+        assert not view["trace_pending"] and set(view["tracked_ids"]) == set(map(int, [anchor, *out]))
+
+    verified()
+    source = (original if withdraw_original else second)["result"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
+                  params={"expected_batch_id": source["batch_id"]}).raise_for_status()
+    _reopen()
+    verified()

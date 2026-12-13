@@ -330,9 +330,10 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     if result["status"] != "ok":
         return
     forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
-    unnamed = forced and share_only and any(verdicts[row["id"]]["evidence_status"] != "supported"
-                                            for row in rows)
-    if share_only and forced and not unnamed:
+    unnamed = forced and (not anchor.get("payer_account")
+                          or any(not row.get("payee_account") for row in outgoing)
+                          or any(verdicts[row["id"]]["evidence_status"] != "supported" for row in rows))
+    if forced and share_only != unnamed:
         return
     ranges = [{"flow_id": t["id"], "lower": principal_ledger.money(t["min"]), "upper": principal_ledger.money(t["max"]),
                "source_row": verdicts[int(t["id"])]["record"][3]} for t in result["targets"]]
@@ -341,7 +342,7 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     sentence = (group["judgment"] if forced else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
     if unnamed:
-        grade = ledger_navigation.BALANCE_PARTIAL
+        grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，仍须核对原单上的对方身份。"
     return {"result": "destination" if forced and not unnamed else "range", "row_ids": ids[1:],
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,

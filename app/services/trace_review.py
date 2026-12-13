@@ -2115,6 +2115,14 @@ def _shared_account(row, anchor):
         return None
     shared = {row.get("raw_payer_account"), row.get("raw_payee_account")} & {
         anchor.get("raw_payer_account"), anchor.get("raw_payee_account")} - {None, ""}
+    if len(shared) == 2:
+        # Opposite transfers may share both endpoints. Only an explicit
+        # common book holder disambiguates whose statement is under review.
+        own = row.get("raw_self_account")
+        if (own in shared and own == anchor.get("raw_self_account")
+                and row.get("raw_payer_account") == anchor.get("raw_payee_account")
+                and row.get("raw_payee_account") == anchor.get("raw_payer_account")):
+            return own
     return next(iter(shared)) if len(shared) == 1 else None
 
 
