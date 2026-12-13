@@ -522,3 +522,59 @@ def test_only_an_independently_dated_gap_outside_the_full_window_can_be_excluded
     result = trace(client, cid, anchor)
     assert result["picked_ids"] == ([ids[A, C, "20.01"], ids[A, D, "30.02"]] if proved else [])
     assert bool(graph(client, cid)["trace_pending"]) is not proved
+
+
+def test_clock_only_cell_cannot_supply_a_distant_date_for_an_unresolved_debit(client, make_case):
+    cid = make_case("SYN clock without date")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "10.00"))
+    imported(client, cid, raw, "entries.csv")
+    unknown = ("交易日期(YYYYMMDD),交易时分秒(HHMMSS),本方账号,对方账号,收付标志,交易金额,交易币种\n"
+               f",20260102,{A},{B},出,12.00,CNY\n"
+               f"20260201,081500,{B},{C},出,3.00,CNY\n").encode()
+    imported(client, cid, unknown, "clock-only.csv")
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert graph(client, cid)["trace_pending"]
+
+
+def test_a_new_unposted_movement_retracts_the_balance_route_on_the_saved_canvas(client, make_case):
+    from test_proven_destinations import E, statement
+    cid, anchor, out, _ = _case(client, make_case)
+    assert trace(client, cid, anchor)["picked_ids"] == out
+    extra = statement(E, ("2026-01-01 12:00:00", D, "出", "3.00"))
+    extra += f"2026-05-01 10:30:00,,合成甲,{B},合成乙,出,12.00,CNY,转账\n".encode()
+    batch = imported(client, cid, extra, "unposted.csv")["result"]["batch_id"]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        current = graph(client, cid)
+        assert current["tracked_ids"] == [int(anchor)]
+        assert [item["anchor_id"] for item in current["trace_pending"]] == [anchor]
+    client.delete(f"/api/batches/{batch}", params={"case_id":cid}).raise_for_status()
+    restored = graph(client, cid)
+    assert set(restored["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert not restored["trace_pending"]
+
+
+def test_zero_entry_cannot_end_the_competition_interval(client, make_case):
+    cid = make_case("SYN unposted debit beyond a zero marker")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "0.00"),
+                 ("2026-05-20 12:00:00", B, "进", "10.00"))
+    raw += f"2026-05-10 10:30:00,,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    imported(client, cid, raw, "zero-marker.csv")
+    assert db.q_raw("select count(*) n from effective_visible_flows where case_id=? and amount=0", [cid]) == [{"n": 1}], db.q_raw(
+        "select source_row,disposition,reason_code from import_records where case_id=?", [cid])
+    assert not db.q_raw("select 1 from effective_flows where case_id=? and amount=0", [cid])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert graph(client, cid)["trace_pending"]

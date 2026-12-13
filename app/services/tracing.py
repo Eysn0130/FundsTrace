@@ -23,8 +23,8 @@ BATCH_STEP_LIMIT = 10
 # The tracing rule's version: a case decided by another one, or whose
 # re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
 # window only).
-# Re-evaluate windows where a withdrawn batch retained an untimed journal row.
-TRACE_POLICY = "trace-window-v5"
+# Recheck existing user traces for closed balances and unposted competitors.
+TRACE_POLICY = "trace-window-v6"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1045,11 +1045,28 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
     return withdrawn
 
 
+def _journal_changes(case_id, batch_id):
+    """An unposted movement may affect a route without changing either posted endpoint."""
+    if batch_id is None or not db.q_raw("""select 1 from import_records r join import_source_operations o
+            on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
+            and r.disposition in ('unresolved','review','cancelled') limit 1""", [case_id, batch_id]):
+        return set()
+    return {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
+            join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+            left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
+                 and p.anchor_id=t.anchor_id and p.direction=t.direction
+            where t.case_id=? and t.direction='target' and t.origin='user'
+              and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
+            [case_id])}
+
+
 def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
 
     Returns how many automatically drawn steps it took off the canvas."""
     changed = changed_records(case_id, "batch_id=?", [batch_id])
+    if guard := _journal_changes(case_id, batch_id):
+        changed.append({"accounts": guard, "clock": None, "zoned": False})
     return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
 
@@ -1065,8 +1082,11 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     many automatically drawn steps it took off the canvas (Mid 1 of the review
     of 88545dc)."""
     gone = set(map(int, flow_ids))
+    guard = _journal_changes(case_id, batch_id)
     if not gone:
-        return 0
+        return rederive(case_id, guard) if guard else 0
+    if guard and changed is not None:
+        changed = [*changed, {"accounts": guard, "clock": None, "zoned": False}]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):
@@ -1083,7 +1103,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, accounts, gone, changed)
+    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:

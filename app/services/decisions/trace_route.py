@@ -181,24 +181,37 @@ def _outside_window(case_id, account, rows):
     """
     if any(row.get("trade_time_utc") is not None or not row["trade_time"] for row in rows):
         return False
-    times = [row["trade_time"] for row in rows]
-    [limits] = db.q_raw("""select max(trade_time) filter (where trade_time < ?) prior_time,
-                min(trade_time) filter (where trade_time > ? and payee_account=self_account) next_credit
-            from effective_visible_flows where case_id=? and self_account=? and currency=?""",
-            [min(times), max(times), case_id, account, rows[0]["currency"]])
-    if not limits["prior_time"] or not limits["next_credit"]:
-        return False
-    low, high = limits["prior_time"].date(), limits["next_credit"].date()
-    with db.raw_rows("""select json_extract_string(details_json,'$.source_time_evidence') times,
-            json_extract_string(details_json,'$.source_time_evidence_limited') limited
-            from import_records where case_id=? and disposition in ('unresolved','review')""", [case_id]) as records:
+    anchor = rows[0]
+    low = high = None
+    # Keep the exact same prior effective ledger and next-credit semantics
+    # as closed_rows and _read. Zero-value display records are not boundaries.
+    [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
+        where case_id=? and self_account=? and currency=? and trade_time < ?""",
+        [case_id, account, anchor["currency"], anchor["trade_time"]])
+    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
+                                                  transaction_time.clock(anchor), limit=1)
+    if prior["stamp"] and boundary:
+        low = prior["stamp"].date()
+        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
+                                               ledger_navigation._minutes(case_id, boundary))[1].date()
+    with db.raw_rows("""select json_extract_string(r.details_json,'$.source_time_evidence') times,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
+            json_extract_string(r.details_json,'$.validation_issues') issues, r.reason_code
+            from import_records r left join import_source_operations o
+              on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
+            [case_id]) as records:
         for record in records:
             values = json.loads(record["times"] or "{}").get("values", [])
-            if record["limited"] or len(values) != 1:
+            if (low is None or high is None or record["limited"] or len(values) != 1
+                    or "time" in (record["issues"] or "") or "time" in (record["reason_code"] or "")):
                 return False
             [entry] = values
             raw = entry.get("raw")
+            # A time_part cell can also have the role transaction. Never
+            # reinterpret its digits as a remote date to exclude a rival.
             if (entry.get("role") != "transaction" or entry.get("basis") != "source_wall_clock"
+                    or entry.get("column") not in {"交易时间", "交易日期时间", "交易日期", "交易发生日期"}
                     or not isinstance(raw, str) or not raw or raw != entry.get("wall_clock")):
                 return False
             clock = table_import._time(raw)
