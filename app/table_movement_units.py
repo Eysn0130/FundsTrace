@@ -261,6 +261,10 @@ def _business_note(value, *, reference_slot=False):
     compact = re.sub(r"\s+", "", tail)
     if reference_slot and re.fullmatch(r"(?:除去|扣除)工资[0-9]+元[一-鿿]?[是为][0-9]+元", compact):
         return True
+    # A passbook or merchant discount is a transaction label. Only
+    # the complete label qualifies, without an appended instruction.
+    if reference_slot and re.fullmatch(r"存折(?:转账|存款|取款)|商户折扣", compact):
+        return True
     if _REFERENCE_INSTRUCTION.search(compact):
         return False
     # Only an entire list of alphanumeric references can explain a
