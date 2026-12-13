@@ -323,7 +323,8 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
         start = min(recorded[key][0] for key in selected_ids)
         end = max(recorded[key][1] for key in selected_ids)
     unproved_interval = comparable and any(
-        row["stamp"] is None or row["basis"] != time_basis or start <= row["stamp"] <= end
+        row["stamp"] is None or row["basis"] != time_basis
+        or row["stamp"] <= end and row.get("latest", row["stamp"]) >= start
         or (end_date_unknown and row["stamp"].date() == end.date())
         or (time_basis == "unqualified" and row["stamp"].date() == start.date()
             and row["stamp"].time() == time.min)

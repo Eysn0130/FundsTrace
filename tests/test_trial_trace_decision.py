@@ -881,7 +881,7 @@ def test_cited_post_book_range_admits_a_ledger_the_chain_leaves_open(client, mak
 @pytest.mark.parametrize("extra,accepted", [
     ("09:00", False), ("09:00:29", True), ("09:02", False), ("09:02:31", True),
 ])
-def test_balance_declaration_checks_both_boundary_minutes(client, make_case, monkeypatch, extra, accepted):
+def test_balance_declaration_checks_both_boundary_minutes(client, database, make_case, monkeypatch, extra, accepted):
     provider(client, monkeypatch, abstain=True)
     case = make_case("SYN posting outside the selection but possibly in the declaration")
     head, *rows = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").splitlines()
@@ -896,7 +896,62 @@ def test_balance_declaration_checks_both_boundary_minutes(client, make_case, mon
     proof = answer["packet"]["facts"].get("trace_balance_proof")
     if accepted:
         assert proof["declared_ledger_rows"] == 4
+        # Even a historical default-currency receipt must not invalidate
+        # the declaration when its posting is certainly outside the range.
+        database.x("""update import_records r set details_json=json_merge_patch(r.details_json,?)
+            where r.case_id=? and exists (select 1 from flow_sources s join flows f
+            on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=r.case_id and s.source_id=r.source_id
+            and s.source_row=r.record_no and f.trade_no='OTHER')""",
+            [json.dumps({"currency_basis": "沿用普通表格历史默认币种CNY；来源未提供币种"}), case])
+        assert post_review(client, case, two_way_selection(client, case, expected_rows=5))["receipt"]["status"] == "accepted"
     else:
+        assert proof is None
+
+
+@pytest.mark.parametrize("clock,currency,accepted", [("09:00", "", False), ("09:00:00", "", True), ("09:00", "EUR", True)])
+def test_minute_before_a_usd_declaration_with_an_unstated_currency(
+        client, make_case, monkeypatch, clock, currency, accepted):
+    provider(client, monkeypatch, abstain=True)
+    case = make_case("SYN currency gap at declaration boundary")
+    raw = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").replace(b",CNY,", b",USD,")
+    header = raw.splitlines()[0]
+    if not currency:
+        header = header.replace("交易币种,".encode(), b"")
+    extra = f"EXTRA,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,"
+    extra += (currency + "," if currency else "") + "0"
+    intake(client, case, {LEDGER_PATH: raw, "other/SYN.csv": header + b"\n" + extra.encode() + b"\n",
+                          NOTE_PATH: declaration(currency="USD", since="09:00:30", until="09:02:00")})
+    answer = post_review(client, case, two_way_selection(client, case, expected_rows=5))
+    assert (answer["receipt"]["status"] == "accepted") is accepted
+
+
+@pytest.mark.parametrize("clock,accepted", [("09:00:45", False), ("09:00:49", True)])
+def test_conflict_on_a_declared_posting_outside_the_selected_range(client, make_case, monkeypatch, clock, accepted):
+    provider(client, monkeypatch, abstain=True)
+    case = make_case("SYN balance classification for the full declared ledger")
+    head, *rows = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").splitlines()
+    # At 09:00:20 a separate, non-overlapping statement calls the balance
+    # available. This withholds the whole connected chain in both controls,
+    # without contesting any posting the 09:00:30 declaration must certify.
+    prior = f"PRIOR,{DAY} 09:00:20,SYN-PRIOR,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,3.25,CNY,0"
+    extra = f"EXTRA,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},5.00,8.25,CNY,1"
+    back = f"BACK,{DAY} {clock},{BOOK},{ISSUER},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},5.00,3.25,CNY,2"
+    rows = [item.rsplit(b",", 1)[0] + f",{rank}".encode() for rank, item in enumerate(rows, 3)]
+    intake(client, case, {LEDGER_PATH: b"\n".join([head, prior.encode(), extra.encode(), back.encode(), *rows]) + b"\n",
+                          NOTE_PATH: declaration(since="09:00:30", until="09:02:00"),
+                          "prior/basis.txt": declaration(since="09:00:15", until="09:00:25", balance=AVAILABLE),
+                          "supplement/other.txt": declaration(since="09:00:43", until="09:00:48", balance=AVAILABLE)})
+    answer = post_review(client, case, two_way_selection(client, case, expected_rows=7))
+    receipt = answer["receipt"]
+    proof = answer["packet"]["facts"].get("trace_balance_proof")
+    if accepted:
+        assert (answer["state"], answer["first_calls"], answer["recheck_calls"]) == ("proposal", 2, 1)
+        assert (receipt["status"], receipt["lower"], receipt["upper"], receipt["ledger_rows"]) == (
+            "accepted", "0.00", "3.25", 4)
+        assert (proof["note_member"], proof["note_row"], proof["declared_ledger_rows"]) == (NOTE_PATH, 4, 6)
+    else:
+        assert (receipt["status"], receipt["reason"], receipt["lower"], receipt["upper"]) == (
+            "pending", "ledger_evidence_missing", None, None)
         assert proof is None
 
 

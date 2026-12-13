@@ -54,7 +54,8 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     # Historical ordinary tables may retain a CNY default without registering
     # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
-    return db.q_raw("""select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
+    scan_start = start.replace(second=0, microsecond=0) if has_window else None
+    gaps = db.q_raw("""select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
         from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
@@ -68,8 +69,28 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
              or coalesce(f.trade_time_utc,f.trade_time) is null)))
           and op.active is distinct from false and r.disposition in ('imported','duplicate')
           and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?)""",
-        [case_id, list(ids), has_window, account, account, zoned, start, end, has_window and not zoned, start,
+        [case_id, list(ids), has_window, account, account, zoned, scan_start, end, has_window and not zoned, start,
          "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS])
+    if not has_window or not gaps:
+        return gaps
+    # A stored CNY fallback can also compete with a non-CNY ledger. Read
+    # precision from its own original, before filtering to the requested book.
+    minutes = time_precision.whole_minutes(case_id, {int(g["id"]): g["stamp"] for g in gaps})
+    selected = set(map(str, ids))
+    result = []
+    for gap in gaps:
+        stamp = gap["stamp"]
+        if stamp is not None:
+            if gap["basis"] == "unqualified" and stamp.time() == time.min:
+                gap["latest"] = datetime.combine(stamp.date(), time.max)
+            elif int(gap["id"]) in minutes:
+                gap["latest"] = stamp.replace(second=59, microsecond=999999)
+            else:
+                gap["latest"] = stamp if stamp.microsecond else stamp.replace(microsecond=999999)
+            if gap["id"] not in selected and (gap["basis"] == "utc") == zoned and gap["latest"] < start:
+                continue
+        result.append(gap)
+    return result
 
 
 def read(case_id, account, currency, start, end):

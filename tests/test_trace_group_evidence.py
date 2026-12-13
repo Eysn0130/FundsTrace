@@ -315,7 +315,8 @@ def test_end_day_date_only_models_no_range_with_other_same_day_entries(client, m
     assert "boundary_date_precision_unknown" in legacy["source_candidates"][0]["reasons"]
 
 
-@pytest.mark.parametrize("competitor", ["inside", "date_only_competitor", "uncertain_end", "outside"])
+@pytest.mark.parametrize("competitor", ["inside", "date_only_competitor", "uncertain_end", "outside",
+                                        "minute_overlap", "second_outside"])
 def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client, database, make_case, competitor):
     cid = make_case("Synthetic uncertain currency in the book")
     credit = book_row("B", "A", "B", "100.00", "100.00", 1, 1, "CREDIT")
@@ -329,6 +330,9 @@ def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client
         assumed["交易时间"] = "2026-01-02 09:00:00"
     elif competitor == "outside":
         assumed["交易时间"] = "2026-01-01 17:00:00"
+    elif competitor in {"minute_overlap", "second_outside"}:
+        credit["交易时间"] = "2026-01-01 10:01:30"
+        assumed["交易时间"] = "2026-01-01 10:01" + (":00" if competitor == "second_outside" else "")
     observed = import_books(client, cid, [credit, assumed, debit])
     # This is the historical fallback marker, paired with a stored CNY
     # observation. It is independent of the USD filter of the review.
@@ -342,7 +346,7 @@ def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client
     details = item["evidence"]
     principal = view["review"]["principal"]["source"]
     assert principal["source_candidates"]
-    if competitor == "outside":
+    if competitor in {"outside", "second_outside"}:
         assert "source_currency_unproved" not in details["reasons"]
         assert details["checks"]["interval_records"]
         assert details["conditional_group_share"] == {"min": "100.00", "max": "100.00"}
