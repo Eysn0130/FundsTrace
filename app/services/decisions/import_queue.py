@@ -62,7 +62,7 @@ REVIEW_MEASURED = False
 # Before whole-column checks: 61/61 direction labels on held-out layouts
 # (60 strong agreements and one weak agreement confirmed independently).
 # Only one weak positive: no eligibility for automatic adoption.
-DIRECTION_HINT_VERSION = "direction-confirm-v2"
+DIRECTION_HINT_VERSION = "direction-confirm-v3"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line

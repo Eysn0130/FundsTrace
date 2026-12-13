@@ -96,6 +96,15 @@ class _ReviewExchange:
         self.tool_budget = tool_budget
         # The direct path's answer schema. It constrains only a request that offers no tool.
         self.answer_schema = answer_schema
+        # Only the product's blind, single-column direction question
+        # was checked with this decoding setting. The host cannot
+        # supply the schema or inherit the setting on a tool follow-up.
+        self.direction_choice = (
+            provider.decision and provider.protocol == wire.CHAT and not thinking
+            and not self.pages and not self.tools and provider.answer_format == "json_schema"
+            and answer_schema == {"type": "object", "properties": {
+                "choice": {"type": "string", "enum": ["direction", "NEW", "NONE"]}},
+                "required": ["choice"], "additionalProperties": False})
         self.answer_constrained = False
         self.path = wire.PATHS[provider.protocol]
         self.requests = []
@@ -174,7 +183,8 @@ class _ReviewExchange:
                      and self.provider.answer_format == "json_schema")
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
-                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget)
+                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
+                                                  direction_choice=self.direction_choice)
         self.before_request()
         if self.closed:
             raise ValueError("Review is closed")
@@ -493,6 +503,8 @@ class _ReviewExchange:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
         fields = deepcopy(wire.FIXED_FIELDS)
+        if self.direction_choice:
+            fields["repeat_penalty"] = wire.DIRECTION_REPEAT_PENALTY
         if self.thinking:
             fields["chat_template_kwargs"] = {"enable_thinking": True}
         return {"serialization": wire.SERIALIZATION, "fixed_fields": fields,

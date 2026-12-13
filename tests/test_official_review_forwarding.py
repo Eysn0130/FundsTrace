@@ -439,7 +439,7 @@ def test_answer_schema_is_not_sent_with_a_request_that_offers_the_tool():
 
 
 @pytest.mark.parametrize("extra", [
-    {"parallel_tool_calls": True}, {"parallel_tool_calls": False},
+    {"parallel_tool_calls": True}, {"parallel_tool_calls": False}, {"repeat_penalty": 1.01},
     {"temperature": 0}, {"temperature": 0.7}, {"seed": 20261122}, {"seed": 1}, {"cache_prompt": False},
     {"cache_prompt": True}, {"json_schema": SCHEMA}, {"response_format": {"type": "json_object"}},
     {"grammar": "root ::= [0-9]+"}, {"top_p": 1}, {"chat_template_kwargs": {"enable_thinking": True}},
@@ -567,3 +567,32 @@ def test_idle_empty_sse_comment_does_not_replace_or_reject_a_complete_reply(mess
     for malformed in (b":\n\n", b": arbitrary bytes\n\n" + message, message + b"data: [DONE]\n\n"):
         with pytest.raises((ValueError, wire.TerminalFailure)):
             wire.terminal(malformed, wire.CHAT)
+
+
+def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
+    from app.services.decisions import review
+
+    options = {"direction": "收支方向", "NEW": "保留为新列", "NONE": "待核"}
+    for target in ("direction", "channel"):
+        choices = {target: options["direction"], "NEW": options["NEW"], "NONE": options["NONE"]}
+        question = "SYN 选择一列的用途"
+        material = "SYN 列内容"
+        prompt = (material + "\n\n" + question + "\n选项：\n"
+                  + "\n".join(f"{code}：{label}" for code, label in choices.items())
+                  + '\n只回答一个 JSON 对象，choice 的值为选项代号。')
+        body = gate._native_request([{"role": "user", "content": prompt}], pages=())
+
+        def script(session):
+            return _answer(_post(session, "/v1/chat/completions", WRITINGS["compact"](body)))
+
+        with gate._model([gate.says({"choice": target})]) as (port, seen):
+            provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, gate.Host(script, prompt, wire.CHAT), wire.CHAT)
+            provider.begin_decision()
+            assert review.choice(provider, material, question, choices) == target
+            [sent] = seen
+            receipt = provider.official_review_receipt
+            expected = 1.01 if target == "direction" else None
+            assert sent.get("repeat_penalty") == expected
+            assert receipt["forwarding"]["fixed_fields"].get("repeat_penalty") == expected
+            assert ("repeat_penalty" in receipt["native_turns"][0]["added_fields"]) == (expected is not None)
+            assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}

@@ -9,6 +9,7 @@ from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 # One absolute budget per decision, including the first answers and all MCP turns.
 THINKING_SECONDS = 300
+DIRECTION_REPEAT_PENALTY = 1.01
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
 PATHS = {CHAT: "/v1/chat/completions", RESPONSES: "/v1/responses"}
@@ -272,7 +273,8 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
     return expected if payload == expected else None
 
 
-def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None):
+def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
+                      direction_choice=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -282,7 +284,7 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
     slot = "messages" if is_chat else "input"
     opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
     body = {**approved, slot: [opening, *approved[slot][1:]]}
-    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls"}):
+    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls", "repeat_penalty"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
@@ -312,6 +314,11 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
     if schema is not None:
         body["json_schema"] = schema
         added.append("json_schema")
+    if direction_choice:
+        if not is_chat or not schema or body.get("tools") or thinking_budget is not None:
+            raise ValueError("Invalid blind direction review")
+        body["repeat_penalty"] = DIRECTION_REPEAT_PENALTY
+        added.append("repeat_penalty")
     return _json(body).encode(), added
 
 
