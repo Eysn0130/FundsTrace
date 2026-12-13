@@ -1046,6 +1046,15 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:8,y:8}, page.sessionId);
     await until(() => evaluate(`!document.querySelector('.ff-toast-stack:not([hidden]) .ff-toast')`), 30000);
     step = 'canvas-open';
+    // A docked panel can leave the ribbon in its narrow or stacked
+    // layout even on a large display. Its canvas menu owns Save As.
+    if (selector === '#btnCanvasClone' && await evaluate(
+      `['narrow', 'stacked'].includes(document.querySelector('#editorToolbar').dataset.ribbonLayout)`)) {
+      await clickElement(`document.querySelector('#btnCanvasActions')`);
+      await until(() => evaluate(`!document.querySelector('#canvasActions').hidden
+        && !document.querySelector('#canvasActions').inert`), 10000);
+      selector = '#btnCanvasMenuClone';
+    }
     await clickElement(`document.querySelector(${JSON.stringify(selector)})`);
     await until(() => evaluate(`!!document.querySelector('#canvasActionForm[open]')`), 10000);
     await evaluate(`Promise.all(document.querySelector('#canvasActionForm').getAnimations()

@@ -1146,3 +1146,31 @@ for (const newline of ['LF', 'CRLF']) test(`ready full-probe exceptions and CDP 
     assert.equal(calls, 2); assert.equal(f.touches, transport === 'expression' ? 2 : 1);
   }
 });
+
+for (const [layout, selector, expected] of [
+  ['narrow', '#btnCanvasClone', ['#btnCanvasActions', '#btnCanvasMenuClone']],
+  ['stacked', '#btnCanvasClone', ['#btnCanvasActions', '#btnCanvasMenuClone']],
+  ['wide', '#btnCanvasClone', ['#btnCanvasClone']],
+  ['narrow', '#btnCanvasSave', ['#btnCanvasSave']],
+]) test(`installed canvas prompt uses the visible command in ${layout} for ${selector}`, async () => {
+  const source = fs.readFileSync(path.join(__dirname, 'installed-graph-journey.cjs'), 'utf8');
+  const fragment = source.slice(source.indexOf('  async function prompt('), source.indexOf('  async function rowAction('));
+  const clicks = [], stop = new Error('stop at dialog');
+  const context = vm.createContext({
+    step: null, cdp: { send: async () => {} }, page: { sessionId: 'synthetic' },
+    until: async read => assert.equal(await read(), true),
+    evaluate: async expression => vm.runInNewContext(expression, { document: { querySelector(id) {
+      if (id === '#editorToolbar') return { dataset: { ribbonLayout: layout } };
+      if (id === '#canvasActions') return { hidden: clicks.length !== 1, inert: clicks.length !== 1 };
+      if (id.includes('.ff-toast-stack')) return null;
+      throw Error('unexpected observation');
+    } } }),
+    clickElement: async expression => {
+      clicks.push(vm.runInNewContext(expression, { document: { querySelector: id => id } }));
+      if (clicks.at(-1) !== '#btnCanvasActions') throw stop;
+    },
+  });
+  vm.runInContext(fragment, context);
+  await assert.rejects(context.prompt(selector, 'SYN'), error => error === stop);
+  assert.deepEqual(clicks, expected);
+});
