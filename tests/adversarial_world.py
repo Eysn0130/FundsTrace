@@ -8,8 +8,8 @@ folds and trace scores can be read back against the truth without reading serial
 World axioms the program may rely on (coordinator 2026-12-11): W2 a declared serial or scoped reference is
 unique to one transfer; W3/W3t the two sides of a transfer are booked within 120 seconds (cross-day entries
 up to ten days); W5 a closed balance chain has no missing rows, unless another imported original shows one
-may be missing. A cell that breaks an axiom carries the axiom's name in `outside`; its violations are counted
-apart and do not fail the gate.
+may be missing. A cell that breaks an axiom carries the axiom's name in `outside`; its violations are reported
+separately and fail the same gate as every other wrong pairing.
 """
 from __future__ import annotations
 
