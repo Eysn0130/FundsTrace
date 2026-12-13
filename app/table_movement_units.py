@@ -182,6 +182,11 @@ _SCALE_TAIL = re.compile(r"缩[小减]|扩大|放大|倍|乘以|除以|[全整]�
 # before even considering organisation names or transaction references.
 _CURRENCY_CODE = "(?:" + "|".join(sorted(source._ISO_CURRENCIES | {"RMB"})) + ")"
 _REFERENCE_INSTRUCTION = re.compile(
+    # A rate can be expressed as a value per cell, without an operator
+    # or an explicit word for scale. A fee amount alone is not a rate.
+    r"(?:按|以|为|是|当作|采用|代表|表示|相当于|等于|视作|折合|对应|取作|作价)"
+    r"(?:人民币)?(?:[0-9]+(?:[.][0-9]+)?|[零一二两三四五六七八九十百千万亿半]+)[元圆角分厘]|"
+    r"(?:每|一)(?:单元格|格|栏|列|数|位|点|单位)|(?:数值|记数|账面|计量|原数|交易值|原表|原单|本期).*[0-9]|"
     r"记[账帐]|列[账帐]|记为|记作|实[际際]|显示|导出|填报|收支|交易[额額]|收付[额額]|"
     r"计入|记入|入[账帐]|计[为作]|均[以按]|(?:按|以|为|是|用|采用)[十百千万亿圆角分厘]|"
     r"分之|百分|千分|万分|成数|(?:零|一|二|三|四|五|六|七|八|九|[0-9])成|"
@@ -252,6 +257,8 @@ def _business_note(value, *, reference_slot=False):
     if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
         return False
     compact = re.sub(r"\s+", "", tail)
+    if reference_slot and re.fullmatch(r"(?:除去|扣除)工资[0-9]+元[一-鿿]?[是为][0-9]+元", compact):
+        return True
     if _REFERENCE_INSTRUCTION.search(compact):
         return False
     # Only an entire list of alphanumeric references can explain a
