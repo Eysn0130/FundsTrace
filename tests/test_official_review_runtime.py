@@ -576,3 +576,45 @@ def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):
     with pytest.raises(isolation.Unavailable, match="local_dumps_configured"):
         container.prepare(["old"], isolation.NODE_NAME)
     assert container._prepared is None
+
+
+def test_expiry_while_validating_the_source_prevents_startup(monkeypatch, tmp_path):
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
+    driver._container = None
+    clock = [1.0]
+    monkeypatch.setattr(host, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
+    monkeypatch.setattr(host.subprocess, "Popen", lambda *a, **k: pytest.fail("expired review started"))
+
+    def slow_validation():
+        clock[0] = 4.0
+
+    with pytest.raises(host.ReviewEnded) as caught:
+        driver.run("SYN", protocol=host.wire.CHAT, gate_port=12345, client_key="SYN",
+                   page_choices={}, before_request=slow_validation, deadline=3.0)
+    assert caught.value.stage == "review_interrupted"
+    assert driver._running is None
+
+
+def test_expiry_during_launch_reaps_without_transmitting(monkeypatch, tmp_path):
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
+    driver._container = None
+    clock, actions = [1.0], []
+    monkeypatch.setattr(host, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
+    monkeypatch.setattr(host, "_end", lambda process: actions.append("stop"))
+
+    class SlowLaunch:
+        def __init__(self, *args, **kwargs):
+            clock[0] = 4.0
+
+        def communicate(self):
+            actions.append("reaped")
+
+    monkeypatch.setattr(host.subprocess, "Popen", SlowLaunch)
+    with pytest.raises(host.ReviewEnded) as caught:
+        driver.run("SYN", protocol=host.wire.CHAT, gate_port=12345, client_key="SYN",
+                   page_choices={}, before_request=None, deadline=3.0)
+    assert caught.value.stage == "review_interrupted"
+    assert actions[:2] == ["stop", "reaped"]
+    assert driver._running is None

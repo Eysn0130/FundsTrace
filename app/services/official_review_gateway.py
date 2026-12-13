@@ -572,7 +572,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
             if offers or read is not None or binding is not None or tools:
                 raise ValueError("A review of a bound source needs its freshness check")
             fresh = _unbound
-        session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
+        def check_grant():
+            fresh()
+            # A case lock or a source digest check can outlast the lease.
+            self._remaining()
+
+        session = self.exchange_type(self, prompt, offers, read, check_grant, binding, tool_budget,
                                      answer_schema=answer_schema, tools=tools, thinking=thinking)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
@@ -635,13 +640,13 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 if (available := getattr(self.host, "available", None)) is not None and (reason := available()):
                     ended = reason
                     raise models.ProviderError("official review unavailable")
-                fresh()
+                check_grant()
                 try:
                     session.fit()
                 except ValueError:
                     raise models.ProviderError("official review unavailable") from None
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
-                                       client_key=secret, page_choices=session.pages, before_request=fresh,
+                                       client_key=secret, page_choices=session.pages, before_request=check_grant,
                                        deadline=self.deadline)
                 # A well-formed final answer may still arrive too late. Check
                 # when the host returns, before our own HTTP teardown adds time.

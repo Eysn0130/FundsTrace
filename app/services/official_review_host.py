@@ -159,6 +159,13 @@ class ReviewEnded(ProviderError):
         self.stage = stage
 
 
+def _remaining(end):
+    seconds = end - monotonic()
+    if seconds <= 0:
+        raise ReviewEnded("review_interrupted")
+    return seconds
+
+
 class ReviewHost:
     """The product's background review: the reviewed Harness, the review profile, no network but its gate.
 
@@ -370,10 +377,10 @@ class ReviewHost:
         payload = material.encode()
         if not 1 <= len(payload) <= 65536:
             raise ProviderError("official review input outside local budget")
+        start = monotonic()
+        end = start + _SECONDS if deadline is None else min(start + wire.THINKING_SECONDS, deadline)
+        _remaining(end)
         cli = self._verified()
-        seconds = _SECONDS if deadline is None else min(wire.THINKING_SECONDS, deadline - monotonic())
-        if seconds <= 0:
-            raise ReviewEnded("review_interrupted")
         with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
             workspace = Path(dirname).resolve()
             home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
@@ -384,7 +391,7 @@ class ReviewHost:
                 shutil.copyfile(self._profile / name, profile / name)
                 Artifact(profile / name, digest).verify()
             if self._container is not None:
-                result = self._contained(workspace, cli, payload, gate_port, client_key, seconds, before_request)
+                result = self._contained(workspace, cli, payload, gate_port, client_key, end, before_request)
                 if inspect_session is not None:
                     inspect_session(workspace, result)
                 return result
@@ -399,7 +406,6 @@ class ReviewHost:
                 "HOME": str(empty), "DSH_HOME": str(home), "TMPDIR": str(cache), "XDG_CACHE_HOME": str(cache),
                 "PATH": "/usr/bin:/bin", "DSH_TELEMETRY_DISABLED": "1",
                 "FUNDS_TRACE_REVIEW_GATE": str(gate_port), "FUNDS_TRACE_REVIEW_KEY": client_key,
-                "FUNDS_TRACE_REVIEW_MS": str(max(1, int(seconds * 1000))),
             }
             if before_request is not None:
                 before_request()
@@ -410,12 +416,15 @@ class ReviewHost:
                     if self._running is not None:
                         raise ProviderError("official review host is busy")
                     self.facts = None
+                    environment["FUNDS_TRACE_REVIEW_MS"] = str(max(1, int(_remaining(end) * 1000)))
                     process = self._running = subprocess.Popen(
                         command, cwd=empty, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True)
                 try:
-                    output, errors = process.communicate(payload, timeout=seconds)
-                except subprocess.TimeoutExpired:
+                    output, errors = process.communicate(payload, timeout=_remaining(end))
+                except (subprocess.TimeoutExpired, ReviewEnded):
+                    # Process creation itself can exhaust the remaining grant.
+                    # Reap without sending any of the review material then.
                     _end(process)
                     process.communicate()
                     raise ReviewEnded("review_interrupted") from None
@@ -436,7 +445,7 @@ class ReviewHost:
             return result
 
 
-    def _contained(self, workspace, cli, payload, gate_port, client_key, seconds, before_request):
+    def _contained(self, workspace, cli, payload, gate_port, client_key, end, before_request):
         """The same review inside the Windows container. The support files run from the review's own folder."""
         support = workspace / "support"
         support.mkdir()
@@ -451,7 +460,6 @@ class ReviewHost:
             "HOME": str(workspace / "empty"), "APPDATA": str(workspace / "roaming"),
             "LOCALAPPDATA": str(workspace / "local"), "DSH_HOME": str(workspace / "home"),
             "DSH_TELEMETRY_DISABLED": "1", "FUNDS_TRACE_REVIEW_KEY": client_key,
-            "FUNDS_TRACE_REVIEW_MS": str(max(1, int(seconds * 1000))),
         }
         if before_request is not None:
             before_request()
@@ -461,13 +469,14 @@ class ReviewHost:
             if self._running is not None:
                 raise ProviderError("official review host is busy")
             self.facts = None
+            extra["FUNDS_TRACE_REVIEW_MS"] = str(max(1, int(_remaining(end) * 1000)))
             self._running = self._container
         try:
             done = self._container.run(
                 relay=[*start, str(support / "relay.mjs")],
                 harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
-                gate_port=gate_port, deadline=monotonic() + seconds)
+                gate_port=gate_port, deadline=end)
         except isolation.Unavailable as stopped:
             # The receipt of a review that never ran is not written; the facts say why, without paths or values.
             self.facts = {**stopped.facts, "stopped": stopped.reason}
