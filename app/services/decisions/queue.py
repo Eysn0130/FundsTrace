@@ -76,6 +76,8 @@ class Pending:
     roles: tuple[str, ...] = ("d1-2b", "d3-nano")
     # Opaque live card identity. Never part of the evidence or the durable binding.
     review_owner: object | None = field(default=None, repr=False)
+    # A suggestion is a successful proposal, never a formal business write.
+    suggestion_only: bool = False
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -363,7 +365,7 @@ class DecisionQueue:
                 refused = item.adopt(decision, item.snapshot)
                 if refused is not None:
                     raise _Refused(refused)
-                self._record(item, "adopted", None, decision, revision)
+                self._record(item, "suggested" if item.suggestion_only else "adopted", None, decision, revision)
         except _Refused as refusal:
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)

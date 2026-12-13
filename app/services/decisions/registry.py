@@ -14,10 +14,10 @@ from ... import db
 
 
 DOMAINS = ("import", "pair", "trace")
-OUTCOMES = ("adopted", "undecided", "over_budget", "failed", "not_enabled", "stale")
+OUTCOMES = ("adopted", "suggested", "undecided", "over_budget", "failed", "not_enabled", "stale")
 # An outcome the queue does not send again for the same binding even when the
 # user asks; a failed or disabled attempt is retried on the user's next trigger.
-SETTLED = frozenset({"adopted", "undecided", "over_budget"})
+SETTLED = frozenset({"adopted", "suggested", "undecided", "over_budget"})
 # Reasons the base records; a domain adds its own with register_reasons.
 _REASONS = {
     "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
@@ -68,8 +68,9 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt needs a registered domain and a coded position")
     if type(binding_sha256) is not str or not _DIGEST.fullmatch(binding_sha256):
         raise ValueError("model attempt binding must be a digest")
-    if outcome not in OUTCOMES or (outcome == "adopted") != (reason is None):
-        raise ValueError("model attempt needs an outcome, with a reason unless adopted")
+    if (outcome not in OUTCOMES or (outcome in ("adopted", "suggested")) != (reason is None)
+            or outcome == "suggested" and domain != "import"):
+        raise ValueError("model attempt needs a reason unless adopted or staged for confirmation")
     if reason is not None and reason not in _REASONS:
         raise ValueError("model attempt reason must be a registered code")
     if gate_passed is not None and type(gate_passed) is not bool:
@@ -176,7 +177,7 @@ def ended(case_id, domains):
     # stored reason this program no longer knows (renamed since) counts as unfinished.
     return [{"domain": domain, "position": position, "reason": row["reason"],
              "reason_class": _CLASS.get(row["reason"], "unfinished")}
-            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "stale")]
+            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "suggested", "stale")]
 
 
 def latest(case_id, domain, positions):

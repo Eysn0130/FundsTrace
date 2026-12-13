@@ -65,7 +65,8 @@ class Provider:
         assert thinking is False
         self.prompts.append((prompt, offers, read, fresh, binding, answer_schema))
         if tools:
-            replies = [calls("column_profile", {"column": 3}), calls("declarations", {}, "call_2"),
+            assert "declarations" not in offers
+            replies = [calls("column_profile", {"column": 3}), calls("direction_balance", {"column": 3}, "call_2"),
                        gateway.says({"answer": self.reply["choice"]})]
             return agent_review(self, replies, prompt, offers, read, fresh, binding, tools=tools,
                                 answer_schema=answer_schema, thinking=thinking)
@@ -163,7 +164,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
         assert provider.prompts[1][4]["region_last_row"] == 6
         assert 3 in provider.prompts[1][4]["columns"] and 4 not in provider.prompts[1][4]["columns"]
         assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-            "column_profile", "declarations"]
+            "column_profile", "direction_balance"]
         assert "SYN-A" not in repr(provider.official_review_receipt)
     else:
         assert len(provider.prompts) == 1
@@ -221,7 +222,7 @@ def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, r
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    assert direction_attempt(case)[:2] == ("adopted", None)
+    assert direction_attempt(case)[:2] == ("suggested", None)
     [decision] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                             params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
     assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "direction"}
@@ -263,7 +264,7 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3]
     assert "SYN-A" not in lookup[0] and "SYN-B" not in lookup[0]
     assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-        "column_profile", "declarations"]
+        "column_profile", "direction_balance"]
     [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])
     assert json.loads(receipt["counts_json"])["review_tool_calls"] == 2
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []

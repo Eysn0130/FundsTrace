@@ -31,7 +31,9 @@ MAX_ITEMS = 256
 # the deterministic mapper and offer unresolved positions to the user.
 RULE_ONLY_FIELDS = import_agreement.SHAPED
 _IDENTITY_HEADING = re.compile(
-    r"账[户卡]?号|帐[户卡]?号|卡号|户名|姓名|户主|持卡人|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
+    r"[账帐](?:户|卡)?号|[账帐]户(?:名称|中文名|名|$)|卡号|户名|姓名|户主|持卡人"
+    r"|(?:查询对象|企业|客户|对方客户|对手方客户|对手)(?:名称|名字|名)"
+    r"|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
     r"|account(?:no|number|name)?$|card(?:no|number|holder)?$|(?:payer|payee|customer)name$")
 _IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_account", "payee_account",
                                     "payer_name", "payee_name"}
@@ -39,7 +41,7 @@ _IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_accoun
 
 def _private_identity(heading):
     return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED)
-                and _IDENTITY_HEADING.search(table_import._norm(heading)))
+                and _IDENTITY_HEADING.search(re.sub(r"[()/／]", "", table_import._norm(heading))))
 
 
 RULE_ONLY = "field_rule_only"
@@ -361,7 +363,8 @@ def plan(case_id, import_id, preview, *, layout=None):
     return asks, skipped
 
 
-def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, runtime):
+def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
+    runtime = service._runtime
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
     if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
@@ -392,15 +395,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     shapes = {}
 
     def answered(provider, evidence):
-        decision = import_columns.answer(provider, asked)
-        if evidence.binding["review"] == "none":
-            return decision
-
         def active():
-            return _live(case_id, import_id, revision)
+            return not service._cancelled_now(item) and _live(case_id, import_id, revision)
 
-        if not active():
-            return "stale"
+        decision = import_columns.answer(provider, asked, active=active)
+        if isinstance(decision, str) or evidence.binding["review"] == "none":
+            return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
                                       measured=REVIEW_MEASURED, active=active)
@@ -417,9 +417,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
             target = _region_binding(case_id, import_id, scope)
             target["columns"] = sorted(asked.open_columns)
-            schemas = {name: evidence_import.schema(name, target["columns"]) for name in evidence_import.TOOLS}
+            # Cross-table identity declarations are not part of a column-use question.
+            tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
+            schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
             result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
-                                       evidence_import.TOOLS, schemas, target, active)
+                                       tools, schemas, target, active)
+            if not active():
+                return "stale"
             reason = result.reason
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
@@ -527,7 +531,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         _stage(case_id, import_id, revision, position, staged)
         return None
 
-    return Pending(int(case_id), DOMAIN, position, evidence, answer, adopt)
+    item = Pending(int(case_id), DOMAIN, position, evidence, answer, adopt, suggestion_only=True)
+    return item
 
 
 def _region_binding(case_id, import_id, scope):
@@ -681,7 +686,6 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     asks, skipped = plan(case_id, import_id, preview, layout=layout)
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
-    runtime = queue._runtime
     policy = (preview.get("table_summary") or {}).get("profile") or ""
     # The analysis state is read and, for a new case, written on the shared connection: under its lock.
     with db.transaction():
@@ -708,7 +712,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
-                           {**scope, "fields": fields}, headings, runtime)
+                           {**scope, "fields": fields}, headings, queue)
     with _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
         current = _live(case_id, import_id, revision)
@@ -832,9 +836,13 @@ def progress(app, case_id, import_id, revision):
         outcome, reason = found.get(position, (None, None))
         if position in queued:
             pass
-        elif position in staged or outcome == "adopted":
+        elif position in staged:
             # A staged answer stands even where a later binding ended without one.
             cell["state"] = DECIDED
+        elif outcome in ("adopted", "suggested"):
+            # Older versions called a staged suggestion adopted. The material
+            # must still be present on this preview before showing a decision.
+            cell.update(state=UNDECIDED, reason="stale", reason_class=registry.reason_class("stale"))
         elif outcome is not None:
             # Every other ending: a failed or stale question may be asked again at the cell,
             # a settled one (or one past the limit) is the user's own choice there.

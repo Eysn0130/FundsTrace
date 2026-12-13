@@ -22,7 +22,7 @@ def ready(client, case, rule, content=OPEN_DIRECTION):
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, case, content)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c3"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("suggested", None)
     [decision] = [item for item in staged(client, case, view).json()["decisions"] if item["field"] == "direction"]
     assert decision["status"] == "suggested"
     return view, decision

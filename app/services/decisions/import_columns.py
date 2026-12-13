@@ -184,9 +184,15 @@ def material(field, columns):
     return Material(field, text, question, options, counts, digest, open_columns)
 
 
-def answer(provider, asked):
+def answer(provider, asked, *, active=None):
     """Both first answers through the shared gate. The payload names the column when the gate passed."""
-    first = {tag: provider.single_choice(tag, asked.text, asked.question, asked.options) for tag in gates.FIRST}
+    first = {}
+    for tag in gates.FIRST:
+        if active is not None and not active():
+            return "stale"
+        first[tag] = provider.single_choice(tag, asked.text, asked.question, asked.options)
+    if active is not None and not active():
+        return "stale"
     gate = gates.first_agreement(first, threshold=THRESHOLD, abstain=(ABSTAIN,))
     payload = None
     if gate.passed:

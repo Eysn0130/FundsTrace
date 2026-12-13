@@ -119,7 +119,7 @@ def test_an_open_direction_column_named_by_both_first_models_is_staged_for_confi
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
     # The original counterparty heading is reserved for rule and manual review.
-    assert attempts(case) == {"c3": ("adopted", None), "counter_account": ("undecided", "field_rule_only"),
+    assert attempts(case) == {"c3": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
                               "counter_name": ("undecided", "field_rule_only")}
     assert len({port for port, _ in seen}) == 2 and len(seen) == 2
     assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
@@ -210,11 +210,11 @@ def test_a_failed_question_is_asked_again_only_from_the_mapping_cell(client, mak
     real = import_columns.answer
     calls = []
 
-    def flaky(provider, asked):
+    def flaky(provider, asked, **kwargs):
         calls.append(asked.column)
         if len(calls) == 1:
             raise RuntimeError("synthetic")
-        return real(provider, asked)
+        return real(provider, asked, **kwargs)
 
     monkeypatch.setattr(import_columns, "answer", flaky)
     case = make_case()
@@ -225,7 +225,7 @@ def test_a_failed_question_is_asked_again_only_from_the_mapping_cell(client, mak
     body = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv", "header_row": 1}
     assert client.post(url, json={**body, "field": "direction"}).json() == {"queued": True}
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c3"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("suggested", None)
 
 
 def test_without_a_runtime_nothing_is_asked(client, make_case):
@@ -337,9 +337,9 @@ def test_a_question_not_yet_answered_is_still_deciding(client, make_case, models
     hold = threading.Event()
     real = import_columns.answer
 
-    def slow(provider, asked):
+    def slow(provider, asked, **kwargs):
         hold.wait(10)
-        return real(provider, asked)
+        return real(provider, asked, **kwargs)
 
     monkeypatch.setattr(import_columns, "answer", slow)
     view = preview(client, case, TWO_COLUMNS)
@@ -371,11 +371,11 @@ def test_a_stale_ending_and_a_failure_show_undecided_until_the_cell_asks_again(c
     real = import_columns.answer
     calls = []
 
-    def flaky(provider, asked):
+    def flaky(provider, asked, **kwargs):
         calls.append(asked.column)
         if asked.column == 3 and calls.count(3) == 1:
             raise RuntimeError("synthetic")
-        return real(provider, asked)
+        return real(provider, asked, **kwargs)
 
     monkeypatch.setattr(import_columns, "answer", flaky)
     case = make_case()
@@ -426,7 +426,7 @@ def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_off
     assert import_queue.settle(client.app, 10)
     # Three written rows cannot tell the shape: the answer is not staged.
     assert attempts(case)["c5"] == ("undecided", import_queue.SHAPE_UNTOLD)
-    assert attempts(case)["c3"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("suggested", None)
     assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
     shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
              for item in staged(client, case, view).json()["questions"]}
@@ -455,7 +455,7 @@ def test_an_account_answer_is_judged_on_the_whole_column_and_stays_a_suggestion(
     case = make_case()
     view = preview(client, case, ("交易时间,交易金额,标记,账号,对方\n" + rows).encode())
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c5"] == ("adopted", None)
+    assert attempts(case)["c5"] == ("suggested", None)
     [decision] = [item for item in staged(client, case, view).json()["decisions"]
                   if item["field"] == "counter_account"]
     # Fewer rows were sampled than the five the shape needs: the whole column was read back.
@@ -483,7 +483,7 @@ def test_the_whole_column_is_read_back_outside_the_adoption_lock(client, make_ca
     case = make_case()
     preview(client, case, ACCOUNTS)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c5"] == ("adopted", None)
+    assert attempts(case)["c5"] == ("suggested", None)
     assert depths == [0]
 
 
@@ -552,7 +552,7 @@ def test_wide_preview_asks_every_open_column_and_never_adopts_new(client, make_c
     assert '待判 R1C48表头=" 标记 " 样值 R2C48="收"' in last[0]["state"]
     assert 'R2C47=" 00077 "' in last[0]["state"]
     assert attempts(cid) == {**{f"c{n}": ("undecided", "new_column_suggested") for n in range(4, 48)},
-                             "c48": ("adopted", None), "counter_account": ("undecided", "field_rule_only"),
+                             "c48": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
                              "counter_name": ("undecided", "field_rule_only")}
     # Both first answers passed the routing gate on each original column,
     # even where the proposal to preserve it remains for human confirmation.
@@ -590,3 +590,45 @@ def test_rule_only_fields_never_reach_choices_or_retry(client, make_case, models
     assert other["column_questions"] == 2
     assert set(attempts(another).values()) == {("undecided", "field_rule_only")}
     assert staged(client, another, other).raise_for_status().json()["decisions"] == []
+
+@pytest.mark.parametrize("stop", ["switch", "expired"])
+def test_first_answer_cannot_authorize_another_call_after_a_preview_ends(client, make_case, models, stop):
+    seen, rule = models
+    started, release = threading.Event(), threading.Event()
+
+    def wait(role, text):
+        started.set()
+        assert release.wait(15)
+        return "direction", 0.98
+
+    rule["answer"] = wait
+    cid = make_case()
+    try:
+        view = preview(client, cid, ACCOUNTS)
+        assert started.wait(10)
+        if stop == "switch":
+            decision_queue.for_app(client.app).drop_case(cid)
+        else:
+            db.x("update import_sessions set expires_at=timestamp '2000-01-01' where case_id=? and import_id=?",
+                 [cid, view["import_id"]])
+    finally:
+        release.set()
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == 1
+    assert db.q_raw("select outcome,reason from model_attempts where case_id=? and reason='stale'", [cid]) == [
+        {"outcome": "stale", "reason": "stale"}]
+    assert not db.q_raw("select 1 from model_attempts where case_id=? and outcome='adopted'", [cid])
+    assert not db.q_raw("select 1 from flows where case_id=?", [cid])
+
+@pytest.mark.parametrize("heading", ["查询涉及账（卡）号", "查询对象名称", "企业名称(查询条件)", "对方客户名备注", "账/卡号"])
+def test_unresolved_identity_is_neither_target_nor_context(client, make_case, models, heading):
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
+    cid = make_case()
+    view = preview(client, cid, ACCOUNTS.replace("对方".encode(), heading.encode()))
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == 2
+    for _, text in seen:
+        assert asked_column(text) == "C3"
+        assert heading not in text and "62220000111" not in text
+    assert [d["column"] for d in staged(client, cid, view).raise_for_status().json()["decisions"]] == [3]
