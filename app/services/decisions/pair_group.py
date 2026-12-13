@@ -1,0 +1,251 @@
+"""A pending two-ledger card asks for the anchor's other original posting.
+
+The model may nominate one row. The verifier must still account for every
+posting in both ledgers, without assuming the suggested matching is right.
+"""
+from decimal import Decimal
+from hashlib import sha256
+import json
+import re
+from types import SimpleNamespace
+
+from ... import account_keys, balance_chain, counterparty, db, mirror_pairs, time_precision, transaction_time
+from .. import trace_review
+from . import card_queue, evidence_pair, registry
+from .evidence import Unavailable
+
+POLICY = "mirror-group-correspondence-v1"
+_MISSING = "pair_original_unavailable"
+registry.register_reasons({_MISSING}, kind="improvable")
+
+
+def _posting(row, paying, original):
+    """A recorded financial row with explicit own and opposite account columns."""
+    locator, cells, _ = original
+    ledger = json.loads(locator["ledger_evidence"] or "{}")
+    saved = ledger.get("row") or {}
+    own, other = ("payer_account", "payee_account") if paying else ("payee_account", "payer_account")
+    if (ledger.get("kind") != "financial" or ledger.get("issues")
+            or ledger.get("reported_status") not in {"source_reported_success", "unknown"}
+            or ledger.get("direction") != ("out" if paying else "in")
+            or ledger.get("source_currency") != row["currency"]
+            or not time_precision.writes_seconds(locator)
+            or saved.get("self_account") != row["self_account"] or row["self_account"] != row[own]
+            or any(not row[key] or counterparty.is_placeholder(row[key]) or account_keys.partial_number(row[key])
+                   or saved.get(key) != row[key] or row[key] != row["raw_" + key] for key in (own, other))
+            or any(transaction_time.parsed(saved.get(key)) != row[key] for key in ("trade_time", "trade_time_utc"))
+            or any(saved.get(key) is None or Decimal(saved[key]) != row[key] for key in ("amount", "balance"))
+            or any((saved.get(key) or "") != (row[key] or "") for key in ("summary", "trade_no"))):
+        return False
+    fields = {}
+    for cell in cells:
+        for role in cell["fields"]:
+            fields.setdefault(role, []).append(cell)
+    if not all(len(fields.get(role, ())) == 1 and fields[role][0]["present"] for role in (
+            "self_account", "counter_account", "direction", "trade_time", "amount", "currency", "balance")):
+        return False
+    direction, basis = trace_review._review_book_direction(
+        row, json.loads(locator["identity_evidence"] or "{}"), locator, fields["direction"][0]["value"], ())
+    return (direction == ledger["direction"] and basis == "source_marker"
+            and fields["self_account"][0]["value"].strip() == row[own]
+            and fields["counter_account"][0]["value"].strip() == row[other]
+            and balance_chain.eligible_heading(fields["balance"][0]["header"])
+            and all(not row[key] or len(fields.get(key, ())) == 1 and fields[key][0]["value"].strip() == row[key]
+                    for key in ("trade_no", "summary")))
+
+
+def _reciprocal(payer, payee):
+    """Two different local serials explicitly qualified as this payment's.
+
+    This can explain why the coded summaries differ. It does not remove
+    any edge from the clock graph or prove correspondence on its own.
+    """
+    def names(row, role, other):
+        value = mirror_pairs._plain_serial(other)
+        text = (row["summary"] or "").strip()
+        if (not value or not any(char.isdigit() for char in value) or len(value) < 6
+                or re.search("[xX]{3,}|[*＊]", value) or not text.startswith(("本次", "本笔"))):
+            return False
+        match = mirror_pairs._NAMED_SERIAL.fullmatch(mirror_pairs._fold_text(text[2:].strip()))
+        return match and match[1] == role and match[2] == mirror_pairs._fold_text(value) and text.endswith(value)
+
+    return (payer["trade_no"] != payee["trade_no"] and names(payer, "收款", payee) and names(payee, "付款", payer))
+
+
+def _proof(case_id, group, pair, originals):
+    """Under W3 and W5 a closed pair of books must admit a full matching.
+
+    Removing a proposed edge must make a full matching impossible. Use all
+    time-compatible edges, never a model ranking, an ID order or a number
+    to prune competition. Contradictions may only veto the result.
+    """
+    ids = set(group.rows)
+    if (group.unpaired or group.apart or len(group.payers) != len(group.payees)
+            or group.dated or group.dated.minute
+            or len({mirror_pairs._rule_key(row) for row in group.rows.values()}) != 1
+            or not all(_posting(row, key in group.payer_ids, originals[key]) for key, row in group.rows.items())
+            or any(ids.intersection(marked) for marked in mirror_pairs._reversals(case_id))):
+        return None
+    if db.q_raw("""select 1 from event_members where case_id=? and flow_id in (select unnest(?::bigint[]))
+                   and status in ('confirmed','conflict')
+        union all select 1 from same_side_group_members where case_id=? and flow_id in (select unnest(?::bigint[]))
+        union all select 1 from import_records r join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            where r.case_id=? and r.disposition in ('unresolved','review') limit 1""",
+                [case_id, list(ids), case_id, list(ids), case_id]):
+        return None
+    graph = {p["id"]: {q["id"] for q in group.payees if mirror_pairs._may_meet(p, q, group.dated)}
+             for p in group.payers}
+    matched = mirror_pairs._kuhn(graph, graph)
+    if len(matched) != len(graph) or matched.get(pair[0]) != pair[1]:
+        return None
+    # Later contradiction checks use that whole assignment. Do not let an
+    # arbitrary maximum matching decide which other postings are compared.
+    for payer, payee in matched.items():
+        without = {**graph, payer: graph[payer] - {payee}}
+        if len(mirror_pairs._kuhn(graph, without)) == len(graph):
+            return None
+
+    # The program must not turn the chosen posting into a way to dispose
+    # of a rival with a conflicting original or an opposite posting order.
+    serials = [n for row in group.rows.values() if (n := mirror_pairs._plain_serial(row))]
+    if len(serials) != len(set(serials)):
+        return None
+    assignment = [(group.rows[a], group.rows[b]) for a, b in matched.items()]
+    if mirror_pairs._crossing([(mirror_pairs._reach(a, group.dated), mirror_pairs._reach(b, group.dated))
+                               for a, b in assignment]):
+        return None
+    for a, b in assignment:
+        found = group.find(a["id"], b["id"])
+        if (not found or found["reference_conflict"] or found["order_conflict"]
+                or not (_reciprocal(a, b) or len(ids) > 2 and mirror_pairs._silent(a, b))
+                or any(mirror_pairs._shares(group.references, row["id"], other["id"])
+                       or other["trade_no"] and other["trade_no"] in (row["summary"] or "")
+                       for row, rivals in ((a, group.payees), (b, group.payers))
+                       for other in rivals if other["id"] not in (a["id"], b["id"]))):
+            return None
+
+    # Include both outside bookends and any rows the displayed group omitted.
+    # The original bytes of every contributing member must have verified.
+    first = group.payers[0]
+    low, high = mirror_pairs.proof_window((mirror_pairs._reach(row, group.dated), False) for row in group.rows.values())
+    spans, witnesses = [], set()
+    for side in (group.payers, group.payees):
+        offsets = {row["trade_time"] - mirror_pairs._clock(row) for row in side}
+        if len(offsets) != 1:
+            return None
+        offset = offsets.pop()
+        span = (side[0]["self_account"], first["currency"],
+                mirror_pairs._clamped(low, offset), mirror_pairs._clamped(high, offset))
+        spans.append(span)
+        books = balance_chain._span_rows(case_id, *span)
+        if not books or any(key not in ids and all(row[k] == first[k] for k in ("payer_account", "payee_account", "amount"))
+                            for key, row in books.items() if span[2] <= row["trade_time"] <= span[3]):
+            return None
+        witnesses.update(books)
+    sources = evidence_pair._sources(case_id, sorted(witnesses))
+    verified = {(item["source_id"], item["member_path"]) for item, _, _ in originals.values()}
+    if (not ids <= witnesses or witnesses != sources.keys()
+            or any((s, m) not in verified for s, _, m in sources.values())
+            or not all(balance_chain.closed_by_time(case_id, spans))):
+        return None
+    return {"policy": POLICY, "revision": mirror_pairs._model_revision(case_id),
+            "group_key": mirror_pairs.group_key(ids), "records": len(ids),
+            "basis": "closed_ledgers_forced_pair", "witnesses": sorted([s, n] for s, n, _ in sources.values())}
+
+
+def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
+    pending = next((g for g in card.get("mirror_groups", ()) if g["verdict"] is None
+                    and str(anchor_id) in g["member_ids"]), None)
+    if not pending:
+        return
+    key, members = pending["group_key"], pending["member_ids"]
+    position = registry.pair_position(key)
+    body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
+
+    def unavailable(reason):
+        if not check_only:
+            digest = sha256(card_queue._json([POLICY, position, current.revision, reason]).encode()).hexdigest()
+            registry.record(case_id, "pair", position, binding_sha256=digest, reason=reason,
+                            outcome="over_budget" if reason == "input_over_budget" else "undecided")
+        return {"domain": "pair", "position": position, "state": "unresolved"}
+
+    with db._lock:
+        current = trace_review._require(body.review_token, case_id, canvas_id, anchor_id=anchor_id)
+        if pending["oversize"]:
+            return unavailable("input_over_budget")
+        if not set(map(int, members)) <= current.flow_ids or key != mirror_pairs.group_key(members):
+            return
+        group = mirror_pairs._group_pairs(case_id, key)
+        if not group or set(group.rows) != set(map(int, members)):
+            return
+        try:
+            records = evidence_pair.load(case_id, members, neighbours=False).records
+        except Unavailable:
+            return unavailable(_MISSING)
+        originals = evidence_pair.originals(case_id, records)
+        if not originals:
+            return unavailable(_MISSING)
+        materials, options, targets = {}, {}, {}
+        for index, record in enumerate(records, 1):
+            flow = int(record.id)
+            entry, _, raw = originals[flow]
+            alias = f"R{index}"
+            side = "付方账本" if flow in group.payer_ids else "收方账本"
+            materials[alias] = {"侧别": side, "文件": entry["filename"], "成员": entry["member_path"],
+                                "工作表": entry["sheet"], "表头行": int(entry["header_scope"]),
+                                "原行": entry["source_row"], "列号、表头、原值": raw}
+            if flow == anchor_id:
+                anchor = alias
+                continue
+            pair = (anchor_id, flow) if anchor_id in group.payer_ids else (flow, anchor_id)
+            found = group.find(*pair)
+            if found and not found["judged"]:
+                options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
+                targets[alias] = pair
+        if not targets:
+            return
+        scope = {"case_id": case_id, "analysis_revision": current.revision, "policy": mirror_pairs.POLICY,
+                 "member_ids": members, "group_key": key}
+        source = mirror_pairs._model_revision(case_id)
+
+    def prove(code):
+        with db._lock:
+            trace_review._require(body.review_token, case_id, canvas_id, anchor_id=anchor_id)
+            live = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+            if (not live or live[0]["group_key"] != key or live[0]["verdict"] is not None
+                    or live[0]["member_ids"] != members or live[0]["facts"].get("reciprocal_balance_gaps")):
+                return None
+            reread = evidence_pair.originals(case_id, records)
+            if not reread or reread != originals:
+                return None
+            proof = _proof(case_id, group, targets[code], reread)
+            return proof if proof and proof["revision"] == source else None
+
+    def verify(code):
+        return "supported" if prove(code) else "insufficient"
+
+    def publish(code):
+        proof = prove(code)
+        if not proof:
+            return False
+        pair = targets[code]
+        result = mirror_pairs.decide(case_id, key, pair, "same", current.revision, scope="pair",
+                                     actor="model", model_proof=proof)
+        folded = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+        if not folded or folded[0]["verdict"] != "same" or folded[0]["group_key"] != mirror_pairs.group_key(pair):
+            return False
+        current.pair_receipt.update(kind="mirror_pair", decision_id=result["decision_id"], position=position,
+                                    anchor_id=str(anchor_id), prior_revision=current.revision,
+                                    analysis_revision=result["analysis_revision"], group_key=folded[0]["group_key"],
+                                    member_ids=folded[0]["member_ids"])
+        return True
+
+    return card_queue._schedule(
+        app, "pair", position, body, current.revision, source, POLICY,
+        {"锚点": anchor, "账簿原行": materials},
+        "哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
+        "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。",
+        options, evidence_pair.TOOLS,
+        {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
+        scope, verify, publish, check_only=check_only, review_owner=current)

@@ -455,6 +455,11 @@ create table if not exists trace_requests (
 alter table trace_requests add column if not exists origin varchar default 'user';
 -- Why an automatic step that drew no longer does (its decision changed), shown in its review.
 alter table trace_requests add column if not exists withdrawn varchar;
+-- A local, independently verified destination or conditional range. The
+-- case package has neither this runtime's decisions nor its original bytes.
+alter table trace_requests add column if not exists route_receipt_json varchar;
+-- In-flight canvas lease only. Replacing the request or leaving the canvas revokes it.
+alter table trace_requests add column if not exists review_nonce varchar;
 
 -- The user's judgment on an undecided traced step: the record chosen in the
 -- review opened at the anchor, both bound to their original rows (or their

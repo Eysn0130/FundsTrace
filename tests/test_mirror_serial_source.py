@@ -5,35 +5,61 @@ from app import mirror_pairs
 
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import listing
-from test_mirror_second_review import A, B, Z, DAY, book, flows, row, state
+from test_mirror_second_review import A, B, Z, DAY, HEAD, book, flows, row, state
 
 
+def serial_book(name, entries, scoped, *, at=0, own_bank=None):
+    """Keep the original excerpt or add an independent clearing reference to the target row only."""
+    if not scoped:
+        return book(name, entries)
+    header = [*HEAD, "参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"]
+    reference = ["SYN-ISSUER", "SYN-CLEAR", "SYN-PAY", "SYN-ORDER-815"]
+    rows = [entry + (reference if i == at else [""] * 4) for i, entry in enumerate(entries)]
+    if own_bank:
+        header.append("本方开户银行")
+        rows = [entry + [own_bank] for entry in rows]
+    return book(name, rows, header)
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "scoped"])
 @pytest.mark.parametrize("same_table", [True, False])
-def test_serial_is_not_an_independent_proof_in_a_reused_column(client, make_case, same_table):
+def test_serial_is_not_an_independent_proof_in_a_reused_column(client, make_case, same_table, scoped):
     cid = make_case("SYN reused issuer identifiers")
     # A publishes a batch identifier twice for different debits. The same
     # field's apparent one-to-one match on the extracts is not a unique ID.
     debits = [row("09:00:00", A, Z, "借", 9, 991, "SYN-EXPORT-1"),
               row("09:01:00", A, Z, "借", 2, 989, "SYN-EXPORT-1")]
     match = row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")
-    register(client, cid, book("SYN-batch.csv", debits + ([match] if same_table else [])))
-    if not same_table:
-        register(client, cid, book("SYN-separate.csv", [match]))
-    register(client, cid, book("SYN-receipt.csv", [
-        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")]))
-    assert state(client, cid) == ((4, "45.00", 1) if same_table else (3, "28.00", 0))
+    if same_table:
+        register(client, cid, serial_book("SYN-batch.csv", debits + [match], scoped, at=2))
+    else:
+        # In the declared format, identify A's ledger across both sources.
+        # The clearing reference cannot establish account identity.
+        register(client, cid, serial_book("SYN-batch.csv", debits, scoped, at=None, own_bank="SYN Bank A"))
+        register(client, cid, serial_book("SYN-separate.csv", [match], scoped, own_bank="SYN Bank A"))
+    register(client, cid, serial_book("SYN-receipt.csv", [
+        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")], scoped))
+    assert state(client, cid) == ((3, "28.00", 0) if scoped else (4, "45.00", 1))
+    # Reuse only affects the issuing statement. Even a clean local number
+    # needs independent proof, which survives reuse in the local column.
+    if not scoped:
+        reason = "serial_column_reused" if same_table else "ledger_unclosed"
+        assert mirror_pairs.unproven_reasons(cid) == {reason: 1}
 
 
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "scoped"])
 @pytest.mark.parametrize("own,side", [("SYN-C-0003","借"), (A,"贷")])
-def test_different_account_or_direction_keeps_its_own_numbering_scope(client, make_case, own, side):
+def test_different_account_or_direction_keeps_its_own_numbering_scope(client, make_case, own, side, scoped):
     cid = make_case("SYN independent serial sequences")
-    register(client, cid, book("SYN-books.csv", [
+    register(client, cid, serial_book("SYN-books.csv", [
         row("09:00:00", own, Z, side, 9, 991, "SYN-REF-BATCH"),
         row("09:01:00", own, Z, side, 2, 989, "SYN-REF-BATCH"),
-        row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")]))
-    register(client, cid, book("SYN-receipt.csv", [
-        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")]))
-    assert state(client, cid) == (3, "28.00", 0)
+        row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")], scoped, at=2))
+    register(client, cid, serial_book("SYN-receipt.csv", [
+        row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")], scoped))
+    assert state(client, cid) == ((3, "28.00", 0) if scoped else (4, "45.00", 1))
+    reused = mirror_pairs._Classes(cid).reused_serial_rows
+    assert reused == {int(r["id"]) for r in flows(client, cid) if r["trade_no"] == "SYN-REF-BATCH"}
 
 
 @pytest.mark.parametrize("owner", [A, "SYN-C-0003"])
@@ -88,22 +114,26 @@ def test_short_balance_proof_still_works_across_midnight(client, make_case, numb
     assert "闭合" in rule["statement"] and rule["same_serial"] is bool(number)
 
 
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "scoped"])
 @pytest.mark.parametrize("first,second,balance,reused", [
     ("09:22:01", "09:22:01", 991, False),
     ("2041-03-02 09:22", "09:22:21", "", False),
     ("2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00", "", True),
 ])
-def test_reuse_requires_incompatible_original_cells(client, make_case, first, second, balance, reused):
+def test_reuse_requires_incompatible_original_cells(client, make_case, first, second, balance, reused, scoped):
     cid = make_case("SYN number scope with uncertain time or missing balance")
-    register(client, cid, book("SYN-a.csv", [
+    register(client, cid, serial_book("SYN-a.csv", [
         row(first, A, Z, "借", 9, "", "SYN-REPEATED"),
         row(second, A, Z, "借", 9, balance, "SYN-REPEATED"),
-        row("09:32:01", A, B, "借", 17, 974, "SYN-CURRENT")]))
-    register(client, cid, book("SYN-b.csv", [row("09:32:07", B, A, "贷", 17, 117, "SYN-CURRENT")]))
+        row("09:32:01", A, B, "借", 17, 974, "SYN-CURRENT")], scoped, at=2))
+    register(client, cid, serial_book("SYN-b.csv", [row("09:32:07", B, A, "贷", 17, 117, "SYN-CURRENT")], scoped))
     current = [item for item in listing(client, cid)["items"] if item["trade_no"] == "SYN-CURRENT"]
     assert len(current) == 2
     assert bool(mirror_pairs._Classes(cid).reused_serial_rows) is reused
-    assert sorted(item["mirror_role"] or "" for item in current) == (["", ""] if reused else ["folded", "kept"])
+    assert sorted(item["mirror_role"] or "" for item in current) == (["folded", "kept"] if scoped else ["", ""])
+    if not scoped:
+        reason = "serial_column_reused" if reused else "ledger_unclosed"
+        assert mirror_pairs.unproven_reasons(cid) == {reason: 1}
 
 
 def test_same_number_on_different_journal_pages_still_disproves_uniqueness(client, database, make_case):

@@ -249,3 +249,24 @@ def _run(name):
 
 
 TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], schema(name)) for name in _TARGETS}
+
+
+def route_bounds(read):
+    """Offer a read of the exact question window, even when it extends beyond seven days."""
+    def run(_binding, target):
+        if target != {}:
+            raise ArgumentError("route_bounds 不接受参数。")
+        checked = read()
+        if not checked:
+            raise Unavailable("source_unavailable")
+        result, window = checked
+        proof = result["proof"]
+        head = (f"本账同币种全部候选出账合计{proof['total']} {proof['currency']}，"
+                f"按账面余额可来自本笔的合计为{proof['lower']}至{proof['upper']}。逐笔上限不能相加。")
+        lines = [f"原第{row['source_row']}行 {row['lower']}至{row['upper']}。" for row in proof["allocations"]]
+        text, truncated, shown = _fit(head, lines, lambda n: f"另{n}笔未列。" if n else "", LIST)
+        # The joint bound uses every member, even when the list is long.
+        return Finding(text, {"outflows": len(lines), "listed": shown}, window.cited, truncated)
+
+    return Tool(LIST, run, "按本次追踪的完整窗口核对余额和竞争收支，计算整组及每笔出账的条件区间。",
+                {"type": "object", "additionalProperties": False, "required": [], "properties": {}})

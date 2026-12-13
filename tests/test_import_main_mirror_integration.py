@@ -6,12 +6,13 @@ a time window that holds only one side still counts that side once.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
+import json
 
 import pytest
 
 from test_cases import insert_flow
 from funds_assertions import unresolved_funds
-from test_graph_mirror_dedup import fold_oracle, rebuild
+from test_graph_mirror_dedup import fold_oracle, rebuild, scoped_details
 
 
 def seed_tracked_source(client, database, make_case, flow_row, owners, *, seconds=None):
@@ -19,18 +20,28 @@ def seed_tracked_source(client, database, make_case, flow_row, owners, *, second
     source_id = f"{cid:032x}"
     database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,
         mapping_json,sheet,parser_version,row_kind) values (?,?, 'synthetic-main.csv',?,1,'A','{}','',
-        'funds-trace-csv-v1','csv_record')""", [source_id, cid, "a" * 64])
+        'funds-trace-table-v188','csv_record')""", [source_id, cid, "a" * 64])
+    database.x("insert into evidence_sources values (?,?,null,true)", [cid, source_id])
     ids = []
     seconds = list(range(len(owners))) if seconds is None else seconds
     assert len(seconds) == len(owners)
+    # Preserve the second as written, including 10:00:00 and 10:02:00.
+    # A timestamp in the database alone cannot distinguish 10:00 from 10:00:00.
+    database.x("insert into import_members values (?,?,'table.csv','table',?,1,'utf-8',?)",
+               [cid, source_id, "a" * 64, len(owners)])
     for index, owner in enumerate(owners):
-        flow_id = insert_flow(database, cid, flow_row,
-                              trade_no=f"SYN-MAIN-{owners[:index].count(owner)}",
-                              trade_time=datetime(2026, 1, 1, 10) + timedelta(seconds=seconds[index]),
+        stamp = datetime(2026, 1, 1, 10) + timedelta(seconds=seconds[index])
+        serial = f"SYN-MAIN-{owners[:index].count(owner)}"
+        flow_id = insert_flow(database, cid, flow_row, trade_no=serial,
+                              trade_time=stamp,
                               payer_account="SYN-A", payee_account="SYN-B", amount=Decimal("100.00"),
                               currency="CNY", self_account=owner)
         database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'imported')",
                    [cid, source_id, index + 1, flow_id])
+        evidence = {"values": [{"role": "transaction", "raw": stamp.isoformat(sep=" ")}]}
+        database.x("""insert into import_records values (?,?,?,'table.csv',?,?,'imported','transaction_valid',?)""",
+                   [cid, source_id, index + 1, index + 2, f"SYN-{index}",
+                    json.dumps({"source_time_evidence": json.dumps(evidence), **scoped_details(serial)})])
         ids.append(flow_id)
     rebuild(database, cid)
     tracked = client.post("/api/track", json={"case_id": cid, "flow_ids": list(reversed(ids))})

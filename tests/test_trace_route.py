@@ -1,0 +1,421 @@
+"""An ordinary trace step, its complete ledger and the same decision after reopening."""
+import json
+import threading
+
+import pytest
+
+from app import db
+from app.services.decisions import card_queue, queue, registry
+from app.services.desktop_model_trial import Choice
+from test_product_card_queue import local
+from test_proven_destinations import A, B, C, D, graph, imported, rows_by, trace
+from test_trace_proof_grades import ledger
+from test_trace_review import review
+
+
+def _case(client, make_case, *, opening=-100, balances=True):
+    cid = make_case("SYN complete route" if balances else "SYN unknown balance")
+    original = ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                      ("2026-05-01 10:00:00", C, "出", "20.01"),
+                      ("2026-05-01 11:00:00", D, "出", "30.02"), balances=balances)
+    job = imported(client, cid, original, "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    return cid, ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]], job
+
+
+def _ended(client, cid, anchor):
+    assert queue.for_app(client.app).wait_idle(15)
+    [row] = db.q_raw("select * from model_attempts where case_id=? and domain='trace' and position=?",
+                     [cid, registry.trace_position(0, anchor, "target")])
+    return row
+
+
+def test_bulk_asks_for_the_whole_route_and_unmeasured_answers_change_nothing(client, make_case, local):
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = local()
+    runtime.response = "ALL"
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["candidate_ids"] == out[:1]
+    assert detail["decision"] == {"status": "pending", "rule": "no_exact_amount"}
+    assert detail["model_check"]["position"] == registry.trace_position(0, anchor, "target")
+    row = _ended(client, cid, anchor)
+    assert (row["outcome"], row["reason"]) == ("undecided", "first_vote_unmeasured")
+    assert [tag for tag, *_ in runtime.seen] == ["d1-2b", "d3-nano"]
+    assert runtime.seen[0][1:] == runtime.seen[1][1:]
+    _, material, options = runtime.seen[0]
+    assert set(options) == {"R1", "R2", "ALL", "RANGE", "DEFER"}
+    assert "原第4行" in options["R1"] and "原第5行" in options["R2"]
+    assert all(value in material for value in ("交易金额", "余额", B, C, D, "20.01", "30.02", "100.03"))
+    assert C not in str(row) and D not in str(row)
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert graph(client, cid)["trace_pending"]
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
+def _measured(monkeypatch, local, choice="ALL"):
+    from app.services.decisions import trace_route
+    monkeypatch.setitem(card_queue._CALIBRATION, trace_route.POLICY, (.75, .90))
+    runtime = local()
+    runtime.response = choice
+    return runtime
+
+
+def _reopen():
+    with db._lock:
+        db._con.close()
+        db._con = None
+        db.con()
+
+
+def test_open_card_publishes_verified_rows_survives_cold_open_and_retracts(client, make_case, local, monkeypatch):
+    cid, anchor, out, job = _case(client, make_case)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    runtime = _measured(monkeypatch, local)
+    opened = review(client, cid, anchor, x=1)
+    assert opened["review"]["model_check"]["state"] == "pending"
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    assert not graph(client, cid)["trace_pending"]
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
+    _reopen()
+    card = review(client, cid, anchor, x=5)["review"]
+    [step] = card["trace_steps"]
+    assert (step["status"], step["rule"], step["row_ids"]) == ("proven", "verified_balance_route", out)
+    assert card["model_check"]["result"] == "destination"
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    assert [r["source_row"] for r in step["proof"]["allocations"]] == [4, 5]
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == out
+    assert len(runtime.seen) == 2
+    source = job["result"]["source_id"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert not graph(client, cid)["tracked_ids"]
+    assert not db.q_raw("select 1 from trace_requests where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("answer", ["ALL", "RANGE"])
+def test_mixed_funds_never_draw_even_on_unanimous_votes(client, make_case, local, monkeypatch, answer):
+    # 10.00 already in the book. Either candidate could spend it.
+    cid, anchor, out, _ = _case(client, make_case, opening=900)
+    _measured(monkeypatch, local, answer)
+    trace(client, cid, anchor, x=1)
+    row = _ended(client, cid, anchor)
+    assert row["outcome"] == ("adopted" if answer == "RANGE" else "undecided")
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert graph(client, cid)["trace_pending"]
+    [step] = review(client, cid, anchor, x=5)["review"]["trace_steps"]
+    assert step["status"] == "pending"
+    if answer == "RANGE":
+        assert step["route_result"] == "range"
+        proof = step["proof"]
+        assert proof["score"] < 100
+        assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
+        assert [(t["flow_id"], t["lower"], t["upper"]) for t in proof["allocations"]] == [
+            (out[0], "10.01", "20.01"), (out[1], "20.02", "30.02")]
+    else:
+        assert "route_result" not in step and row["reason"] == "proof_failed"
+
+
+@pytest.mark.parametrize("cancel", ["close", "undo", "case", "withdraw"])
+def test_a_revoked_trace_never_writes_or_runs_another_turn(client, make_case, local, monkeypatch, cancel):
+    cid, anchor, _, job = _case(client, make_case)
+    if cancel == "close":
+        trace(client, cid, anchor)
+    runtime = _measured(monkeypatch, local)
+    started = threading.Event()
+    runtime.release.clear()
+    choose = runtime.single_choice
+
+    def wait(*args):
+        started.set()
+        return choose(*args)
+
+    runtime.single_choice = wait
+    try:
+        if cancel == "close":
+            opened = review(client, cid, anchor)
+        else:
+            trace(client, cid, anchor)
+        assert started.wait(5)
+        if cancel == "close":
+            client.delete("/api/context/review", params={"case_id": cid},
+                          headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status()
+        elif cancel == "case":
+            queue.for_app(client.app).drop_case(cid)
+        elif cancel == "withdraw":
+            source = job["result"]["source_id"]
+            client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                          params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+        else:
+            # Same membership after undo/redo, but not the same tracing request.
+            for before, after in (([anchor], []), ([], [anchor])):
+                client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0,
+                           "expected_ids": before, "desired_ids": after}).raise_for_status()
+    finally:
+        runtime.release.set()
+    assert _ended(client, cid, anchor)["outcome"] == "stale"
+    assert graph(client, cid)["tracked_ids"] == ([] if cancel == "withdraw" else [int(anchor)])
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    assert [item[0] for item in runtime.seen] == ["d1-2b"]
+
+
+def test_no_balance_or_complete_cross_book_coverage_leaves_the_step_open(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _case(client, make_case, balances=False)
+    other, credit, _, _ = _case(client, make_case)
+    from test_proven_destinations import statement
+    # This debit is reported only by another book, outside the displayed
+    # first two records but still before any subsequent receipt.
+    imported(client, other, statement(B, ("2026-05-01 12:00:00", A, "进", "5.00")), "peer.csv")
+    runtime = _measured(monkeypatch, local)
+    for case, key in ((cid, anchor), (other, credit)):
+        assert "model_check" not in trace(client, case, key)
+        assert "model_check" not in review(client, case, key)["review"]
+        assert graph(client, case)["tracked_ids"] == [int(key)]
+        assert graph(client, case)["trace_pending"]
+    assert not runtime.seen
+
+
+def test_old_requests_upgrade_and_packages_never_grant_local_route_authority(client, make_case, local, monkeypatch):
+    from test_destination_verification import restore
+
+    cid, anchor, out, _ = _case(client, make_case)
+    trace(client, cid, anchor)
+    db.x("alter table trace_requests drop column route_receipt_json")
+    _reopen()
+    assert db.q_raw("select route_receipt_json from trace_requests where case_id=?", [cid]) == [
+        {"route_receipt_json": None}]
+    _measured(monkeypatch, local)
+    review(client, cid, anchor)
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+    restored = restore(client, package)
+    new_anchor = rows_by(client, restored)[B, A, "100.03"]
+    snapshot = graph(client, restored)
+    assert len(snapshot["tracked_ids"]) == len(out) + 1
+    assert [item["anchor_id"] for item in snapshot["trace_pending"]] == [new_anchor]
+    [step] = review(client, restored, new_anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and "route_result" not in step
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_disagreement_or_weak_agreement_uses_the_same_question_then_bound_tools(
+        client, make_case, local, monkeypatch, split):
+    from test_official_review_tools import agent_review, calls as tool_call, gate as gateway
+
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+    answers, reviews = [], []
+
+    def choose(tag, material, question, options):
+        answers.append((material, question, options))
+        return Choice("R1" if split and tag == "d1-2b" else "ALL", .98 if split else .3)
+
+    def decide(prompt, *args, **kwargs):
+        reviews.append(prompt)
+        material, question, _ = answers[0]
+        assert material in prompt and question in prompt
+        if len(reviews) == 1:
+            assert "首判候选" not in prompt and not kwargs.get("tools")
+            return {"choice": "DEFER"}
+        assert "首判候选" in prompt
+        return agent_review(runtime, [tool_call("route_bounds", {}),
+                            gateway.says({"answer": "ALL", "confidence": .96})], prompt, *args, **kwargs)
+
+    runtime.single_choice = choose
+    runtime.review_counterparty = decide
+    trace(client, cid, anchor)
+    row = _ended(client, cid, anchor)
+    assert len(answers) == 2 and answers[0] == answers[1] and len(reviews) == 2
+    assert row["outcome"] == "adopted" and json.loads(row["counts_json"])["review_tool_calls"] == 1
+    message = runtime.turns[-1]["messages"][-1]
+    assert message["role"] == "tool" and "原第5行 30.02至30.02" in message["content"]
+    assert "30.02" not in repr(runtime.official_review_receipt)
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+
+
+def _bulk(client, cid, anchor, expected):
+    response = client.post("/api/track/bulk", json={"case_id": cid, "canvas_id": 0, "direction": "target",
+                           "flow_ids": [anchor], "expected_ids": expected, "x": 1}).raise_for_status().json()
+    assert response["tracked_ids"] == [int(anchor)]
+    assert "model_check" not in response["detail"][0]
+    [ticket] = response["trace_reviews"]
+    assert ticket["anchor_id"] == anchor and len(ticket["ticket"]) == 64
+    return {"case_id": cid, "canvas_id": 0, "trace_reviews": [ticket]}
+
+
+def test_bound_bulk_waits_for_the_graph_read_and_only_the_current_ticket_can_start(
+        client, make_case, local, monkeypatch):
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    obsolete = _bulk(client, cid, anchor, [])
+    current = _bulk(client, cid, anchor, [anchor])
+    assert obsolete != current
+    assert queue.for_app(client.app).wait_idle(5) and not runtime.seen
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    route = "/api/track/review"
+    for stale in (obsolete, {**current, "case_id": make_case("SYN other case")},
+                  {**current, "trace_reviews": [{"anchor_id": anchor, "ticket": "0" * 64}]}):
+        assert client.post(route, json=stale).raise_for_status().json() == {"ok": True, "checks": []}
+    assert not runtime.seen
+    checks = client.post(route, json=current).raise_for_status().json()["checks"]
+    assert checks == [{"domain": "trace", "position": registry.trace_position(0, anchor, "target"), "state": "pending"}]
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert client.post(route, json=current).raise_for_status().json()["checks"] == []
+    assert len(runtime.seen) == 2
+
+
+def test_existing_balance_can_fund_every_outflow_zero_certain_is_not_zero_possible(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _case(client, make_case, opening=9900)
+    _measured(monkeypatch, local, "RANGE")
+    trace(client, cid, anchor)
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    proof = step["proof"]
+    assert (step["status"], step["route_result"], proof["grade"]) == ("pending", "range", "balance_range")
+    assert proof["score"] == 0 and proof["score_basis"] == "已核实程度" and proof["certain"] is None
+    assert (proof["lower"], proof["upper"]) == ("0.00", "50.03") and "可能" in proof["sentence"]
+    assert graph(client, cid)["trace_pending"] and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+def test_break_before_the_anchor_refuses_a_falsely_closed_suffix(client, make_case, local, monkeypatch):
+    cid = make_case("SYN prior balance break")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01")).replace(b",1.00,CNY,0.00,", b",1.00,CNY,35.00,")
+    assert b",1.00,CNY,35.00," in raw
+    imported(client, cid, raw, "broken.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    _measured(monkeypatch, local, "R1")
+    trace(client, cid, anchor)
+    assert _ended(client, cid, anchor)["reason"] == "proof_failed"
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert graph(client, cid)["trace_pending"]
+
+
+def test_old_verified_columns_cannot_replace_a_changed_original(client, make_case, local, monkeypatch):
+    cid, anchor, out, job = _case(client, make_case)
+    trace(client, cid, anchor)
+    opened = review(client, cid, anchor, x=5)
+    headers = {"X-FundsTrace-Review": opened["review"]["token"]}
+    for flow in out:
+        path = f"/api/context/{anchor}/record/{flow}"
+        record = client.get(path, params={"case_id": cid}, headers=headers).raise_for_status().json()
+        scope = record["originals"][0]["citation_scope"]
+        receipt = client.post(path + "/verify", headers=headers, json={
+            "case_id": cid, "analysis_revision": opened["analysis_revision"], "candidate": "account",
+            "citation": {**scope, "column": 4}}).raise_for_status().json()
+        assert receipt["evidence_status"] == "supported"
+    runtime = _measured(monkeypatch, local)
+    original = db.DATA_DIR / "uploads" / (job["result"]["source_id"] + ".csv")
+    before = original.read_bytes()
+    changed = before.replace(b"30.02", b"30.03")
+    assert changed != before
+    choose = runtime.single_choice
+
+    def change_after_answer(tag, *args):
+        answer = choose(tag, *args)
+        if tag == "d3-nano":
+            original.write_bytes(changed)
+        return answer
+
+    runtime.single_choice = change_after_answer
+    review(client, cid, anchor)
+    assert _ended(client, cid, anchor)["reason"] == "proof_failed"
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert graph(client, cid)["trace_pending"]
+    assert db.q_raw("select route_receipt_json from trace_requests where case_id=?", [cid]) == [
+        {"route_receipt_json": None}]
+
+
+def test_unrelated_import_rechecks_the_same_original_but_new_competition_retracts_it(
+        client, make_case, local, monkeypatch):
+    from test_proven_destinations import E, statement
+
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    trace(client, cid, anchor)
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    first = review(client, cid, anchor)
+    imported(client, cid, statement(E, ("2026-05-01 12:00:00", D, "进", "5.00")), "other.csv")
+    second = review(client, cid, anchor)
+    assert first["analysis_revision"] != second["analysis_revision"]
+    assert second["review"]["trace_steps"][0]["row_ids"] == out
+    assert second["review"]["model_check"]["result"] == "destination"
+    imported(client, cid, statement(B, ("2026-05-01 10:45:00", A, "进", "5.00")), "competitor.csv")
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert graph(client, cid)["trace_pending"]
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and "route_result" not in step
+    assert len(runtime.seen) == 2
+
+def test_other_currency_in_same_ledger_does_not_erase_verified_route(client, make_case, local, monkeypatch):
+    from test_proven_destinations import E, statement
+
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    trace(client, cid, anchor)
+    assert _ended(client, cid, anchor)["outcome"] == "adopted"
+    usd = statement(A, ("2026-05-01 10:45:00", E, "进", "5.00")).replace(b"CNY", b"USD")
+    assert b"USD" in usd
+    imported(client, cid, usd, "other-currency.csv")
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    step, = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["route_result"] == "destination" and step["row_ids"] == out
+    assert len(runtime.seen) == 2
+
+
+def test_canvas_release_revokes_only_the_bound_bulk_task(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _case(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    runtime.release.clear()
+    old = _bulk(client, cid, anchor, [])
+    live = _bulk(client, cid, anchor, [anchor])
+    endpoint = "/api/track/review"
+    client.request("DELETE", endpoint, json=old).raise_for_status()
+    try:
+        [response] = client.post(endpoint, json=live).raise_for_status().json()["checks"]
+        assert response["state"] == "pending"
+        client.request("DELETE", endpoint, json=live).raise_for_status()
+    finally:
+        runtime.release.set()
+    assert queue.for_app(client.app).wait_idle(15)
+    assert len(runtime.seen) <= 1
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert client.post(endpoint, json=live).raise_for_status().json()["checks"] == []
+    assert graph(client, cid)["trace_pending"]
+
+
+def test_rule_shows_conditional_bounds_without_any_model_or_automatic_claim(client, make_case):
+    cid, anchor, out, _ = _case(client, make_case, opening=900)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and step["conditional_range"] and step["row_ids"] == out
+    assert "route_result" not in step
+    proof = step["proof"]
+    assert proof["score"] < 100 and proof["sentence"]
+    assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
+    assert len(proof["allocations"]) == 2
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+
+
+def test_book_share_without_a_named_payee_is_not_a_destination(client, make_case):
+    cid = make_case("SYN blank peer in a closed book")
+    raw = ledger(900, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    imported(client, cid, raw.replace(b"," + C.encode() + b",", b",,"), "book.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and "route_result" not in step
+    assert step["conditional_range"] and step["proof"]["lower"] == "40.03"
+    assert step["proof"]["allocations"][0]["source_row"] == 4
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])

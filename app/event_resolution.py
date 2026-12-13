@@ -786,17 +786,28 @@ def _explicit_metadata(case_id, flow_ids):
             result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
-    query = f"""select fs.flow_id,fs.source_id,r.member_path,
-        coalesce(o.entity_id,f.self_account) own_account,f.currency,
-        json_extract_string(r.details_json,'$.{LEDGER_FIELD}') evidence
-        from flow_sources fs join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    # An import keeps the declared join order. Build the small lookup
+    # first, never a hash table of the entire journal including its JSON.
+    marks = ",".join("?" for _ in flow_ids)
+    query = f"""with wanted as materialized (
+        select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
+               coalesce(o.entity_id,f.self_account) own_account,f.currency
+        from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
-        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-        left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
-        where fs.case_id=? and fs.flow_id in ({','.join('?' for _ in flow_ids)})
-          and s.parser_version in ({','.join('?' for _ in profiles)})"""
-    for row in db.q_raw(query, [case_id, *flow_ids, *profiles]):
+        join (select case_id,id,self_account,currency from flows where case_id=? and id in ({marks})) f
+          on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join (select case_id,flow_id,entity_id from resolved_endpoints
+                   where case_id=? and role='self' and flow_id in ({marks})) o
+          on o.case_id=f.case_id and o.flow_id=f.id
+        where fs.case_id=? and fs.flow_id in ({marks})
+          and s.parser_version in ({','.join('?' for _ in profiles)})
+    )
+    select w.flow_id,w.source_id,r.member_path,w.own_account,w.currency,
+           json_extract_string(r.details_json,'$.{LEDGER_FIELD}') evidence
+    from import_records r join wanted w
+      on r.case_id=w.case_id and r.source_id=w.source_id and r.record_no=w.source_row"""
+    for row in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
         evidence = validate_ledger(row["evidence"]) if row["evidence"] else None
         scope = None
         if evidence:

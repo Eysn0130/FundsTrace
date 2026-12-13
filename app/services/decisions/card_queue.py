@@ -158,13 +158,14 @@ def apply_pair_rule(case_id, canvas_id, anchor_id, card):
 
 
 def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
+    from . import pair_group
     if card["review"]["pair"].get("reason") != "reference_reused":
-        return
+        return pair_group.schedule(app, case_id, canvas_id, anchor_id, card, check_only=check_only)
     body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
     with db._lock:
         group, current = trial_pair_decision._current(case_id, body)
         if group is None or not group.witnesses:
-            return
+            return pair_group.schedule(app, case_id, canvas_id, anchor_id, card, check_only=check_only)
         digest = trial_pair_decision._fingerprint(group, current.revision, anchor_id)
         members = group.flow_ids
         key = mirror_pairs.group_key(members)

@@ -1,6 +1,6 @@
 """Two-ledger mirrors count once in public graph funds (ticket P0-1).
 
-All paired fixtures supply a common per-transfer serial. Without one the
+The paired graph fixtures explicitly declare a common reference domain. Without one the
 samples have no enclosing balance chain, so no rule may fold them. The
 independent oracle below covers this W2 subset only. Both original records
 always remain listed and tracked.
@@ -11,6 +11,8 @@ The separate minute-precision control retains the original :00 timestamps.
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+
+import json
 
 import pytest
 
@@ -55,6 +57,28 @@ def rebuild(database, case_id):
         mirror_pairs.rebuild(case_id)
 
 
+def scoped_details(serial):
+    """The graph oracle's numbered controls declare their cross-book scope independently of the local ID."""
+    from app import event_resolution
+    return event_resolution.parse_fields(list(event_resolution.HEADERS.values()),
+                                         ["SYN-BANK", "SYN-CLEAR", "SYN-PAY", "SYN-REF-" + serial],
+                                         accepted=True) if serial else {}
+
+
+def register_graph_references(database, cid):
+    source = f"{cid:032x}"
+    database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,
+        mapping_json,sheet,parser_version,row_kind) values (?,?, 'synthetic-graph.csv',?,1,'A','{}','',
+        'funds-trace-table-v188','csv_record')""", [source, cid, "a" * 64])
+    database.x("insert into evidence_sources values (?,?,null,true)", [cid, source])
+    rows = database.q_raw("select id,trade_no from flows where case_id=? order by id", [cid])
+    for i, row in enumerate(rows, 1):
+        database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'imported')",
+                   [cid, source, i, row["id"]])
+        database.x("""insert into import_records values (?,?,?,'table.csv',?,?,'imported','transaction_valid',?)""",
+                   [cid, source, i, i + 1, f"SYN-{i}", json.dumps(scoped_details(row["trade_no"]))])
+
+
 def seed_graph(client, database, make_case, rows):
     case_id = make_case("Synthetic graph mirrors")
     ids, sequence = [], Counter()
@@ -74,6 +98,7 @@ def seed_graph(client, database, make_case, rows):
         marks = ",".join("?" for _ in row)
         ids.append(database.q(f"insert into flows(case_id,{cols}) values (?,{marks}) returning id",
                               [case_id, *row.values()])[0]["id"])
+    register_graph_references(database, case_id)
     rebuild(database, case_id)
     before = database.q_raw("select * from flows where case_id=? order by id", [case_id])
     response = client.post("/api/track", json={"case_id": case_id, "flow_ids": list(reversed(ids))})
@@ -273,6 +298,7 @@ def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, dat
         values (?, ?, 'SYN-A', 'SYN-B', 100.00, 'CNY', ?, ?) returning id
     """, [case_id, datetime(2026, 1, 1, 10) + timedelta(seconds=second), ledger, f"SYN-XFER-{second // 2}"])[0]["id"]
         for second, ledger in enumerate(["SYN-A", "SYN-B", "SYN-A", "SYN-B"])]
+    register_graph_references(database, case_id)
     rebuild(database, case_id)
     for index, expected_count in enumerate([1, 1, 2, 2]):
         tracked = client.post("/api/track", json={"case_id": case_id, "flow_ids": [ids[index]]})

@@ -830,6 +830,42 @@
     history.invalidate();
     syncControls();
   }
+  // Schedule only after the editor has compared the committed membership
+  // with a fresh graph and finished recording the original user command.
+  const inflightTraceReviews = new Set();
+  async function reviewTraceRoutes(context, tickets) {
+    if (!isCurrentCase(context)) return;
+    const body = { case_id: context.caseId, canvas_id: context.canvasId || 0, trace_reviews: tickets };
+    const revoke = () => {
+      if (inflightTraceReviews.delete(revoke)) {
+        void api('/api/track/review', { method: 'DELETE', ...jsonOpts(body) }).catch(() => {});
+      }
+    };
+    inflightTraceReviews.add(revoke);
+    try {
+      const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body) });
+      if (!checks.length) { inflightTraceReviews.delete(revoke); return; }
+      const positions = new Set(checks.map(item => item.position));
+      for (let attempt = 0; attempt < 60 && isCurrentCase(context); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, attempt < 6 ? 1500 : 10000));
+        if (!isCurrentCase(context)) return;
+        const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`);
+        if (!isCurrentCase(context)) return;
+        if (status.pending.some(item => item.domain === 'trace' && positions.has(item.position))
+          || history.status().busy || state.graphLoading || state.graphView.exportDepth) continue;
+        // A queue ending alone proves no destination. Only consume the graph
+        // as published by the server, without replaying a tracking command.
+        inflightTraceReviews.delete(revoke);
+        await loadGraph(true, context, { tableQuery: 'caller' });
+        if (isCurrentCase(context)) await refreshRows(context);
+        return;
+      }
+    } catch (_) {
+      if (isCurrentCase(context)) toast('资金去向核对未完成，请点小黄点查看。', 'warn', context);
+    } finally {
+      revoke();
+    }
+  }
   function traceAnchors(values, { direction = 'target', x = $('#bulkX').value, binding } = {}) {
     const ids = [...new Set(Array.from(values || [], String))];
     const current = () => !binding || (isCurrentCase(binding.context) && state.graph === binding.graph
@@ -838,7 +874,7 @@
     if (!ids.length || ids.some(id => !/^[1-9]\d*$/.test(id)) || !['source', 'target'].includes(direction)) return Promise.resolve(false);
     const count = Math.max(1, Math.min(50, Math.floor(Number(x) || 5)));
     const dirLabel = direction === 'source' ? '来源' : '去向';
-    let confirmed = false, revealedIds = [];
+    let confirmed = false, revealedIds = [], review;
     return command(`追踪${dirLabel}`, async context => {
       if (!current()) return;
       const result = await mutateTracked(context, before => trackedWrite(context, () => api('/api/track/bulk', {
@@ -851,6 +887,7 @@
       });
       if (result && isCurrentCase(context)) {
         confirmed = true;
+        if (result.trace_reviews?.length) review = () => reviewTraceRoutes(context, result.trace_reviews);
         window.requestMirrorJudgment?.('track', revealedIds);
         const notMain = (result.skipped_not_main || []).length;
         // An undecided step (F31) is reported once, as such, whatever its ordering notes.
@@ -875,7 +912,10 @@
         message += window.FundsFacts?.tracking?.(result.detail) || '';
         toast(message, result.undrawable?.count || notMain || pending || uncertain ? 'warn' : 'ok');
       }
-    }).then(ok => ok === true && confirmed);
+    }).then(ok => {
+      if (ok === true && confirmed) void review?.();
+      return ok === true && confirmed;
+    });
   }
   window.FundsCanvasEditor = Object.freeze({ history, membership, command, traceAnchors, syncControls, invalidateResolution, captureDisplay: () => { const {trackedIds, ...display} = capture(); return display; }, beginDisplayGesture, finishDisplayGesture });
 
@@ -893,7 +933,10 @@
     return result;
   };
 
-  function reset() { gesture = null; invalidateMembership(); history.reset(caseContext()); syncControls(); }
+  function reset() {
+    for (const revoke of inflightTraceReviews) revoke();
+    gesture = null; invalidateMembership(); history.reset(caseContext()); syncControls();
+  }
   for (const [name, original] of [['selectCase', selectCase], ['activateCanvas', activateCanvas]]) {
     const wrapped = function (...args) { const result = original.apply(this, args); reset(); return result; };
     if (name === 'selectCase') selectCase = wrapped; else activateCanvas = wrapped;

@@ -1643,3 +1643,30 @@ test('sparse history restores both removed and newly introduced coordinates and 
   assert(!f.state.positions['hidden-old']);
   assert.equal(f.state.positions['hidden-new'].x,99);
 });
+
+test('bulk route review starts after membership is read back and never resubmits the anchor', async () => {
+  const f = editor(), tickets = [{ anchor_id: '2', ticket: 'b'.repeat(64) }];
+  const calls = [];
+  f.intercept((path, options) => {
+    if (path === '/api/track/bulk') {
+      calls.push('bulk');
+      f.tracked.set('1:0', [1, 2]);
+      return response({ ok: true, anchors: 1, tracked: 2, tracked_ids: [1, 2], trace_reviews: tickets });
+    }
+    if (path === '/api/track/review') {
+      calls.push(JSON.parse(options.body));
+      return response({ ok: true, checks: [{ domain: 'trace', position: 'step:0:2:target', state: 'pending' }] });
+    }
+    if (path === '/api/v1/cases/1/decisions/status') {
+      calls.push('status');
+      f.tracked.set('1:0', [1, 2, 3]);
+      return response({ pending: [] });
+    }
+    return null;
+  });
+  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['2']), true);
+  for (const deadline = Date.now() + 2000; !f.state.tracked.has(3) && Date.now() < deadline;)
+    await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(calls, ['bulk', { case_id: 1, canvas_id: 0, trace_reviews: tickets }, 'status']);
+  assert.ok(f.state.tracked.has(3));
+});

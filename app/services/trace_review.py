@@ -95,10 +95,17 @@ def pair_receipt(token, case_id, canvas_id, anchor_id, card):
         return None
     receipt = previous.pair_receipt
     pair = card["review"]["pair"]
-    if (receipt and receipt["analysis_revision"] == card["analysis_revision"]
-            and receipt["prior_revision"] == previous.revision and pair["status"] == "confirmed"
-            and set(receipt["member_ids"]) == set(map(str, pair["candidate_ids"]))
-            and (previous.canvas_membership is None or previous.canvas_membership == canvas_membership(case_id, canvas_id))):
+    if (not receipt or receipt["analysis_revision"] != card["analysis_revision"]
+            or receipt["prior_revision"] != previous.revision
+            or previous.canvas_membership is not None and previous.canvas_membership != canvas_membership(case_id, canvas_id)):
+        return None
+    if receipt.get("kind") == "mirror_pair":
+        # A two-ledger fold is not a confirmed economic event. Bridge the
+        # change only to the exact pair this card proved, still folded.
+        if any(group["group_key"] == receipt["group_key"] and group["verdict"] == "same"
+               and group["member_ids"] == receipt["member_ids"] for group in card["mirror_groups"]):
+            return receipt
+    elif pair["status"] == "confirmed" and set(receipt["member_ids"]) == set(map(str, pair["candidate_ids"])):
         return receipt
 
 
@@ -2132,7 +2139,7 @@ def _two_ended_region(locator, evidence):
     return int(header_row), {side: int(entry["column_index"]) for side, entry in columns.items()}
 
 
-def _member_verdicts(case_id, source_id, entries, revision, anchors, shared):
+def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, original_cells=None):
     """The automatic verdicts of one original member's rows, from chunked reads of its cells."""
     def receipt(row, locator, status, reason, candidate=None, citation=None):
         identity = (locator["sha256"], locator["member_path"], locator["member_sha256"], int(locator["source_row"]))
@@ -2165,6 +2172,8 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared):
             raise
         return {**result, **dict(receipt(row, locator, "insufficient", "original_unavailable")
                                  for row, locator in entries if row["id"] in plans)}
+    if original_cells is not None:
+        original_cells.update(cells)
     for row, locator in entries:
         if row["id"] not in plans:
             continue

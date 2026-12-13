@@ -207,14 +207,18 @@ def _judgments(case_id, anchor_ids):
     return result
 
 
-def decide(case_id, account, anchor, direction):
+def decide(case_id, account, anchor, direction, *, canvas_id=None):
     """The step's answer: the user's judgment when there is one, else the rule's.
 
     A sleeping judgment is kept asleep and answers ``JUDGMENT_GONE`` (pending):
     the rule never takes its place silently."""
     judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
     if judgment is None:
-        return ledger_navigation.proven(case_id, account, anchor, direction)
+        decision = ledger_navigation.proven(case_id, account, anchor, direction)
+        if canvas_id is not None and direction == "target" and decision["status"] == "pending":
+            if receipt := route_receipt(case_id, canvas_id, anchor["id"], reread=True):
+                return _with_route(decision, receipt)
+        return decision
     if judgment["state"] == "dormant":
         db.x("update trace_judgments set state='dormant' where case_id=? and anchor_id=? and direction=?",
              [case_id, int(anchor["id"]), direction])
@@ -222,6 +226,52 @@ def decide(case_id, account, anchor, direction):
     rows = db.q("""select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
         order by trade_time,id""", [case_id, judgment["chosen"]])
     return {"status": "judged", "rule": "user_judgment", "rows": rows, "candidates": rows}
+
+
+def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
+    """A committed local answer, never inferred from a model attempt or a field verification."""
+    rows = db.q_raw("""select route_receipt_json from trace_requests where case_id=? and canvas_id=?
+        and anchor_id=? and direction='target' and route_receipt_json is not null""", [case_id, canvas_id, anchor_id])
+    if rows:
+        from .. import analysis_snapshot
+        from .decisions import trace_route
+        receipt = json.loads(rows[0]["route_receipt_json"])
+        if receipt["policy"] == trace_route.POLICY:
+            revision = analysis_snapshot.revision(case_id)
+            if reread or receipt["analysis_revision"] != revision:
+                return trace_route.revalidate(case_id, anchor_id, revision, receipt)
+            return receipt
+
+
+def _with_route(decision, receipt):
+    if receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]:
+        return decision
+    if receipt["result"] == "destination":
+        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": decision["candidates"]}
+    return {**decision, "_route": receipt}
+
+
+def publish_route(case_id, canvas_id, anchor_id, receipt, verdicts):
+    """Commit under the queue transaction. A range leaves both the question and its dot intact."""
+    from . import trace_review
+    ids = list(map(int, receipt["row_ids"]))
+    if _fold_mates(case_id, [anchor_id, *ids]) & _removed(case_id, canvas_id):
+        return False
+    if receipt["result"] == "destination":
+        decision = {"status": "proven", "rule": "verified_balance_route", "rows": [{"id": key} for key in ids],
+                    "_route": receipt}
+        requested(case_id, canvas_id, anchor_id, "target", decision)
+        drawn = _draw_auto(case_id, canvas_id, {"id": anchor_id}, decision, set())
+        if not set(ids) <= drawn:
+            return False
+        record(case_id, canvas_id, anchor_id, "target", decision)
+        reconsider(case_id, canvas_id, ids, skip=[anchor_id])
+    else:
+        db.x("""update trace_requests set route_receipt_json=? where case_id=? and canvas_id=?
+                and anchor_id=? and direction='target'""",
+             [json.dumps(receipt, ensure_ascii=False), case_id, canvas_id, anchor_id])
+    trace_review._store_verification(case_id, *(verdicts[key] for key in ids))
+    return True
 
 
 def removed(case_id, canvas_id, flow_ids):
@@ -519,9 +569,11 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     withdrew = origin == "auto" and bool(old) and not drawn and decision["status"] not in ("proven", "judged")
     withdrawn = (decision.get("rule") or decision["status"]) if withdrew else \
         before[0]["withdrawn"] if before and not drawn else None
-    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn)
-            values (?,?,?,?,?,?,?)""",
-         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn])
+    route = decision.get("_route")
+    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn,route_receipt_json)
+            values (?,?,?,?,?,?,?,?)""",
+         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn,
+          json.dumps(route, ensure_ascii=False) if route else None])
     _current(case_id)
     return withdrew
 
@@ -747,12 +799,23 @@ def traced_steps(case_id, canvas_id, anchor_id):
         if account not in mains:
             continue
         judgment = judgments.get((int(anchor_id), direction))
+        if direction == "target" and not judgment and (receipt := route_receipt(case_id, canvas_id, anchor_id)):
+            forced = receipt["result"] == "destination"
+            found.append({"direction": direction, "status": "proven" if forced else "pending",
+                          "rule": "verified_balance_route" if forced else receipt["pending_reason"],
+                          "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"]})
+            continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
                     else {"status": "pending", "rule": requests[direction]["pending_reason"]}
                     if requests[direction]["pending_reason"]
                     else ledger_navigation.proven(case_id, account, rows[0], direction))
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
+        if (direction == "target" and not judgment and decision["status"] == "pending"
+                and requests[direction]["origin"] == "user"):
+            from .decisions import trace_route
+            if bounds := trace_route.conditional_range(case_id, int(anchor_id), decision["rule"]):
+                step.update(conditional_range=True, row_ids=bounds["row_ids"], proof=bounds["proof"])
         if decision["rule"] == "original_refuted":
             from . import trace_review
             candidates = json.loads(requests[direction]["candidate_ids"] or "[]")
@@ -945,7 +1008,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
                                 if account not in mains else
                                 _auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
                                                removed_on(request["canvas_id"]))
-                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"])
+                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"],
+                                                                          canvas_id=request["canvas_id"])
                                 for request, anchor, account in steps],
                       [request["anchor_id"] for request, _, _ in steps])
     withdrawn = 0
@@ -1031,6 +1095,15 @@ def packaged_pending(case_id):
     is derived again on restore."""
     rows = db.q("select canvas_id,anchor_id,direction,reason,candidate_ids from trace_pending where case_id=? "
                 "order by canvas_id,anchor_id,direction", [case_id])
+    # Packages preserve graph membership but have no retained originals or
+    # local route receipt. Carry the question for those steps again.
+    for item in db.q_raw("""select r.canvas_id,r.anchor_id,r.direction,r.route_receipt_json from trace_requests r
+            where r.case_id=? and r.route_receipt_json is not null and not exists(
+                select 1 from trace_pending p where p.case_id=r.case_id and p.canvas_id=r.canvas_id
+                    and p.anchor_id=r.anchor_id and p.direction=r.direction)""", [case_id]):
+        receipt = json.loads(item.pop("route_receipt_json"))
+        rows.append({**item, "reason": receipt["pending_reason"],
+                     "candidate_ids": json.dumps(list(map(int, receipt["row_ids"])))})
     from .trace_review import flow_identities
     identities = flow_identities(case_id, {flow for row in rows for flow in (row["anchor_id"], *json.loads(row["candidate_ids"]))})
     return [{"canvas_id": row["canvas_id"], "anchor_id": row["anchor_id"], "direction": row["direction"],

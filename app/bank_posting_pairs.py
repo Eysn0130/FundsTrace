@@ -480,11 +480,7 @@ def _has_opposite_candidate(rows):
     return False
 
 
-def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=False):
-    """Retain observations; unproved corresponding pairs withhold certain funds."""
-    candidates, books, unlocated = _inputs(case_id)
-    if not candidates:
-        return [], [], []
+def _projection_inputs(case_id, candidates, books):
     ids = sorted({int(row["flow_id"]) for row in candidates if row["flow_id"] is not None})
     source_rows = {}
     for group in books.values():
@@ -541,6 +537,122 @@ def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=
                                 same = False
                     effective[key] = current if same else row
     del ids
+    return effective, current_rows
+
+
+def balance_correspondences(case_id, pairs):
+    """Check independent balance movements for isolated reused-number pairs.
+
+    The event projection remains unknown. Only a two-row pending bank group
+    can qualify, and neither the bank label nor the reused number proves it.
+    """
+    if not pairs:
+        return set()
+    pending = {}
+    for item in db.q_raw("""select flow_id,pending_group from event_members
+            where case_id=? and pending_group is not null and status='unknown'
+              and reason='bank_pair_reference_reused'
+            qualify count(*) over (partition by pending_group)=2""", [case_id]):
+        pending[item["flow_id"]] = item["pending_group"]
+    wanted = [(a, b) for a, b in pairs if a in pending and pending[a] == pending.get(b)]
+    if not wanted:
+        return set()
+    candidates, books, unlocated = _inputs(case_id)
+    effective, current = _projection_inputs(case_id, candidates, books)
+    lookup = defaultdict(list)
+    independent = set()
+    for row in candidates:
+        if row["flow_id"] in pending:
+            row["effective"] = str(row["flow_id"]) in effective
+            # The same posting may have several active copies. A copy with
+            # no voucher cannot erase one recorded on another copy.
+            if row["authority"] and row["contract"]["independent_references"]:
+                independent.add(row["flow_id"])
+            elif _eligible_posting(row):
+                lookup[row["flow_id"]].append(row)
+    proposed = set()
+    for a, b in wanted:
+        if a in independent or b in independent:
+            continue
+        for left in lookup[a]:
+            for right in lookup[b]:
+                if (left["source_id"] != right["source_id"] or left["member_path"] != right["member_path"]
+                        or left["evidence"]["header_scope"] != right["evidence"]["header_scope"]):
+                    continue
+                witnesses = []
+                proof, _ = _prove([left, right], books, unlocated, effective, current, witnesses=witnesses)
+                if proof:
+                    proposed.add(tuple(witnesses))
+    if not proposed:
+        return set()
+    ledgers = {(effective[str(key)]["self_account"], effective[str(key)]["currency"])
+               for pair in proposed for _, key in pair}
+    return _active_movements(case_id, proposed, ledgers)
+
+
+def _active_movements(case_id, proposed, ledgers):
+    """Verify the two adjacent postings on each ledger, including third-book evidence.
+
+    The bank contract supplies a preceding balance and the posting itself.
+    Other books can expose an omitted movement even when these balances agree.
+    """
+    from . import balance_chain
+    from .mirror_pairs import _clamped, _movement_counts, _SECOND, _unresolved_movements, TOLERANCE
+
+    ids = {key for pair in proposed for side in pair for key in side}
+    timelines, intervals, undated, withheld, reach = balance_chain._movement_index(
+        case_id, ledgers | {(own, "") for own, _ in ledgers})
+    spans, selected = defaultdict(list), {}
+    for (own, unit), (_, rows) in timelines.items():
+        account = balance_chain.account_key(own)
+        for row in rows:
+            low, high = reach(row)
+            zoned = row["trade_time_utc"] is not None
+            if zoned:
+                low, high = row["trade_time_utc"], _clamped(row["trade_time_utc"], high - low)
+            spans[account, unit, zoned].append((low, high))
+            if row["id"] in ids and row["id"] not in withheld:
+                selected[row["id"]] = row, (low, high)
+    active = _movement_counts(spans)
+    pending = _unresolved_movements(case_id)
+    evidence = balance_chain.ledger_evidence(case_id, ids)
+
+    def witnessed(previous, target, reserved):
+        if previous not in selected or target not in selected:
+            return False
+        before, (low, latest) = selected[previous]
+        current, (first, high) = selected[target]
+        own, unit = current["self_account"], current["currency"]
+        zoned = current["trade_time_utc"] is not None
+        if (latest >= first or high - first > _SECOND or (before["trade_time_utc"] is not None) != zoned
+                or (before["self_account"], before["currency"]) != (own, unit)):
+            return False
+        start, end = min(low, _clamped(first, -TOLERANCE)), _clamped(high, TOLERANCE)
+        if ((own, unit) in undated or (own, "") in undated or (current["raw_self_account"], unit) in undated
+                or active(own, unit, zoned, low, high) != 2
+                or pending(current["raw_self_account"], unit, zoned, start, end)
+                or balance_chain._closed({previous: before, target: current}, evidence) != [before, current]):
+            return False
+        # The shared coverage check works on this ledger's local clock.
+        # The identified pair cannot be spent again on another movement.
+        offset = current["trade_time"] - first
+        return not balance_chain._missing_movements(
+            (own, unit), _clamped(start, offset), _clamped(end, offset), [before, current], intervals, reserved)
+
+    supported = set()
+    for pair in proposed:
+        reserved = tuple(target for _, target in pair)
+        if all(witnessed(*side, reserved) for side in pair):
+            supported.update(reserved)
+    return supported
+
+
+def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=False):
+    """Retain observations; unproved corresponding pairs withhold certain funds."""
+    candidates, books, unlocated = _inputs(case_id)
+    if not candidates:
+        return [], [], []
+    effective, current_rows = _projection_inputs(case_id, candidates, books)
     excluded_ids = set(map(str, excluded_ids))
     events, memberships = _pair_projection(candidates, books, unlocated, effective, current_rows,
                                            excluded_ids, source_roles=source_roles)
@@ -688,7 +800,7 @@ def _matches_source(source, current):
         and all(current[key] == (datetime.fromisoformat(source[key]) if source[key] else None) for key in ("trade_time", "trade_time_utc")))
 
 
-def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True):
+def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True, witnesses=None):
     a, b = pair
     ea, eb = a["evidence"], b["evidence"]
     ra, rb = ea["row"], eb["row"]
@@ -725,6 +837,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         witness = next(item for item in books[source_ledger._scope(row)] if item["source_row"] == change["previous_source_row"])
         if not _matches_source(witness["evidence"]["row"], current_rows.get(str(witness["flow_id"]))):
             return None, "bank_pair_current_balance_witness_changed"
+        if witnesses is not None:
+            witnesses.append((witness["flow_id"], row["flow_id"]))
         sides.append({"source_row": row["source_row"], "own_account": evidence["row"]["self_account"],
             "source_direction": evidence["source_direction"], "amount": format(signed, ".2f"),
             "before": change["before"], "after": change["after"], "difference": change["difference"],

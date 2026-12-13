@@ -1208,3 +1208,43 @@ test('one refuted original does not erase an independent contribution to another
   assert.match(texts[0], /原件与自动对应的结果不符/);
   assert.match(texts[1], /0.00–20.00/);
 });
+
+test('a mirrored observation needs its own two-sided receipt, matching peers and original group', async () => {
+  for (const corrupt of [false, true]) {
+    const h = harness(), previous = result(), card = result();
+    previous.review.model_check = pairCheck;
+    previous.mirror_groups = [{ payer_ids: ['12'], payee_ids: ['13', '14'], facts: {pair_count: 1}, group_key: 'synthetic', member_ids: ['12', '13', '14'], verdict: null }];
+    card.analysis_revision = 'd'.repeat(32);
+    card.review.token = 'e'.repeat(32);
+    card.mirror_groups = [{ group_key: 'matched', member_ids: ['12','13'], verdict: 'same' }];
+    card.review.pair_check_receipt = { kind: 'mirror_pair', decision_id: 'd1', group_key: 'matched',
+      position: pairCheck.position, anchor_id: '12', member_ids: ['12','13'],
+      prior_revision: previous.analysis_revision, analysis_revision: card.analysis_revision };
+    Object.assign(card.rows[1], { mirror_peer_id: '13', mirror_role: 'kept' });
+    Object.assign(card.rows[2], { mirror_peer_id: corrupt ? '14' : '12', mirror_role: 'folded' });
+    let reads = 0;
+    h.network(async path => path === checksPath ? { ...checkStatus(), analysis_revision: card.analysis_revision }
+      : ++reads === 1 ? previous : card);
+    await h.open(); await flush(); await flush();
+    assert.equal(h.element('ctxPairCheck').dataset.state, corrupt ? 'stale' : 'verified');
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('a verified interval never claims a unique route and hides allocations outside the active window', async () => {
+  const h = harness(), previous = result(), card = result();
+  previous.review.model_check = traceCheck;
+  card.review.token = 'e'.repeat(32);
+  card.review.model_check = { ...traceCheck, state: 'verified', result: 'range' };
+  card.review.trace_steps = [{ direction: 'target', row_ids: ['13', '14'], route_result: 'range', status: 'pending',
+    proof: { grade: 'balance_range', score: 0, sentence: '账面有混同。', currency: 'CNY',
+      allocations: [{ flow_id: '14', source_row: 18, lower: '0.00', upper: '35.00' }] } }];
+  let reads = 0;
+  h.network(async path => path === checksPath ? checkStatus() : ++reads === 1 ? previous : card);
+  await h.open(); await flush(); await flush();
+  assert.match(h.element('ctxPairCheck').textContent, /区间.*待确认/);
+  assert.match(h.element('ctxSuggest').textContent, /原第 18 行.*35.00/);
+  assert.equal(h.trackCalls.length, 0);
+  await h.change('ctxEnd', '2026-10-17');
+  assert.doesNotMatch(h.element('ctxSuggest').textContent, /原第 18 行/);
+});

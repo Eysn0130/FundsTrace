@@ -1401,7 +1401,7 @@ def track_bulk(body: BulkTrackIn):
             acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
             if acct in mains:
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction))
+                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
                  in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
@@ -1482,9 +1482,61 @@ def track_bulk(body: BulkTrackIn):
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
-                "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
-                **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+        result = {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
+                  "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
+                  **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+        reviews = []
+        if body.direction == "target" and decisions.runtime_present(app.state):
+            from .services.decisions import trace_route
+            reviews = trace_route.issue(body.case_id, body.canvas_id, detail)
+    if reviews and body.expected_ids is not None:
+        # The canvas editor first validates its tracked_ids against the
+        # graph. A fast local answer must not race that initial read.
+        result["trace_reviews"] = reviews
+    elif reviews:
+        by_anchor = {str(item["anchor_id"]): item for item in detail}
+        for item in reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
+                                             expected=item["ticket"]):
+                by_anchor[item["anchor_id"]]["model_check"] = check
+    return result
+
+
+class TraceReviewTicket(BaseModel):
+    anchor_id: int = Field(gt=0, lt=2**63)
+    ticket: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class TrackReviewIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    trace_reviews: list[TraceReviewTicket]
+
+
+@app.post("/api/track/review")
+def track_review(body: TrackReviewIn):
+    """After the canvas editor confirmed the bulk write, start only its still-live questions."""
+    from .services.decisions import trace_route
+    with db._lock:
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+    checks = []
+    if decisions.runtime_present(app.state):
+        for item in body.trace_reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
+                checks.append(check)
+    return {"ok": True, "checks": checks}
+
+
+@app.delete("/api/track/review")
+def revoke_track_review(body: TrackReviewIn):
+    """End in-flight review authority without altering any user decision or tracked row."""
+    from .services.decisions import trace_route
+    with _case_transaction(body.case_id):
+        _require_canvas(body.case_id, body.canvas_id)
+        trace_route.revoke(body.case_id, body.canvas_id, body.trace_reviews)
+    return {"ok": True}
+
 
 @app.post("/api/track/refresh")
 def track_refresh(body: CaseIdIn):
@@ -1535,7 +1587,9 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
                     trace_review.revoke(card["review"]["token"], case_id, canvas_id)
                     raise
     if decisions.runtime_present(app.state):
-        if check := card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None):
+        from .services.decisions import trace_route
+        if check := (card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None)
+                     or trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None)):
             card["review"]["model_check"] = check
     if previous_review is not None:
         return card

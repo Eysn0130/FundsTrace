@@ -434,14 +434,20 @@ def test_supported_workbook_and_unsupported_attachment_are_retained_with_explici
 def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(client, database, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic mixed policy")
-    first = flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
-    second = flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
+    first = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
+    second = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
     importer.commit_rows("historical.csv", "A", [first, second], case_id=cid)
     accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-UNRELATED")]))], scope_bank=None)
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    # Historical rows from both own ledgers fold under the case policy (P0-1).
+    # An unrelated account list supplies no proof about a bare local serial.
+    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
+    [pending] = graph["mirror_pending"]
+    from test_mirror_pending_groups import decide
+    decide(client, cid, pending, "same").raise_for_status()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    # The judgment changes the display fold, never the two observations.
     assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, '100.00')
     assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "100.00")], folded=1)
     assert [row["amount"] for row in database.q_raw("select amount from flows where case_id=? order by id", [cid])] == [Decimal("100.00"), Decimal("100.00")]
@@ -827,14 +833,21 @@ def test_new_envelope_expanded_budget_is_versioned_and_checks_nested_bytes(monke
 def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic retained statistical policy")
+    # This historical source lacks retained time cells. A nonzero second
+    # fixes second precision on both sides before and after restoration.
     importer.commit_rows("historical.csv", "A", [
-        flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
-        flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
     ], case_id=cid)
     _, auxiliary = accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-OTHER")]))], scope_bank=None)
     assert client.delete(f"/api/batches/{auxiliary['batch_id']}", params={"case_id": cid}).status_code == 200
     source_rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in source_rows]}).status_code == 200
+    before = client.get("/api/graph", params={"case_id": cid}).json()
+    assert (before["edges"][0]["cnt"], before["edges"][0]["total"]) == (2, '200.00')
+    [pending] = before["mirror_pending"]
+    from test_mirror_pending_groups import decide
+    decide(client, cid, pending, "same").raise_for_status()
     before = client.get("/api/graph", params={"case_id": cid}).json()
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})

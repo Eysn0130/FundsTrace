@@ -438,6 +438,48 @@ def load(case_id, member_ids, *, neighbours=True):
     return Group(tuple(records), around, apart)
 
 
+def originals(case_id, records):
+    """Reopen the selected journal rows, one verified read per source member.
+
+    The tool record number is the journal ordinal. Only its registered
+    physical row locates cells. Read the physical header too, so that blank
+    and repeated headings keep their spelling instead of display aliases.
+    """
+    from .. import imports, trace_review
+    from ..cases import ServiceError
+
+    def value(row, index):
+        # null is a physically missing cell, "" an explicitly empty one.
+        return row[index]["value"] if index < len(row) and row[index]["present"] else None
+
+    requested = {int(record.id): record.source for record in records}
+    members, result = {}, {}
+    for entry in trace_review._locators(case_id, requested, include_ledger=True):
+        if (not entry["suffix"] or not trace_review._citation_scope(entry)
+                or requested[entry["flow_id"]] != (entry["source_id"], entry["record_no"])):
+            return None
+        members.setdefault((entry["source_id"], entry["member_path"]), []).append(entry)
+    for (source_id, _), entries in members.items():
+        first = entries[0]
+        document, evidence = trace_review._original_layout(case_id, first)
+        positions = {n for item in entries for n in (int(item["header_scope"]), item["source_row"])}
+        try:
+            stream, _ = imports.get_source_file(case_id, source_id)
+        except ServiceError as error:
+            if error.status in (404, 409):
+                return None
+            raise
+        rows = trace_review._original_cells(stream, first, document, evidence, positions, physical_presence=True)
+        for item in entries:
+            head = rows.get(int(item["header_scope"]))
+            cells = rows.get(item["source_row"])
+            if not head or not cells:
+                return None
+            raw = [[i + 1, value(head, i), value(cells, i)] for i in range(max(len(head), len(cells)))]
+            result[item["flow_id"]] = (item, cells, raw)
+    return result if result.keys() == requested.keys() else None
+
+
 def _valid_id(value):
     return (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value) is not None
             and int(value) < 2 ** 63)

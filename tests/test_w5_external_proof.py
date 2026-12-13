@@ -3,19 +3,20 @@ import pytest
 
 from test_cross_source_support import register, withdraw
 from test_mirror_second_review import A, B, DAY, HEAD, Z, book, row, state
+from test_mirror_serial_source import serial_book
 
 
 D = "SYN-C-0003"
 
 
-def _ledgers(client, cid, *, middle=None, serial=""):
+def _ledgers(client, cid, *, middle=None, serial="", scoped=False):
     a = [row("09:40:30", A, Z, "贷", 1, 1000),
          *(middle or [row("10:00:10", A, B, "借", 100, 900, serial)]),
          row("10:10:30", A, Z, "贷", 1, 896 if middle else 901)]
     b = [row("09:40:30", B, Z, "贷", 1, 100), row("10:00:11", B, A, "贷", 100, 200, serial),
          row("10:10:30", B, Z, "贷", 1, 201)]
-    for member in (book("a.csv", a), book("b.csv", b)):
-        register(client, cid, member)
+    for name, rows in (("a.csv", a), ("b.csv", b)):
+        register(client, cid, serial_book(name, rows, scoped, at=1))
 
 
 @pytest.mark.parametrize("feasible", [False, True])
@@ -30,18 +31,27 @@ def test_minute_tie_does_not_reverse_ordered_seconds(client, make_case, feasible
     assert state(client, cid) == ((7, "119.00", 0) if feasible else (8, "219.00", 1))
 
 
-@pytest.mark.parametrize("serial", ["", "SYN-SHARED-1842"], ids=["W5", "W2"])
-def test_other_book_exposes_missing_lines_only_against_w5(client, make_case, serial):
+@pytest.mark.parametrize("serial,scoped", [
+    ("", False), ("SYN-SHARED-1842", False), ("SYN-SHARED-1842", True),
+], ids=["W5", "local", "scoped"])
+def test_other_book_exposes_missing_lines_only_against_w5(client, make_case, serial, scoped):
     from app import mirror_pairs
+    from test_mirror_second_review import flows
 
     cid = make_case("SYN third ledger")
-    _ledgers(client, cid, serial=serial)
+    _ledgers(client, cid, serial=serial, scoped=scoped)
     assert state(client, cid) == (5, "104.00", 0)
     # D saw B pay it and paid A. Neither account's own book shows that movement.
     third = register(client, cid, book("d.csv", [row("10:00:12", D, B, "贷", 100, 600),
                                                   row("10:00:13", D, A, "借", 100, 500)]))
-    assert state(client, cid) == ((7, "304.00", 0) if serial else (8, "404.00", 1))
-    assert mirror_pairs.unproven_reasons(cid)["ledger_unclosed"] == (0 if serial else 1)
+    assert state(client, cid) == ((7, "304.00", 0) if scoped else (8, "404.00", 1))
+    assert mirror_pairs.unproven_reasons(cid)["ledger_unclosed"] == (0 if scoped else 1)
+    if scoped:
+        # D contests closure here too. Only the declared reference remains.
+        [(_, closed, _)] = mirror_pairs.proof_census(cid)[0]
+        assert not closed
+        pairs = mirror_pairs.rule_pairs(cid, [item["id"] for item in flows(client, cid)])
+        assert len(pairs) == 2 and all("参考号相同" in pair["statement"] for pair in pairs.values())
     assert withdraw(client, cid, third) == 200
     assert state(client, cid) == (5, "104.00", 0)
 

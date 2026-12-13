@@ -760,7 +760,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -771,8 +771,33 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
     one another ledger exposes despite the balances closing."""
     from bisect import bisect_left, bisect_right
-    from . import db, time_precision
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
+    timelines, intervals, undated, withheld, reach = _movement_index(
+        case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    answers = []
+    for index, (account, currency, start, end) in enumerate(spans):
+        key = account, currency
+        clocks, ordered = timelines.get(key, ([], []))
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if key in undated or first == 0 or last == len(clocks):
+            answers.append(False)
+            continue
+        before = bisect_left(clocks, clocks[first - 1])
+        beyond = bisect_right(clocks, clocks[last])
+        rows = ordered[before:beyond]
+        # The three-day rule has separately verified the two original IDs by
+        # number. Reserve both slots for this span only: neither can cover
+        # another movement. Both remain in the balance chain.
+        reserved = named_pairs[index // 2] if named_pairs else ()
+        answers.append(not any(row["id"] in withheld for row in rows)
+                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+                       and not _missing_movements(key, start, end, rows, intervals, reserved))
+    return answers
+
+
+def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
+    """Index account and counterpart movements once, before judging any window."""
+    from . import db, time_precision
     # A third ledger may show a missing movement even when no row of the own ledger names it.
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
@@ -825,6 +850,18 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     stamps = {int(row["id"]): row["trade_time"] for rows in books.values() for row in rows}
     days = {int(key) for key in time_precision.day_only(case_id, stamps)}
     minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
+    # Only the mirror caller supplies active same-side decisions. A copy
+    # cannot erase a competing movement, a different balance or a clock
+    # of different precision, even if a user linked the records.
+    copies = set()
+    if same_side:
+        affected = set(same_side) | set(same_side.values())
+        by_id = {r["id"]: r for r in records if r["id"] in affected}
+        fields = ("self_account", "payer_account", "payee_account", "currency", "amount",
+                  "balance", "trade_time", "trade_time_utc", "raw_self_account")
+        copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
+                  and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
+                  and all(by_id[key][name] == by_id[kept][name] for name in fields)}
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])
@@ -838,6 +875,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     # separately so a single date-only record never forces every search to scan a whole day.
     timelines, intervals = {}, defaultdict(lambda: defaultdict(list))
     for (key, basis), records in books.items():
+        if copies:
+            records = [row for row in records if row["id"] not in copies]
         if basis == "own":
             records.sort(key=lambda row: (row["trade_time"], int(row["id"])))
             timelines[key] = ([row["trade_time"] for row in records], records)
@@ -866,25 +905,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
             blocked = _withheld_segments(case_id, chains, statements)
             withheld.update(int(key) for key, (pairs, _) in places.items()
                             if any(scope in blocked for scope, _ in pairs))
-    answers = []
-    for index, (account, currency, start, end) in enumerate(spans):
-        key = account, currency
-        clocks, ordered = timelines.get(key, ([], []))
-        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if key in undated or first == 0 or last == len(clocks):
-            answers.append(False)
-            continue
-        before = bisect_left(clocks, clocks[first - 1])
-        beyond = bisect_right(clocks, clocks[last])
-        rows = ordered[before:beyond]
-        # The three-day rule has separately verified the two original IDs by
-        # number. Reserve both slots for this span only: neither can cover
-        # another movement. Both remain in the balance chain.
-        reserved = named_pairs[index // 2] if named_pairs else ()
-        answers.append(not any(row["id"] in withheld for row in rows)
-                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
-                       and not _missing_movements(key, start, end, rows, intervals, reserved))
-    return answers
+    return timelines, intervals, undated, withheld, reach
 
 
 def _missing_movements(key, start, end, rows, intervals, reserved):

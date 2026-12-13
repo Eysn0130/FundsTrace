@@ -6982,7 +6982,7 @@ async function loadContext() {
   const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
   const kept = request.keepPicks; request.keepPicks = null;
   renderContext(kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks));
-  if (!request.edge && value.review.model_check?.domain === 'pair') watchContextCheck(request, value.review.model_check);
+  if (!request.edge && ['pair', 'trace'].includes(value.review.model_check?.domain)) watchContextCheck(request, value.review.model_check);
 }
 
 function contextLineTime(times, format) {
@@ -7054,7 +7054,7 @@ function renderContextRelation(value) {
         </fieldset>
         ${aggregate ? '<dl id="ctxLineTotals" class="context-line-totals"></dl>' : ''}
       </div></details>
-    ${!selection.edge && value.review.model_check?.domain === 'pair' ? '<p class="context-check" id="ctxPairCheck" role="status"></p>' : ''}
+    ${!selection.edge && ['pair', 'trace'].includes(value.review.model_check?.domain) ? '<p class="context-check" id="ctxPairCheck" role="status"></p>' : ''}
     ${selection.parentEdge ? '<button type="button" class="context-card-action" id="ctxReturnEdge">返回汇总边</button>' : ''}</div>` + side('payee');
   renderContextLines(selection);
 }
@@ -7247,15 +7247,19 @@ function renderSuggestions(rows) {
     // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
     const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const settled = step?.status === 'none';
-    const proof = step?.status === 'proven' && !step.withdrawn && visible.has(String(selection.flowId))
+    const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
+    const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
       ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>' : '';
     const withdrawn = step?.rule === 'destination_withdrawn'
       ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
     const grade = proof && Number.isInteger(proof.score) && proof.sentence
-      ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
+      ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : proof.grade === 'balance_range' ? '区间已核实程度' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
       : '';
+    const allocations = proof && reviewedRange && Array.isArray(proof.allocations)
+      ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
+        `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
         : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
@@ -7271,7 +7275,7 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
@@ -7578,6 +7582,23 @@ function bindTrialLedgerLookup() {
 // event. Only the receipt issued for this card can link the two revisions.
 function confirmedContextPair(previous, card, position) {
   const anchor = String(previous.anchor.id), receipt = card.review?.pair_check_receipt;
+  if (receipt?.kind === 'mirror_pair') {
+    const oldGroup = previous.mirror_groups?.find(g => 'group:' + g.group_key === position && g.verdict === null);
+    const group = card.mirror_groups?.find(g => g.group_key === receipt.group_key && g.verdict === 'same');
+    const members = receipt.member_ids;
+    if (!receipt.decision_id || receipt.position !== position || receipt.anchor_id !== anchor
+      || receipt.prior_revision !== previous.analysis_revision || receipt.analysis_revision !== card.analysis_revision
+      || !oldGroup || !group || !Array.isArray(members) || members.length !== 2 || new Set(members).size !== 2
+      || !members.includes(anchor) || group.member_ids?.length !== 2
+      || !members.every(id => oldGroup.member_ids?.includes(id) && group.member_ids.includes(id)
+        && previous.rows.some(row => String(row.id) === id))) return;
+    const [a, b] = members.map(id => card.rows?.find(row => String(row.id) === id));
+    if (a && b && String(a.mirror_peer_id) === members[1] && String(b.mirror_peer_id) === members[0]
+      && [a.mirror_role, b.mirror_role].sort().join(',') === 'folded,kept') {
+      return '双方账簿已核为同一笔，金额只计一次。';
+    }
+    return;
+  }
   const pair = card.review?.pair, sides = pair?.proof?.sides;
   if (previous.review.pair?.reason !== 'reference_reused' || receipt?.position !== position
     || receipt.prior_revision !== previous.analysis_revision || receipt.analysis_revision !== card.analysis_revision
@@ -7602,12 +7623,14 @@ function confirmedContextPair(previous, card, position) {
 function watchContextCheck(selection, check, detail = null) {
   const output = $(detail ? '#ctxRecordCheck' : '#ctxPairCheck');
   if (!output || !check.position) return;
-  const subject = detail ? '原行对手账号或卡号列' : '同笔';
+  const route = !detail && check.domain === 'trace';
+  const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
   const show = (state, reason, result) => {
     const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
     output.dataset.state = state;
     output.textContent = state === 'pending' ? subject + '核对中…'
+      : state === 'verified' && route && result?.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
       : state === 'unavailable' && result?.retryable
         ? subject + (result.timed_out ? '核对超时' : '核对未完成') + (detail ? '，重新打开原行可重试。' : '，重新打开核对卡可重试。')
@@ -7653,7 +7676,8 @@ function watchContextCheck(selection, check, detail = null) {
       if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
       const changed = status.analysis_revision !== data.analysis_revision;
       if (changed) {
-        if (detail || !status.analysis_revision || data.review.pair?.reason !== 'reference_reused') return stale();
+        const mirror = data.mirror_groups?.some(group => group.verdict === null && 'group:' + group.group_key === check.position);
+        if (detail || route || !status.analysis_revision || (!mirror && data.review.pair?.reason !== 'reference_reused')) return stale();
         // The old ticket can identify the check but can no longer authorize edits.
         lockPrevious();
       } else if (status.pending.some(same)) return schedule();
@@ -7688,10 +7712,24 @@ function watchContextCheck(selection, check, detail = null) {
           lockPrevious();
           output.dataset.state = 'verified';
           output.textContent = confirmed + '原勾选已保留，继续操作请重新打开核对。';
+          if (card.review.pair_check_receipt?.kind === 'mirror_pair') await loadGraph(true, context);
           return;
         }
         const next = card.review?.model_check;
         if (!same(next)) return stale();
+        if (route && next.state === 'verified') {
+          const step = card.review.trace_steps?.find(item => item.direction === 'target');
+          if (check.position !== `step:${context.canvasId || 0}:${flowId}:target`
+            || !step?.proof || step.route_result !== next.result || !step.row_ids?.length
+            || (next.result === 'range' ? step.status !== 'pending' :
+              next.result !== 'destination' || step.status !== 'proven' || step.rule !== 'verified_balance_route')) return stale();
+          data.review.trace_steps = card.review.trace_steps;
+          renderSuggestions(visibleContextRows(selection));
+          if (next.result === 'destination') {
+            await loadGraph(true, context);
+            if (!current()) return;
+          }
+        }
         data.review.model_check = next;
         if (next.state === 'pending') return unfinished();
         show(next.state, ended?.reason_class, next);
