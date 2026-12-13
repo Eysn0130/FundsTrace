@@ -59,6 +59,33 @@ describe('columns the background models suggest', () => {
     expect(client.commit).not.toHaveBeenCalled();
   });
 
+  it('confirms two distinct suggestions in this table in one preview without submitting it', async () => {
+    const second = { ...decision('model_header_choice'), position: position.replace('self_account', 'counter_name'),
+      column: 4, field: 'counter_name' as const };
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice'), second] }]);
+    const headings = [...columns, 'SYN-对端'];
+    const base = summary(preview.mapping);
+    client.preview = vi.fn(async () => ({ ...preview, columns: headings, column_questions: 2,
+      table_summary: { ...base, documents: [{ ...base.documents[0], columns: headings }] } }) as unknown as ImportPreview);
+    show(client);
+    fireEvent.click(await screen.findByRole('button', { name: '全部确认并预览（2）' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledTimes(1));
+    expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping,
+      ready_revision: revision, column_decisions: [position, second.position].map(receipt_id => ({
+        receipt_id, confirmed_by_user: true })) }, expect.any(AbortSignal));
+    expect(client.commit).not.toHaveBeenCalled();
+  });
+
+  it('keeps competing uses of one source column as an explicit choice', async () => {
+    const first = decision('model_header_choice');
+    const client = clientFor([{ pending: 0, decisions: [first,
+      { ...first, position: position.replace('self_account', 'counter_name'), field: 'counter_name' }] }]);
+    show(client);
+    await screen.findByRole('button', { name: '确认所选（0）' });
+    expect(screen.queryByRole('button', { name: /全部确认/ })).toBeNull();
+    expect(client.repreview).not.toHaveBeenCalled();
+  });
+
   it('names a column prefilled from the user\'s own earlier confirmation as such', async () => {
     const client = clientFor([{ pending: 0, decisions: [decision('remembered_confirmation')] }]);
     show(client);

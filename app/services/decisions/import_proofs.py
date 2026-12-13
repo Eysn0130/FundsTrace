@@ -1,26 +1,21 @@
-"""Whether the whole original column bears out a column the first answers chose (import, 2+1).
+"""Check one proposed column against its entire original region.
 
-A column that cleared the first-answer gate (import_columns) is a candidate.
-`prove` answers whether the program can show, with no model, that the column
-behaves as the field must; a caller adopts a candidate by itself only on an
-answer of AUTO and otherwise leaves it for the user to confirm.
-
-This first part fixes the call and answers `none` for every field. Planned,
-once the import rules' whole-column reader (past the preview's row limits) is
-on the main branch: a direction flag that agrees with the sign of each balance
-step (`balance_sign_agreement`), and an own account or card that splits the
-rows into groups whose balances each chain (`balance_group_chain`), each with
-no row against it and with no other column of the table doing the same. An
-own name and the counterparty's account and name have no such proof in one
-table and stay `none`.
+A balance chain cannot establish its first movement. For a direction flag
+we additionally require an explicit pre-book balance on *every* posting.
+Even a proved column stays a suggestion until independently measured.
 """
+import json
+import re
+from decimal import localcontext
 from typing import NamedTuple
 
-from . import import_columns
+from ... import balance_chain, table_contracts, table_import
+from ..cases import ServiceError
+from . import evidence_import, import_columns
 
 
 # Recorded with each proof; a change of what counts as proof changes it.
-PROOF_VERSION = "import-proofs-v1"
+PROOF_VERSION = "import-proofs-v2"
 AUTO, CONFIRM = "auto", "confirm_required"
 NONE = "none"
 KINDS = frozenset({"balance_sign_agreement", "balance_group_chain", NONE})
@@ -50,20 +45,123 @@ class Proof(NamedTuple):
     version: str
 
 
-def prove(case_id, binding, field, column):
-    """The program proof that physical `column` (from 1) of the bound table region carries `field`.
+# Exclude other-party and generic transaction flags, numeric codes, signed
+# or split amounts, credit-card layouts, extra units and competing columns.
+_OWN_FLAG = re.compile(r"(?:本账|本方|本账户)(借贷|收支|收付)(?:方向|标记|标志|标识)")
+_WORDS = {"借贷": {"借", "贷", "借方", "贷方", "借记", "贷记"},
+          "收支": {"收", "支", "收入", "支出", "入账", "出账"},
+          "收付": {"收", "付", "收款", "付款"}}
+_REQUIRED = {"trade_time", "self_account", "currency", "amount", "balance_before", "balance"}
 
-    `binding` is the dict the import rules' column reader returns and the
-    write-back entry takes; `case_id` is the case's integer id. Reads only;
-    calls no model. A call that names no field asked of the first answers, no
-    bound region or no column is the caller's error (ValueError). Stale and
-    Unreadable are for a binding that cannot be read as it stands; this first
-    part reads nothing and raises neither.
-    """
+
+def direction_heading(heading):
+    return _OWN_FLAG.fullmatch(heading.strip()) is not None
+
+
+def _direction(region, column, last):
+    flag = _OWN_FLAG.fullmatch(region.headings.get(column, "").strip())
+    roles = {field: index for index, field in region.decided.items()}
+    if (not flag or column in region.decided or region.outside
+            or set(region.headings) != {*region.decided, column} or len(roles) != len(region.decided)
+            or not _REQUIRED <= roles.keys() <= _REQUIRED | {"counter_account"}
+            or region.headings[roles["balance_before"]] not in table_contracts.BEFORE_HEADERS
+            or not balance_chain.eligible_heading(region.headings[roles["balance"]])
+            or not region.headings[roles["balance"]].isalpha()
+            or region.headings[roles["amount"]] not in {"金额", "交易金额"}
+            or region.headings[roles["trade_time"]] != "交易时间"
+            or region.headings[roles["self_account"]] not in {"本方账号", "交易账号", "账号"}):
+        return None
+    rows = region.rows
+    if (len(rows) < 3 or len(rows) != last - region.header_row
+            or any(row != i for i, row in enumerate(rows, region.header_row + 1))
+            or region.chain or region.segments != 1 or region.doubted or region.timed != len(rows) - 1
+            or not region.steps or set(region.steps.values()) != {"up", "down"}):
+        return None
+    owner = set(region.cells[roles["self_account"]])
+    currency = set(region.cells[roles["currency"]])
+    if (len(owner) != 1 or not (account := next(iter(owner))) or not account.isascii()
+            or not account.isdecimal() or not account.strip("0") or len(currency) != 1
+            or not currency <= table_import._ISO_CURRENCIES):
+        return None
+    # Use exact whole-second wall clocks only. Midnight may be a date
+    # without a time. Ties and mixed clock bases give no order evidence.
+    clocks = region.cells[roles["trade_time"]]
+    if any(not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", stamp or "")
+           or stamp.endswith("00:00:00") or table_import._time(stamp) is None for stamp in clocks):
+        return None
+    order = range(len(rows)) if clocks[0] < clocks[-1] else reversed(range(len(rows)))
+    previous = prior_time = None
+    credits = 0
+    for i in order:
+        if prior_time is not None and clocks[i] <= prior_time:
+            return None
+        money = []
+        for role in ("amount", "balance_before", "balance"):
+            text = region.cells[roles[role]][i]
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text or ""):
+                return None
+            value, error = table_import._money(text, {"factor": 1})
+            if error or value is None:
+                return None
+            money.append(value)
+        amount, before, after = money
+        marker = table_import._enum(region.cells[column][i])
+        if marker not in _WORDS[flag[1]]:
+            return None
+        step = "up" if marker in table_import._IN else "down" if marker in table_import._OUT else None
+        with localcontext() as context:
+            context.prec = 50
+            movement = after - before
+        if (not step or not amount or movement != (amount if step == "up" else amount.copy_negate())
+                or previous is not None and (before != previous or region.steps.get(rows[i]) != step)
+                or previous is None and rows[i] in region.steps):
+            return None
+        credits += step == "up"
+        previous, prior_time = after, clocks[i]
+    return {"rows": len(rows), "segments": 1, "linked_rows": len(rows) - 1,
+            "credits": credits, "debits": len(rows) - credits}
+
+
+def prove(case_id, binding, field, column):
+    """Check the active preview, original bytes, parser readings and physical region."""
+    from .. import import_column_decision, import_ready_evidence, imports
+
     if field not in import_columns.FIELDS:
         raise ValueError("no column proof for this field")
     if type(case_id) is not int or type(column) is not int or column < 1 or not isinstance(binding, dict) \
             or not _BINDING <= binding.keys():
         raise ValueError("a column proof needs a case, a bound table region and a physical column")
     reason = "proof_not_available" if field in _PROVABLE else "not_provable_field"
-    return Proof(NONE, CONFIRM, reason, {}, PROOF_VERSION)
+    pending = Proof(NONE, CONFIRM, reason, {}, PROOF_VERSION)
+    if (field != "direction" or type(binding.get("region_last_row")) is not int
+            or type(binding["header_row"]) is not int or not binding.get("source_sha256")):
+        return pending
+    try:
+        session = imports._session(case_id, binding["import_id"])
+        manifest = import_ready_evidence.require_revision(session, binding["revision"])
+        request = json.loads(session["request_json"])
+        if (session["sha256"] != binding["source_sha256"]
+                or binding["readings"] != (request.get(imports.READINGS_KEY) or {})):
+            raise Stale()
+        members = manifest.get("layout_members", ())
+        if (session["mode"] != "B" or session["suffix"] not in {".csv", ".tsv", ".txt"}
+                or request.get("_table_overrides") or request.get(import_column_decision.KEY)
+                or len(members) != 1 or members[0]["scope"]["header_rows"] != [binding["header_row"]]
+                or members[0]["scope"]["member_path"] != binding["member_path"]
+                or members[0]["scope"]["source_rows"] != binding["region_last_row"]):
+            return pending
+        region = evidence_import._read({**binding, "case_id": case_id, "preview_revision": binding["revision"]})
+        counts = _direction(region, column, binding["region_last_row"])
+        if counts is None:
+            return pending
+        # Cached evidence is keyed by the registered digest. Check that the
+        # original still has those bytes even when the read hit the cache.
+        imports._source(session)
+        import_ready_evidence.require_revision(imports._session(case_id, binding["import_id"]), binding["revision"])
+    except ServiceError:
+        raise Stale() from None
+    except evidence_import.Unavailable as exc:
+        if exc.args == ("stale",):
+            raise Stale() from None
+        raise Unreadable() from None
+    return Proof("balance_sign_agreement", CONFIRM, None, counts, PROOF_VERSION)

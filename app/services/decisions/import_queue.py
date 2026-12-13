@@ -25,7 +25,7 @@ import threading
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, investigate, registry, review
+from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -280,6 +280,7 @@ def plan(case_id, import_id, preview):
         return [], []
     session, manifest, revision, members, regions, unique, open_cells = layout
     profile = imports._table_profile(session)
+    readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     # The member's last original row, where the preview recorded it.
     ends = {}
     for item in manifest.get("layout_members", ()):
@@ -305,7 +306,7 @@ def plan(case_id, import_id, preview):
         columns, sample = _columns(cells, header, unique.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
-                 "sample_rows": sample}
+                 "sample_rows": sample, "readings": readings}
         headings = {column.column: column.heading for column in columns}
         decided = set(unique.get((member, header), {}))
         for field in fields:
@@ -322,6 +323,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
                "question_version": import_columns.MATERIAL_VERSION,
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
                "review": review.binding(runtime(), measured=REVIEW_MEASURED, agree=import_agreement.switch())}
+
+    if field == "direction":
+        binding["proof_version"] = import_proofs.PROOF_VERSION
 
     def evidence():
         if isinstance(asked, str):
@@ -388,6 +392,25 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return decision
         gate = decision.review_gate or decision.gate
         column = decision.payload.get("column") if isinstance(decision.payload, dict) else None
+        if (field == "direction" and gate.passed and column in asked.open_columns
+                and import_proofs.direction_heading(headings[column])):
+            try:
+                proof = import_proofs.prove(int(case_id), {**scope, "import_id": import_id, "revision": revision},
+                                            field, column)
+            except import_proofs.Stale:
+                # Complete rows can be committed while the models run. The
+                # matching receipt still permits a late suggestion, never a
+                # new proof from an expired preview.
+                session = _session_state(case_id, import_id)
+                if (session and session["stage"] != "ready" and session["source_state"] == "retained"
+                        and session["sha256"] == scope["source_sha256"] and _bound_revision(session) == revision):
+                    return decision
+                return "stale"
+            except import_proofs.Unreadable:
+                return "proof_failed"
+            if proof.kind != import_proofs.NONE:
+                decision = replace(decision, payload={**decision.payload, "proof": {
+                    "kind": proof.kind, "version": proof.version, "counts": proof.counts}})
         if field in import_agreement.SHAPED and gate.passed and type(column) is int:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
@@ -425,7 +448,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "heading_sha256": _heading_digest(headings[column]),
             "header_sha256": header,
             "basis": "model_header_choice",
-            "proof": {"kind": "none"} if held else {"kind": import_agreement.PROOF_KIND},
+            "proof": decision.payload.get("proof", {"kind": "none"}) if held else {"kind": import_agreement.PROOF_KIND},
             "admission": "confirm_required" if held else "auto",
             "agreement": {"admitted": held is None, "reason": held},
             "first": [{"model": tag, "choice": decision.first[tag].choice,

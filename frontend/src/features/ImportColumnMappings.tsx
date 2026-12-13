@@ -81,6 +81,14 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const selected = checked.filter(id => suggestions.some(row => row.position === id));
   const pending = (item.columnQuestions ?? []).filter(cell => cell.state !== 'decided' && regions.some(doc => inRegion(doc, cell)));
   const allowConfirm = !disabled && !item.dirty && (item.phase === 'ready' || complete && canApply && !item.job?.withdrawn);
+  // A batch action must never choose between competing suggestions,
+  // include an unnamed column, or silently discard another sheet's selection.
+  const batch = suggestions.length > 1 && !unlabelled.length && !item.columnsPending
+    && selected.length === checked.length && !pending.some(cell => cell.state === 'deciding')
+    && suggestions.every(row => inRegion(row.scope, suggestions[0].scope))
+    && new Set(suggestions.map(row => row.column)).size === suggestions.length
+    && new Set(suggestions.map(row => row.field)).size === suggestions.length
+    && fields.every(row => !row.suggestions.length || row.column.trim());
   const editable = !disabled && !item.dirty && item.phase === 'ready';
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
@@ -120,6 +128,9 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       {!!canReopen && <button type="button" className="ft-text-button" disabled={disabled || !!checked.length}
         onClick={() => void flow?.reviewMapping(item.id)}>重新核对字段</button>}
       {!!item.columnsPending && <span className="ft-column-thinking" role="status"><i aria-hidden="true" />正在智能识别 {item.columnsPending} 个字段</span>}
+      {batch && (!complete || canApply) && <button type="button" className="ft-text-button"
+        disabled={!allowConfirm} onClick={() => void flow?.confirmColumns(item.id, suggestions.map(row => row.position))}>
+        全部确认并预览（{suggestions.length}）</button>}
       {!!suggestions.length && (!complete || canApply) && <button type="button" className="ft-text-button"
         disabled={!allowConfirm || !selected.length} onClick={() => void flow?.confirmColumns(item.id, selected)}>
         {complete ? '确认并预览替换' : '确认所选'}（{selected.length}）</button>}
