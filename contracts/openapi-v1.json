@@ -4441,6 +4441,12 @@
             "title": "Column Questions",
             "type": "integer"
           },
+          "column_review_positions": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Column Review Positions",
+            "type": "integer"
+          },
           "columns": {
             "items": {
               "type": "string"

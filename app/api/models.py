@@ -779,6 +779,8 @@ class ImportPreview(ContractModel):
     # the user's earlier confirmation); left out when 0, as when the models
     # cannot answer now.
     column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
+    # No ready runtime: show pending positions without holding automatic imports.
+    column_review_positions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None

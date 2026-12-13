@@ -285,14 +285,17 @@ def _layout(case_id, import_id, preview):
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
-def plan(case_id, import_id, preview):
+def plan(case_id, import_id, preview, *, layout=None):
     """The physical questions and manual positions of one ready preview."""
     from .. import import_ready_evidence, imports
 
-    layout = _layout(case_id, import_id, preview)
+    if layout is None:
+        layout = _layout(case_id, import_id, preview)
     if layout is None:
         return [], []
     session, manifest, revision, members, regions, reserved, open_cells = layout
+    if not _live(case_id, import_id, revision):
+        return [], []
     profile = imports._table_profile(session)
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     # The member's last original row, where the preview recorded it.
@@ -516,7 +519,7 @@ def _whole_column(case_id, import_id, scope, column):
         return ()
     binding = _region_binding(case_id, import_id, scope)
     try:
-        region = evidence_import._read(binding)
+        region = evidence_import._read(binding, allow_committed=True)
     except evidence_import.Unavailable as refused:
         return None if refused.args[:1] == ("stale",) else ()
     except ValueError:
@@ -565,9 +568,9 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
     return column
 
 
-def enqueue(app, case_id, import_id, preview):
+def enqueue(app, case_id, import_id, preview, *, layout=None):
     """Ask the open columns of one ready preview. Returns how many items were queued."""
-    asks, skipped = plan(case_id, import_id, preview)
+    asks, skipped = plan(case_id, import_id, preview, layout=layout)
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
     runtime = queue._runtime
@@ -597,7 +600,7 @@ def enqueue(app, case_id, import_id, preview):
                            {**scope, "fields": fields}, headings, runtime)
     with _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
-        current = _current(case_id, import_id, revision) is not None
+        current = _live(case_id, import_id, revision)
         if current:
             # An empty plan is meaningful: remembered confirmations can
             # cover all remaining questions before the first poll.
@@ -616,14 +619,25 @@ def enqueue(app, case_id, import_id, preview):
 
 
 def schedule(app, case_id, import_id, preview):
-    """Run `enqueue` off the request: the preview is answered first and a
-    failure here never reaches it. Only the error type is logged."""
-    if not preview.get("ready_evidence"):
-        return None
+    """Freeze the layout now, read the cells and run the queue off the request.
+
+    A commit replaces the ready manifest. The captured layout is used only
+    with the same live, retained preview. Position count is independent of
+    whether the runtime is ready to run either model.
+    """
+    try:
+        layout = _layout(case_id, import_id, preview)
+        if layout is None:
+            _prune(case_id)
+            return 0, False
+        ready = (app.state.model_runtime.status() or {}).get("state") == "ready"
+    except Exception as error:
+        _log.error("import 2+1 layout failed: %s", type(error).__name__)
+        return 0, False
 
     def run():
         try:
-            enqueue(app, case_id, import_id, preview)
+            enqueue(app, case_id, import_id, preview, layout=layout)
         except Exception as error:
             _log.error("import 2+1 enqueue failed: %s", type(error).__name__)
 
@@ -632,7 +646,7 @@ def schedule(app, case_id, import_id, preview):
         _scheduled[:] = [item for item in _scheduled if item.is_alive()]
         _scheduled.append(thread)
     thread.start()
-    return thread
+    return _positions(layout), ready
 
 
 def settle(app, timeout):
@@ -735,22 +749,8 @@ def pending(case_id, import_id, revision):
     return sum(position not in answered for position in positions)
 
 
-def questions(app, case_id, import_id, preview):
-    """Positions to watch, including manual-only fields that get a reason
-    instead of a model call. From the preview alone: no original is read."""
-    from .. import decisions
-
-    runtime = getattr(app.state, "model_runtime", None)
-    if not decisions.runtime_present(app.state) or not preview.get("ready_evidence"):
-        return 0
-    try:
-        if (runtime.status() or {}).get("state") != "ready":
-            return 0
-        layout = _layout(case_id, import_id, preview)
-    except Exception:
-        return 0
-    if layout is None:
-        return 0
+def _positions(layout):
+    """Positions to watch, including manual-only fields."""
     count = 0
     for _key, fields, targets in layout[-1]:
         count += len(RULE_ONLY_FIELDS.intersection(fields))

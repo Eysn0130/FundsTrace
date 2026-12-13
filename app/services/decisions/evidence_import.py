@@ -682,7 +682,7 @@ def _load(session, member_path, header_row, last):
                   doubted=doubted)
 
 
-def _read(binding):
+def _read(binding, *, allow_committed=False):
     """The region a binding names, read whole from the retained original of the bound preview.
 
     The preview revision is checked before and after the read and on every
@@ -704,7 +704,15 @@ def _read(binding):
     def current():
         try:
             session = imports._session(case_id, import_id)
-            import_ready_evidence.require_revision(session, revision)
+            if allow_committed and session["stage"] != "ready":
+                # Only the program's late shape check can read this source.
+                # MCP and the ordinary preview endpoints retain ready-only grants.
+                from . import import_queue
+                if import_queue._bound_revision(session) != revision:
+                    raise Unavailable("stale")
+                imports._source(session)
+            else:
+                import_ready_evidence.require_revision(session, revision)
         except ServiceError:
             raise Unavailable("stale") from None
         if session["sha256"] != digest:

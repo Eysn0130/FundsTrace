@@ -340,3 +340,17 @@ it('places a physical column retry on the original row and stops polling after t
   expect(row(columns[0]).textContent).not.toContain('待核');
   expect(client.commit).not.toHaveBeenCalled();
 });
+
+it('shows a retry for an unavailable runtime without counting model work during upload', async () => {
+  const client = clientFor([{ planned: false, questions: [] }, { planned: true, questions: [
+    { position: 'cell-c2', member_path: 'table.csv', header_row: 1, field: 'C2', column: 2,
+      state: 'undecided', reason_class: 'unfinished', reason: 'model_not_enabled' },
+  ] }]);
+  client.preview = vi.fn(async () => ({ ...preview, column_questions: 0, column_review_positions: 1 }));
+  client.askColumn = vi.fn(async () => ({ queued: true }));
+  show(client);
+  const retry = await screen.findByRole('button', { name: '重新判断第 2 列' }, { timeout: 3000 });
+  expect(retry.closest('tr')).toBe(row(columns[1]));
+  expect(retry.closest('td')?.dataset.reason).toBe('model_not_enabled');
+  expect(screen.queryByText(/正在智能识别/)).toBeNull();
+});

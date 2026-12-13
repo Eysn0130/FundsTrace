@@ -365,8 +365,8 @@ def _ask_columns(request, value):
     if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
         from app.services.decisions import import_queue
 
-        value["column_questions"] = import_queue.questions(request.app, value["case_id"], value["import_id"], value)
-        import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
+        count, ready = import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
+        value["column_questions" if ready else "column_review_positions"] = count
     return value
 
 

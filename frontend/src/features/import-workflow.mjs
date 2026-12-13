@@ -83,7 +83,7 @@ export function createImportWorkflow(options) {
     update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined, ...clearedColumns });
     // The public mapping evidence does not contain a receipt ID. A previously
     // agreed column can still be withdrawn when there are no new questions.
-    if (value.column_questions || value.table_summary?.mapping_evidence?.some(row => row.basis === 'model_agreed')) {
+    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(row => row.basis === 'model_agreed')) {
       void watchColumns(item);
     }
   }
@@ -123,6 +123,7 @@ export function createImportWorkflow(options) {
         const planned = new Set(questions.map(cell => cell.position));
         for (const row of decisions) if (row.status === 'suggested') planned.add(row.position);
         const unplanned = !response.planned && !expired && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
+        const waitingForPlan = !expired && item.preview?.column_review_positions && !response.planned;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         if (suggested) item.autoHeld = item.autoSubmit = false;
@@ -130,7 +131,7 @@ export function createImportWorkflow(options) {
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions, columnsPending: pending, columnError: '' });
         if (item.autoSubmit) void drain();
-        if (!pending) return;
+        if (!pending && !waitingForPlan) return;
       }
     } catch (failure) {
       if (!valid()) return;

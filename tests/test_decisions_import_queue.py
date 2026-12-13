@@ -460,9 +460,9 @@ def test_the_whole_column_is_read_back_outside_the_adoption_lock(client, make_ca
     rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
     depths, read = [], evidence_import._read
 
-    def watched(binding):
+    def watched(binding, **options):
         depths.append(getattr(db._transaction_state, "depth", 0))
-        return read(binding)
+        return read(binding, **options)
 
     monkeypatch.setattr(evidence_import, "_read", watched)
     case = make_case()
@@ -481,7 +481,7 @@ def test_a_column_that_cannot_be_read_whole_is_not_offered(client, make_case, mo
     _, rule = models
     rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
 
-    def refused(binding):
+    def refused(binding, **options):
         raise evidence_import.Unavailable(refusal)
 
     monkeypatch.setattr(evidence_import, "_read", refused)

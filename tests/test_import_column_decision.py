@@ -397,6 +397,7 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
+    assert view["column_review_positions"] == 2
 
 
 def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):

@@ -261,3 +261,65 @@ def test_user_rechecks_a_completed_query_without_fabricating_a_model_suggestion(
     assert sorted((r["amount"], r["payer_name"], r["payee_name"]) for r in facts) == [
         ("10.01", "合成甲", "合成乙"), ("17.39", "合成乙", "合成甲")]
     assert client.post(url, json=body).status_code == 404
+
+
+def test_commit_before_question_planning_preserves_only_the_frozen_preview(client, make_case, models, monkeypatch):
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", .97)})
+    started, proceed = threading.Event(), threading.Event()
+    plan = import_queue.plan
+
+    def delayed(*args, **kwargs):
+        started.set()
+        assert proceed.wait(20)
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(import_queue, "plan", delayed)
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION)
+    try:
+        assert started.wait(5)
+        assert view["column_questions"] == 2
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+    finally:
+        proceed.set()
+    assert import_queue.settle(client.app, 20)
+    progress = staged(client, case, view).raise_for_status().json()
+    assert progress["planned"] and progress["pending"] == 0
+    assert len(progress["questions"]) == 2 and len(seen) == 4
+    [answer] = progress["decisions"]
+    assert answer["column"] == 3 and answer["status"] == "suggested"
+    assert answer["admission"] == "confirm_required"
+
+
+def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(client, make_case, models):
+    from app.services.decisions import evidence_import
+    import pytest
+
+    started, release = threading.Event(), threading.Event()
+    answer = by_field({COUNTER_ACCOUNT: ("C5", .99)})
+
+    def late(role, text):
+        started.set()
+        assert release.wait(20)
+        return answer(role, text)
+
+    models[1]["answer"] = late
+    case = make_case()
+    view = preview(client, case, OPEN_ACCOUNTS)
+    try:
+        assert started.wait(5)
+        job = complete(client, case, view, ready=True)
+        assert job["stage"] == "done"
+    finally:
+        release.set()
+    assert import_queue.settle(client.app, 20)
+    [row] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (row["column"], row["field"], row["admission"]) == (5, "counter_account", "confirm_required")
+    binding = import_queue._region_binding(case, view["import_id"], row["scope"])
+    with pytest.raises(evidence_import.Unavailable, match="stale"):
+        evidence_import._read(binding)
+    assert import_queue._whole_column(case, view["import_id"], row["scope"], 5)
+    client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert import_queue._whole_column(case, view["import_id"], row["scope"], 5) is None
