@@ -20,7 +20,8 @@ def first(one, two):
     ((("C3", 0.9), ("C5", 0.9)), True),      # a decidable split
     ((("C3", 0.9), ("NONE", 0.9)), True),    # one grounded, one pending
     ((("C3", 0.5), ("NONE", 0.9)), True),    # disagreement even without a confident proposal
-    ((("NONE", 0.9), ("NONE", 0.9)), False),  # both abstain
+    ((("NONE", 0.9), ("NONE", 0.9)), False),  # both confidently abstain
+    ((("NONE", 0.6), ("NONE", 0.9)), True),   # a weak agreement still needs review
     ((("C3", 0.5), ("C3", 0.6)), True),      # weak agreement
     ((("C3", 0.99), ("C3", 0.75)), False),
     ((("C3", 0.52), ("C3", 0.98)), True),

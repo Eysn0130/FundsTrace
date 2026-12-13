@@ -49,8 +49,10 @@ def _grounded(answer, threshold, abstain):
 
 
 def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = ()) -> bool:
-    """Review disagreements and weak agreements. A malformed first round
-    must be retried, and two explicit abstentions made no joint claim."""
+    """Review disagreements and weak agreements, including a weak
+    decision to abstain. Malformed replies stay on the retry path."""
+    if gate.reason == "first_abstained":
+        return any(answer.confidence < threshold for answer in first.values())
     return gate.reason in {"first_disagree", "confidence_below_gate"}
 
 
