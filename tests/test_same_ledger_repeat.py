@@ -1229,3 +1229,39 @@ def test_edge_witnesses_never_guess_a_missing_offset(client, make_case, clock, f
     _, receipt = _upload(client, cid, "SYN-zone.csv", _file(debit, debit, after, other))
     assert (receipt["ok"], receipt["rows_dup"]) == ((3, 1) if fold else (4, 0))
     assert _paid(client, cid) == ((3, "250.00", []) if fold else (4, "350.00", []))
+
+
+def test_revert_does_not_add_another_canvases_copy_of_a_folded_flow(client, make_case, monkeypatch):
+    from app.services import import_posting_overlap, upgrade_reread
+    from test_cross_source_support import cold_reopen
+    cid = make_case("SYN keep per-canvas references")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_same_ledger_repeats", lambda *args, **kwargs: None)
+        _upload(client, cid, "SYN-book.csv", TWICE)
+    a, b = [row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=100 order by id", [cid])]
+    expected = {}
+    for name, ids, tracked in (("first", [a], True), ("second", [b], True), ("both", [a, b], True),
+                               ("snapshot", [b], False)):
+        body = {"case_id": cid, "name": "SYN " + name,
+                "snapshot": {"nodes": [], "edges": [{"data": {"ids": list(map(str, ids))}}]}}
+        if tracked:
+            body["flow_ids"] = ids
+        canvas = client.post("/api/canvases/" + ("from-flows" if tracked else "save"),
+                             json=body).raise_for_status().json()["canvas_id"]
+        expected[canvas] = (list(map(str, ids)), ids if tracked else [])
+
+    def contents(canvas):
+        saved = client.get(f"/api/canvases/{canvas}", params={"case_id": cid}).raise_for_status().json()
+        rows = db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
+                        [cid, canvas])
+        return saved["snapshot"]["edges"][0]["data"]["ids"], [row["flow_id"] for row in rows]
+
+    assert {c: contents(c) for c in expected} == expected
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread.run_pending()
+    assert client.get(f"/api/v1/cases/{cid}/reread").json()["state"] == "current"
+    assert all(len(contents(c)[0]) == 1 for c in expected)
+    cold_reopen(db)
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    cold_reopen(db)
+    assert {c: contents(c) for c in expected} == expected

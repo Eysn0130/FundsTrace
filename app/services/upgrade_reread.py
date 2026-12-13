@@ -744,7 +744,22 @@ def _quoted(path):
 def _snapshot(case_id, directory):
     """The case's revision tables as Parquet files, with a manifest of their digests."""
     directory.mkdir(parents=True, exist_ok=False)
-    manifest = {"case_id": case_id, "tables": {}}
+    # The same folded ID on two canvases may have come from different
+    # selections. Track the IDs referenced by the layout separately from
+    # tracked_flows: a saved snapshot need not have tracked its edges.
+    refs = {}
+    for canvas in db.q_raw("select id,snapshot from canvases where case_id=? and snapshot is not null", [case_id]):
+        try:
+            value = json.loads(canvas["snapshot"])
+        except ValueError:
+            continue
+        ids = set()
+        for edge in value.get("edges", ()) if isinstance(value, dict) else ():
+            data = edge.get("data") if isinstance(edge, dict) else None
+            if isinstance(data, dict) and isinstance(data.get("ids"), list):
+                ids.update(int(item) for item in data["ids"] if str(item).isdigit())
+        refs[str(canvas["id"])] = sorted(ids)
+    manifest = {"case_id": case_id, "tables": {}, "canvas_refs": refs}
     for table in [*_case_tables(), "tracked_flows"]:
         path = directory / f"{table}.parquet"
         # Bounded row groups: within the re-read's transaction a million source
@@ -756,7 +771,7 @@ def _snapshot(case_id, directory):
     return manifest
 
 
-def _remap_canvases(case_id, pairs):
+def _remap_canvases(case_id, pairs, *, previous=None):
     """Canvas snapshot edges name flows: those of re-read rows follow them (``pairs``: old -> new)."""
     canvases = db.q_raw("select id,snapshot from canvases where case_id=? and snapshot is not null", [case_id])
     named = set()
@@ -777,6 +792,7 @@ def _remap_canvases(case_id, pairs):
     # every successor, independent of SQL traversal and bucket order.
     mapping = pairs(sorted(named))
     for canvas_id, value in values.items():
+        original = set(previous.get(str(canvas_id), ())) if previous is not None else None
         changed = False
         for edge in value.get("edges", ()) if isinstance(value, dict) else ():
             data = edge.get("data") if isinstance(edge, dict) else None
@@ -788,7 +804,12 @@ def _remap_canvases(case_id, pairs):
                     if not str(item).isdigit():
                         ids.append(item)
                         continue
-                    for target in mapping.get(int(item), (int(item),)):
+                    targets = mapping.get(int(item), (int(item),))
+                    if original is not None and len(targets) > 1:
+                        # A single ID restored to a different canvas must
+                        # never expand this canvas's original selection.
+                        targets = [target for target in targets if target in original]
+                    for target in targets:
                         if target not in seen:
                             ids.append(type(item)(target))
                             seen.add(target)
@@ -1569,33 +1590,25 @@ def revert(case_id):
             if _file_digest(directory / f"{table}.parquet") != entry["sha256"]:
                 raise ServiceError(409, "reread_revert_unavailable", "上一修订的快照已损坏，不能退回")
         mapping = _quoted(directory / (row.get("mapping_file") or "mapping.parquet"))
-        db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
-             [case_id])
-        # A failure leaves reread_tracked to the rollback's cleanup (_rolled_back_cleanly):
-        # dropping it inside an aborted transaction would hide the error that ended the write.
         for table in manifest["tables"]:
             if table == "tracked_flows":
                 continue
             db.x(f'delete from "{table}" where case_id=?', [case_id])
             db.con().execute(f'insert into "{table}" by name select * from read_parquet({_quoted(directory / (table + ".parquet"))})')
-        # Canvas references: the snapshot's, and those added since on the restored flows;
-        # never onto a canvas deleted since. The layout itself stays.
+        # _blocked already verified that tracked membership has not
+        # changed since re-reading. Restore the original set per canvas.
+        # Reversing the current IDs as well would add every predecessor
+        # of a fold even when this canvas only ever tracked one.
         db.x("delete from tracked_flows where case_id=?", [case_id])
         db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
             select ?, t.flow_id, t.canvas_id, t.tracked_at from read_parquet({_quoted(directory / 'tracked_flows.parquet')}) t
             where exists (select 1 from flows f where f.case_id=? and f.id=t.flow_id)
               and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
              [case_id, case_id, case_id])
-        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
-            select ?, coalesce(m.old_id, t.flow_id), t.canvas_id, t.tracked_at
-            from reread_tracked t left join read_parquet({mapping}) m on m.new_id=t.flow_id
-            where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.old_id, t.flow_id))
-              and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
-             [case_id, case_id, case_id])
         _remap_canvases(case_id, lambda ids: {row["new_id"]: row["predecessors"] for row in db.q_raw(
             f"""select new_id,list(distinct old_id order by old_id) predecessors from read_parquet({mapping})
-                where new_id in (select unnest(?::bigint[])) group by new_id""", [ids])})
-        db.con().execute("drop table if exists reread_tracked")
+                where new_id in (select unnest(?::bigint[])) group by new_id""", [ids])},
+            previous=manifest.get("canvas_refs"))
         summary = json.loads(row["summary_json"])
         for session in db.q_raw("select import_id,request_json from import_sessions where case_id=? and import_id in "
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
