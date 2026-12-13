@@ -989,6 +989,11 @@ def _large(case_id):
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
 
 
+def _memory_failure(row):
+    # The failed receipt survives the user's request to retry (state pending).
+    return json.loads(row.get("summary_json") or "{}").get("error") in ("MemoryError", "OutOfMemoryException")
+
+
 def reread_case(case_id):
     """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
 
@@ -1022,7 +1027,10 @@ def reread_case(case_id):
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
     prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
-    budget = [_PARSED_RECORDS]
+    # Retry under the same memory cap. Keep just the plan being written and
+    # avoid parallel query buffers, still committing all originals together.
+    low_memory = previous.get("state") in ("pending", "waiting", "failed") and _memory_failure(previous)
+    budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
             try:
@@ -1041,7 +1049,8 @@ def reread_case(case_id):
                 _set(case_id, staging_dir=str(staging))
         # The write keeps the case's new and withdrawn rows in one transaction: it runs under
         # the memory headroom (db.memory_headroom), reset whichever way it ends.
-        with db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(), db.import_transaction():
+        with (db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(),
+              db.import_transaction(single_thread=low_memory)):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
@@ -1388,6 +1397,8 @@ def status(case_id):
         blocked = _blocked(case_id, row) if state == "current" else None
         review = _still_to_review(case_id, row)
         message = _message(summary) if summary else _state_message(state)
+        if state == "failed" and _memory_failure(row):
+            message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
         if state == "review" and not review:
             message = REVIEWED  # the user went through every original the write held

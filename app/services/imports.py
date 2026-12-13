@@ -3623,6 +3623,10 @@ def _run(import_id, prepared=None):
             _unreported.pop(import_id, None)
         completing.close()
     except Exception as error:
+        # Only an upgrade re-read runs this job inside another transaction.
+        # Let its owner roll back and record the reason before issuing more SQL.
+        if getattr(db._transaction_state, "depth", 0) and isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)):
+            raise
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         diagnostics.record("import_failed", error=error, import_id=import_id, code=code)

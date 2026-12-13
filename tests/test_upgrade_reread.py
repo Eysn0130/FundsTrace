@@ -18,6 +18,7 @@ from pathlib import Path
 import threading
 import time
 
+import duckdb
 import pytest
 
 from app import table_amount_sign, table_import
@@ -1991,3 +1992,45 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
         join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
     assert {item["source_id"]: json.loads(item["readings_json"]) for item in restored} == {
         source: result["readings"] for source, result in originals.values()}
+
+
+@pytest.mark.parametrize("failure", [MemoryError, duckdb.OutOfMemoryException])
+@pytest.mark.parametrize("nested", [False, True], ids=["follow", "nested-import"])
+def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
+        client, database, old_case, monkeypatch, failure, nested):
+    cid = old_case
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    database.x("set threads=3")
+    prepare = upgrade_reread._prepare
+    owner, operation = (imports, "_bind_table_plan") if nested else (upgrade_reread, "_follow")
+    original = getattr(owner, operation)
+    prepared, threads = [], []
+
+    def observe_prepare(*args):
+        result = prepare(*args)
+        prepared.append(result[1] is not None)
+        return result
+
+    def limited(*args, **kwargs):
+        if not nested or kwargs.get("commit"):
+            threads.append(database.q_raw("select current_setting('threads') n")[0]["n"])
+            if threads[-1] > 1:
+                raise failure("synthetic memory pressure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(upgrade_reread, "_prepare", observe_prepare)
+    monkeypatch.setattr(owner, operation, limited)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    failed = status(client, cid)
+    assert failed["state"] == "failed" and "内存不足" in failed["message"]
+    assert failed["summary"] is None and facts(database, cid) == before
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
+    upgrade_reread.wait_idle(30)
+    assert status(client, cid)["state"] == "current"
+    assert prepared == [True, False] and threads == [3, 1]
+    assert database.q_raw("select current_setting('threads') n") == [{"n": 3}]
+    assert counted(client, cid) == (3, "150.00")
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert facts(database, cid) == before

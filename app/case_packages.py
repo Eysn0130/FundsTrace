@@ -2271,9 +2271,7 @@ def _validate_package(content, directory):
         _invalid(f"ZIP 或元数据损坏（{type(exc).__name__}）")
 
     try:
-        with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB",
-                                   "temp_directory": str(directory / "validation-spill"),
-                                   "max_temp_directory_size": "2GiB"}) as check:
+        with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB", "temp_directory": ""}) as check:
             rows = sum(_parquet_row_count(check, path) for path in paths.values())
             if rows > MAX_PACKAGE_ROWS:
                 _invalid("Parquet 总行数超出处理范围")
@@ -2293,7 +2291,23 @@ def _validate_package(content, directory):
                         if check.execute(f"select 1 from read_parquet(?) where {field} is null or not regexp_full_match(cast({field} as varchar),'[0-9]+') limit 1", [str(path)]).fetchone():
                             _invalid(f"{table} 整数字段无效")
                 casts = ",".join(f"cast(\"{c}\" as {_TYPES.get(c, 'varchar')}) as \"{c}\"" for c in cols)
-                check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
+                if table == "flows" and meta["format"] != 7:
+                    for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
+                        casts += f",cast(null as {_TYPES.get(field, 'varchar')}) as {field}"
+                if table == "canvases":
+                    # Snapshots are rewritten after validation. Other members are immutable.
+                    check.execute(f"create table canvases as select {casts} from read_parquet(?)", [str(path)])
+                else:
+                    # Stream the typed member into the private canonical file once. Validate
+                    # and restore exactly those bytes, without retaining all journals in RAM.
+                    normalized = directory / f"validated-{table}.parquet"
+                    if hasattr(check, "complete"):
+                        check.complete()
+                    member = check.sql(f"select {casts} from read_parquet(?)", params=[str(path)])
+                    # A default row group of wide journal strings can exceed the whole budget.
+                    member.write_parquet(str(normalized), row_group_size=2048)
+                    check.read_parquet(str(normalized)).create_view(table)
+                    paths[table] = normalized
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
                     from .importer import valid_readings
                     for (value,) in check.execute(
@@ -2305,9 +2319,6 @@ def _validate_package(content, directory):
                         if not valid_readings(readings):
                             _invalid("来源读法版本无效")
                 if table == "flows":
-                    if meta["format"] != 7:
-                        for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
-                            check.execute(f"alter table flows add column {field} {_TYPES.get(field, 'varchar')}")
                     from . import import_validation
                     for row in _query_package_rows(check, "select * from flows where trade_time_utc is not null or trade_time_original is not null or trade_time_offset is not null"):
                         try:
@@ -2652,11 +2663,12 @@ def _validate_package(content, directory):
                     referenced.add(name)
             if referenced != set(photos):
                 _invalid("照片文件与账号照片记录不一致")
-            # Import only the checked values; no later parse can bypass validation.
-            for table in paths:
-                path = directory / f"validated-{table}.parquet"
-                check.table(table).write_parquet(str(path))
-                paths[table] = path
+            if "canvases" in paths:
+                path = directory / "validated-canvases.parquet"
+                check.table("canvases").write_parquet(str(path))
+                paths["canvases"] = path
+    except duckdb.OutOfMemoryException:
+        _invalid("校验内存不足，未写入案件")
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
     return meta["name"].strip(), paths, photos, material_groups

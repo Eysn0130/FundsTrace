@@ -24,7 +24,8 @@ _read_admission = threading.RLock()
 def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
-    return duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0"})
+    # Disable overflow before WAL recovery as well as before normal writes.
+    return duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
 
 
 def in_read_snapshot():
@@ -223,7 +224,7 @@ def memory_headroom(reason: str):
 
 
 @contextmanager
-def import_transaction():
+def import_transaction(*, single_thread=False):
     """Keep import joins in their declared order while new rows lack statistics.
 
     The outer operation owns the connection through commit/rollback and restores
@@ -238,21 +239,27 @@ def import_transaction():
                 yield c
             return
         c = con()
-        # DuckDB's optimizer set is global to the instance. Mutate it only
-        # between complete private-reader lifetimes, not during optimization.
+        # Both settings are global to the instance. Mutate them only between
+        # complete private-reader lifetimes, not during optimization.
         with _read_admission:
-            previous = c.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+            previous, threads = c.execute(
+                "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             disabled = [value for value in previous.split(",") if value]
             for name in ("join_order", "build_side_probe_side"):
                 if name not in disabled:
                     disabled.append(name)
             c.execute("set disabled_optimizers=?", [",".join(disabled)])
         try:
+            if single_thread and threads > 1:
+                with _read_admission:
+                    c.execute("set threads=1")
             with transaction() as c:
                 yield c
         finally:
             with _read_admission:
                 c.execute("set disabled_optimizers=?", [previous])
+                if single_thread and threads > 1:
+                    c.execute("set threads=?", [threads])
 
 
 @contextmanager
@@ -982,10 +989,6 @@ def con():
         if _con is None:
             candidate = _connect(DB_PATH)
             try:
-                # Pending journal rows must never pass through the spill path.
-                # Fail the transaction on pressure instead. The setting belongs
-                # to the case instance and is inherited by private snapshots.
-                candidate.execute("set temp_directory=''")
                 # Bound per-thread analytical buffers on interactive desktops.
                 # Set the shared instance once, before publishing any reader;
                 # preserve lower engine settings instead of raising them.
