@@ -42,9 +42,9 @@ if os.environ['CRASH_PHASE']=='after_data_commit':
     db.con().execute("set checkpoint_threshold='1KB'")
     real_transaction=db.import_transaction
     @contextmanager
-    def exit_after_commit():
+    def exit_after_commit(*, single_thread=False):
         outermost=not getattr(db._transaction_state,'depth',0)
-        with real_transaction() as c:
+        with real_transaction(single_thread=single_thread) as c:
             yield c
             if outermost:
                 stage=c.execute('select stage from import_sessions where import_id=?',[preview['import_id']]).fetchone()[0]
