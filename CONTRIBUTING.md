@@ -38,7 +38,7 @@ uv pip sync requirements-dev.lock
 
 Windows 使用 `.venv\Scripts\python scripts\test.py`。入口强制使用临时目录、合成交易、合成许可和进程内 API 客户端，不读取已有服务地址；每个测试使用独立 DuckDB。不要复用原目录的 `dbg_*`、`patch_*` 或恢复脚本。
 
-正式业务验收与上述测试分开。由获授权的验收人员在本机或指定的无影云 Windows 主机，用隔离副本全量核验真实流水，以管理员模板的原始表头和独立真值为主。其他模板与合成样例用于补充。FundsTrace Agent Harness 使用真实问题和真值核对，模型在验收主机本地运行。公开记录只保留必要的环境、摘要和计数。详见 [AGENTS.md](AGENTS.md) 的验证与交付规则。
+正式业务验收与上述测试分开。由获授权的验收人员在本机或逐台明确授权的 Windows 云验收主机，用隔离副本全量核验真实流水，以管理员模板的原始表头和独立真值为主。其他模板与合成样例用于补充。FundsTrace Agent Harness 使用真实问题和真值核对，模型在验收主机本地运行。公开记录只保留必要的环境、摘要和计数。详见 [AGENTS.md](AGENTS.md) 的验证与交付规则。
 
 前端版本锁在 `frontend/package-lock.json`。`frontend/.npmrc` 固定安装选项并禁用依赖安装脚本，当前构建不依赖安装后脚本，无需改变全局 npm 配置。
 

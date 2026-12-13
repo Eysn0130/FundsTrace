@@ -7,4 +7,4 @@
 - 日常 `npm --prefix desktop test`，源码合成 GUI 为 `npm --prefix desktop run synthetic`；NPM 包安装与 Electron 二进制可用是两份证据。原生 backend 用 Python 3.11／requirements-desktop.lock，Windows x64 按 scripts/build-windows.ps1（PowerShell 7）与 `docs/desktop-delivery.md` 核实际资源；macOS backend 不标成 Windows。
 - 宿主改动联查 Main／权限／下载／更新测试；sidecar／资源改动联查后端资源检查、构建配置及清单。安装／升级／卸载／更新安装链或装载契约变化补目标系统安装入口；只改提示／状态按受影响源码和实际用户流验证，不默认打包。记录候选、版本、资源身份及未验范围，synthetic、包内 smoke、静默安装与 Windows GUI／DPI／系统保存／恢复分别报告，发行权限沿根规则及 CONTRIBUTING。
 
-- 安装版正式业务验收遵循根规则。在指定的无影云 Windows 验收主机上用获准的真实流水和管理员模板走普通安装入口，核对导入、同笔、追踪、画布和 Agent Harness 的实际结果。保持原件和真值隔离，记录候选及安装包摘要。开发态 synthetic 和 CI 合成样例仅用于工程回归。
+- 安装版正式业务验收遵循根规则。在逐台明确授权的 Windows 云验收主机上用获准的真实流水和管理员模板走普通安装入口，核对导入、同笔、追踪、画布和 Agent Harness 的实际结果。保持原件和真值隔离，记录候选及安装包摘要。开发态 synthetic 和 CI 合成样例仅用于工程回归。
