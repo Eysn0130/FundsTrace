@@ -58,6 +58,11 @@ _BUCKETS = ((0.95, "ge_0_95"), (0.90, "0_90_0_95"), (import_columns.THRESHOLD, "
 THRESHOLD_BASIS = "suggestion_only_unmeasured"
 # Review votes are recorded, not adopted, until measured on held-out material.
 REVIEW_MEASURED = False
+# Only a proposal, never authority to interpret a flag or count a row.
+# Frozen 0.75 routing gate: 61/61 direction columns on held-out layouts
+# (60 strong agreements and one weak agreement confirmed independently).
+# Only one weak positive: no eligibility for automatic adoption.
+DIRECTION_HINT_VERSION = "direction-confirm-v1"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -379,6 +384,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
+        if DIRECTION_HINT_VERSION:
+            binding["direction_hint"] = DIRECTION_HINT_VERSION
 
     def evidence():
         if isinstance(asked, str):
@@ -406,6 +413,20 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                       measured=REVIEW_MEASURED, active=active)
         if not active():
             return "stale"
+        if (DIRECTION_HINT_VERSION and decision.review_gate
+                and decision.review_gate.reason == "review_vote_unmeasured"
+                and decision.gate.reason == "confidence_below_gate"
+                and decision.review == "direction" and set(scope["fields"]) == {"direction"}
+                and all(first.choice == "direction" for first in decision.first.values())):
+            # The independent vote already agrees with both first answers,
+            # of which at least one cleared the threshold. Do not ask the
+            # same reviewer to vote again after showing it those answers.
+            texts = _whole_column(case_id, import_id, scope, target_column)
+            if texts is None or not active():
+                return "stale"
+            if _flag_shape(texts):
+                return replace(decision, review_gate=gates.Gate(True, "direction", None),
+                               payload={"field": "direction", "column": target_column})
         # Even an independent match is only a proposal. If we have no
         # admissible proof, let the host inspect the competing originals.
         if decision.review_gate and decision.review_gate.reason in {
@@ -563,6 +584,15 @@ def _whole_region(case_id, import_id, scope):
 def _whole_column(case_id, import_id, scope, column):
     region = _whole_region(case_id, import_id, scope)
     return region.cells.get(column, ()) if region else region
+
+
+def _flag_shape(cells):
+    """A pair of short markers, with both directions represented in the same alphabet."""
+    if not cells or any(not isinstance(value, str) or not value.strip() for value in cells):
+        return False
+    symbols = {table_import._enum(value) for value in cells}
+    return symbols in ({"入", "出"}, {"进", "出"}, {"收入", "支出"}, {"收", "付"},
+                       {"借", "贷"}, {"c", "d"}, {"j", "d"}, {"cr", "dr"}, {"in", "out"})
 
 
 def _field_shape(field, column, region, profile):

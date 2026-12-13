@@ -251,7 +251,9 @@ def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, m
     ((("direction", 0.46), ("NEW", 0.67)), "review_disagree"),
 ])
 def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
-        client, make_case, runtime, firsts, expected):
+        client, make_case, runtime, firsts, expected, monkeypatch):
+    # An unmeasured question still cannot stage even three matching answers.
+    monkeypatch.setattr(import_queue, "DIRECTION_HINT_VERSION", None)
     provider = Answers(dict(zip(gates.FIRST, firsts)), {"choice": "direction"})
     runtime(provider)
     cid = make_case()
@@ -269,3 +271,24 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert json.loads(receipt["counts_json"])["review_tool_calls"] == 2
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
+
+@pytest.mark.parametrize("tail,allowed", [("D", True), ("J", True), ("20260821", False), ("", False)])
+def test_only_the_whole_marker_column_can_be_suggested_after_a_weak_match(
+        client, make_case, runtime, tail, allowed):
+    provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    raw = NO_DIRECTION.replace(b"4.00,D,", f"4.00,{tail},".encode())
+    view = preview(client, case, raw)
+    assert import_queue.settle(client.app, 15)
+    result = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                        params={"revision": view["ready_evidence"]["revision"]}).raise_for_status().json()
+    if allowed:
+        [proposal] = result["decisions"]
+        assert (proposal["field"], proposal["column"], proposal["admission"]) == ("direction", 3, "confirm_required")
+        assert len(provider.prompts) == 1 and provider.prompts[0][4] is None
+        assert direction_attempt(case)[:2] == ("suggested", None)
+    else:
+        assert not result["decisions"]
+    assert "direction" not in view["mapping"]
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])
