@@ -30,7 +30,8 @@ import zipfile
 from .importer import FIELD_SYNONYMS, READING_SYNONYMS, _row_key
 from . import money
 from .table_mapping import (
-    ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, counter_instrument_role, document_number_header, identity_field,
+    ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
+    counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
@@ -7100,6 +7101,108 @@ def _coded_bank_csv_columns(headers, candidates):
                 item["required_source_currency"] = True
 
 
+def _holder_name_column(headers, candidates, profile, region_rows):
+    """Read a literal holder name only after the independent ledger roles are fixed."""
+    if (candidates.get("self_name") or any(candidates.get(field) for field in (
+            "payer_account", "payee_account", "payer_name", "payee_name", "income_amt", "expense_amt"))
+            or any(len(candidates.get(field, ())) != 1 for field in ("trade_time", "amount", "direction"))
+            or not (candidates.get("counter_account") or candidates.get("counter_card"))):
+        return
+    names = [unicodedata.normalize("NFKC", _text(_header_value(cell, profile))) for cell in headers]
+    direct = [i for i, name in enumerate(names) if name in OWN_HOLDER_NAMES]
+    query = [i for i, name in enumerate(names) if name in QUERY_NAME_HEADERS]
+    if len(direct or query) != 1 or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names):
+        return
+    [index] = direct or query
+    # The owner has to come from this region's own account or card, not a
+    # query, an unqualified number, the file name or another table.
+    own = [item["index"] for field in ("self_account", "self_card") for item in candidates.get(field, ())
+           if _IDENTITY_TIERS.get(names[item["index"]], (None, None))[1] == 1]
+    if not own:
+        return
+    proof = {}
+    if not direct:
+        # Only an explicit account-name title can be linked by the two account
+        # columns. Repeating a query subject or a document number proves nothing.
+        accounts = [i for i in own if _IDENTITY_TIERS[names[i]][0] == "account"]
+        queried = [i for i, name in enumerate(names) if name in {"查询账号", "查询帐号"}]
+        if (names[index] not in QUERY_ACCOUNT_NAMES or len(accounts) != 1 or len(queried) != 1
+                or not _STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)
+                or not {"证件号码(查询条件)", "查询反馈结果"}.intersection(names)
+                or any(name and _norm(name) not in _QUERY_TEMPLATE_NAMES and name not in QUERY_ACCOUNT_NAMES
+                       for name in names)):
+            return
+        account, source = accounts[0], queried[0]
+        proof = {"query_account_column": source + 1, "own_account_column": account + 1}
+        extras = [i for i, name in enumerate(names) if not name or "商户" in name or "终端" in name]
+        others = [i for i, name in enumerate(names) if name in _STRICT_COUNTER_ACCOUNT_HEADINGS]
+        cards = [i for i in own if _IDENTITY_TIERS[names[i]][0] == "card"]
+        query_cards = [i for i, name in enumerate(names) if name == "查询卡号"]
+        if len(cards) > 1 or len(query_cards) > 1:
+            return
+    clock, amount, direction = (candidates[field][0] for field in ("trade_time", "amount", "direction"))
+    rows, first = region_rows
+    seen, holder = 0, None
+    for position in range(first, len(rows)):
+        row = rows[position]
+        if not row or not any(_text(cell) for cell in row):
+            continue
+        if _time(_value(row, clock)) is None:
+            if _later_header(row, candidates, profile):
+                break
+            if _closing_note(row) is not None:
+                continue
+            return
+        if (len(row) != len(headers) or _money(_value(row, amount), amount)[0] is None
+                or not _ordinary_value("direction", names[direction["index"]], _value(row, direction))):
+            return
+        if direct and not _text(row[index]):
+            continue
+        name = _ordinary_value("self_name", names[index], _literal_tier_cell(row[index]))
+        if not name or _endpoint_state(name) != "原报实值" or name in {"不详", "未提供", "未填写"}:
+            return
+        if direct:
+            if not any(_ordinary_value("self_account", names[i], _literal_tier_cell(row[i])) for i in own):
+                return
+        else:
+            number = _literal_tier_cell(row[account])
+            if (type(number) is not str or not number.isascii() or not number.isdigit()
+                    or not _ordinary_value("self_account", names[account], number)
+                    or number != _literal_tier_cell(row[source]) or any(_cell_present(row[i]) for i in extras)
+                    or not any(_ordinary_value("counter_account", names[i], _literal_tier_cell(row[i])) for i in others)
+                    or holder is not None and holder != (number, name)):
+                return
+            if query_cards and _cell_present(row[query_cards[0]]) and (
+                    not cards or not _ordinary_value("self_card", names[cards[0]], _literal_tier_cell(row[cards[0]]))
+                    or _literal_tier_cell(row[query_cards[0]]) != _literal_tier_cell(row[cards[0]])):
+                return
+            holder = (number, name)
+        seen += 1
+    if seen >= (1 if direct else 2):
+        candidates["self_name"] = [{"index": index, "source_name": _text(headers[index]), "literal_holder_name": True,
+                                    "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+                                    "basis": "reported_holder_name" if direct else "matched_query_account_name",
+                                    **proof}]
+
+
+def _pending_query_names(document, headers, candidates, profile, header_row, *, manual_choice=False):
+    if (not table_structure_reading.holder_names() or profile not in READING_PROFILES or not header_row
+            or candidates.get("self_name") or not candidates.get("direction") or _shape(candidates, profile) != "B"
+            or not (candidates.get("counter_account") or candidates.get("counter_card"))):
+        return
+    cells = [{"row": header_row, "column": index + 1, "value": _text(header)} for index, header in enumerate(headers)
+             if unicodedata.normalize("NFKC", _text(_header_value(header, profile))) in QUERY_NAME_HEADERS]
+    if cells:
+        # The ordinary mapping selector cannot override a uniform transaction
+        # contract, nor can it express a choice local to one archive member.
+        fixed_owner = any(item.get("contract_owner") for field in ("self_account", "self_card")
+                          for item in candidates.get(field, ()))
+        document.setdefault(table_structure_reading.PENDING_FIELD, []).append({
+            "field": "self_name", "reason_code": "query_name_unverified",
+            "manual_choice": manual_choice and not fixed_owner,
+            "reason": "查询条件不能确定本方户名，请核对原列。", "cells": cells})
+
+
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
             reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None):
@@ -7255,6 +7358,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             candidates["counter_bank"] = [item for item in candidates["counter_bank"] if item not in bank_names]
     if profile in ENDPOINT_COLUMN_PROFILES:
         _partition_endpoint_columns(candidates, headers)
+    if (region_rows is not None and table_structure_reading.holder_names() and profile in READING_PROFILES
+            and tiered_proof is None and (not manual_mapping_evidence or (mapping or {}).get("self_name"))):
+        _holder_name_column(headers, candidates, profile, region_rows)
     if model_columns:
         _inject_model_columns(candidates, headers, labels, model_columns, profile, query_owner)
     recognized = {}
@@ -7304,6 +7410,12 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 raise TableImportError("端点提案与原列的账或卡职责不一致")
             # Selection cannot discard other witnesses of the same role.
             pinned_mapping[field] = column
+            # A whole-map repreview repeats the primary account shown by
+            # the tiered reading even when only the holder name was edited.
+            shown = identity_shown.get(field)
+            if (table_structure_reading.holder_names() and profile in READING_PROFILES
+                    and shown is not None and shown["index"] == index):
+                recognized[field] = (index, _mapping_basis(shown))
             continue
         if payer_roles and ((field == "payer_account" and index not in payer_banks)
                             or (field != "payer_account" and index in payer_roles)):
@@ -7743,6 +7855,8 @@ def _region_evidence(headers, candidates, labels, path, header_row):
              "basis": item.get("mapping_evidence_basis") or _mapping_basis(item), "member_path": path,
              "header_row": header_row,
              **({"time_format": item["time_format"]} if "time_format" in item else {}),
+             **({"query_account_column": item["query_account_column"], "own_account_column": item["own_account_column"]}
+                if "query_account_column" in item else {}),
              **({"parent_row": item["region_parent_row"], "source_role": item["region_source_role"]}
                 if "region_parent_row" in item else {})}
             for field, items in candidates.items() for item in items]
@@ -10246,6 +10360,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                    if structure and header_no is not None and not sections else ({}, {}))
         if own_pending:
             document[table_structure_reading.PENDING_FIELD] = [own_pending]
+        _pending_query_names(document, headers, candidates, profile, document["header_row"],
+                             manual_choice=not archive_member and len(sheets) == 1 and not sections
+                             and initial_tier is None and not upper_row)
         if own_account and "basis" in own_account["cell"]:
             document["own_account_basis"] = own_account["cell"]["basis"]
         if upper_row:
@@ -10467,6 +10584,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
+                _pending_query_names(document, headers, candidates, profile, index)
                 disposition, reason = "non_transaction", "repeated_header"
             elif ambiguous_layouts:
                 found = _candidates(row, profile)
@@ -11039,6 +11157,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             elif (kept := _note_row(row)) is not None or index - 1 in kept_notes:
                 kept_notes[index] = kept if kept is not None else list(row or ())
             member_count += 1
+        if len(document["header_rows"]) > 1:
+            for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
+                if pending.get("reason_code") == "query_name_unverified":
+                    pending["manual_choice"] = False
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")

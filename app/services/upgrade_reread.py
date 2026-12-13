@@ -77,13 +77,15 @@ from .cases import ServiceError
 #      own/counterparty identity headings against their region's transaction rows.
 #  11  same-ledger-repeat-v2: require strictly ordered original time
 #      intervals for opening, closing and interior balance witnesses.
-REREAD_GENERATION = 11
+#  12  table-structure-reading-v4: keep query subjects distinct from proven
+#      holders and locate new name roles independently in each ledger region.
+REREAD_GENERATION = 12
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {11: "c4a93edb45faa70016a9bd1bba0dadfc"}
+READINGS_PINNED = {12: "7dbcccab4850d282376fe76e1aed15e8"}
 
 
 def readings_digest():
@@ -844,6 +846,18 @@ def follow_replacement(case_id):
     _drop_temp()
 
 
+def _new_holder_column(preview, old):
+    # The public mapping represents only the first region. A new name in
+    # another sheet, archive member or later region also needs confirmation.
+    def positions(summary):
+        return {(row["member_path"], row["header_row"], row["column_index"], row["column"])
+                for row in (summary or {}).get("mapping_evidence", ())
+                if row.get("basis") in {"reported_holder_name", "matched_query_account_name"}}
+
+    current = positions(preview.get("table_summary"))
+    return bool(current and current - positions(json.loads(old["result_json"] or "{}").get("table_summary")))
+
+
 def _prepare(case_id, old, replacing, budget):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -872,7 +886,7 @@ def _prepare(case_id, old, replacing, budget):
     try:
         imports.share_original(old, new_id)
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
-                or preview.get("mapping") != frozen.get("mapping")):
+                or preview.get("mapping") != frozen.get("mapping") or _new_holder_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
