@@ -1,25 +1,8 @@
-"""Which original column carries a field the rules left open (import, 2+1 first answers).
+"""Single-choice questions on original table columns.
 
-Both first judges read the whole heading row of one table region with a few
-original values under each heading and answer one single-choice question.
-The wording, layout and cuts below are the measured input: the confidence
-gate was set on this exact material, so a change here is a new input and
-needs a new measurement before any result is written back.
-
-Known gaps between this material and the evidence rules in AGENTS.md, kept
-because the measurement was made without them: values carry no row number
-(and wholly blank rows are skipped upstream, so their order is not a physical
-position); a missing cell and an empty string look alike; leading and
-trailing blanks are cut; columns the rules already decided are not marked;
-nothing past three rows is read. Before a product entry writes anything back
-from this module, either the material is brought in line and measured again
-or the planner rules on the difference and records it.
-
-This module asks and gates only. A gated column is a candidate: the import
-writes it back after its own proof on the whole original column, or shows it
-for the user to confirm. The field in an answer is the question's name:
-`self_account` and `counter_account` ask for "account or card", and the
-write-back step decides which of the two the column is.
+The product asks about one unresolved physical column at a time. The old
+field-to-column material() is the frozen reference for the v1 measurement.
+Its threshold has no automatic admission authority for the new question.
 """
 from hashlib import sha256
 import json
@@ -29,8 +12,10 @@ from . import gates
 from .queue import OVER_BUDGET, Decision
 
 
-# Fills both the packet and the question version of an evidence binding.
+# Historical field questions. Keep their material digests reproducible.
 MATERIAL_VERSION = "import-columns-v1"
+COLUMN_VERSION = "import-column-use-v2"
+NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
 # (this material, both first answers agreeing): for the five fields asked here
 # 43 of 200 questions passed, none against the reference mapping (31 on cells
@@ -83,6 +68,64 @@ class Material(NamedTuple):
     open_columns: frozenset
 
 
+class ColumnMaterial(NamedTuple):
+    text: str
+    question: str
+    options: dict
+    counts: dict
+    sha256: str
+    column: int
+    open_columns: frozenset
+
+
+def column_material(column, columns, fields, *, header_row, sample_rows):
+    """Ask what one physical column means. Keep each original string intact.
+
+    A wide table can omit other columns for context budget, never the target.
+    The row numbers are physical positions supplied by the original reader.
+    """
+    by_column = {item.column: item for item in columns}
+    if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
+            or any(type(n) is not int or n <= 0 for n in by_column)
+            or type(header_row) is not int or header_row <= 0
+            or any(type(n) is not int or n <= header_row for n in sample_rows)
+            or list(sample_rows) != sorted(set(sample_rows))
+            or any(len(item.values) != len(sample_rows) for item in columns)
+            or not set(fields) <= _TARGETS.keys()):
+        raise ValueError("invalid physical column question")
+    if by_column[column].decided is not None:
+        return "column_already_decided"
+    if not fields:
+        return "no_open_columns"
+    options = {field: _TARGETS[field] for field in FIELDS if field in fields}
+    options[NEW_COLUMN] = "新增原列，明确不属于以上待选字段，仅保留原值"
+    options[ABSTAIN] = "原件依据不足，待人工核对"
+    question = f"第{column}列对应哪个待选字段？只选一项。明确无对应字段选NEW，无法判断选NONE。"
+    intro = "只依据原表判断列用途。引号内是原文，null表示原行缺少该格。已定列仅供对照。"
+    remaining = MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
+    lines = {}
+    for number in sorted(by_column, key=lambda n: (abs(n - column), n)):
+        item = by_column[number]
+        role = "待判" if number == column else "已定" if item.decided is not None else "参照"
+        heading = json.dumps(item.heading, ensure_ascii=False)
+        values = " ".join(f"R{row}C{number}={json.dumps(value, ensure_ascii=False)}"
+                          for row, value in zip(sample_rows, item.values))
+        line = f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
+        if len(line) + 1 > remaining:
+            if number == column:
+                return OVER_BUDGET
+            continue
+        lines[number] = line
+        remaining -= len(line) + 1
+    text = "\n".join([intro, *(lines[n] for n in sorted(lines))])
+    opened = frozenset(n for n in lines if by_column[n].decided is None)
+    digest = sha256(json.dumps([COLUMN_VERSION, text, question, options], ensure_ascii=False,
+                               separators=(",", ":")).encode()).hexdigest()
+    counts = {"columns_total": len(columns), "columns_sent": len(lines), "sample_rows": len(sample_rows),
+              "columns_omitted": len(columns) - len(lines), "values_truncated": 0, "headings_truncated": 0}
+    return ColumnMaterial(text, question, options, counts, digest, column, opened)
+
+
 def material(field, columns):
     """The first-answer material for one field, or the reason it is not asked."""
     if field not in _TARGETS:
@@ -128,7 +171,14 @@ def answer(provider, asked):
     """Both first answers through the shared gate. The payload names the column when the gate passed."""
     first = {tag: provider.single_choice(tag, asked.text, asked.question, asked.options) for tag in gates.FIRST}
     gate = gates.first_agreement(first, threshold=THRESHOLD, abstain=(ABSTAIN,))
-    payload = {"field": asked.field, "column": int(gate.choice[1:])} if gate.passed else None
+    payload = None
+    if gate.passed:
+        if isinstance(asked, ColumnMaterial):
+            if gate.choice not in asked.options:
+                raise ValueError("answer outside the offered column uses")
+            payload = {"field": gate.choice, "column": asked.column}
+        else:
+            payload = {"field": asked.field, "column": int(gate.choice[1:])}
     return Decision(gate, first, asked.counts, asked.sha256, payload)
 
 

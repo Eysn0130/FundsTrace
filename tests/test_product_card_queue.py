@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from app import db
-from app.services.decisions import queue
+from app.services.decisions import card_queue, queue
 from app.services.desktop_model_trial import Choice
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
@@ -40,6 +40,10 @@ class Local:
 
 @pytest.fixture
 def local(client, monkeypatch):
+    from app.services import trace_review, trial_pair_decision
+
+    for policy in (trace_review.VERIFIER, trial_pair_decision.POLICY):
+        monkeypatch.setitem(card_queue._CALIBRATION, policy, (.75, .90))
     runtime = Local()
 
     def activate():
@@ -172,7 +176,7 @@ def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case,
             assert "首判候选" not in text
             return {"choice": blind}
         replies = [tool_call("window_outflows", {"window": "day"}),
-                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"answer": "account4"})]
+                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"confidence": .96, "answer": "account4"})]
         return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = answer
@@ -230,7 +234,7 @@ def test_final_review_may_find_another_column_only_if_proved(client, make_case, 
         calls.append(text)
         if len(calls) == 1:
             return {"choice": "account4"}
-        return agent_review(runtime, [gateway.says({"answer": final})], text, *_, **kwargs)
+        return agent_review(runtime, [gateway.says({"confidence": .96, "answer": final})], text, *_, **kwargs)
 
     runtime.review_counterparty = judge
     _, token, _ = record(client, cid, anchor, target)
@@ -433,13 +437,14 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
-    # The two original answers agree but lack the right citation.
-    runtime.response = plan + "W1"
+    # The two original answers agree below the gate and lack the right citation.
+    runtime.single_choice = lambda *_: Choice(plan + "W1", .55)
 
     def answer(text, *args, **kwargs):
-        assert "首判候选" in text
+        if "首判候选" not in text:
+            return {"choice": "DEFER"}
         replies = [tool_call("group_list", {}), tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"),
-                   gateway.says({"answer": plan + (witness if valid else "W1")})]
+                   gateway.says({"confidence": .96, "answer": plan + (witness if valid else "W1")})]
         return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = answer
@@ -454,3 +459,35 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
                         headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status().json()
     assert (result["analysis_revision"] != opened["analysis_revision"]) is valid
     assert bool(result["review"].get("pair_check_receipt")) is valid
+
+
+@pytest.mark.parametrize("split,proof,expected", [
+    (False, "supported", "first_vote_unmeasured"),
+    (False, "insufficient", "proof_failed"),
+    (True, "supported", "review_vote_unmeasured"),
+])
+def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, local, monkeypatch,
+                                                           split, proof, expected):
+    from app.services import trace_review
+
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    monkeypatch.delitem(card_queue._CALIBRATION, trace_review.VERIFIER)
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+    calls = []
+
+    def review_answer(*args, **kwargs):
+        calls.append("review")
+        return {"choice": "account4"}
+
+    runtime.review_counterparty = review_answer
+    runtime.single_choice = lambda tag, *_: Choice("account2" if split and tag == "d3-nano" else "account4", .99)
+    if proof == "insufficient":
+        monkeypatch.setattr(trace_review, "verify_counterparty_column", lambda *a, **kw: {"evidence_status": proof})
+    record(client, cid, anchor, target)
+    row = _settled(client, cid, "trace")
+    assert (row["outcome"], row["reason"]) == ("undecided", expected)
+    assert len(calls) == json.loads(row["counts_json"]).get("review_asked", 0) == int(split)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])

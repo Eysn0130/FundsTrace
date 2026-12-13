@@ -318,3 +318,25 @@ it('recognizes an explicitly repeated heading row without sharing its selection'
   expect(offered.closest('tr')!.textContent).toContain(columns[1]);
   expect(screen.getAllByRole('checkbox')).toHaveLength(1);
 });
+
+it('places a physical column retry on the original row and stops polling after the plan is published', async () => {
+  const cell = { position: 'source:0:1:c2', field: 'C2', column: 2, header_row: 1, member_path: 'table.csv' };
+  const client = clientFor([
+    { planned: true, questions: [{ ...cell, state: 'undecided', reason_class: 'unfinished', reason: 'runtime_failed' }] },
+    { planned: true, questions: [{ ...cell, state: 'undecided', reason_class: 'improvable', reason: 'new_column_suggested' }] },
+  ]);
+  client.preview = vi.fn(async () => ({ ...preview, column_questions: 45 }));
+  client.askColumn = vi.fn(async () => ({ queued: true }));
+  show(client);
+  const retry = await screen.findByRole('button', { name: '重新判断第 2 列' });
+  expect(retry.closest('tr')).toBe(row(columns[1]));
+  expect(retry.closest('.ft-column-pending')).toBeTruthy();
+  expect(screen.queryByText(/正在智能识别/)).toBeNull();
+  fireEvent.click(retry);
+  expect(client.askColumn).toHaveBeenCalledWith(preview.import_id, { revision, member_path: 'table.csv', header_row: 1,
+    field: 'C2' }, expect.any(AbortSignal));
+  await screen.findByText(/建议保留为新增列/);
+  expect(row(columns[1]).textContent).toContain('建议保留为新增列');
+  expect(row(columns[0]).textContent).not.toContain('待核');
+  expect(client.commit).not.toHaveBeenCalled();
+});

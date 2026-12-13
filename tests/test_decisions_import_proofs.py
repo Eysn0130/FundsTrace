@@ -220,7 +220,7 @@ def test_direction_against_the_original_balance_is_not_a_confirmable_suggestion(
     rows[index] = rows[index].replace(",贷,", ",借,")
     view = preview(client, case, _ledger(rows))
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["direction"] == ("undecided", "direction_balance_conflict")
+    assert attempts(case)["c3"] == ("undecided", "direction_balance_conflict")
     assert not [item for item in staged(client, case, view).raise_for_status().json()["decisions"]
                 if item["field"] == "direction"]
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
@@ -241,7 +241,7 @@ def test_one_contradiction_blocks_a_suggestion_even_when_every_balance_increases
     models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, cid, _ledger(rows))
     assert import_queue.settle(client.app, 10)
-    assert attempts(cid)["direction"] == ("undecided", "direction_balance_conflict")
+    assert attempts(cid)["c3"] == ("undecided", "direction_balance_conflict")
     assert not [item for item in staged(client, cid, view).raise_for_status().json()["decisions"]
                 if item["field"] == "direction"]
 

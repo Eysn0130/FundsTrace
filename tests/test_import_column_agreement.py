@@ -1,6 +1,8 @@
-"""Import 2+1: a column the three models named independently is adopted
-without the user, in a field opened for it, and can be withdrawn before the
-import. Synthetic originals and a stub runtime only."""
+"""Historical v1 three-vote receipts: read, confirm, reject and withdraw.
+
+The current queue must never create one. Only the fixture constructs an old
+admission on a synthetic original using the old question and review gate.
+"""
 import json
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 from app import db
 from app.services import import_column_decision, imports
 from app.services.decisions import gates, import_agreement, import_columns, import_queue, review
+from app.services.decisions.queue import Decision
 from app.services.desktop_model_trial import Choice
 from test_decisions_import_queue import DIRECTION, attempts, by_field, models, staged  # noqa: F401
 from test_automatic_table_import import preview
@@ -42,8 +45,39 @@ def agreed(client, case, rule, content=OPEN_DIRECTION):
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, case, content)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["direction"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("adopted", None)
     [decision] = [item for item in staged(client, case, view).json()["decisions"] if item["field"] == "direction"]
+    # Even the synthetic legacy switch cannot open the product question.
+    assert decision["admission"] == "confirm_required" and decision["review"] is None
+    assert decision["gate"]["material_version"] == import_columns.COLUMN_VERSION
+    # Reconstruct the historical, field-oriented receipt in this fixture.
+    # All subsequent operations use the actual read, withdrawal and write APIs.
+    [(position, _, columns, scope, headings)] = [
+        ask for ask in import_queue.plan(case, view["import_id"], view)[0] if ask[1][2] == "C3"]
+    asked = import_columns.material("direction", columns)
+    first = {tag: Choice("C3", 0.9) for tag in gates.FIRST}
+    gate = gates.first_agreement(first, threshold=import_columns.THRESHOLD, abstain=("NONE",))
+    vote = review.with_review(None, Decision(gate, first, asked.counts, asked.sha256),
+                              asked.text, asked.question, asked.options, threshold=import_columns.THRESHOLD,
+                              abstain=("NONE",), agree=import_agreement.opened("direction"),
+                              active=lambda: import_queue._live(case, view["import_id"], scope["preview_revision"]))
+    unanimous = gates.unanimous(first, gate, vote.review, abstain=("NONE",))
+    reason = import_agreement.refusal("direction", (unanimous.passed, unanimous.reason), headings[3],
+                                      columns[2].values, decision["header_sha256"], 3)
+    historical = {
+        **decision, "admission": "confirm_required" if reason else "auto",
+        "agreement": {"admitted": not reason, "reason": reason},
+        "proof": {"kind": "none" if reason else "three_vote_agreement"},
+        "first": [{**item, "choice": "C3"} for item in decision["first"]],
+        "review": None if vote.review is None else {"model": review.RECHECK, "choice": vote.review},
+        "material_sha256": asked.sha256, "material_counts": {**asked.counts, "sampled_rows": scope["sample_rows"]},
+        "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": "bank_bill_template_split_holdout"}}
+    historical.pop("position")
+    historical.pop("status")
+    db.x("update import_column_decisions set position=?, decision_json=? where import_id=? and position=?",
+         [position.rsplit(":", 1)[0] + ":direction", json.dumps(historical), view["import_id"], position])
+    [decision] = [item for item in staged(client, case, view).raise_for_status().json()["decisions"]
+                  if item["field"] == "direction"]
     return view, decision
 
 
@@ -224,7 +258,8 @@ def test_remapping_an_agreed_column_withdraws_it_for_the_same_heading_row(client
 
 
 def test_a_field_opens_only_with_a_clean_measurement_of_the_current_material(monkeypatch):
-    for entry in ({**MEASURED, "wrong": 1}, {**MEASURED, "questions": 0}, {**MEASURED, "material": "old"},
+    for entry in ({**MEASURED, "material": import_columns.COLUMN_VERSION},
+                  {**MEASURED, "wrong": 1}, {**MEASURED, "questions": 0}, {**MEASURED, "material": "old"},
                   {k: v for k, v in MEASURED.items() if k != "questions"}):
         monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"direction": entry})
         assert not import_agreement.opened("direction") and import_agreement.switch() == "none"

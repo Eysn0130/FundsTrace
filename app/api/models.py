@@ -2139,7 +2139,9 @@ class ColumnQuestionState(ContractModel):
     position: str
     member_path: str
     header_row: int
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"] | (
+        Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")])
+    column: Annotated[int, Field(ge=1)] | None = None
     state: Literal["deciding", "decided", "undecided"]
     reason: str | None = None
     reason_class: Literal["improvable", "undecidable", "unfinished"] | None = None
@@ -2150,6 +2152,7 @@ class ColumnUseDecisions(ContractModel):
     decisions: list[ColumnUseDecision]
     # Planned questions of this revision with no answer yet.
     pending: int = 0
+    planned: bool = False
     # Each planned question of this revision (empty after a restart or once the preview moved on).
     questions: list[ColumnQuestionState] = Field(default_factory=list)
 
@@ -2172,7 +2175,8 @@ class ColumnUseAskRequest(ContractModel):
     revision: Annotated[str, Field(min_length=1, max_length=64)]
     member_path: Annotated[str, Field(min_length=1, max_length=1024)]
     header_row: Annotated[int, Field(ge=1)]
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"] | (
+        Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")])
 
 
 class ColumnUseAsked(ContractModel):

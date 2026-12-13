@@ -19,11 +19,15 @@ def first(one, two):
 @pytest.mark.parametrize("answers, asked", [
     ((("C3", 0.9), ("C5", 0.9)), True),      # a decidable split
     ((("C3", 0.9), ("NONE", 0.9)), True),    # one grounded, one pending
-    ((("C3", 0.5), ("NONE", 0.9)), False),   # nothing grounded
+    ((("C3", 0.5), ("NONE", 0.9)), True),    # disagreement even without a confident proposal
     ((("NONE", 0.9), ("NONE", 0.9)), False),  # both abstain
-    ((("C3", 0.5), ("C3", 0.6)), False),     # agree below the gate: not the first round
+    ((("C3", 0.5), ("C3", 0.6)), True),      # weak agreement
+    ((("C3", 0.99), ("C3", 0.75)), False),
+    ((("C3", 0.52), ("C3", 0.98)), True),
+    ((("C3", 0.4), ("C5", 0.5)), True),
+    ((("C3", None), ("C5", 0.9)), False),
 ])
-def test_review_is_asked_only_on_a_split_with_a_grounded_side(answers, asked):
+def test_review_is_asked_on_a_split_or_weak_agreement(answers, asked):
     answers = first(*answers)
     gate = gates.first_agreement(answers, threshold=0.75, abstain={"NONE"})
     assert gates.reviewable(answers, gate, threshold=0.75, abstain={"NONE"}) is asked
@@ -118,26 +122,32 @@ def runtime(client):
 
 def direction_attempt(case):
     [row] = [row for row in db.q_raw("select position, outcome, reason, gate_passed, counts_json from model_attempts "
-                                     "where case_id=?", [case]) if row["position"].endswith(":direction")]
+                                     "where case_id=?", [case]) if row["position"].endswith(":c3")]
     return row["outcome"], row["reason"], row["gate_passed"], json.loads(row["counts_json"]).get("review_asked")
 
 
 class Answers(Provider):
-    """First answers by question; the review answers only the direction question."""
+    """Only the unresolved third physical column receives a claim."""
 
     def single_choice(self, tag, material, question, options):
-        return Choice(*self.firsts[tag]) if DIRECTION in question else Choice("NONE", 0.99)
+        assert "self_account" not in options
+        assert DIRECTION in options["direction"]
+        assert question.startswith(("第3列", "第5列"))
+        if question.startswith("第3列"):
+            assert '待判 R1C3表头="标记"' in material
+            return Choice(*self.firsts[tag])
+        return Choice("NONE", 0.99)
 
 
 @pytest.mark.parametrize("reply, expected", [
-    ({"choice": "C3"}, ("undecided", "review_vote_unmeasured", False, 1)),
-    ({"choice": "C5"}, ("undecided", "review_disagree", False, 1)),
+    ({"choice": "direction"}, ("undecided", "review_vote_unmeasured", False, 1)),
+    ({"choice": "counter_account"}, ("undecided", "review_disagree", False, 1)),
     ({"choice": "NONE"}, ("undecided", "review_abstained", False, 1)),
     ({"choice": "C9"}, ("failed", "review_invalid", False, 1)),
 ])
 def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(client, make_case, runtime, reply, expected):
-    # C5's first answer is below the gate: the review naming it is no second vote.
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.6)}, reply)
+    # The account choice is below the gate. Review agreeing with it is no second vote.
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.6)}, reply)
     runtime(provider)
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
@@ -146,7 +156,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
     # Only the split was reviewed; the abstaining questions were not.
     assert "首判候选" not in provider.prompts[0][0]
     assert provider.prompts[0][4] is None
-    if reply["choice"] in {"C3", "C5", "NONE"}:
+    if reply["choice"] in {"direction", "counter_account", "NONE"}:
         assert len(provider.prompts) == 2
         assert "首判候选" in provider.prompts[1][0] and provider.prompts[1][4]["case_id"] == int(case)
         assert provider.prompts[1][4]["import_id"] == view["import_id"]
@@ -162,7 +172,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
 
 
 def test_without_the_review_host_the_split_stays_with_the_first_answers(client, make_case, runtime):
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"}, host=Host("review_isolation_unavailable"))
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"}, host=Host("review_isolation_unavailable"))
     runtime(provider, review_state="unavailable")
     case = make_case()
     preview(client, case, NO_DIRECTION)
@@ -172,21 +182,21 @@ def test_without_the_review_host_the_split_stays_with_the_first_answers(client, 
 
 
 def test_a_host_that_fails_during_review_keeps_the_question_open(client, make_case, runtime):
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("NONE", 0.9)}, ProviderError("official review unavailable"))
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NONE", 0.9)}, ProviderError("official review unavailable"))
     runtime(provider)
     case = make_case()
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
     # Not an invalid reply and not settled on the first answers: asked again on the user's next trigger.
-    assert direction_attempt(case) == ("failed", "review_isolation_unavailable", False, None)
-    row = db.q_raw("select material_sha256 from model_attempts where case_id=? and position like '%:direction'", [case])
+    assert direction_attempt(case) == ("failed", "review_isolation_unavailable", False, 1)
+    row = db.q_raw("select material_sha256 from model_attempts where case_id=? and position like '%:c3'", [case])
     assert row[0]["material_sha256"]
 
 
 def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case, runtime):
     from app.services.model_runtime import Unavailable
 
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, Unavailable("insufficient_memory"))
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, Unavailable("insufficient_memory"))
     runtime(provider)
     case = make_case()
     preview(client, case, NO_DIRECTION)
@@ -195,7 +205,7 @@ def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case
 
 
 def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_case, runtime):
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"},
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"},
                        host=Host("review_isolation_unavailable"))
     runtime(provider)  # status says ready when the question is bound
     case = make_case()
@@ -206,7 +216,7 @@ def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_cas
 
 def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, runtime, monkeypatch):
     monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
-    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"})
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.9)}, {"choice": "direction"})
     runtime(provider)
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
@@ -214,16 +224,46 @@ def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, r
     assert direction_attempt(case)[:2] == ("adopted", None)
     [decision] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                             params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
-    assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "C3"}
+    assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "direction"}
     assert decision["admission"] == "confirm_required"
 
 
 def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, monkeypatch):
     monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
-    # Column 4 is the own account by rule; d1-2b names it with confidence and the review agrees.
-    provider = Answers({"d1-2b": ("C4", 0.9), "d3-nano": ("C3", 0.6)}, {"choice": "C4"})
+    # Column 4 is the own account by rule. Neither the target nor the field
+    # can be proposed by a review, even with the synthetic measurement switch.
+    provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("counter_account", 0.6)},
+                       {"choice": "self_account"})
     runtime(provider)
     case = make_case()
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    assert direction_attempt(case)[:2] == ("undecided", "column_already_decided")
+    assert direction_attempt(case)[:2] == ("failed", "review_invalid")
+    assert "self_account" not in provider.prompts[0][5]["properties"]["choice"]["enum"]
+    assert db.q_raw("select position from import_column_decisions where case_id=?", [case]) == []
+    assert db.q_raw("select position from model_attempts where case_id=? and position like '%:c4'", [case]) == []
+
+
+@pytest.mark.parametrize("firsts, expected", [
+    ((("direction", 0.49), ("direction", 0.68)), "review_disagree"),
+    ((("direction", 0.90), ("direction", 0.68)), "review_vote_unmeasured"),
+    ((("direction", 0.46), ("counter_name", 0.67)), "review_disagree"),
+])
+def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
+        client, make_case, runtime, firsts, expected):
+    provider = Answers(dict(zip(gates.FIRST, firsts)), {"choice": "direction"})
+    runtime(provider)
+    cid = make_case()
+    view = preview(client, cid, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(cid) == ("undecided", expected, False, 1)
+    blind, lookup = provider.prompts
+    assert blind[4] is None and "首判候选" not in blind[0]
+    assert '待判 R1C3表头="标记" 样值 R2C3="J" R4C3="D" R5C3="J"' in blind[0]
+    assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3, 5]
+    assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
+        "column_profile", "declarations"]
+    [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])
+    assert json.loads(receipt["counts_json"])["review_tool_calls"] == 2
+    assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
+    assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0

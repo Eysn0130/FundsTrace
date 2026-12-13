@@ -102,18 +102,25 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
     flow?.checkColumns(item.id, [...checked.filter(id => !competing.some(other => other.position === id)), ...(tick ? [row.position] : [])]);
   }
+  function questionStatus(cell: ColumnQuestionState) {
+    const field = cell.column ? `第 ${cell.column} 列` : fieldNames[cell.field];
+    if (cell.state === 'deciding') return <span className="ft-column-thinking"><i aria-hidden="true" />判断中</span>;
+    const detail = cell.reason === 'direction_balance_conflict' ? '方向与账面余额增减相反'
+      : cell.reason === 'new_column_suggested' ? '建议保留为新增列'
+      : cell.reason === 'field_rule_only' ? '请确认原列' : cell.reason_class && reasonNames[cell.reason_class];
+    return <span className="ft-status-cell ft-column-choice ft-column-pending">
+      待核{detail && ` · ${detail}`}
+      {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(cell.field)}>改选</button>}
+      {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
+        <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}
+    </span>;
+  }
   function question(cell: ColumnQuestionState) {
-    const field = fieldNames[cell.field];
     return <tr key={cell.position}>
       <td>{multiple ? `表头第 ${cell.header_row} 行` : '—'}</td>
-      <td>{field}</td>
-      <td data-tone={cell.state === 'undecided' ? 'danger' : 'muted'} data-reason={cell.reason ?? undefined}>
-        {cell.state === 'deciding' ? <span className="ft-column-thinking"><i aria-hidden="true" />判断中</span>
-          : <span className="ft-status-cell ft-column-choice">待核{cell.reason === 'direction_balance_conflict' ? ' · 方向与账面余额增减相反' : cell.reason_class && ` · ${reasonNames[cell.reason_class]}`}
-            {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(cell.field)}>改选</button>}
-            {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
-              <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}
-          </span>}
+      <td>{cell.column ? `第 ${cell.column} 列` : fieldNames[cell.field]}</td>
+      <td data-tone={cell.state === 'undecided' ? 'warning' : 'muted'} data-reason={cell.reason ?? undefined}>
+        {questionStatus(cell)}
       </td>
     </tr>;
   }
@@ -143,6 +150,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     <ImportTable fillToSlot resizable={false} className="ft-mapping-scroll" label="字段映射，可上下左右滚动"
       headings={['原始表头','识别字段','状态']} widths={[234,234,228]}><tbody>
       {fields.map(({ column, index, document, entries, suggestions, frozen, smart, agreed }, idx) => {
+        const cell = pending.find(q => q.column === index && inRegion(document, q));
         const manual = entries.find(entry => entry.basis === 'manual_override' && item.mapping[entry.field] === column);
         const name = entries.map(row => fieldNames[row.field] || row.field).join('、');
         const location = `表头第 ${String(document.header_row)} 行第 ${index} 列`;
@@ -154,7 +162,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           && item.preview.columns[index - 1] === column;
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
-            {(regions.length > documents.length || !!suggestions.length || !!query) && <small>{location}</small>}</td>
+            {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
             const id = prefix + row.position;
             return <div className="ft-column-choice" key={id}>
@@ -164,13 +172,14 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
           }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
-          <td data-tone={entries.length ? 'success' : choose ? 'danger' : suggestions.length ? 'warning' : 'muted'}>
+          <td data-reason={cell?.reason ?? undefined}
+            data-tone={entries.length ? 'success' : choose || suggestions.length || cell?.state === 'undecided' ? 'warning' : 'muted'}>
             {query ? <span className="ft-status-cell ft-column-choice">
-              {choose ? <>本方户名待核<button type="button" className="ft-text-button"
+              {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
-            </span> : suggestions.length ? suggestions.map(row => <div key={row.position} className="ft-column-choice">
+            </span> : suggestions.length ? suggestions.map(row => <div key={row.position} className="ft-column-choice ft-column-pending">
               {row.basis === 'remembered_confirmation' ? '上次确认' : '已判'} · 待确认
-            </div>) : <span className="ft-status-cell ft-column-choice">
+            </div>) : cell && !entries.length ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
               <span title={agreed ? '三模型一致采用' : undefined}>{smart ? '智能映射'
                 : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
@@ -198,7 +207,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         <td>{fieldNames[field]}</td>
         <td data-tone="warning">列名待核，请按原件重新预览</td>
       </tr>)}
-      {pending.map(question)}
+      {pending.filter(cell => !cell.column || !rows.some(row =>
+        cell.column === row.index && inRegion(row.document, cell))).map(question)}
     </tbody></ImportTable>
     {!fields.length && <p>来源未提供可展示的表头。</p>}
   </>;

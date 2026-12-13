@@ -12,7 +12,10 @@ from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from . import evidence_pair, evidence_trace, gates, investigate, queue, registry, review
 
+# A routing threshold alone never grants permission to publish. Entries are
+# per question policy, after held-out calibration of each answer path.
 _THRESHOLD = 0.75
+_CALIBRATION: dict[str, tuple[float, float | None]] = {}
 _ABSTAIN = "DEFER"
 
 
@@ -20,7 +23,7 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify):
+def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, calibration=None):
     first = {}
     for tag in gates.FIRST:
         if not active():
@@ -28,28 +31,32 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         first[tag] = provider.single_choice(tag, text, question, options)
     if not active():
         return "stale"
-    gate = gates.first_agreement(first, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
+    threshold, reviewed = calibration or (_THRESHOLD, None)
+    gate = gates.first_agreement(first, threshold=threshold, abstain=(_ABSTAIN,))
     decision = queue.Decision(gate, first, {"options": len(options)}, digest)
-    if gates.reviewable(first, gate, threshold=_THRESHOLD, abstain=(_ABSTAIN,)):
-        decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
-                                      abstain=(_ABSTAIN,), active=active)
-        if not active():
-            return "stale"
-        if decision.review_gate.reason in review.UNSERVED:
-            return decision
-        # A vote is only a proposed citation. Neither round can bypass the
-        # read-only proof here or the fresh verification in the transaction.
-        gate = gates.review_vote(first, decision.review, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
-    elif not gate.passed:
+    if gate.passed:
+        # Strong agreement never starts another model, including when the
+        # independent original check contradicts the shared answer.
+        if gate.choice not in options or verify(gate.choice) != "supported":
+            return replace(decision, gate=gates.Gate(False, None, "proof_failed"))
+        if calibration is None:
+            return replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured"))
         return decision
-
-    if gate.passed and gate.choice in options:
-        proof = verify(gate.choice)
-        if proof == "supported":
-            return replace(decision, review_gate=gate) if decision.review_gate else decision
-        if proof != "insufficient" or not review.ready(provider):
-            return replace(decision, review_gate=gates.Gate(False, None, "proof_failed"))
-    result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active)
+    decision = review.with_review(provider, decision, text, question, options, threshold=threshold,
+                                  abstain=(_ABSTAIN,), measured=reviewed is not None, active=active)
+    if not active():
+        return "stale"
+    vote = decision.review_gate
+    if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
+        return decision
+    if (vote.passed and vote.choice in options
+            and gates.review_vote(first, vote.choice, threshold=reviewed, abstain=(_ABSTAIN,)).passed
+            and verify(vote.choice) == "supported"):
+        return decision
+    if vote.reason == "review_vote_unmeasured" and verify(decision.review) == "supported":
+        return decision
+    result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active,
+                               require_confidence=True)
     if not active():
         return "stale"
     # After seeing the competing claims the reviewer may identify a
@@ -60,6 +67,10 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "review_abstained")
     elif result.answer not in options or verify(result.answer) != "supported":
         checked = gates.Gate(False, None, "proof_failed")
+    elif reviewed is None:
+        checked = gates.Gate(False, None, "review_vote_unmeasured")
+    elif result.confidence is None or result.confidence < reviewed:
+        checked = gates.Gate(False, None, "confidence_below_gate")
     else:
         checked = gates.Gate(True, result.answer, None)
     return replace(decision, review=result.answer, review_gate=checked,
@@ -67,18 +78,21 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, verify, publish, *, check_only, review_owner):
+              tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None):
     case_id = scope["case_id"]
     text = _json(material)
     options = {**options, _ABSTAIN: "证据不足，保留待核"}
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
-    version = policy + ":card-v3"
+    version = policy + ":card-v4"
+    calibration = _CALIBRATION.get(policy)
     binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
-               "packet_version": version, "question_version": version, "threshold": str(_THRESHOLD),
-               "review": review.binding(model_runtime.current(app))}
+               "packet_version": version, "question_version": version, "threshold": str(calibration or (_THRESHOLD, "unmeasured")),
+               "review": review.binding(model_runtime.current(app), measured=bool(calibration and calibration[1]))}
     summary = {"domain": domain, "position": position}
 
     def evidence():
+        if validate is not None:
+            return queue.Evidence(binding, digest) if validate() else "stale"
         with db._lock:
             try:
                 card = trace_review._require(body.review_token, case_id, body.canvas_id, anchor_id=body.anchor_id)
@@ -93,7 +107,8 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             return queue.OVER_BUDGET
         try:
             return _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
-                           lambda: evidence() == snapshot, verify)
+                           lambda: not service._cancelled_now(item) and evidence() == snapshot,
+                           verify, calibration)
         except (ServiceError, HTTPException) as exc:
             if getattr(exc, "status_code", getattr(exc, "status", None)) in (404, 409):
                 return "stale"

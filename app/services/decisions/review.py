@@ -1,7 +1,7 @@
 """The first round of review (the "+1" of 2+1), shared by the three domains.
 
-Asked only where the two first answers differ and at least one is a grounded
-choice. The review model reads the same question and the same material as the
+Asked only where the two first answers differ or agree below the confidence gate.
+The review model reads the same question and the same material as the
 first answers, without their answers and without tools, and names one option.
 Its choice forms two votes of three only with a first choice that is grounded
 on its own (gates.review_vote). For supported card questions, card_queue follows a split with a scoped
@@ -19,7 +19,7 @@ from ..model_runtime import Unavailable
 from . import gates
 
 
-REVIEW_VERSION = "review-agent-v3"
+REVIEW_VERSION = "review-agent-v4"
 RECHECK = "qwen35-4b"
 
 
@@ -120,7 +120,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
             named = choice(provider, asked_text, question, options, active=active)
         except (_Unserved, Unavailable):
             return decision
-        return replace(decision, review=named)
+        return replace(decision, review=named, counts={**decision.counts, "review_asked": 1})
     if not gates.reviewable(decision.first, decision.gate, threshold=threshold,
                                                     abstain=abstain):
         return decision
@@ -128,6 +128,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     # item open (failed), never settled on the first answers alone.
     if not ready(provider):
         return replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
+    decision = replace(decision, counts={**decision.counts, "review_asked": 1})
     try:
         named = choice(provider, asked_text, question, options, active=active)
     except _Unserved as failure:

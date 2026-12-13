@@ -25,7 +25,7 @@ def imported_with_a_late_answer(client, case, rule):
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
-        if client.get(url, params=params).raise_for_status().json()["pending"] == 3:
+        if client.get(url, params=params).raise_for_status().json()["pending"] == 2:
             break
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 0

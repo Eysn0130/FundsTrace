@@ -49,10 +49,9 @@ def _grounded(answer, threshold, abstain):
 
 
 def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = ()) -> bool:
-    """The first round of review is asked only where the two first answers
-    differ and at least one of them is a grounded choice (AGENTS: a decidable
-    split, or one side grounded and the other pending)."""
-    return gate.reason == "first_disagree" and any(_grounded(answer, threshold, abstain) for answer in first.values())
+    """Review disagreements and weak agreements. A malformed first round
+    must be retried, and two explicit abstentions made no joint claim."""
+    return gate.reason in {"first_disagree", "confidence_below_gate"}
 
 
 def review_vote(first: Mapping[str, Choice], review: str | None, *, threshold: float,

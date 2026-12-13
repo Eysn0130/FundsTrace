@@ -271,6 +271,7 @@
 .funds-trace .ft-column-choice { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-height:24px; white-space:normal; }
 .funds-trace .ft-mapping-scroll td:nth-child(2) .ft-column-choice { justify-content:center; }
 .funds-trace .ft-column-choice label { display:inline-flex; align-items:center; min-height:24px; cursor:pointer; }
+.funds-trace .ft-column-pending::before { content:""; display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; background:var(--ft-warning); }
 .funds-trace .ft-column-thinking { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
 .funds-trace .ft-column-thinking > i { width:6px; height:6px; border-radius:50%; background:var(--ft-blue); opacity:.55; }
 @media (prefers-reduced-motion:no-preference) { .funds-trace .ft-column-thinking > i { animation:ft-column-breathe 2.4s ease-in-out infinite; } }

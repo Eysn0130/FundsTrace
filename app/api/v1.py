@@ -590,9 +590,8 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
     from app.services.decisions import import_queue
 
     response.headers["Cache-Control"] = "no-store"
-    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision),
-            "pending": import_queue.pending(case_id, import_id, revision),
-            "questions": import_queue.cells(request.app, case_id, import_id, revision)}
+    progress = import_queue.progress(request.app, case_id, import_id, revision)
+    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision), **progress}
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,

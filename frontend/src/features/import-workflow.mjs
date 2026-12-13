@@ -122,7 +122,7 @@ export function createImportWorkflow(options) {
         // first read is not evidence that every planned question has finished.
         const planned = new Set(questions.map(cell => cell.position));
         for (const row of decisions) if (row.status === 'suggested') planned.add(row.position);
-        const unplanned = !expired && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
+        const unplanned = !response.planned && !expired && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         if (suggested) item.autoHeld = item.autoSubmit = false;

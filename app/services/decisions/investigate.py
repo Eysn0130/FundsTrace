@@ -28,7 +28,7 @@ import json
 import time
 from typing import Any, NamedTuple
 
-from ..desktop_model_trial import ProviderError
+from ..desktop_model_trial import ProviderError, normalized_confidence
 from ..model_runtime import Unavailable
 from . import registry, review
 from .evidence import Unavailable as EvidenceUnavailable
@@ -335,9 +335,10 @@ class AgentResult(NamedTuple):
     answer: str | None
     reason: str | None
     calls: int = 0
+    confidence: float | None = None
 
 
-def agent(provider, decision, text, question, options, tools, schemas, binding, active):
+def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False):
     """Let the official host choose reads or answer directly, under one grant.
 
     The gateway checks every call, original result and following model turn.
@@ -353,6 +354,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
               + "\n可直接判断或使用所列只读工具补查。只根据原件核对，证据不足时选待核项。"
               + "\n选项：" + _json(options) + '\n最终只返回一个 JSON 对象，answer 的值为选项代号。')
     schema, _ = _schema(Step(()), schemas, options)
+    if require_confidence:
+        prompt += "同时提供 confidence，表示 0 至 1 之间的把握度。"
+        schema["properties"]["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
+        schema["required"].append("confidence")
     lent = as_review_tools(tools, schemas, binding)
     if not lent:
         return AgentResult(None, "investigation_tool_failed")
@@ -379,7 +384,9 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or len(receipt.get("native_turns", ())) != len(calls) + 1
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
         return AgentResult(None, "investigation_unserved")
-    if (type(reply) is not dict or set(reply) != {"answer"} or type(reply["answer"]) is not str
+    confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
+    if (type(reply) is not dict or set(reply) != set(schema["required"])
+            or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
         return AgentResult(None, "investigation_reply_invalid", len(calls))
-    return AgentResult(reply["answer"], None, len(calls))
+    return AgentResult(reply["answer"], None, len(calls), confidence)

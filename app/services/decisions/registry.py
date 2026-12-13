@@ -24,7 +24,7 @@ _REASONS = {
     "model_not_enabled", "model_error", "model_timeout", "model_interrupted", "decision_error", "runtime_failed",
     "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
-    "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured",
+    "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
 }
 # A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
@@ -142,7 +142,7 @@ def trace_position(canvas_id, anchor_id, direction):
 # tool is improvable; evidence that contradicts itself or money already mixed
 # is undecidable.
 _PAIR_TRACE = {
-    "improvable": {"mixed_basis", "window_limit"},
+    "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable"},
     "undecidable": {"event_conflict", "window_empty", "original_refuted"},
     "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
                    "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",

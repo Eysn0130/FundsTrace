@@ -1,4 +1,7 @@
-"""Import 2+1: which staged column uses the product adopts without asking the user.
+"""Historical v1 three-vote receipts and the account/name shape veto.
+
+The current column-oriented queue never issues a three-vote admission.
+Its evidence and wording cannot inherit a historical qualification.
 
 The maintainer's decision of 2026-12-10: where the two first models agree above
 the gate and the review model, asked the same question without their answers,

@@ -851,16 +851,36 @@
         "additionalProperties": false,
         "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). An undecided cell stays a\nred choice for the user and carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`) and cannot be asked again in\n0.2.1; cells offered from the user's confirmed memory are not listed. A\nquestion that failed or went stale while queued is `undecided` until the\ncell asks again; any other undecided cell is the user's own choice.",
         "properties": {
-          "field": {
-            "enum": [
-              "direction",
-              "self_account",
-              "self_name",
-              "counter_account",
-              "counter_name"
+          "column": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Field",
-            "type": "string"
+            "title": "Column"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "enum": [
+                  "direction",
+                  "self_account",
+                  "self_name",
+                  "counter_account",
+                  "counter_name"
+                ],
+                "type": "string"
+              },
+              {
+                "pattern": "^C[1-9][0-9]*$",
+                "type": "string"
+              }
+            ],
+            "title": "Field"
           },
           "header_row": {
             "title": "Header Row",
@@ -926,15 +946,23 @@
         "description": "The original mapping cell asks the background models again, first in line.",
         "properties": {
           "field": {
-            "enum": [
-              "direction",
-              "self_account",
-              "self_name",
-              "counter_account",
-              "counter_name"
+            "anyOf": [
+              {
+                "enum": [
+                  "direction",
+                  "self_account",
+                  "self_name",
+                  "counter_account",
+                  "counter_name"
+                ],
+                "type": "string"
+              },
+              {
+                "pattern": "^C[1-9][0-9]*$",
+                "type": "string"
+              }
             ],
-            "title": "Field",
-            "type": "string"
+            "title": "Field"
           },
           "header_row": {
             "minimum": 1.0,
@@ -1175,6 +1203,11 @@
             "default": 0,
             "title": "Pending",
             "type": "integer"
+          },
+          "planned": {
+            "default": false,
+            "title": "Planned",
+            "type": "boolean"
           },
           "questions": {
             "items": {

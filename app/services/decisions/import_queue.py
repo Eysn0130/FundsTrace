@@ -1,19 +1,11 @@
-"""Import 2+1 after a ready preview: which original column carries a field the rules left open.
+"""After a ready ledger preview, ask one question per unresolved physical column.
 
-After a preview in the product (a model runtime is present and the user did not
-map columns by hand), every ledger region of the preview's ready evidence is
-read once from the retained original: its heading row and the first data rows
-under it. For each field the rules left open in that region, one item goes to
-the shared queue with `import_columns` material, unchanged.
-
-A gated answer is staged as a "column use decision" (v0) bound to the preview
-revision. It carries no proof and needs the user's confirmation, given through
-the write entry (`import_column_decision`); it is never a mapping by itself and
-never counts as settled work. A column the user confirmed under the same whole
-heading row is staged again without a model (`import_column_memory`). A commit
-of that preview revision keeps its questions answered and readable (a late
-answer is offered); a new preview, a manual mapping, a failed import or a
-deleted case makes them unreadable here.
+Only fields still open under the rules and not reserved for manual review
+are options. A proposal stays bound to the original region, physical column
+and preview revision. The first-answer gate alone never changes a mapping.
+An earlier user confirmation under the same heading row is offered without
+calling either model. Late replies survive a commit of the same revision,
+but never a new preview, a manual mapping, a failed import or a deleted case.
 """
 from bisect import bisect_right
 from dataclasses import replace
@@ -33,7 +25,13 @@ _log = logging.getLogger(__name__)
 DOMAIN = "import"
 # A preview of a directory can hold many regions; past this many questions the
 # rest stay with the rules and the user (each preview asks the same first ones).
-MAX_ITEMS = 40
+MAX_ITEMS = 256
+# Rule-only fields have their own manual question even when other fields in
+# the same region can still be proposed. No field is excluded by default.
+RULE_ONLY_FIELDS: frozenset[str] = frozenset()
+RULE_ONLY = "field_rule_only"
+NEW_COLUMN_SUGGESTED = "new_column_suggested"
+registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED}, kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
 _LEDGER_AMOUNTS = frozenset({"amount", "income_amt", "expense_amt", "income", "expense", "debit", "credit"})
@@ -52,7 +50,7 @@ _NEEDS = {"direction": frozenset({"missing_direction", "invalid_direction"}),
           "self_account": frozenset({"missing_identity"}),
           "self_name": frozenset({"missing_identity"})}
 _BUCKETS = ((0.95, "ge_0_95"), (0.90, "0_90_0_95"), (import_columns.THRESHOLD, "0_75_0_90"))
-THRESHOLD_BASIS = "bank_bill_template_split_holdout"
+THRESHOLD_BASIS = "suggestion_only_unmeasured"
 # Review votes are recorded, not adopted, until measured on held-out material.
 REVIEW_MEASURED = False
 
@@ -77,7 +75,7 @@ registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
 _plans: dict[str, tuple[int, str, dict]] = {}
-# The cells of the same preview left out past the question limit: (case, revision, {key: position}).
+# Manual fields and columns past the question limit: (case, revision, {key: position}).
 _skipped: dict[str, tuple[int, str, dict]] = {}
 _plans_lock = threading.Lock()
 _scheduled: list[threading.Thread] = []
@@ -91,12 +89,12 @@ def _bucket(confidence):
     return "lt_0_75"
 
 
-def _unique_fields(summary):
-    """(member, header row) -> {column: [fields]} from rule evidence with one candidate only."""
+def _unique_fields(summary, *, include_ties=False):
+    """Rule assignments by physical column, optionally including all tied candidates."""
     decided = {}
     for proof in summary.get("mapping_evidence", ()):
         try:
-            if int(str(proof["candidate_count"])) != 1:
+            if not include_ties and int(str(proof["candidate_count"])) != 1:
                 continue
             key = (proof["member_path"], int(str(proof["header_row"])))
             column = int(str(proof["column_index"]))
@@ -157,7 +155,8 @@ def _columns(cells, header, unique):
     sample, rows = [], []
     for row in sorted(number for number in cells if number > header):
         # The text the preview reads, as str; None only where the row has no such cell.
-        values = {cell["column"]: None if cell["value"] is None else str(cell["value"]) for cell in cells[row]}
+        values = {cell["column"]: None if cell["value"] is None or cell.get("present") is False
+                  else str(cell["value"]) for cell in cells[row]}
         if any(value not in (None, "") for value in values.values()):
             sample.append(row)
             rows.append(values)
@@ -266,19 +265,34 @@ def _layout(case_id, import_id, preview):
     unique = _unique_fields(summary)
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
     present = _present_fields(summary)
-    open_cells = [(key, fields) for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
-                  if (fields := _open_fields(unique.get(key, {}), reasons[key], present.get(key, set())))]
-    return session, manifest, revision, members, regions, unique, open_cells
+    # Tied rule candidates are not safe targets for an unrelated field
+    # either. Use the preview's exact region width for the progress count.
+    reserved = _unique_fields(summary, include_ties=True)
+    documents = {doc["member_path"]: doc for doc in summary.get("documents", ())}
+    open_cells = []
+    for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1])):
+        fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()))
+        if not fields:
+            continue
+        member, header = key
+        document = documents[member]
+        labels = document.get("region_columns", {}).get(str(header))
+        if not isinstance(labels, list):
+            labels = document["columns"]
+        targets = [n for n in range(1, len(labels) + 1) if n not in reserved.get(key, {})]
+        if targets:
+            open_cells.append((key, fields, targets))
+    return session, manifest, revision, members, regions, reserved, open_cells
 
 
 def plan(case_id, import_id, preview):
-    """The asks for one ready preview and the positions left out past the question limit."""
+    """The physical questions and manual positions of one ready preview."""
     from .. import import_ready_evidence, imports
 
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return [], []
-    session, manifest, revision, members, regions, unique, open_cells = layout
+    session, manifest, revision, members, regions, reserved, open_cells = layout
     profile = imports._table_profile(session)
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     # The member's last original row, where the preview recorded it.
@@ -289,42 +303,51 @@ def plan(case_id, import_id, preview):
         for header, following in zip(headers, [*headers[1:], scope["source_rows"] + 1]):
             ends[scope["member_path"], header] = following - 1
     asks, skipped = [], []
-    for (member, header), fields in open_cells:
+    for (member, header), fields, targets in open_cells:
         entry = regions[(member, header)]
-        if len(asks) + len(fields) > MAX_ITEMS:
-            # Past the limit nothing is read; each open field keeps a receipt with its reason.
-            skipped += [(f"{revision[:12]}:{members.index(member)}:{header}:{field}", (member, header, field))
-                        for field in fields]
+        prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
+        skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
+                       for field in fields if field in RULE_ONLY_FIELDS)
+        fields = tuple(field for field in fields if field not in RULE_ONLY_FIELDS)
+        if not fields:
             continue
+        room = MAX_ITEMS - len(asks)
+        skipped.extend((prefix + f"c{n}", (member, header, f"C{n}"), QUESTION_LIMIT) for n in targets[room:])
+        if not room:
+            continue
+        targets = targets[:room]
         last = ends.get((member, header))
         if last is None:
             last = min((row - 1 for other, row in regions if other == member and row > header), default=None)
         boundary = last if last is not None else max(entry["scope"]["sample_rows"], default=header)
         rows = set(range(header, min(boundary, header + _SCAN_ROWS) + 1))
         with imports._source(session, snapshot=True) as snapshot:
-            cells = import_ready_evidence._cells(snapshot, session, entry, rows, profile)
-        columns, sample = _columns(cells, header, unique.get((member, header), {}))
+            cells = import_ready_evidence._cells(snapshot, session, entry, rows, profile, physical_presence=True)
+        columns, sample = _columns(cells, header, reserved.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}
         headings = {column.column: column.heading for column in columns}
-        decided = set(unique.get((member, header), {}))
-        for field in fields:
-            position = f"{revision[:12]}:{members.index(member)}:{header}:{field}"
-            asks.append((position, (member, header, field), columns, {**scope, "decided": decided}, headings))
+        scope.update(decided=set(reserved.get((member, header), {})), fields=fields)
+        for n in targets:
+            position = prefix + f"c{n}"
+            if n not in headings:
+                skipped.append((position, (member, header, f"C{n}"), "no_open_columns"))
+            else:
+                asks.append((position, (member, header, f"C{n}"), columns, scope, headings))
     return asks, skipped
 
 
-def _item(case_id, import_id, revision, policy, analysis, position, field, columns, scope, headings, runtime):
-    asked = import_columns.material(field, columns)
-    values = {column.column: column.values for column in columns}
+def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, runtime):
+    asked = import_columns.column_material(target_column, columns, scope["fields"],
+                                           header_row=scope["header_row"], sample_rows=scope["sample_rows"])
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
-               "packet_version": import_columns.MATERIAL_VERSION,
-               "question_version": import_columns.MATERIAL_VERSION,
+               "packet_version": import_columns.COLUMN_VERSION,
+               "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
-               "review": review.binding(runtime(), measured=REVIEW_MEASURED, agree=import_agreement.switch())}
+               "review": review.binding(runtime(), measured=REVIEW_MEASURED)}
 
-    if field == "direction":
+    if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
 
     def evidence():
@@ -332,7 +355,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return asked
         if not _live(case_id, import_id, revision):
             return "stale"
-        # The material digest covers the open columns as well.
+        if RULE_ONLY_FIELDS.intersection(scope["fields"]):
+            return RULE_ONLY
         return Evidence(binding, asked.sha256)
 
     # The answer column's shape (account and name fields), judged when the answer
@@ -352,7 +376,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return "stale"
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=REVIEW_MEASURED, agree=import_agreement.opened(field), active=active)
+                                      measured=REVIEW_MEASURED, active=active)
         if not active():
             return "stale"
         # Even an independent match is only a proposal. If we have no
@@ -373,8 +397,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
-                elif int(result.answer[1:]) not in asked.open_columns:
-                    reason = "column_already_decided"
                 elif not REVIEW_MEASURED:
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
@@ -383,7 +405,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             decision = replace(decision, review=result.answer, review_gate=checked,
                                counts={**decision.counts, "review_tool_calls": result.calls})
         if decision.review_gate is not None and decision.review_gate.passed:
-            decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
+            decision = replace(decision, payload={"field": decision.review_gate.choice, "column": asked.column})
         return decision
 
     def answer(provider, evidence):
@@ -391,8 +413,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         if isinstance(decision, str):
             return decision
         gate = decision.review_gate or decision.gate
-        column = decision.payload.get("column") if isinstance(decision.payload, dict) else None
-        if (field == "direction" and gate.passed and column in asked.open_columns
+        if not gate.passed:
+            return decision
+        column, field = decision.payload["column"], decision.payload["field"]
+        if field == import_columns.NEW_COLUMN:
+            return decision
+        if field not in scope["fields"] or column != target_column:
+            return "column_already_decided"
+        if (field == "direction" and column in asked.open_columns
                 and import_proofs.direction_heading(headings[column])):
             try:
                 proof = import_proofs.prove(int(case_id), {**scope, "import_id": import_id, "revision": revision},
@@ -413,7 +441,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             if proof.kind != import_proofs.NONE:
                 decision = replace(decision, payload={**decision.payload, "proof": {
                     "kind": proof.kind, "version": proof.version, "counts": proof.counts}})
-        if field in import_agreement.SHAPED and gate.passed and type(column) is int:
+        if field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
         return decision
@@ -423,7 +451,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             return refused
         if not _live(case_id, import_id, revision):
             return "stale"
-        column = decision.payload["column"]
+        column, field = decision.payload["column"], decision.payload["field"]
+        # Keep the actual confidence gate in the attempt receipt. A proposal
+        # to retain an extra source column never resolves a standard field.
+        if field == import_columns.NEW_COLUMN:
+            return NEW_COLUMN_SUGGESTED
+        if field in RULE_ONLY_FIELDS:
+            return RULE_ONLY
         if field in import_agreement.SHAPED:
             # Judged in `answer`; a column it did not judge is not offered.
             shape = shapes.get(column)
@@ -434,25 +468,21 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             if shape != "fits":
                 return SHAPE_UNTOLD
         header = _header_digest(headings)
-        # Three votes of three on the first answers' own choice only: a
-        # two-of-three review vote never makes a column adopted without the user.
-        agreement = gates.unanimous(decision.first, decision.gate, decision.review, abstain=(import_columns.ABSTAIN,))
-        if decision.review_gate is not None:
-            agreement = gates.Gate(False, None, "review_disagree")
-        held = import_agreement.refusal(field, (agreement.passed, agreement.reason), headings[column],
-                                        values.get(column, ()), header, column)
+        # A review vote never proves a column. No v2 question has an
+        # independent admission calibration. Even whole-column proof here
+        # is supporting evidence for the person deciding in the preview.
         staged = {
             "kind": "column_use_decision", "version": 1,
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
-            # The whole original heading, without surrounding blanks (the models see at most its first 40 characters).
+            # The historical confirmation key strips surrounding blanks. The packet keeps them.
             "heading_sha256": _heading_digest(headings[column]),
             "header_sha256": header,
             "basis": "model_header_choice",
-            "proof": decision.payload.get("proof", {"kind": "none"}) if held else {"kind": import_agreement.PROOF_KIND},
-            "admission": "confirm_required" if held else "auto",
-            "agreement": {"admitted": held is None, "reason": held},
+            "proof": decision.payload.get("proof", {"kind": "none"}),
+            "admission": "confirm_required",
+            "agreement": {"admitted": False, "reason": "field_not_measured"},
             "first": [{"model": tag, "choice": decision.first[tag].choice,
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
@@ -460,7 +490,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             "material_sha256": decision.material_sha256,
             "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])},
             "runtime_revision": runtime_revision(runtime()),
-            "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS},
+            "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
+                     "material_version": import_columns.COLUMN_VERSION},
         }
         _stage(case_id, import_id, revision, position, staged)
         return None
@@ -510,19 +541,19 @@ REMEMBERED = "remembered_confirmation"
 
 
 def _remembered(case_id, import_id, revision, position, field, scope, headings):
-    """Stage the column the user confirmed under this same heading row, without a model. False when none fits."""
+    """Offer a previous confirmation under this heading row and return its column, or None."""
     header = _header_digest(headings)
     rows = db.q_raw("""select column_number, heading_sha256, confirmed_at from import_column_memory
                        where header_sha256=? and field=?""", [header, field])
     if not rows:
-        return False
+        return None
     column = rows[0]["column_number"]
     # The same heading row, but a column a rule now decides is the rule's.
     if (column not in headings or column in scope["decided"]
             or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
-        return False
+        return None
     if not _live(case_id, import_id, revision):
-        return True
+        return column
     _stage(case_id, import_id, revision, position, {
         "kind": "column_use_decision", "version": 1,
         "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
@@ -531,7 +562,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
         "basis": REMEMBERED, "proof": {"kind": "none"}, "admission": "confirm_required",
         "first": [], "review": None, "material_sha256": header, "material_counts": {},
         "runtime_revision": None, "gate": {}})
-    return True
+    return column
 
 
 def enqueue(app, case_id, import_id, preview):
@@ -545,28 +576,42 @@ def enqueue(app, case_id, import_id, preview):
     with db.transaction():
         analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
-    asks = [ask for ask in asks if not _remembered(case_id, import_id, revision, ask[0], ask[1][2], ask[3], ask[4])]
-    items = {key: _item(case_id, import_id, revision, policy, analysis, position, key[2], columns, scope,
-                        headings, runtime)
-             for position, key, columns, scope, headings in asks}
+    items, remembered = {}, {}
+    for position, key, columns, scope, headings in asks:
+        member, header, code = key
+        region = (member, header)
+        if region not in remembered:
+            prefix = position.rsplit(":", 1)[0]
+            remembered[region] = {
+                field: n for field in scope["fields"]
+                if (n := _remembered(case_id, import_id, revision, f"{prefix}:{field}", field, scope, headings))
+            }
+        known = remembered[region]
+        column = int(code[1:])
+        fields = tuple(field for field in scope["fields"] if field not in known)
+        if column in known.values() or not fields:
+            continue
+        if known:
+            columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
+        items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
+                           {**scope, "fields": fields}, headings, runtime)
     with _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
         current = _current(case_id, import_id, revision) is not None
         if current:
-            if items:
-                _plans[import_id] = (int(case_id), revision, items)
-            else:
-                _plans.pop(import_id, None)
+            # An empty plan is meaningful: remembered confirmations can
+            # cover all remaining questions before the first poll.
+            _plans[import_id] = (int(case_id), revision, items)
             if skipped:
-                _skipped[import_id] = (int(case_id), revision, {key: position for position, key in skipped})
+                _skipped[import_id] = (int(case_id), revision, {key: position for position, key, _reason in skipped})
             else:
                 _skipped.pop(import_id, None)
     _prune(case_id)
     if not current:
         return 0
-    for position, _key in skipped:
-        registry.record(case_id, DOMAIN, position, outcome="undecided", reason=QUESTION_LIMIT,
-                        binding_sha256=sha256(f"{DOMAIN}:{position}:{QUESTION_LIMIT}".encode()).hexdigest())
+    for position, _key, reason in skipped:
+        registry.record(case_id, DOMAIN, position, outcome="undecided", reason=reason,
+                        binding_sha256=sha256(f"{DOMAIN}:{position}:{reason}".encode()).hexdigest())
     return sum(queue.submit(item) for item in items.values())
 
 
@@ -613,10 +658,18 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
     _require(case_id, import_id, revision)
     with _plans_lock:
         owner, bound, items = _plans.get(import_id, (None, None, {}))
-    item = items.get((member_path, header_row, field)) if (owner, bound) == (int(case_id), revision) else None
-    if item is None:
+    matches = []
+    if (owner, bound) == (int(case_id), revision):
+        for (member, header, code), item in items.items():
+            if (member, header) != (member_path, header_row):
+                continue
+            # Old clients ask by field. Retry only questions offering that
+            # field in this same region. New clients specify the column.
+            if (code == field or (item.snapshot is not None and field in item.snapshot.binding["fields"].split(","))):
+                matches.append(item)
+    if not matches:
         raise ServiceError(404, "column_question_unavailable", "该映射格当前没有待问的原列用途，请重新预览")
-    return for_app(app).submit(item, front=True)
+    return bool(sum(for_app(app).submit(item, front=True) for item in matches))
 
 
 # How the original mapping cell shows a planned question: still being decided
@@ -625,16 +678,21 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
 DECIDING, DECIDED, UNDECIDED = "deciding", "decided", "undecided"
 
 
-def cells(app, case_id, import_id, revision):
-    """The planned questions of this preview revision and where each stands."""
+def progress(app, case_id, import_id, revision):
+    """Publish readiness, the remaining count and the cells from one plan.
+
+    Before this plan is published a memory suggestion can already be visible.
+    After publication it can have fewer model items than the preview estimate.
+    """
     with _plans_lock:
         owner, bound, items = _plans.get(import_id, (None, None, {}))
         left = _skipped.get(import_id, (None, None, {}))
-    planned = {key: item.position for key, item in items.items()} if (owner, bound) == (int(case_id), revision) else {}
+    ready = (owner, bound) == (int(case_id), revision)
+    planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
     if not planned:
-        return []
+        return {"planned": ready, "questions": [], "pending": 0}
     queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
     staged = {row["position"] for row in db.q_raw(
         """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
@@ -644,6 +702,8 @@ def cells(app, case_id, import_id, revision):
     for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
         cell = {"position": position, "member_path": member_path, "header_row": header_row, "field": field,
                 "state": DECIDING, "reason": None, "reason_class": None}
+        if field.startswith("C"):
+            cell["column"] = int(field[1:])
         outcome, reason = found.get(position, (None, None))
         if position in queued:
             pass
@@ -655,7 +715,11 @@ def cells(app, case_id, import_id, revision):
             # a settled one (or one past the limit) is the user's own choice there.
             cell.update(state=UNDECIDED, reason=reason, reason_class=registry.reason_class(reason))
         shown.append(cell)
-    return shown
+    return {"planned": ready, "questions": shown, "pending": sum(item["state"] == DECIDING for item in shown)}
+
+
+def cells(app, case_id, import_id, revision):
+    return progress(app, case_id, import_id, revision)["questions"]
 
 
 def pending(case_id, import_id, revision):
@@ -672,8 +736,8 @@ def pending(case_id, import_id, revision):
 
 
 def questions(app, case_id, import_id, preview):
-    """How many cells of this preview go to the background (asked, or offered from memory);
-    0 when the models cannot answer now. From the preview alone: no original is read."""
+    """Positions to watch, including manual-only fields that get a reason
+    instead of a model call. From the preview alone: no original is read."""
     from .. import decisions
 
     runtime = getattr(app.state, "model_runtime", None)
@@ -688,9 +752,10 @@ def questions(app, case_id, import_id, preview):
     if layout is None:
         return 0
     count = 0
-    for _key, fields in layout[-1]:
-        if count + len(fields) <= MAX_ITEMS:
-            count += len(fields)
+    for _key, fields, targets in layout[-1]:
+        count += len(RULE_ONLY_FIELDS.intersection(fields))
+        if set(fields) - RULE_ONLY_FIELDS:
+            count += len(targets)
     return count
 
 
