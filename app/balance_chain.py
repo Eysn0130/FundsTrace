@@ -332,15 +332,18 @@ def read_statement(value):
         return None
 
 
+_OTHER_BALANCES = f"""select json_extract_string(r.details_json,'$.{STATEMENT_FIELD}') statement_json
+    from import_records r
+    join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+    where r.case_id=? and r.disposition='auxiliary'
+      and json_extract_string(json_extract_string(r.details_json,'$.{STATEMENT_FIELD}'),'$.meaning')='other'"""
+
+
 def _statements(case_id):
     """Active descriptions' stored statements that name another balance."""
     from . import db
-    return [data for row in db.q_raw(f"""select json_extract_string(r.details_json,'$.{STATEMENT_FIELD}') statement_json
-            from import_records r
-            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
-            where r.case_id=? and r.disposition='auxiliary'
-              and json_extract_string(json_extract_string(r.details_json,'$.{STATEMENT_FIELD}'),'$.meaning')='other'""",
-            [case_id]) if (data := read_statement(row["statement_json"])) is not None]
+    return [data for row in db.q_raw(_OTHER_BALANCES, [case_id])
+            if (data := read_statement(row["statement_json"])) is not None]
 
 
 def _withheld_segments(case_id, segments, statements):
@@ -567,19 +570,13 @@ def _case_members(case_id, revision):
     return _cached(case_id, revision, None, compute)
 
 
-def ledger_evidence(case_id, flow_ids):
-    """Chain evidence of stored flows, read from their complete source members.
-
-    A stream is one retained member's own-account, single-currency rows in
-    physical order; every active record there takes part (pending ones as
-    breakpoints), whatever subset the caller asked about. Results are cached
-    per member and case analysis revision outside write transactions.
-    """
+def _ledger_segments(case_id, flow_ids):
+    """Read complete member chains even when a caller asks about a short interval."""
     from . import db
 
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
-        return {}
+        return None, {}, set(), {}
     state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
     revision = state[0]["revision"] if state else None
     wanted = {str(value) for value in ids}
@@ -599,6 +596,18 @@ def ledger_evidence(case_id, flow_ids):
             places[flow_id] = ((*pairs, *found[flow_id]), (*sources, source_id))
             segments.update((scope, timelines[scope]) for scope, _ in found[flow_id] if scope in timelines)
         breaks |= broken & wanted
+    return revision, places, breaks, segments
+
+
+def ledger_evidence(case_id, flow_ids):
+    """Chain evidence of stored flows, read from their complete source members.
+
+    A stream is one retained member's own-account, single-currency rows in
+    physical order; every active record there takes part (pending ones as
+    breakpoints), whatever subset the caller asked about. Results are cached
+    per member and case analysis revision outside write transactions.
+    """
+    revision, places, breaks, segments = _ledger_segments(case_id, flow_ids)
     withheld = (_withheld_segments(case_id, segments, statements)
                 if segments and (statements := _cached(case_id, revision, "statements", lambda: _statements(case_id)))
                 else set())
@@ -731,6 +740,26 @@ def closed_span(case_id, account, currency, start, end):
 TIE_ORDERS = 6
 
 
+# Also used by the trace window. A journal row with no usable time
+# is absent from effective_flows but can compete with any covered period.
+UNTIMED_SQL = """select json_extract_string(r.details_json,'$.source_ledger_evidence') evidence
+        from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        where op.active is distinct from false and r.case_id=? and r.disposition='unresolved' and r.reason_code in ('missing_time','invalid_time')"""
+
+
+def untimed_records(rows):
+    for row in rows:
+        if not row["evidence"]:
+            continue
+        try:
+            details = json.loads(row["evidence"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(details, dict) and isinstance(details.get("row"), dict):
+            yield details["row"]
+
+
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
@@ -748,25 +777,44 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
     accounts = sorted({account for account, _ in by_ledger})
-    records = db.q_raw("""with wanted as (select unnest(?::varchar[]) account), ledger as (
+    records = db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
-            from effective_flows where case_id=? and trade_time is not null
+            from effective_flows where case_id=?
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
-             or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)""",
-        [accounts, case_id])
+             or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
+        union all by name {_OTHER_BALANCES}
+        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+    statements = [data for row in records if row["statement_json"]
+                  and (data := read_statement(row["statement_json"])) is not None]
+    undated = set()
     if account_claims is None and any(row["resolution_policy"] for row in records):
         from . import mirror_relations
         account_claims = mirror_relations.ledger_claims(case_id)[1]
+    for item in untimed_records(records):
+        if item.get("payer_account") == item.get("payee_account"):
+            continue
+        for side in ("payer_account", "payee_account"):
+            raw = item.get(side)
+            currency = item.get("currency") or ""
+            if isinstance(raw, str) and isinstance(currency, str):
+                undated.add((raw, currency))
+                if account_claims and raw in account_claims:
+                    undated.add((account_claims[raw], currency))
     for row in records:
+        if row["id"] is None:
+            continue
         # Compare both ends of each movement on the verified ledger coordinates,
         # including a third book that writes only one of the accounts under review.
         if account_claims:
             for side in ("payer_account", "payee_account"):
                 row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
+        if row["trade_time"] is None:
+            undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
+            continue
         if (own, currency) in by_ledger:
             books[(own, currency), "own"].append(row)
         if row["payer_account"] != row["payee_account"]:
@@ -802,12 +850,28 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
             for entries in intervals[key, basis].values():
                 entries.sort(key=lambda entry: entry[0])
 
+    # A statement can name just one raw account of a resolved ledger.
+    # Veto precisely the spans using a covered record (including bookends).
+    withheld = set()
+    if statements:
+        segments = {r["id"]: (account_key(r["raw_self_account"]), r["currency"], [(*reach(r), r["id"])])
+                    for _, ordered in timelines.values() for r in ordered}
+        withheld = _withheld_segments(case_id, segments, statements)
+        # A statement can precede both bookends in the same continuous
+        # segment. A real break still prevents it reaching the next segment.
+        scopes = {(item["account"], item["currency"]) for item in statements}
+        affected = [key for key, (own, unit, _) in segments.items() if (own, unit) in scopes]
+        if affected:
+            _, places, _, chains = _ledger_segments(case_id, affected)
+            blocked = _withheld_segments(case_id, chains, statements)
+            withheld.update(int(key) for key, (pairs, _) in places.items()
+                            if any(scope in blocked for scope, _ in pairs))
     answers = []
     for index, (account, currency, start, end) in enumerate(spans):
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if first == 0 or last == len(clocks):
+        if key in undated or first == 0 or last == len(clocks):
             answers.append(False)
             continue
         before = bisect_left(clocks, clocks[first - 1])
@@ -817,7 +881,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None):
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[index // 2] if named_pairs else ()
-        answers.append(_chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+        answers.append(not any(row["id"] in withheld for row in rows)
+                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
                        and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 

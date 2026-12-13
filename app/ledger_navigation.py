@@ -2,6 +2,7 @@
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
+import operator
 
 from . import db, event_resolution, principal_ledger, time_precision, transaction_time
 import json
@@ -321,6 +322,11 @@ def proven(case_id, account, anchor, direction):
     undecided. No candidate at all is nothing to decide. ``candidates`` are
     the records the rule considered.
     """
+    with db.read_lock():
+        return _proven(case_id, account, anchor, direction)
+
+
+def _proven(case_id, account, anchor, direction):
     from .money import money_decimal
 
     def pending(rule, candidates=()):
@@ -346,12 +352,12 @@ def proven(case_id, account, anchor, direction):
         if _ledger_records(case_id, account, anchor, "any", ">=", _shift(start, -_SKEW - timedelta(microseconds=999_999)),
                            until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
             return {**pending("order_unknown"), "note": OTHER_LEDGER}
+    ledger = _StepLedger(case_id, account, anchor)
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
     day_end = day + timedelta(days=1, microseconds=-1)
-    same_day = _ledger_records(case_id, account, anchor, same, ">=", day, until=day_end)
-    boundary = _ledger_records(case_id, account, anchor, same, "<=" if before else ">=", at,
-                               order="desc" if before else "asc", limit=1)
+    same_day = ledger.records(same, ">=", day, until=day_end)
+    boundary = ledger.records(same, "<=" if before else ">=", at, order="desc" if before else "asc", limit=1)
     dated = _dated(case_id, [anchor, *boundary, *same_day])
     anchor_dated = int(anchor["id"]) in dated
     minutes = _minutes(case_id, [anchor, *boundary, *same_day])
@@ -369,20 +375,20 @@ def proven(case_id, account, anchor, direction):
     # fall, under some local zone, between the reverse bound (the record of the other kind beyond which no
     # equal record of the anchor's kind competes) and the window's far end leaves the step unplaced
     # (external review of 2026-12-10, item 1; advisor review of 0d84cd5).
-    reverse, _ = _reverse_bound(case_id, account, anchor, before, at, anchor_dated)
+    reverse, reverse_dated = _reverse_bound(case_id, ledger, anchor, before, at, anchor_dated)
     near = None if not reverse else datetime.combine(transaction_time.clock(reverse[0]).date(), time.max if before else time.min)
-    if _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None,
-                            far if before else near, near if before else far):
+    if ledger.mixed and _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None,
+                                             far if before else near, near if before else far):
         return pending("order_unknown")
     if before:
-        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=day_end, order="desc", full=True,
+        today = ledger.records(other, ">=", day, until=day_end, order="desc", full=True,
                                 limit=MAX_NEIGHBORS + 1)
-        earlier = _ledger_records(case_id, account, anchor, other, "<", day, until=far, order="desc", full=True,
+        earlier = ledger.records(other, "<", day, until=far, order="desc", full=True,
                                   limit=PROOF_WINDOW + 1)
     else:
-        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=min(day_end, far) if far else day_end,
+        today = ledger.records(other, ">=", day, until=min(day_end, far) if far else day_end,
                                 full=True, limit=MAX_NEIGHBORS + 1)
-        earlier = _ledger_records(case_id, account, anchor, other, ">", day_end, until=far, full=True,
+        earlier = ledger.records(other, ">", day_end, until=far, full=True,
                                   limit=PROOF_WINDOW + 1)
     if len(today) > MAX_NEIGHBORS:
         return pending("window_limit")
@@ -396,8 +402,9 @@ def proven(case_id, account, anchor, direction):
     # Records of the anchor's day whose order against it no clock proves are
     # placed by the posting order; with none, each may fall inside or outside
     # the window, and every placement is weighed (Mid 1 of the re-review).
-    own = own_anchor(case_id, account, anchor) if today else None
-    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + ([own["id"]] if own else []))
+    tied = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
+    own = own_anchor(case_id, account, anchor) if tied else None
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
@@ -412,8 +419,8 @@ def proven(case_id, account, anchor, direction):
     if 2 ** len(unplaced) > _PLACEMENT_BUDGET:
         return {**pending("order_unknown", [*today, *earlier]), "note": "tie_budget_exceeded"}
     # Nothing of the other kind past the anchor at all: nothing to decide (Mid 2 of the re-review).
-    beyond = bool(earlier or placed or unplaced) or bool(_ledger_records(
-        case_id, account, anchor, other, "<" if before else ">", at, order="desc" if before else "asc", limit=1))
+    beyond = bool(earlier or placed or unplaced) or bool(ledger.records(
+        other, "<" if before else ">", at, order="desc" if before else "asc", limit=1))
 
     def judge(rows):
         """The decision on one placement of the window."""
@@ -452,7 +459,7 @@ def proven(case_id, account, anchor, direction):
             last = min(reach) if before else max(reach)
             low, high = (last, anchor_span[1]) if before else (anchor_span[0], last)
             # Another currency's record between: one that states only its date may stand anywhere in its day.
-            foreign = _ledger_records(case_id, account, anchor, "any", ">=", datetime.combine(low.date(), time.min),
+            foreign = ledger.records("any", ">=", datetime.combine(low.date(), time.min),
                                       until=datetime.combine(high.date(), time.max), other_currency=True)
             foreign_dated = _dated(case_id, foreign)
             foreign_minutes = _minutes(case_id, foreign)
@@ -466,16 +473,17 @@ def proven(case_id, account, anchor, direction):
         # A record of another ledger that may be the anchor's or a chosen record's own counterpart, not folded
         # with it, may as well be another transfer: it counts too (the pair waits with its dot).
         shown = [int(row["id"]) for row in [anchor, *chosen]]
-        if _other_ledgers_between(case_id, account, anchor, min(low for low, _ in ends), max(high for _, high in ends), shown):
+        if _other_ledgers_between(case_id, account, anchor, min(low for low, _ in ends), max(high for _, high in ends),
+                                  shown, others=ledger.others):
             return {**pending("order_unknown", window), "note": OTHER_LEDGER}
         # Nor may another ledger hold a record of the anchor's amount (for a run, of any amount) anywhere the
         # account's own ledger would have to show one for the match to stay unique (its reverse bound to the
         # window's far end, within the days the own ledger covers): there it would make several equal amounts,
         # another run or a reverse competitor (advisor reviews of c017792 and 11ffce8).
         if _other_ledgers_between(case_id, account, anchor, far if before else near, near if before else far,
-                                  shown, amount=anchor["amount"] if rule == "exact_amount" else None):
+                                  shown, amount=anchor["amount"] if rule == "exact_amount" else None, others=ledger.others):
             return {**pending("order_unknown", window), "note": OTHER_LEDGER}
-        if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
+        if _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dated, reverse, reverse_dated):
             return pending("reverse_ambiguous", window)
         return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
@@ -516,38 +524,18 @@ def _other_basis_between(case_id, account, zoned, low, high):
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
 
 
-def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=None):
+def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=None, *, others=None):
     """Whether another ledger of the case records a transfer of the account in the anchor's currency, folded
     with none of the account's own records, that may stand between ``low`` and ``high`` (the anchor's clocks;
     None: no bound, the own ledger gives none there). Each record is read at what it states: its second
     (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
     clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount."""
     zoned = anchor.get("trade_time_utc") is not None
-    clock = transaction_time.sql_clock("f")
-    # Records with no own column are another clock when the account keeps its own ledger (v21, T4).
-    bare = " or coalesce(f.self_account,'')=''" if _keeps_ledger(case_id, account) else ""
-
-    def margins(low, high):
-        start = None if low is None else (low.date() - timedelta(days=2)).isoformat() if low.year > 1 else None
-        end = None if high is None else (high.date() + timedelta(days=2)).isoformat() if high.year < 9999 else None
-        return [start, start, end, end]
-    rows = db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
-            or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
-        joined as (
-            select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
-            where m.case_id=? and o.flow_id in (select id from own)
-            union all
-            select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
-            where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
-        select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from effective_flows f
-        where f.case_id=? and (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
-        and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
-        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
-        -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
-        and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
-             and (? is null or cast({clock} as date)<=cast(? as date))))""",
-        [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
-         anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
+    if others is None:
+        rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
+    else:
+        rows = [row for row in others if row["id"] not in shown and
+                (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     dated = _dated(case_id, [{"id": row["id"], "trade_time": row["stamp"], "trade_time_utc": row["trade_time_utc"]}
@@ -568,6 +556,34 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     return False
 
 
+def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
+    clock = transaction_time.sql_clock("f")
+    # Records with no own column are another clock when the account keeps its own ledger (v21, T4).
+    bare = " or coalesce(f.self_account,'')=''" if _keeps_ledger(case_id, account) else ""
+
+    def margins(low, high):
+        start = None if low is None else (low.date() - timedelta(days=2)).isoformat() if low.year > 1 else None
+        end = None if high is None else (high.date() + timedelta(days=2)).isoformat() if high.year < 9999 else None
+        return [start, start, end, end]
+    return db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
+            or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
+        joined as (
+            select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
+            where m.case_id=? and o.flow_id in (select id from own)
+            union all
+            select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
+            where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
+        select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from effective_flows f
+        where f.case_id=? and (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
+        and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
+        and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
+        -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
+        and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
+             and (? is null or cast({clock} as date)<=cast(? as date))))""",
+        [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
+         anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
+
+
 def _keeps_ledger(case_id, account):
     """Whether the case holds records of the account's own ledger (its own column names it)."""
     return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
@@ -577,14 +593,8 @@ def _untimed(case_id, account, currency, amount=None):
     """Whether an imported row of the account in this currency stays out of the flows for want of a time:
     it may stand anywhere, so it competes with every step (v21, external review 4, T3). Read from the
     import journal of the sources still in the case."""
-    rows = db.q_raw("""select json_extract_string(r.details_json,'$.source_ledger_evidence') evidence
-        from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        where r.case_id=? and r.disposition='unresolved' and r.reason_code in ('missing_time','invalid_time')""", [case_id])
-    for row in rows:
-        try:
-            item = json.loads(row["evidence"] or "{}").get("row") or {}
-        except (TypeError, ValueError):
-            continue
+    from . import balance_chain
+    for item in balance_chain.untimed_records(db.q_raw(balance_chain.UNTIMED_SQL, [case_id])):
         if account not in (item.get("payer_account"), item.get("payee_account")) or item.get("payer_account") == item.get("payee_account"):
             continue
         if (item.get("currency") or "") != currency:
@@ -796,14 +806,14 @@ def _overlap(left, right):
     return left[0] <= right[1] and right[0] <= left[1]
 
 
-def _reverse_bound(case_id, account, anchor, before, at, anchor_dated=False):
+def _reverse_bound(case_id, ledger, anchor, before, at, anchor_dated):
     """The record of the other kind beyond which no record of the anchor's kind competes for its step
     (the last outflow certainly before a destination's anchor, the first inflow certainly after a source's),
     as ``([row] or [], dated ids)``: one on the anchor's day that the clocks do not place gives way to the
     nearest one on another day."""
     other = "in" if before else "out"
     day = datetime.combine(at.date(), time.min)
-    edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
+    edge = ledger.records(other, ">" if before else "<", at,
                            order="asc" if before else "desc", limit=1)
     dated = _dated(case_id, edge)
     minutes = _minutes(case_id, [anchor, *edge])
@@ -811,13 +821,13 @@ def _reverse_bound(case_id, account, anchor, before, at, anchor_dated=False):
         dated.add(int(anchor["id"]))
     if edge and _overlap(_clock_span(anchor, dated, minutes), _clock_span(edge[0], dated, minutes)):
         # Not certainly beyond the anchor: the bound is the nearest one on another day.
-        edge = _ledger_records(case_id, account, anchor, other, ">=" if before else "<",
+        edge = ledger.records(other, ">=" if before else "<",
                                day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
         dated = _dated(case_id, edge)
     return edge, dated
 
 
-def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated=False):
+def _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dated, edge, edge_dated):
     """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
 
     A destination's competitors are the inflows since the last outflow
@@ -827,12 +837,12 @@ def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_da
     from .money import money_decimal
     same = "out" if before else "in"
     day = datetime.combine(at.date(), time.min)
-    edge, dated = _reverse_bound(case_id, account, anchor, before, at, anchor_dated)
+    dated = set(edge_dated)
     bound = transaction_time.clock(edge[0]) if edge else None
     far = datetime.combine(bound.date(), time.min) + (timedelta(days=1, microseconds=-1) if before else timedelta()) if edge else None
     near = day if before else day + timedelta(days=1, microseconds=-1)
     low, high = (near, far) if before else (far, near)
-    rows = _ledger_records(case_id, account, anchor, same, ">=", low, until=high)
+    rows = ledger.records(same, ">=", low, until=high)
     rows = [row for row in rows if money_decimal(row["amount"]) == amount]
     dated |= _dated(case_id, rows)
 
@@ -854,6 +864,74 @@ _NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_me
         on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
     and f.id not in (select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
         and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
+
+
+_COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+
+
+class _StepLedger:
+    """Read a small account once, for exactly one anchor in the caller's locked view.
+
+    The cap bounds the copy, never the evidence. A partial account uses the original
+    ordered SQL ranges. Keep all clocks, currencies and opposing ledgers in the probe,
+    including the records excluded from the own-ledger ranges by the anchor's folds.
+    """
+
+    def __init__(self, case_id, account, anchor):
+        self.case_id, self.account, self.anchor = case_id, account, anchor
+        self.currency = anchor.get("currency") or ""
+        self.own = self.others = None
+        self.mixed = True
+        if not account:
+            return
+        rows = db.q(f"""select f.*,cast({transaction_time.sql_clock("f")} as varchar) _clock,
+                ({_NOT_THE_ANCHOR}) _candidate
+            from effective_flows f where case_id=? and (payer_account=? or payee_account=?)
+                and payer_account is distinct from payee_account limit ?""",
+            [anchor["id"], case_id, anchor["id"], case_id, anchor["id"], case_id, account, account, PROOF_WINDOW + 1])
+        if len(rows) > PROOF_WINDOW:
+            return
+        keeps = _keeps_ledger(case_id, account)
+        self.mixed = any((row["trade_time_utc"] is None) != (anchor.get("trade_time_utc") is None) for row in rows)
+        self.own, others = [], []
+        for row in rows:
+            clock, candidate = row.pop("_clock"), row.pop("_candidate")
+            if row["self_account"] == account or not keeps and not row["self_account"]:
+                if candidate and clock is not None:
+                    row["trade_time"] = clock
+                    self.own.append((transaction_time.parsed(clock), row))
+            elif row["currency"] == self.currency:
+                others.append({"id": row["id"], "trade_time_utc": row["trade_time_utc"],
+                               "stamp": clock, "amount": row["amount"]})
+        self.own.sort(key=lambda item: (item[0], item[1]["id"]))
+        # An opposing row in a confirmed event or fold needs the complete SQL
+        # membership check, including own records outside this account's endpoints.
+        ids = [row["id"] for row in others]
+        if not ids or not db.q_raw("""select 1 from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))
+                union all select 1 from event_members where case_id=? and status='confirmed'
+                and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, ids, case_id, ids]):
+            self.others = others
+
+    def records(self, kind, comparison, at, *, until=None, order="asc", limit=None, other_currency=False, full=False):
+        if self.own is None:
+            return _ledger_records(self.case_id, self.account, self.anchor, kind, comparison, at,
+                                   until=until, order=order, limit=limit, other_currency=other_currency, full=full)
+        found = []
+        compare = _COMPARISONS[comparison]
+        for stamp, row in reversed(self.own) if order == "desc" else self.own:
+            if ((kind == "in" and row["payee_account"] != self.account)
+                    or (kind == "out" and row["payer_account"] != self.account)):
+                continue
+            if (row["currency"] != self.currency) != other_currency:
+                continue
+            if at is not None and not compare(stamp, at):
+                continue
+            if until is not None and (stamp > until if comparison.startswith(">") else stamp < until):
+                continue
+            found.append(row)
+            if limit and len(found) >= limit:
+                break
+        return found
 
 
 def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=None, order="asc", limit=None,
@@ -945,6 +1023,11 @@ def proof(case_id, account, anchor, decision, direction):
     own-ledger record). Both grades are drawn; the grade changes no decision.
     Every figure is computed here; nothing is stored. None for a step that is
     not proven."""
+    with db.read_lock():
+        return _proof(case_id, account, anchor, decision, direction)
+
+
+def _proof(case_id, account, anchor, decision, direction):
     from . import balance_chain, principal, principal_ledger
     if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
         return None
@@ -969,12 +1052,29 @@ def proof(case_id, account, anchor, decision, direction):
                     f"入账前余额{_figure(opening, currency)}不少于本笔入账，{head}")
         return {**result, "balance": reason, "sentence": sentence}
 
-    own = own_anchor(case_id, account, anchor)
+    # An absent or negative chosen balance cannot support a closed, non-negative
+    # book. Check the actual rows, never a balance supplied by the caller.
+    if db.q_raw("""select 1 from flows where case_id=? and id in (select unnest(?::bigint[]))
+                   and (balance is null or balance<0) limit 1""", [case_id, chosen]):
+        return match("unverified")
+    # Only a confirmed event can bridge to a different own record. Preserve
+    # the visible-ledger ambiguity check then. Otherwise the anchor itself
+    # must pass the same effective-flow check as every chosen record.
+    own_id = int(anchor["id"])
+    if db.q_raw("select 1 from event_members where case_id=? and flow_id=? and status='confirmed' limit 1",
+                [case_id, own_id]):
+        bridge = own_anchor(case_id, account, anchor)
+        if not bridge:
+            return match("unverified")
+        own_id = int(bridge["id"])
+    ids = [own_id, *chosen]
+    effective = {int(row["id"]): row for row in db.q_raw(
+        """select id,trade_time,amount,self_account,payer_account,payee_account from effective_flows
+           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    own = effective.get(own_id)
     if not own or own.get("self_account") != account or own.get("payer_account" if before else "payee_account") != account:
         return match("unverified")
-    ids = [int(own["id"]), *chosen]
-    clocks = {int(row["id"]): row["trade_time"] for row in db.q_raw(
-        "select id,trade_time from effective_flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, ids])}
+    clocks = {key: row["trade_time"] for key, row in effective.items()}
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return match("unverified")

@@ -172,3 +172,59 @@ def test_directory_external_receipts_need_distinct_compatible_own_movements(clie
     else:
         assert hundred(client, cid) == ["", ""]
         assert counted(client, cid) == (9, [{"currency": "CNY", "amount": "219.00"}], 0)
+
+
+def test_available_balance_is_not_a_posting_chain(client, make_case, monkeypatch):
+    from test_trial_trace_decision import AVAILABLE, declaration, intake_note
+
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case("SYN available balance is not a ledger")
+    _ledgers(client, cid)
+    assert state(client, cid) == (5, "104.00", 0)
+    note = intake_note(client, cid, declaration(account=A, day=DAY, balance=AVAILABLE))
+    assert state(client, cid) == (6, "204.00", 1)
+    assert withdraw(client, cid, note) == 200
+    assert state(client, cid) == (5, "104.00", 0)
+
+
+@pytest.mark.parametrize("serial", ["暂无", "未知", "不详", "NaN", "N/A", "无无", "無", "Ｎ／Ａ", "000-000"])
+def test_placeholder_cannot_join_two_excerpts(client, make_case, serial):
+    cid = make_case("SYN unscoped bank numbers " + serial)
+    register(client, cid, book("a.csv", [row("10:00:10", A, B, "借", 100, "", serial)]))
+    register(client, cid, book("b.csv", [row("10:00:11", B, A, "贷", 100, "", serial)]))
+    assert state(client, cid) == (2, "200.00", 1)
+
+
+@pytest.mark.parametrize("clock", ["", "SYN-invalid-clock"])
+def test_unplaced_movement_in_another_book_blocks_only_the_affected_chain(client, make_case, clock):
+    cid = make_case("SYN unknown movement time")
+    _ledgers(client, cid)
+    assert state(client, cid) == (5, "104.00", 0)
+    # Keep a valid unrelated row so the ordinary import registers the journal.
+    missing = row(clock, D, A, "贷", 7, 107)
+    other = row("10:03:11", D, Z, "借", 1, 106)
+    source = register(client, cid, book("unknown.csv", [missing, other]))
+    assert source["rows"][2]["reason_code"] in {"missing_time", "invalid_time"}
+    assert state(client, cid) == (7, "205.00", 1)
+    assert withdraw(client, cid, source) == 200
+    assert state(client, cid) == (5, "104.00", 0)
+
+
+@pytest.mark.parametrize("early_balance, expected", [(999, (7, "205.00", 1)), (950, (6, "105.00", 0))])
+def test_available_statement_reaches_a_window_only_in_its_segment(client, make_case, monkeypatch,
+                                                                 early_balance, expected):
+    from test_trial_trace_decision import AVAILABLE, declaration, intake_note
+
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case("SYN statement before bookends")
+    register(client, cid, book("a.csv", [
+        row("09:20:30", A, Z, "贷", 1, early_balance), row("09:40:30", A, Z, "贷", 1, 1000),
+        row("10:00:10", A, B, "借", 100, 900), row("10:10:30", A, Z, "贷", 1, 901)]))
+    register(client, cid, book("b.csv", [
+        row("09:40:30", B, Z, "贷", 1, 100), row("10:00:11", B, A, "贷", 100, 200),
+        row("10:10:30", B, Z, "贷", 1, 201)]))
+    assert state(client, cid) == (6, "105.00", 0)
+    note = intake_note(client, cid, declaration(account=A, day=DAY, since="09:20", until="09:21", balance=AVAILABLE))
+    assert state(client, cid) == expected
+    assert withdraw(client, cid, note) == 200
+    assert state(client, cid) == (6, "105.00", 0)

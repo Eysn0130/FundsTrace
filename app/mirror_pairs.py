@@ -68,10 +68,10 @@ import json
 import re
 import unicodedata
 
-from . import db, mirror_relations, time_precision
+from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v24"
+POLICY = "ledger-mirror-pairs-v25"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -177,13 +177,10 @@ def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset(
     return contested
 
 
-_PLACEHOLDER_SERIALS = frozenset({"无", "空", "NA", "N/A", "NULL", "NONE", "-", "/", "--"})
-
-
 def _serial(value):
     """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
-    if not text or len(set(text)) == 1 or text in _PLACEHOLDER_SERIALS:
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text):
         return None
     return text
 
@@ -1557,7 +1554,7 @@ def _silent(payer, payee):
 def _plain_serial(row):
     """The record's own serial as written, when it can name a transfer (verbatim; no folding)."""
     text = (row.get("trade_no") or "").strip()
-    if not text or len(set(text)) == 1 or text.upper() in _PLACEHOLDER_SERIALS or text.isdigit() and len(text) < 6:
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text)) or text.isdigit() and len(text) < 6:
         return None
     return text
 
