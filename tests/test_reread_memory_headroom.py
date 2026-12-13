@@ -284,3 +284,25 @@ def test_new_budget_covers_the_actual_reread_and_returns_to_two_gib(
     assert db.con().execute("select current_setting('temp_directory')").fetchone() == ("",)
     assert upgrade_reread.revert(cid)["state"] == "reverted"
     assert _limit() == "2.0 GiB" and _kept(cid) == before
+
+
+def test_large_journal_uses_one_snapshot_writer_and_restores_parallelism(
+        client, database, make_case, monkeypatch, machine):
+    cid = make_case("SYN memory constrained snapshot")
+    load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    monkeypatch.setattr(db, "_engine_memory", int(8 * GiB * .8))
+    db.x("set threads=3")
+    snapshot = upgrade_reread._snapshot
+    seen = []
+
+    def observe(*args):
+        seen.append((_limit(), db.q_raw("select current_setting('threads') n")[0]["n"]))
+        return snapshot(*args)
+
+    monkeypatch.setattr(upgrade_reread, "_snapshot", observe)
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case: 480000)
+    upgrade_reread.run_pending()
+    assert seen == [("2.0 GiB", 1)]
+    assert db.q_raw("select current_setting('threads') n")[0]["n"] == 3
+    assert _limit() == "1.0 GiB" and status(client, cid)["state"] == "current"

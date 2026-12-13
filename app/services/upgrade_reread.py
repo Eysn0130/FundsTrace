@@ -1051,8 +1051,11 @@ def reread_case(case_id):
                 _set(case_id, staging_dir=str(staging))
         # The write keeps the case's new and withdrawn rows in one transaction: it runs under
         # the memory headroom (db.memory_headroom), reset whichever way it ends.
-        with (db.memory_headroom("upgrade_reread"), _rolled_back_cleanly(),
-              db.import_transaction(single_thread=low_memory)):
+        # Parallel Parquet writers each retain input buffers. At 480k
+        # journal rows they exhausted 2 GiB even with 2048-row groups.
+        # Budget 5 KiB per record for parallel work, or serialize the write.
+        with (db.memory_headroom("upgrade_reread") as limit, _rolled_back_cleanly(),
+              db.import_transaction(single_thread=low_memory or _record_count(case_id) * 5120 >= limit)):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active

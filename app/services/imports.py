@@ -147,6 +147,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "trial_occurrence_conflict": "原件与历史流水的来源关联存在冲突，已停止本次导入",
            "no_importable_rows": "没有可导入的数据行，请检查列映射",
            "import_integrity_failed": "入库一致性校验失败，本次写入已全部回滚；原有数据未改动，请重试或联系维护人员",
+           "import_memory_limit": "导入时内存不足，本次写入已回滚。请关闭占用内存的其他应用后重试，或分批导入原件。",
            "import_failed": _messages["error"]}
 
 
@@ -3327,7 +3328,10 @@ def _run(import_id, prepared=None):
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
         completing.enter_context(db._lock)
-        with db.import_transaction() as con:
+        # A re-read already owns its transaction and memory budget. Ordinary
+        # imports need the same bounded headroom until the receipt commits.
+        budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("import")
+        with budget, db.import_transaction() as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3475,7 +3479,7 @@ def _run(import_id, prepared=None):
                     receipt["feedback"] = _feedback_summary(plan)
                 receipt["feedback"]["excluded_flows"] = db.q_raw("""
                     select (select count(*) from flows where case_id=?) -
-                           (select count(*) from effective_flows where case_id=?) n
+                           (select count(*) from source_effective_flows where case_id=?) n
                     """, [session["case_id"], session["case_id"]])[0]["n"]
             if table_plan is not None:
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
@@ -3521,12 +3525,15 @@ def _run(import_id, prepared=None):
                 if "table_summary" not in receipt:
                     receipt["table_summary"] = _table_summary(table_plan, session["filename"])
                 from app import source_ledger
+                # The source view already applies all financial exclusions.
+                # Joining the display identities of the entire case twice
+                # just to count rows can exhaust the import transaction.
+                counts = db.q_raw("""select count(*) n, count(*) filter (where batch_id=?) added
+                    from source_effective_flows where case_id=?""", [receipt["batch_id"], session["case_id"]])[0]
+                total = db.q_raw("select count(*) n from flows where case_id=?", [session["case_id"]])[0]["n"]
                 receipt["table_summary"].update(
-                    excluded_flows=db.q_raw("""select (select count(*) from flows where case_id=?) -
-                        (select count(*) from effective_flows where case_id=?) n""",
-                        [session["case_id"], session["case_id"]])[0]["n"] - source_ledger.nonpositive_count(session["case_id"]),
-                    effective_added=db.q_raw("select count(*) n from effective_flows where case_id=? and batch_id=?",
-                                             [session["case_id"], receipt["batch_id"]])[0]["n"])
+                    excluded_flows=total - counts["n"] - source_ledger.nonpositive_count(session["case_id"]),
+                    effective_added=counts["added"])
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -3627,7 +3634,8 @@ def _run(import_id, prepared=None):
         # Let its owner roll back and record the reason before issuing more SQL.
         if getattr(db._transaction_state, "depth", 0) and isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)):
             raise
-        code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
+        code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
+                "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         diagnostics.record("import_failed", error=error, import_id=import_id, code=code)
         with db.transaction():
