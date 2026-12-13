@@ -31,7 +31,7 @@ async function build(temp, stage, output) {
     // afterPack has verified this exact tree. Use only the menu sources, resolving build dependencies
     // from this script's lockfile just like the standalone preview.
     for (const name of ['ui-input-trigger', 'ui-primitives']) {
-      fs.cpSync(path.join(stage, 'node_modules', '@deepseek-ai', 'dsh-client-' + name, 'src'),
+      await fs.promises.cp(path.join(stage, 'node_modules', '@deepseek-ai', 'dsh-client-' + name, 'src'),
         path.join(client, name, 'src'), { recursive: true });
     }
   } else previewSources(temp);
@@ -74,7 +74,14 @@ async function build(temp, stage, output) {
 async function buildCommandMenu(stage, output) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'fundstrace-menu-'));
   try { await build(temp, stage, output); }
-  finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  finally { await fs.promises.rm(temp, { recursive: true, force: true }); }
 }
 module.exports = { buildCommandMenu };
-if (require.main === module) buildCommandMenu(null, source).catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) {
+  const packaged = process.argv[2] === '--checked-stage';
+  if (packaged && process.argv.length !== 5) throw new Error('Expected a verified stage and a menu destination');
+  const stage = packaged ? path.resolve(process.argv[3]) : null;
+  const output = packaged ? path.resolve(process.argv[4]) : source;
+  buildCommandMenu(stage, output).catch(error => { console.error(error.message); process.exitCode = 1; })
+    .finally(() => esbuild.stop());
+}

@@ -17,18 +17,22 @@ test('packaging builds the first conversation menu into the delivered UI from th
   const stop = new Error('synthetic menu build failed');
   const builder = vm.runInNewContext(fs.readFileSync(path.join(desktop, 'electron-builder.cjs'), 'utf8') +
     '\nmodule.exports', {
-    module: {}, __dirname:desktop, process:{platform:'win32'},
+    module: {}, console, __dirname:desktop, process:{platform:'win32'},
     require(name) {
       if (name === './harness/runtime/verify.cjs') return {
-        verifyNode:async () => {},
+        verifyNode:async node => { calls.push(['verify-node', node]); },
         verifyStage:async (tree, options) => { calls.push(['verify', tree, options.mode]); },
       };
-      if (name === '../scripts/agent_preview/native-ui/build.cjs') return {
-        buildCommandMenu:async (tree, target) => { calls.push(['build', tree, target]); throw stop; },
+      if (name === 'node:child_process') return {
+        execFileSync(node, args) { calls.push(['build', node, ...args]); throw stop; },
       };
       return require(name);
     },
   });
   await assert.rejects(builder.afterPack({electronPlatformName:'win32', packager:{getResourcesDir:()=>root}}), error => error === stop);
-  assert.deepEqual(calls, [['verify', stage, 'full'], ['build', stage, path.join(root, 'harness-adapter/ui/dsh')]]);
+  const node = path.join(root, 'harness-node/bin/node.exe');
+  assert.deepEqual(calls, [['verify', stage, 'full'], ['verify-node', node], ['build', node,
+    path.resolve(desktop, '../scripts/agent_preview/native-ui/build.cjs'), '--checked-stage', stage,
+    path.join(root, 'harness-adapter/ui/dsh')]]);
+
 });

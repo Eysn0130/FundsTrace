@@ -51,11 +51,24 @@ module.exports = {
       await fs.promises.rm(runtime, { recursive: true, force: true });
       await fs.promises.cp(harnessStage, runtime, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
     }
+    console.log('Checking the packaged Harness stage.');
     await verifyStage(runtime, { mode: 'full' });
     // The panel mounts its command menu before selecting the first Session. Generate it directly in the
     // delivered UI, independently of any ignored preview files on the build machine.
-    const { buildCommandMenu } = require('../scripts/agent_preview/native-ui/build.cjs');
-    await buildCommandMenu(runtime, path.join(resources, 'harness-adapter', 'ui', 'dsh'));
+    // Keep esbuild's native service outside electron-builder. Use the
+    // verified Node delivered with this build, including on Windows.
+    const node = path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+    await verifyNode(node);
+    const menu = path.join(resources, 'harness-adapter', 'ui', 'dsh');
+    console.log('Building the Agent menu with the verified Node runtime.');
+    require('node:child_process').execFileSync(node, [
+      path.resolve(__dirname, '../scripts/agent_preview/native-ui/build.cjs'), '--checked-stage', runtime, menu,
+    ], { stdio: 'inherit', windowsHide: true });
+    for (const file of ['command-menu.js', 'command-menu.css']) {
+      const entry = await fs.promises.lstat(path.join(menu, file));
+      if (!entry.isFile() || !entry.size) throw new Error('Missing packaged menu asset: ' + file);
+    }
+    console.log('Verified the packaged Agent menu.');
     if (process.platform === 'win32') {
       // Windows ships archives matching their receipts. The build has already checked their contents.
       const receipts = JSON.parse(await fs.promises.readFile(path.join(runtimeArchives, 'runtime-archives.json'), 'utf8'));
@@ -75,7 +88,6 @@ module.exports = {
       await fs.promises.copyFile(path.join(reviewRuntime, path.basename(reviewNode)), reviewNode);
       await verifyNode(reviewNode);
     }
-    await verifyNode(path.join(resources, 'harness-node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'));
     await fs.promises.access(path.join(resources, 'harness-adapter', 'ui', 'index.html'));
     const { verifyWorkIconInventory, verifyWorkIconFiles } = await import('./harness/runtime/verify-work-icons.mjs');
     await verifyWorkIconInventory(harnessStage);
