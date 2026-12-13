@@ -319,3 +319,21 @@ def test_strong_direction_agreement_checks_even_unsampled_rows(client, make_case
 ])
 def test_direction_shape_needs_one_consistent_codebook(cells, permitted):
     assert import_queue._flag_shape(cells) is permitted
+
+
+@pytest.mark.parametrize("incoming,outgoing", [("贷", "借"), ("2-贷", "1-借"), ("J", "D")])
+def test_a_blind_match_checks_unfamiliar_flags_against_the_full_balance_chain(
+        client, make_case, runtime, incoming, outgoing):
+    provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    raw = ("交易时间,交易金额,标记,余额,对方账号,本方账号,币种\n"
+           f"2026-01-01 10:01:00,100.00,{incoming},1100.00,SYN-C,00000123,CNY\n"
+           f"2026-01-01 10:02:00,20.00,{outgoing},1080.00,SYN-D,00000123,CNY\n"
+           f"2026-01-01 10:03:00,3.00,{outgoing},1077.00,SYN-E,00000123,CNY\n"
+           f"2026-01-01 10:04:00,60.00,{outgoing},1137.00,SYN-F,00000123,CNY\n")
+    preview(client, case, raw.encode())
+    assert import_queue.settle(client.app, 15)
+    assert len(provider.prompts) == 1
+    assert direction_attempt(case)[:2] == ("undecided", "direction_balance_conflict")
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])

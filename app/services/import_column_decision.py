@@ -182,15 +182,21 @@ def _staged(case_id, import_id, session, choice, revision):
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
         from . import imports
-        from .decisions import import_proofs
+        from .decisions import import_proofs, import_queue
         readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
         try:
             proof = import_proofs.prove(int(case_id), {**scope, "import_id": import_id, "revision": revision,
                                                         "readings": readings}, "direction", staged["column"])
         except (import_proofs.Stale, import_proofs.Unreadable):
             raise ServiceError(409, "ready_evidence_stale", "原件已变化，请重新预览后核对方向") from None
-        if proof.reason == import_proofs.DIRECTION_CONFLICT:
+        region = import_queue._whole_region(case_id, import_id, scope)
+        if region is None:
+            raise ServiceError(409, "ready_evidence_stale", "原件已变化，请重新预览后核对方向")
+        refusal = import_queue._direction_refusal(region, staged["column"], require_pair=False)
+        if import_proofs.DIRECTION_CONFLICT in (proof.reason, refusal):
             raise ServiceError(422, "column_decision_invalid", "该列的收支方向与本行账面余额增减相反，请改选方向列")
+        if refusal:
+            raise ServiceError(422, "column_decision_invalid", "无法核对整列收支标记，请重新选择方向列")
     return staged
 
 

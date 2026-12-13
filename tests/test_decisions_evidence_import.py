@@ -242,7 +242,7 @@ def test_a_date_ordered_segment_meeting_a_settled_direction_the_other_way_proves
     steps, segments, timed, doubted = settle(entries, written, set())
 
     assert {row for row, step in steps.items() if step == evidence_import.CONFLICT} == {1, 3}
-    assert len(steps) == 2 and (segments, timed, doubted) == (1, 0, 2)
+    assert len(steps) == 2 and (segments, timed, doubted) == (1, frozenset(), 2)
 
 
 @pytest.mark.parametrize("times", [
@@ -255,7 +255,7 @@ def test_one_time_of_day_orders_no_segment(times):
 
     steps, _segments, timed, doubted = settle(entries, {1: "up", 3: "up", 5: "up"}, set())
 
-    assert all(step == evidence_import.CONFLICT for step in steps.values()) and (timed, doubted) == (0, 2)
+    assert all(step == evidence_import.CONFLICT for step in steps.values()) and (timed, doubted) == (frozenset(), 2)
 
 
 def test_one_wrong_flag_on_a_timed_ledger_blames_only_its_own_row():
@@ -266,7 +266,7 @@ def test_one_wrong_flag_on_a_timed_ledger_blames_only_its_own_row():
     steps, _segments, timed, doubted = settle(entries, {3: "down"}, set())
 
     assert steps == {2: "down", 3: evidence_import.CONFLICT, 4: "down"}
-    assert (timed, doubted) == (2, 0)
+    assert (timed, doubted) == ({2, 4}, 0)
 
 
 def test_a_breakpoint_the_rules_record_is_never_a_proven_step():
@@ -276,7 +276,7 @@ def test_a_breakpoint_the_rules_record_is_never_a_proven_step():
 
     steps, _segments, timed, doubted = settle(entries, {}, {4})
 
-    assert steps == {2: "down", 3: "up", 4: evidence_import.CONFLICT} and (timed, doubted) == (2, 0)
+    assert steps == {2: "down", 3: "up", 4: evidence_import.CONFLICT} and (timed, doubted) == ({2, 3}, 0)
 
 
 def test_a_ledger_ordered_by_dates_only_says_so():
