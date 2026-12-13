@@ -486,6 +486,23 @@ function businessOrigin(value) {
       && !url.username && !url.password && url.pathname === '/' ? url.origin : null;
   } catch { return null; }
 }
+function observeStartupEvents(stream) {
+  // Never forward child output. Accept only Main's fixed startup milestones
+  // and whole elapsed milliseconds, including lines split across pipe reads.
+  const times = {};
+  let partial = '';
+  stream.setEncoding('utf8');
+  stream.on('data', chunk => {
+    const lines = (partial + chunk).split('\n');
+    partial = lines.pop().slice(0, 256);
+    for (const line of lines) {
+      const match = /^\[startup\] \{"phase":"(workbench-ready|session-bound|input-ready|entered)","sinceLaunchMs":(\d{1,7})\}\r?$/.exec(line);
+      if (match) times[match[1]] ??= Number(match[2]);
+    }
+  });
+  return times;
+}
+
 function boot(executable, installRoot, env, debug) {
   const args = debug ? ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'] : [];
   if (updateFixture) args.push('--no-proxy-server', '--host-resolver-rules=MAP analytix.top 127.0.0.1, MAP download.analytix.top 127.0.0.1');
@@ -497,7 +514,7 @@ function boot(executable, installRoot, env, debug) {
     child.once('exit', (code, signal) => { instance.done = true; resolve({ code, signal }); });
     child.once('error', () => { instance.failed = true; instance.done = true; resolve({ code: null, signal: null }); });
   });
-  child.stdout.resume();
+  instance.startupEvents = observeStartupEvents(child.stdout);
   let partial = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => {
@@ -912,9 +929,21 @@ async function restorePresentationPreferences(snapshot) {
       report.startup.nativeWindows = await nativeStartupBounds(config, primary, startup);
       report.startup.waiting = await probe.observeWaitingAndLayout();
       await releaseStartupInspection();
+      // The normal packaged entry also waits for the conversation input.
+      // Keep the animation deadline independent of the Agent initialization
+      // and require actual readiness, not the unavailable-panel fallback.
+      report.startup.agent = primary.startupEvents;
+      await until(() => {
+        assert.ok(!primary.done && !instrumentationFailed, 'STARTUP_AGENT_PROCESS_LOST');
+        const times = primary.startupEvents;
+        assert.ok(times.entered == null || times['input-ready'] != null, 'STARTUP_AGENT_NOT_READY');
+        return times['input-ready'] != null;
+      }, 120000);
+      assert.ok(primary.startupEvents['session-bound'] <= primary.startupEvents['input-ready'],
+        'STARTUP_AGENT_SESSION_NOT_BOUND');
       report.startup.completion = await probe.observeCompletion({ timeoutMs:15000 });
       assert.ok(!instrumentationFailed);
-    })(), 45000).finally(releaseStartupInspection));
+    })(), 45000 + 120000).finally(releaseStartupInspection));
     stage = 'installedWindowReady';
     page = await until(async () => {
       assert.ok(!primary.done && !instrumentationFailed);

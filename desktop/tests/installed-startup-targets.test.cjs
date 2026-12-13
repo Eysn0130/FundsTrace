@@ -79,3 +79,19 @@ test('release during an asynchronous classification resumes the renderer instead
   assert.ok(h.calls.some(call => call.method === 'Debugger.disable'));
   assert.equal(h.healthy(),true);
 });
+
+test('installed startup accepts only complete numeric Main milestones, once each', () => {
+  const { EventEmitter } = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
+  const start = source.indexOf('function observeStartupEvents(');
+  const end = source.indexOf('function boot(', start);
+  assert.ok(start > 0 && end > start);
+  const stream = Object.assign(new EventEmitter(), { setEncoding: encoding => assert.equal(encoding, 'utf8') });
+  const times = vm.runInNewContext(source.slice(start, end) + 'observeStartupEvents(stream)', { stream });
+  stream.emit('data', 'untrusted [startup] {"phase":"entered","sinceLaunchMs":1}\r\n' +
+    '[startup] {"phase":"input-ready","sinceLaunchMs":3,"private":"SYN"}\n' +
+    '[startup] {"phase":"session-bound","sinceLaunchMs":22050}\r\n[startup] {"phase":"input-');
+  assert.deepEqual({ ...times }, { 'session-bound': 22050 });
+  stream.emit('data', 'ready","sinceLaunchMs":23000}\n[startup] {"phase":"input-ready","sinceLaunchMs":10}\n');
+  assert.deepEqual({ ...times }, { 'session-bound': 22050, 'input-ready': 23000 });
+});
