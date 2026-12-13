@@ -20,10 +20,9 @@ const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'i
 
 const synthetic = process.argv.includes('--synthetic');
 // The Agent panel ships with the installed app and has no off switch in settings (it collapses; maintainer 12-10).
-// AGENT_PANEL_DEFAULT stays false only until Windows process clean-up and installer evidence are in place
-// (docs/desktop-delivery.md); --agent / --no-agent decide for one start (testing and recovery).
+// --no-agent remains available for one recovery start if the bundled runtime is damaged.
 // Synthetic development runs opt in with --agent-workbench.
-const AGENT_PANEL_DEFAULT = false;
+const AGENT_PANEL_DEFAULT = true;
 function agentPanelWanted() {
   if (process.argv.includes('--no-agent')) return false;
   if (process.argv.includes('--agent')) return true;

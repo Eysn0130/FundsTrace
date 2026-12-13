@@ -351,7 +351,7 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = os.totalmem(), updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = os.totalmem(), updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack, recovery = false } = {}) {
   const app = new EventEmitter();
   const state = { startupTimes: [], windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
@@ -516,7 +516,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     }
     if (name === './startup.cjs') {
       const startup = require('../startup.cjs');
-      return { createStartup: (win, options) => startup.createStartup(win, options, electron),
+      return { agentStartup: startup.agentStartup, createStartup: (win, options) => startup.createStartup(win, options, electron),
         waitForWorkbench: (win, url, dependencies = {}) => startup.waitForWorkbench(win, url, { ...electron, ...dependencies }) };
     }
     if (name === './preferences.cjs') return { ...require('../preferences.cjs'), preferenceStore: () => ({
@@ -531,9 +531,13 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     } };
     if (name === './runtime-unpack.cjs' && runtimeUnpack) return { runtimeUnpack };
     return require(name);
-  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'),
+  }, clearInterval, setInterval, setImmediate, clearTimeout, __dirname: path.resolve(__dirname, '..'),
+    // The VM has no installed adapter. Complete the two-second failure
+    // notice in the next turn so updater and model checks see the reveal.
+    setTimeout: (callback, delay, ...args) => app.isPackaged && delay === 2000
+      ? setImmediate(callback, ...args) : setTimeout(callback, delay, ...args),
     console: { ...console, info: (tag, value) => { if (tag === '[startup]') state.startupTimes.push(JSON.parse(value)); } },
-    process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
+    process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : []), ...(recovery ? ['--no-agent'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
 
@@ -557,10 +561,24 @@ test('only the first window on the 16 GB tier receives optional startup work, wi
   }
 });
 
+test('the normal installed entry starts the Agent without a command-line opt-in', async () => {
+  const calls = [];
+  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+    runtimeUnpack: () => ({
+      start: role => calls.push(role),
+      state: () => ({ harness: { state: 'preparing', done: 0, total: 1 } }),
+      close: () => calls.push('close'),
+    }) });
+  await harness.flush();
+  assert.deepEqual(calls, ['harness']);
+  harness.app.quit(); await harness.flush();
+  assert.deepEqual(calls, ['harness', 'close']);
+});
+
 test('the Harness unpacking: older trees are cleared with the panel off, and quitting stops it before anything else', async () => {
   const calls = [];
-  // An installed build (the updater stub makes the harness packaged), Agent panel off by default.
-  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+  // An installed build started with the explicit recovery flag.
+  const harness = mainHarness({ recovery: true, updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
     stopBackend: async () => { calls.push('backend-stop'); return true; },
     runtimeUnpack: options => { calls.push('created'); assert.equal(typeof options.localAppData, 'string');
       return { clean: async () => { calls.push('clean'); }, close: () => { calls.push('close'); },

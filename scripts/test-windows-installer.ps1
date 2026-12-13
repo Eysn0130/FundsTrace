@@ -1018,7 +1018,7 @@ public static class FundsTraceUpdateWindowState {
 
     # The Agent panel's Harness ships as an archive: the first start unpacks it in the background to
     # %LOCALAPPDATA%\FundsTrace\r\h-<id> and marks it h-<id>.ok after a full check (desktop/runtime-unpack.cjs).
-    # --agent turns the panel on while it is off by default (main.cjs AGENT_PANEL_DEFAULT).
+    # Use the normal installed entry point. A command-line override would hide a disabled panel.
     $Stage = 'harnessRuntimeUnpacked'
     $Archives = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/runtime-archives.json') | ConvertFrom-Json
     if ($Archives.harness.id -cnotmatch '^[0-9a-f]{8}$') { throw 'Unexpected runtime archive receipt.' }
@@ -1068,7 +1068,7 @@ public static class FundsTraceUpdateWindowState {
         if (@(Get-InstalledAgentNodes).Count) { throw 'Agent process present before isolated start.' }
         $ObservedHosts = 0
         $Watch = [Diagnostics.Stopwatch]::StartNew()
-        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); Arguments = '--agent'; WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
+        $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
         $Output = [pscustomobject]@{ Pending = $App.StandardOutput.ReadLineAsync() }
         try {
             while (-not (& $Until) -and $Watch.Elapsed.TotalSeconds -lt $Seconds -and -not $App.HasExited) {
