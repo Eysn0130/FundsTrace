@@ -23,7 +23,8 @@ BATCH_STEP_LIMIT = 10
 # The tracing rule's version: a case decided by another one, or whose
 # re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
 # window only).
-TRACE_POLICY = "trace-window-v4"
+# Re-evaluate windows where a withdrawn batch retained an untimed journal row.
+TRACE_POLICY = "trace-window-v5"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -729,7 +730,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
     automatic step says so (``origin``), and one taken off the canvas since
     keeps why (``withdrawn``, Mid 2 of the review of 2a9c0a7)."""
     requests = {row["direction"]: row for row in db.q(
-        "select direction,origin,withdrawn from trace_requests where case_id=? and canvas_id=? and anchor_id=? order by direction",
+        """select t.direction,t.origin,t.withdrawn,p.reason pending_reason,p.candidate_ids from trace_requests t
+           left join trace_pending p using(case_id,canvas_id,anchor_id,direction)
+           where t.case_id=? and t.canvas_id=? and t.anchor_id=? order by t.direction""",
         [case_id, canvas_id, int(anchor_id)])}
     directions = sorted(requests)
     rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
@@ -746,12 +749,21 @@ def traced_steps(case_id, canvas_id, anchor_id):
         judgment = judgments.get((int(anchor_id), direction))
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
+                    else {"status": "pending", "rule": requests[direction]["pending_reason"]}
+                    if requests[direction]["pending_reason"]
                     else ledger_navigation.proven(case_id, account, rows[0], direction))
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
+        if decision["rule"] == "original_refuted":
+            from . import trace_review
+            candidates = json.loads(requests[direction]["candidate_ids"] or "[]")
+            receipts = trace_review._stored(case_id, candidates)
+            step["row_ids"] = [str(key) for key, receipt in receipts.items()
+                               if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
+            step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
             step["proof"] = ledger_navigation.proof(case_id, account, rows[0], decision, direction)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"

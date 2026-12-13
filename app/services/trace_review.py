@@ -585,7 +585,14 @@ def _clues(case_id, account, anchors, rows, role, *, product=False, calculated_t
                       "score": details["score"], "cnt": len(entries), "currency": details["currency"],
                       "total": details["observed_in" if role == "source" else "observed_out"],
                       "evidence": details})
-    ranked = sorted(items, key=lambda item: -(item["score"] or 0))[:10]
+    def rank(item):
+        share = item["evidence"]["conditional_group_share"]
+        # A forced contribution is more informative than a merely possible
+        # one. Do not rank amounts across currencies, or treat unknown as zero.
+        forced = share is not None and Decimal(share["min"]) > 0
+        return forced, item["score"] if item["score"] is not None else -1
+
+    ranked = sorted(items, key=rank, reverse=True)[:10]
     _evidence_locations(case_id, [item["evidence"] for item in ranked])
     return ranked
 

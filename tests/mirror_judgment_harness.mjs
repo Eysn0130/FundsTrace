@@ -338,7 +338,7 @@ test('different summary order numbers lower the score and name the reason, but n
       pairs: [{ kept: '1', folded: '3', gap_seconds: 30, dates: ['2026-01-02'] }] } };
   const [same, separate] = markup([single]);
   assert.deepEqual([same.label, same.disabled, same.score, separate.score], ['同一笔', false, '15/100', '85/100']);
-  assert.equal(same.basis, '两侧相差 1 分钟 · CNY 100.00 · 两侧摘要单号不同');
+  assert.equal(same.basis, '两侧相差 30 秒 · CNY 100.00 · 两侧摘要单号不同');
   // Two against two, every pair naming different orders: the batch keeps its
   // complete matching and "same batch" stays the user's to answer.
   const batch = { group_key: 'b', payer_ids: ['1', '2'], payee_ids: ['3', '4'], member_ids: ['1', '2', '3', '4'], score_same: 15, verdict: null,
@@ -398,7 +398,7 @@ test('open PR review 7: each candidate pair shows its two records and its own an
   const pairs = [...html.matchAll(/<li class="sg-pair( suggested)?">([\s\S]*?)<\/li>/g)];
   assert.equal(pairs.length, 2);
   const text = item => item[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-  assert.equal(text(pairs[0]), '付 2026-01-02 09:00:00 · CNY 100.00 · 采购物料收 2026-01-02 10:00:00 · CNY 100.00 · 设备检修 建议配对 · 相差 1.0 小时 同一笔两笔');
+  assert.equal(text(pairs[0]), '付 2026-01-02 09:00:00 · CNY 100.00 · 采购物料收 2026-01-02 10:00:00 · CNY 100.00 · 设备检修 建议配对 · 相差 1 小时 同一笔两笔');
   assert.equal(pairs[0][1], ' suggested');
   assert.match(text(pairs[1]), /付 2026-01-02 09:30:00 · CNY 100\.00 · 设备检修收 2026-01-02 10:00:00 .* 相差 30 分钟 · 已认定两笔/);
   const buttons = [...pairs[1][2].matchAll(/<button[^>]*data-mirror-pair="(\w+)"[^>]*data-payer="(\d+)" data-payee="(\d+)"([^>]*)>/g)]
@@ -497,8 +497,8 @@ test('a pair the rule folded says so and can be answered two transfers', () => {
       pairs: [{ kept: '1', folded: '2', gap_seconds: 30, dates: ['2026-01-02'] }] } };
   const [same, separate] = markup([rule]);
   assert.deepEqual([same.label, same.disabled, separate.label, separate.disabled], ['同一笔', false, '两笔', false]);
-  assert.equal(same.basis, '规则已判同一笔 · 两侧相差 1 分钟 · CNY 100.00');
-  assert.equal(separate.basis, '两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(same.basis, '规则已判同一笔 · 两侧相差 30 秒 · CNY 100.00');
+  assert.equal(separate.basis, '两侧相差 30 秒 · CNY 100.00');
   assert.match(markupHtml([rule]), /data-mirror-verdict="same"[^>]*aria-pressed="true"/);
 });
 
@@ -511,7 +511,13 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
   const [ruleSame, , toldSame, toldApart] = markup([pair('r', '3', '2026-01-02 10:01:00', 60, 'same', { rule: '120s' }),
     pair('d', '2', '2026-01-02 10:00:30', 30, 'separate', { decided: true })]);
   assert.equal(ruleSame.basis, '规则已判同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
-  assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
+  for (const [seconds, gap] of [[0, '不足 1 秒'], [8, '8 秒'], [119, '1 分钟 59 秒'],
+      [120, '2 分钟'], [121, '2 分钟 1 秒'], [3661, '1 小时 1 分钟 1 秒']]) {
+    const entry = pair('gap', '2', '', seconds, null, {});
+    delete entry.facts.times;
+    assert.equal(markup([entry])[0].basis, `两侧相差 ${gap} · CNY 100.00`);
+  }
   assert.equal(toldApart.disabled, false);
   const [other] = markup([pair('n', '4', '2026-01-03 09:00:00', null, 'separate', { decided: true })]);
   assert.equal(other.basis, '付 2026-01-02 10:00:00 · 收 2026-01-03 09:00:00 · CNY 100.00');

@@ -6486,7 +6486,11 @@ function mirrorGroupBasis(group) {
 }
 
 function mirrorGapText(seconds) {
-  return seconds < 3600 ? `${Math.round(seconds / 60)} 分钟` : `${(seconds / 3600).toFixed(1)} 小时`;
+  // The server supplies elapsed whole seconds. Never round a gap across
+  // the 120-second matching boundary or turn eight seconds into zero minutes.
+  if (seconds === 0) return '不足 1 秒';
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds % 3600 / 60), rest = seconds % 60;
+  return [hours && `${hours} 小时`, minutes && `${minutes} 分钟`, rest && `${rest} 秒`].filter(Boolean).join(' ');
 }
 
 /* "Same" for the whole group states its suggested pairs. It is offered only
@@ -7215,13 +7219,18 @@ function renderSuggestions(rows) {
   const group = (role, title) => {
     const list = (suggestions[role + 's'] || []).map((item, index) => {
       const ids = (item.ids || []).map(String).filter(id => visible.has(id));
-      const complete = ids.length === item.ids.length && (item.anchor_ids || []).every(id => anchorScope.has(String(id)));
+      const complete = completeWindow && ids.length === item.ids.length
+        && (item.anchor_ids || []).every(id => anchorScope.has(String(id)));
       const scopeNotice = complete ? '' : ids.length ? '筛选后只显示部分相关流水。' : '当前范围没有对应流水。';
-      const basis = complete ? item.evidence?.basis : '';
+      const refuted = !selection.edge && review.trace_steps?.some(step =>
+        step.direction === role && step.status === 'pending' && step.rule === 'original_refuted'
+        && step.row_ids?.some(id => ids.includes(String(id))));
+      const basis = complete && !refuted ? item.evidence?.basis : '';
       const locations = complete ? (item.evidence?.locations || []).slice(0, 2).map(describeLocation) : [];
       const checks = complete && item.score != null ? Object.entries(item.evidence?.checks || {}) : [];
       const gaps = checks.filter(([name, passed]) => !passed && checkNames[name]).map(([name]) => checkNames[name]);
       const scoreNote = checks.length ? ` 核对通过 ${checks.filter(([, passed]) => passed).length}/${checks.length} 项${gaps.length ? `，待核${gaps.join('、')}` : ''}。` : '';
+      const allocation = complete && (refuted ? '原件与自动对应的结果不符，已保留各笔收支。' : item.evidence?.judgment);
       const receipt = selection.fieldReceipt;
       const fieldCheck = receipt && ids.includes(receipt.flow_id)
         ? `<span class="sg-field-receipt">${esc(contextFieldReviewLabel(receipt))}</span>` : '';
@@ -7230,12 +7239,23 @@ function renderSuggestions(rows) {
         aria-pressed="false" aria-describedby="${description}"><span class="sg-main"><b>${esc(item.name || '未提供户名')}</b></span>
         <span class="sg-score sg-check-rate">核对通过率 <b>${esc(complete && item.score != null ? `${item.score}%` : '—')}</b></span>
         <span class="sg-basis">${role === 'source' ? '转入 ' : '转出 '}${esc(contextAccount(selection.data.anchor, role === 'source' ? 'payer' : 'payee'))}${complete && item.total != null ? ` · ${fmtCount(item.cnt)} 笔 ${moneyHtml(item.total, item.currency)}` : ''}</span>
+        ${allocation ? `<span class="sg-allocation">${esc(allocation)}</span>` : ''}
         <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
         ${fieldCheck}</span></button>
         <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
     }).join('');
     // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
-    const settled = (selection.data.review.trace_steps || []).find(step => step.direction === role && step.status === 'none');
+    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
+    const settled = step?.status === 'none';
+    const proof = step?.status === 'proven' && !step.withdrawn && visible.has(String(selection.flowId))
+      && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
+    const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
+      ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>' : '';
+    const withdrawn = step?.rule === 'destination_withdrawn'
+      ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
+    const grade = proof && Number.isInteger(proof.score) && proof.sentence
+      ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
+      : '';
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
         : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
@@ -7251,7 +7271,7 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${observed}${list || (observed ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');

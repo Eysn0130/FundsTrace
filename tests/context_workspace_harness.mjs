@@ -284,14 +284,20 @@ test('a filter that leaves only part of an existing clue hides its complete scor
   const h = harness(), data = result();
   data.suggestions.targets[0].ids = ['13', '14'];
   data.suggestions.targets[0].currency = 'CNY';
-  data.suggestions.targets[0].evidence = { conditional_group_share: { min: '0.20', max: '0.60' }, basis: '完整组合原行。' };
+  data.suggestions.targets[0].evidence = { conditional_group_share: { min: '0.20', max: '0.60' }, basis: '完整组合原行。', judgment: '所选入账可解释出账中的 0.20–0.60。' };
+  data.review.trace_steps = [{direction:'target',status:'proven',row_ids:['13','14'],proof:{
+    grade:'balance_partial',score:70,sentence:'所选入账可解释出账中的 0.20–0.60。'}}];
   await opened(h, data);
   assert.equal(h.cards().length, 2);
   const target = () => h.cards().find(card => card.dataset.key === 'target-0');
+  assert.match(target().querySelector('.sg-allocation').textContent, /0.20–0.60/);
+  assert.match(h.element('ctxSuggest').innerHTML, /部分对应 70 分/);
   assert.match(target().querySelector('.sg-score').textContent, /62/);
   assert.equal(cardJudgment(target()), '');
   h.network(async () => ({}));
   await h.change('ctxEnd', '2026-10-17');
+  assert.equal(target().querySelector('.sg-allocation'), null);
+  assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /部分对应 70 分|0.20–0.60/);
   assert.match(target().querySelector('.sg-score').textContent, /—/);
   assert.equal(cardJudgment(target()), '筛选后只显示部分相关流水。');
   await target().click();
@@ -1172,4 +1178,33 @@ test('only an explicit record open can repeat an interrupted field check', async
   assert.doesNotMatch(output.textContent, /超时|已核/);
   assert.equal(h.element('ctxFieldColumn').value, '8');
   assert.equal(h.trackCalls.length, 0);
+});
+test('extra review hiding a competitor also hides the complete-book expanded range', async () => {
+  const h=harness(),data=result();
+  data.suggestions.targets[0].anchor_ids=['12'];
+  data.suggestions.targets[0].evidence={conditional_group_share:{min:'20.00',max:'70.00'},
+    basis:'完整账面区间 20.00–70.00 元，包含原件14。',judgment:'完整账面区间 20.00–70.00 元。'};
+  await opened(h,data);
+  h.network(async()=>({}));
+  await h.change('ctxEnd','2026-10-17');
+  const target=h.cards().find(card=>card.dataset.key==='target-0');
+  assert.equal(target.querySelector('.sg-allocation'),null);
+  await target.click();
+  const detail=target.querySelector('.sg-evidence');
+  assert.equal(detail.hidden,false);
+  assert.doesNotMatch(detail.textContent,/20.00–70.00/);
+});
+
+test('one refuted original does not erase an independent contribution to another recipient', async () => {
+  const h = harness(), data = result();
+  data.suggestions.targets = [
+    { ids: ['13'], anchor_ids: ['12'], score: 66, evidence: { judgment: '被原件否决的自动对应' } },
+    { ids: ['14'], anchor_ids: ['12'], score: 66, evidence: { judgment: '另一收款方可关联 CNY 0.00–20.00' } },
+  ];
+  data.review.trace_steps = [{ direction: 'target', status: 'pending', rule: 'original_refuted', row_ids: ['13'] }];
+  await opened(h, data);
+  const cards = h.cards().filter(card => card.dataset.key.startsWith('target'));
+  const texts = cards.map(card => card.querySelector('.sg-allocation')?.textContent);
+  assert.match(texts[0], /原件与自动对应的结果不符/);
+  assert.match(texts[1], /0.00–20.00/);
 });

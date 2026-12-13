@@ -1536,6 +1536,11 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-matches .sg-check-rate { position: static; line-height: 18px; font-size: 12px; }
 .context-matches .sg-item[data-key] > :is(.sg-basis, .sg-evidence, .sg-field-receipt) { grid-column: 1 / -1; }
 .context-matches .sg-score b { color: inherit; font-weight: 550; }
+.context-matches .sg-allocation, .context-matches .sg-step-proof {
+  display: block; grid-column: 1 / -1; margin: 4px 0 0; font-size: 12px; line-height: 1.5;
+  color: var(--text-primary); overflow-wrap: anywhere;
+}
+.context-matches .sg-step-proof { padding: 0 8px 6px 10px; }
 .context-matches .sg-judgment { margin: 0; padding: 0 8px 8px 10px; color: var(--text-primary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .context-matches .sg-judgment:empty { padding: 0; }
 .context-matches .sg-pairs { padding: 0 8px 10px 10px; }

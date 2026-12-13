@@ -219,7 +219,9 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     })
     assert response.status_code == 200, response.text
     ids = {observed[name]["id"] for name in names[:len(credits)]}
-    clue, = [item for item in response.json()["suggestions"]["sources"] if set(item["ids"]) == ids]
+    ranked = response.json()["suggestions"]["sources"]
+    assert set(ranked[0]["ids"]) == ids
+    clue, = [item for item in ranked if set(item["ids"]) == ids]
     assert set(clue["anchor_ids"]) == {row["id"] for row in debits_tracked}
     data = clue["evidence"]
     assert data["pattern"] == pattern
@@ -228,6 +230,9 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     assert data["other_entries"] == {"in": {"count": 1, "amount": "20.00"}, "out": {"count": 1, "amount": "50.00"}}
     assert data["conditional_group_share"] == {"min": "30.00", "max": "90.00"}
     assert data["attribution_status"] == "unknown" and data["checks"]["own_balance"]
+    assert "原有余额 40.00" in data["judgment"]
+    assert "另有入账 1 笔合计 20.00" in data["judgment"]
+    assert "另有支出 1 笔合计 50.00" in data["judgment"]
     assert "30.00–90.00" in data["judgment"] and data["judgment"].count("。") == 1
     assert all(item["source_row"] for item in data["locations"])
     assert database.q_raw("select count(*) n from tracked_flows where case_id=?", [cid])[0]["n"] == len(debits)
