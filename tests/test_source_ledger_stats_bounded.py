@@ -412,3 +412,23 @@ def test_link_multiplicity_and_source_order_keep_full_dto(client, database, make
     monkeypatch.setattr(database, 'q_raw', query)
     monkeypatch.setattr(database, 'raw_rows', raw_rows)
     assert source_ledger.summary(cid, include_rows=True) == frozen_summary(cid, include_rows=True)
+
+
+def test_small_visible_selection_does_not_materialize_the_full_wide_book():
+    import duckdb
+
+    with duckdb.connect(config={"memory_limit": "32MiB", "threads": 1, "temp_directory": ""}) as conn:
+        conn.execute("set enable_external_access=false")
+        conn.execute("""create view flows as
+            select 1 case_id, i id, 'SYN-' || repeat(md5(i::varchar), 32) payload from range(65536) t(i)""")
+        conn.execute("create view source_effective_flows as select * from flows where id not in (2, 3)")
+        conn.execute("""create table source_ledger_index(case_id integer, flow_id bigint,
+            counter_account varchar, counter_name varchar, counter_bank varchar, primary key(case_id, flow_id))""")
+        conn.execute("""insert into source_ledger_index values
+            (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
+        conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
+        conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
+        source_ledger.install_visible_view(conn, "select f.* from source_effective_flows f")
+        rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows
+            where case_id = 1 and id in (select unnest(?::bigint[])) order by id""", [[1, 2, 3, 4]]).fetchall()
+        assert rows == [(1, "SYN-both", 1028), (2, "SYN-ledger", 1028), (4, "", 1028)]

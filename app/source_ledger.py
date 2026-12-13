@@ -339,16 +339,18 @@ def refresh_cards(connection, case_id=None, source_id=None):
 
 
 def install_visible_view(connection, projection_sql):
+    # Both branches used the same row from flows. Test membership by
+    # case and ID instead of materializing every wide row in both books.
+    # The ledger index is unique on (case_id, flow_id), so an observation
+    # present in both sets still appears exactly once.
     connection.execute("""create or replace view source_visible_flows as
-        with financial as materialized(select * from source_effective_flows),
-        ledger as materialized(select f.* from flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id),
-        visible as (select * from financial union all select l.* from ledger l
-            where not exists(select 1 from financial e where e.case_id=l.case_id and e.id=l.id))
         select f.*,coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             coalesce(c.self_card,'') source_own_card
-        from visible f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
+        from flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
+        where l.flow_id is not null or exists (
+            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)""")
     connection.execute("create or replace view effective_visible_flows as " +
         "select f.*,coalesce(e.entity_id,'') source_counter_id from (" +
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f") +
