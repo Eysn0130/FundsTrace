@@ -332,7 +332,8 @@ def test_a_former_session_the_reading_leaves_alike_commits(client, database, mak
     assert job["stage"] == "done", job
 
 
-@pytest.mark.parametrize("recorded,conflicts", [({}, [3]), ({"unit_statement": "unit-statement-reading-v1"}, [])])
+@pytest.mark.parametrize("recorded,conflicts", [({}, [3]), ({"unit_statement": "unit-statement-reading-v1"}, []),
+                                              ({"unit_statement": "unit-statement-reading-v2"}, [])])
 def test_zero_scale_review_reads_a_committed_original_as_its_source_did(monkeypatch, recorded, conflicts):
     """trace_review rechecks a committed original's zero rows by the unit reading its source records:
     a source committed before R1 keeps the former reading (the remark withheld the region)."""
@@ -545,7 +546,7 @@ def test_the_unit_reading_rereads_once_or_waits_for_in_place_confirmation(client
         return sorted(item["amount"] for item in items)
 
     with monkeypatch.context() as former:
-        former.setattr(unit_statement_reading, "active", lambda: False)
+        former.setattr(unit_statement_reading, "version", lambda: 0)
         former.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION - 1)
         view = preview(client, cid, astra_table(note, "备注"))
         job = complete(client, cid, view)
@@ -579,3 +580,68 @@ def test_the_unit_reading_rereads_once_or_waits_for_in_place_confirmation(client
     restored = client.post(base + "/reread/revert")
     assert restored.status_code == 200, restored.text
     assert amounts() == before
+
+@pytest.mark.parametrize("note", ["2031年计量器具送复检", "企业本币本行异地取现手续费", "本行取现，手续费3.25元",
+                                    "测试账户提示，余额请以账户余额为主/SYN-6581服务单"])
+@pytest.mark.parametrize("column", [NOTE, SUMMARY])
+def test_v2_business_notes_retain_their_amounts_without_changing_v1(note, column):
+    raw = csv_bytes(records([note, "", "", ""], column))
+    # The older note-only cue did not inspect ordinary 摘要 or account names.
+    full_statement = "余额" in note
+    for version in (1, 2, 1, None):
+        amounts, _ = read(raw, reading=version)
+        assert amounts == ([] if version == 1 and (column == NOTE or full_statement) else AMOUNTS)
+    identity = csv_bytes(records([note, "", "", ""], NAME))
+    assert read(identity, reading=2) == read(identity, reading=1)
+    assert read(identity)[0] == ([] if full_statement else AMOUNTS)
+
+
+@pytest.mark.parametrize("tail", ["100", "货款，金额单位：万元", "按分计", "合成订单，本表以分计", "余额×100", "交易金额(千元)"])
+def test_v2_disclaimer_never_masks_a_second_scale(tail):
+    note = "测试账户提示，余额请以账户余额为主/" + tail
+    assert read(csv_bytes(records([note, "", "", ""])))[0] == []
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, database, make_case, standalone):
+    cid = make_case("Synthetic historical activity reading")
+    raw = csv_bytes(records(["2031年计量器具送复检", "", "", ""]))
+    view = preview(client, cid, raw)
+    key = view["import_id"]
+    request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
+    if standalone:
+        request["_readings"].pop("unit_statement")
+        request["_unit_statement_reading"] = 1
+    else:
+        request["_readings"]["unit_statement"] = 1
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW)
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    after = complete(client, cid, preview(client, cid, raw))
+    assert after["stage"] == "done" and after["result"]["ok"] == 4
+    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v2"
+
+
+@pytest.mark.parametrize("other,accepted", [
+    ("08", True), ("SYN-8301", True), ("商户参考", True),
+    ("senderId=0000000000@paymentId=00230134@confirmId=01000000", True),
+    ("100", False), ("USD", False), ("按分计", False), ("余额÷100", False),
+    ("amountId=0000000000@paymentId=00230134@confirmId=01000000", False)])
+def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, accepted):
+    headers = [*HEADER, "交易余额", "交易流水号"]
+    prefix = "测试账户通知，余额请以账户余额为主/"
+    source = records([prefix + "98765432,测试银行", prefix + other, "", ""])
+    for index, row in enumerate(source):
+        row.extend(["", f"SYN-BANK-{index}"])
+    raw = ("\n".join(",".join(_quote(value) for value in row) for row in [headers, *source]) + "\n").encode()
+    assert read(raw, reading=1)[0] == []
+    assert read(raw, reading=2)[0] == (AMOUNTS if accepted else [])
+    if other == "08":
+        assert read(csv_bytes(records([prefix + other, "", "", ""])))[0] == []
+        other_column = raw.replace("测试账户通知".encode(), "其他账户通知".encode(), 1)
+        assert read(other_column)[0] == []
+
+@pytest.mark.parametrize("note", ["本行取现，手续费3.25元，金额按分计", "本行取款，手续费3.25万元", "本行取款100元"])
+def test_the_cash_fee_label_cannot_authorize_a_scale_or_rewrite_the_amount(note):
+    assert read(csv_bytes(records([note, "", "", ""])))[0] == []

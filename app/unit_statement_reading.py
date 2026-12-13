@@ -1,4 +1,4 @@
-"""Unit statements inside record rows (R1; unit-statement-reading-v1).
+"""Unit statements inside record rows (R1; unit-statement-reading-v2).
 
 A transaction's ordinary remark can be released only when both narrative
 readings rule out a scale. An explicit conversion, a caption, or a reference
@@ -14,22 +14,35 @@ it whose rows it now reads otherwise is asked for a new preview
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-POLICY = "unit-statement-reading-v1"
+LEGACY_POLICY = "unit-statement-reading-v1"
+POLICY = "unit-statement-reading-v2"
 SESSION_KEY = "_unit_statement_reading"
 RECEIPT_KEY = "unit_statement"
-VERSION = 1
+VERSION = 2
 REPREVIEW = "unit_statement_repreview"
 REPREVIEW_MESSAGE = "表内备注等格子里计量说明的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 LABEL = "表内计量说明的读法"
 # Set on a parsed plan: whether the parse read by this reading (its receipt).
 PLAN_FLAG = "_unit_statement_read"
 
-_ENABLED = ContextVar("unit_statement_reading_enabled", default=True)
+_VERSION = ContextVar("unit_statement_reading_version", default=VERSION)
+
+
+def saved(value):
+    """Only a registered session version can select a newer reading."""
+    return value if type(value) is int and value in (1, VERSION) else 0
+
+
+def version():
+    return _VERSION.get()
 
 
 def readings_of(plan):
     """The receipt of a parsed plan read by this reading."""
-    return {RECEIPT_KEY: POLICY} if plan.get(PLAN_FLAG) else {}
+    recorded = plan.get(PLAN_FLAG)
+    if not recorded:
+        return {}
+    return {RECEIPT_KEY: POLICY if recorded == VERSION else LEGACY_POLICY}
 
 
 @contextmanager
@@ -38,12 +51,12 @@ def reading(enabled):
     if enabled is None:
         yield
         return
-    token = _ENABLED.set(bool(enabled))
+    token = _VERSION.set(VERSION if enabled is True else saved(enabled))
     try:
         yield
     finally:
-        _ENABLED.reset(token)
+        _VERSION.reset(token)
 
 
 def active():
-    return _ENABLED.get()
+    return bool(version())

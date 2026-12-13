@@ -9644,7 +9644,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
-        unit_read = unit_statement_reading.active()
+        unit_read = unit_statement_reading.version()
     if isinstance(plan, dict):
         # A table selected into a profile that keeps its own reading (a
         # dedicated family, F74) was decoded by this reading but its rows were

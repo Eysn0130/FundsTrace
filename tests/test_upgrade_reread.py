@@ -1945,7 +1945,7 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
             old.setattr(table_import, "_account_currency_row", lambda *args: False)
             gates = dict(imports._READING_GATES)
             if generation < 8:
-                old.setattr(unit_statement_reading, "active", lambda: False)
+                old.setattr(unit_statement_reading, "version", lambda: 0)
                 gates.pop(unit_statement_reading.RECEIPT_KEY)
             if generation < 7:
                 gates.pop(same_ledger_repeat.RECEIPT_KEY)

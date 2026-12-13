@@ -2301,7 +2301,7 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
           table_import.unit_statement_reading.reading(unit_statement)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
-        unit_read = table_import.unit_statement_reading.active()
+        unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
         plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()

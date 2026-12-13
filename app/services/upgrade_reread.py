@@ -83,13 +83,15 @@ from .cases import ServiceError
 #      an incomplete final TAB record, leaving its actual cells unassigned.
 #  14  Standalone bank auxiliary CSVs: retain original cells without
 #      turning customer, account and request metadata into transfers.
-REREAD_GENERATION = 14
+#  15  Recognize equipment inspections, bank fee labels and balance
+#      disclaimers within transaction notes, retaining competing scale claims.
+REREAD_GENERATION = 15
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {14: "96fae0b3aaf8431eac0d3f00270f1580"}
+READINGS_PINNED = {15: "ad066b2d01d07933058ca218d8290eb8"}
 
 
 def readings_digest():

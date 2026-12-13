@@ -166,6 +166,52 @@ def _record_row(row, columns):
     return False
 
 
+_INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")
+_CASH_FEE = re.compile(r"(?:个人|企业)本币本行(?:同城|异地|跨省|省内|省外|本地)取现(?:手续)?费"
+                       r"|本行(?:取款|取现),手续费[0-9]+[.][0-9]{2}元")
+_DISCLAIMER = re.compile(r"([一-鿿]{0,24}账户[一-鿿]{0,24}),余额请以账户余额为主/(.+)")
+_SCALE_TAIL = re.compile(r"单位|单价|單位|币种|幣種|计量|计价|口径|换算|折算|乘以|除以|列示|按[分角厘]|"
+                         r"倍率|[％%‰÷×]|(?:金额|余额|发生额|数额|原值|amount|balance|scale|factor)\s*[:=*+/\-]|"
+                         r"(?:^|[,;。])(?:以|按)?(?:人民币|美元|cny|rmb|usd)?(?:[十百千万亿]*[分角厘元]|[0-9.]+倍)(?:$|[,;。])", re.I)
+
+
+def _business_note(value, *, reference_slot=False):
+    """Recognize complete activity labels or an account notice followed by a separate reference."""
+    text = unicodedata.normalize("NFKC", value).strip()
+    inspection = _INSPECTION.fullmatch(text)
+    if inspection:
+        return unit_suspicion.pure(inspection[1])
+    if _CASH_FEE.fullmatch(text):
+        return True
+    notice = _DISCLAIMER.fullmatch(text)
+    if not notice or not unit_suspicion.pure(notice[1]):
+        return False
+    # The notice concerns the account balance. The following business
+    # description can still contain its own independent scale assignment.
+    tail = notice[2].strip()
+    if not tail or _statement(tail) or _note_unit_cue(tail) or _SCALE_TAIL.search(re.sub(r"\s+", "", tail)):
+        return False
+    if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
+        return False
+    if re.search(r"[一-鿿]", tail):
+        return True
+    # A slash and a number on their own are ambiguous. Only accept a
+    # reference slot corroborated by a parallel bank notice in this column.
+    if not reference_slot or re.fullmatch(r"10*|[0-9]+[.][0-9]+", tail):
+        return False
+    if re.search(r"(?i)amount|balance|unit|factor|scale|rate|ratio|price|fee|percent|currency|cents?", tail):
+        return False
+    if unit_suspicion._CHAIN.fullmatch(tail):
+        # A repeated gateway reference may contain an all-zero padded ID.
+        # Every parameter still needs a distinct, non-monetary name.
+        keys = [part.partition("=")[0].casefold() for part in tail.split("@")]
+        return (len(set(keys)) == len(keys) >= 3
+                and not any(word in key for key in keys for word in unit_suspicion._CHAIN_KEY_WORDS))
+    if tail.upper() in source._ISO_CURRENCIES or tail.upper() == "RMB":
+        return False
+    return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
+
+
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     if first is None:
         return {}
@@ -239,6 +285,20 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
+    # A repeated bank notice with a separate, named order after the
+    # slash establishes which part is a business reference. Never share
+    # the inference across regions, headings or distinct notice texts.
+    reference_slots = set()
+    if unit_statement_reading.version() >= 2:
+        required = {"交易时间", "交易金额", "交易余额", "交易币种", "收付标志", "交易流水号"}
+        bank_headers = {n for n in boundaries if required <= {source._text(cell) for cell in rows[n - 1]}}
+        for pos, col, _, value in claims:
+            region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
+            if region not in bank_headers or pos <= region or not _record_row(rows[pos - 1], record_scopes[region]):
+                continue
+            notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
+            if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
+                reference_slots.add((region, col, notice[1]))
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
@@ -250,6 +310,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
                 and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
             continue
+        if (unit_statement_reading.version() >= 2 and pos > region and col <= len(rows[region - 1])
+                and source._text(rows[region - 1][col - 1]) in {"备注", "摘要", "摘要说明"}
+                and _record_row(rows[pos - 1], record_scopes[region])):
+            notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
+            if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
+                continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
             if scalar in source._UNIT or scalar in MINOR_UNITS:

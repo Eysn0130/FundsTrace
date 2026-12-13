@@ -2429,6 +2429,10 @@ def _reference_non_number_facts(rows):
     return {row["_source_row"]: import_validation._facts({**row, "trade_no": ""}) for row in rows}
 
 
+def _unit_version(request):
+    return unit_statement_reading.saved(_session_reading(request, unit_statement_reading.RECEIPT_KEY))
+
+
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
@@ -2436,7 +2440,7 @@ def _reading_options(session, request):
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
-            "unit_statement": _session_reading(request, unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.VERSION,
+            "unit_statement": _unit_version(request),
             "identity_complement": _session_reading(request, identity_reading.RECEIPT_KEY) == identity_reading.VERSION,
             **_member_reading_options(request)}
 
@@ -3032,7 +3036,7 @@ def _reading_off(name, request):
     if name == long_number_reading.RECEIPT_KEY:
         return {"long_numbers": False}
     if name == unit_statement_reading.RECEIPT_KEY:
-        return {"unit_statement": False}
+        return {"unit_statement": _unit_version(request)}
     if name == identity_reading.RECEIPT_KEY:
         return {"identity_complement": False}
     if name == same_ledger_repeat.RECEIPT_KEY:
@@ -3741,6 +3745,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
+                                      _unit_statement=_unit_version(stored),
                                       _amount_sign=table_amount_sign.session_read(stored),
                                       _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                                       _source_name=session["filename"])
@@ -3890,7 +3895,7 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
-                   _amount_sign=table_amount_sign.session_read(stored))
+                   _unit_statement=_unit_version(stored), _amount_sign=table_amount_sign.session_read(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
@@ -4109,7 +4114,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
-                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY, identity_reading.SESSION_KEY):
+                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY, identity_reading.SESSION_KEY,
+                        unit_statement_reading.SESSION_KEY):
                 if key in stored:
                     request[key] = stored[key]
             if _stored_bank_name_policy(stored):
