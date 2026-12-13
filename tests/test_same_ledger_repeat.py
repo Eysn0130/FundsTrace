@@ -1257,10 +1257,22 @@ def test_revert_does_not_add_another_canvases_copy_of_a_folded_flow(client, make
         return saved["snapshot"]["edges"][0]["data"]["ids"], [row["flow_id"] for row in rows]
 
     assert {c: contents(c) for c in expected} == expected
+    unsaved = client.post("/api/canvases/save", json={
+        "case_id": cid, "name": "SYN not yet saved",
+        "snapshot": {"nodes": [], "edges": []}}).raise_for_status().json()["canvas_id"]
+    assert unsaved not in expected
+    client.post("/api/track", json={"case_id": cid, "canvas_id": unsaved, "flow_ids": [b]}).raise_for_status()
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
     upgrade_reread.run_pending()
     assert client.get(f"/api/v1/cases/{cid}/reread").json()["state"] == "current"
     assert all(len(contents(c)[0]) == 1 for c in expected)
+    [merged] = db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, unsaved])
+    # A layout-only save is allowed without changing the tracking digest.
+    client.post("/api/canvases/save", json={
+        "case_id": cid, "canvas_id": unsaved, "name": "SYN not yet saved",
+        "snapshot": {"nodes": [], "edges": [{"data": {"ids": [str(merged["flow_id"])]}}]},
+    }).raise_for_status()
+    expected[unsaved] = ([str(b)], [b])
     cold_reopen(db)
     client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
     cold_reopen(db)

@@ -793,6 +793,7 @@ def _remap_canvases(case_id, pairs, *, previous=None):
     mapping = pairs(sorted(named))
     for canvas_id, value in values.items():
         original = set(previous.get(str(canvas_id), ())) if previous is not None else None
+        tracked = None
         changed = False
         for edge in value.get("edges", ()) if isinstance(value, dict) else ():
             data = edge.get("data") if isinstance(edge, dict) else None
@@ -808,7 +809,17 @@ def _remap_canvases(case_id, pairs, *, previous=None):
                     if original is not None and len(targets) > 1:
                         # A single ID restored to a different canvas must
                         # never expand this canvas's original selection.
-                        targets = [target for target in targets if target in original]
+                        selected = [target for target in targets if target in original]
+                        if not selected:
+                            # The user may have tracked the originals before
+                            # saving a layout for the first time. The restored
+                            # membership of this same canvas is authoritative.
+                            if tracked is None:
+                                tracked = {row["flow_id"] for row in db.q_raw(
+                                    "select flow_id from tracked_flows where case_id=? and canvas_id=?",
+                                    [case_id, canvas_id])}
+                            selected = [target for target in targets if target in tracked]
+                        targets = selected
                     for target in targets:
                         if target not in seen:
                             ids.append(type(item)(target))
