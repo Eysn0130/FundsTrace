@@ -1095,3 +1095,36 @@ def test_missing_parent_or_child_never_creates_an_empty_entity_or_relationship(c
     after = entities(client, restored.json()["case_id"])["entities"]
     assert sorted((item["kind"], item["account_number"]) for item in after) == expected
     assert all(item["parent_entity_id"] is None for item in after)
+
+
+def test_history_uses_the_linked_member_record_not_another_members_same_physical_row(
+        client, database, make_case):
+    from app.services.cases import ServiceError
+
+    case = make_case("SYN member support")
+    first = table("transaction", [transaction()])
+    second = table("transaction", [transaction(**{"交易流水号": "SYN-other", "交易金额": "87.65"})])
+    names = ["a.csv", "b.csv"]
+    accepted(client, case, list(zip(names, [first, second])), scope_bank=None)
+    rows = database.q_raw("""select r.member_path,r.source_row,r.record_no,r.source_id,m.sha256
+        from import_records r join import_members m using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? order by r.record_no""", [case])
+    assert len(rows) == 2 and rows[0]["source_row"] == rows[1]["source_row"]
+    assert rows[0]["source_id"] == rows[1]["source_id"] and rows[0]["record_no"] != rows[1]["record_no"]
+
+    def recheck(row):
+        evidence_resolution.reject_historical_overlap(case, {
+            "profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "members": [{"member_path": "SYN-new.csv", "sha256": row["sha256"]}],
+            "records": [{"record_no": 1, "member_path": "SYN-new.csv", "source_row": row["source_row"]}],
+            "rows": [{"_source_row": 1, "_occurrence_scope": "unscoped:SYN-change"}],
+        })
+
+    with database.import_transaction(single_thread=True):
+        database.x("delete from flow_sources where case_id=? and source_id=? and source_row=?",
+                   [case, rows[0]["source_id"], rows[0]["record_no"]])
+        recheck(rows[0])
+        with pytest.raises(ServiceError) as conflict:
+            recheck(rows[1])
+        assert conflict.value.code == "evidence_context_overlap"
