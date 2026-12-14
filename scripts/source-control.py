@@ -64,10 +64,16 @@ def run():
         say("blind", category(choice))
         return choice
 
-    runtime = model_runtime.from_bootstrap(config)
+    # The source CI fixture stages the subset separately from its pinned
+    # profile and Windows support files (as in test_official_review_runtime).
+    host = official_review_host.ReviewHost(config["review"]["runtime"], config["review"]["node"],
+                                          root / "desktop/review-runtime/profile")
+    runtime = model_runtime.ModelRuntime(config, review_host=host)
     try:
         say("runtime", runtime.status()["state"], runtime.status().get("reason"))
         assert runtime.status()["state"] == "ready"
+        say("review", runtime.status()["review"]["state"])
+        assert runtime.status()["review"]["state"] == "ready"
         with TestClient(app) as client, patch.object(provider, "single_choice", answer), \
                 patch.object(provider, "_forward", request), patch.object(review, "choice", inspect):
             app.state.model_runtime = runtime
