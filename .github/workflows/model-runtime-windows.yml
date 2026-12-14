@@ -77,7 +77,12 @@ jobs:
         os: [windows-2022, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
     steps:
+      - name: Keep the pinned Harness profile line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -121,18 +126,47 @@ jobs:
           if ((Get-FileHash -LiteralPath $gguf -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TINY_GGUF_SHA256) { throw 'The toy GGUF differs from its pin.' }
           "FUNDS_TRACE_LLAMA_DIR=$llama" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "FUNDS_TRACE_TINY_GGUF=$gguf" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: Compare CPU decoding on a single synthetic direction question
+      - name: Fetch the official Node the Harness receipts name
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $reviewed = Get-Content desktop/harness/runtime/reviewed.json -Raw | ConvertFrom-Json
+          $archive = $reviewed.'win32-x64'.archive
+          $file = Join-Path $env:RUNNER_TEMP $archive
+          $version = $archive.Split('-')[1]
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$version/$archive" -OutFile $file
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $reviewed.'win32-x64'.archiveSha256) { throw 'Unexpected Node archive' }
+          Expand-Archive -LiteralPath $file -DestinationPath (Join-Path $env:RUNNER_TEMP 'node')
+          $official = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'node') -Recurse -Filter node.exe | Select-Object -First 1).FullName
+          # The review runs Node under its own file name (crash-report exclusion concerns that name only).
+          $node = Join-Path (Split-Path -Parent $official) 'fundstrace-review-node.exe'
+          Copy-Item -LiteralPath $official -Destination $node
+          "FUNDS_TRACE_REVIEW_NODE=$node" >> $env:GITHUB_ENV
+      - name: Stage the reviewed Harness installation and its review subset
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $stage = & $env:PY desktop/harness/runtime/stage.py --node $env:FUNDS_TRACE_REVIEW_NODE --target win32-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Harness staging failed' }
+          # A path with a space and Chinese characters, as under a user's profile.
+          $subset = Join-Path $env:RUNNER_TEMP 'FundsTrace 复审 runtime'
+          & $env:PY -m app.services.official_review_runtime $stage $subset win32-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Review subset staging failed' }
+          "FUNDS_TRACE_REVIEW_FILES=$subset" >> $env:GITHUB_ENV
+          "FUNDS_TRACE_REVIEW_INSTALLATION=$stage" >> $env:GITHUB_ENV
+      - name: Trace both votes and the official review on the synthetic direction control
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $manifest = Get-Content -Raw desktop/model-manifest.json | ConvertFrom-Json
-          $model = $manifest.files | Where-Object id -eq 'qwen35-4b'
+          foreach ($model in $manifest.files) {
           $source = $model.sources | Where-Object id -eq 'huggingface'
           $file = Join-Path $env:RUNNER_TEMP $model.name
           curl.exe --fail --silent --show-error --location --retry 2 --output $file $source.url
           if ($LASTEXITCODE -ne 0 -or (Get-Item $file).Length -ne $model.bytes) { throw 'Model download failed' }
           if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $model.sha256) { throw 'Model digest mismatch' }
-          & $env:PY scripts/cpu-review.py
+          }
+          & $env:PY scripts/source-control.py
           if ($LASTEXITCODE -ne 0) { throw 'Direction probe failed' }
       - name: The Microsoft signature check accepts an older genuine runtime and refuses other signers
         if: runner.os == 'Windows'
