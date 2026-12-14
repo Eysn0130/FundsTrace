@@ -277,3 +277,32 @@ def test_directory_comparison_keeps_the_three_day_proof_requirements(client, mak
     count, amount, folded = expected
     assert counted(client, cid) == (count, [{"currency": "CNY", "amount": amount}], folded)
     assert len(_graph(client, cid)["mirror_pending"]) == 1 - folded
+
+
+def test_unscoped_claim_needs_a_usable_mention_even_without_a_reciprocal_pair(
+        client, database, make_case, monkeypatch):
+    from app import mirror_relations
+
+    cid = make_case("SYN one directory book")
+    _folder(client, cid, PAYER)
+    # No plain table mapping backs these typed declarations.
+    database.x("update import_sources set mapping_json='{}' where case_id=?", [cid])
+    assert not mirror_relations._plain_accounts(cid)
+    pairs, claims = mirror_relations.ledger_claims(cid)
+    assert not pairs and "SYN-A-0001" in claims
+
+    # A conflicting card on every typed endpoint disqualifies these
+    # mentions. Other cases cannot reopen this account comparison.
+    other = make_case("SYN separate directory book")
+    _folder(client, other, PAYEE)
+    database.x("update resolved_endpoints set card_state='unresolved' where case_id=?", [cid])
+    read = database.q_raw
+
+    def bounded(sql, params=None):
+        assert "from effective_flows" not in sql
+        return read(sql, params)
+
+    with monkeypatch.context() as limited:
+        limited.setattr(database, "q_raw", bounded)
+        assert mirror_relations.ledger_claims(cid) == ({}, {})
+    assert "SYN-B-0002" in mirror_relations.ledger_claims(other)[1]

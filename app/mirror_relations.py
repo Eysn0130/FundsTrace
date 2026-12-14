@@ -43,6 +43,16 @@ def ledger_claims(case_id):
                        and reason='explicit_account' limit 1""", [case_id]):
         return {}, {}
 
+    # Both outputs require at least one eligible unscoped mention. Without
+    # a plain source, every eligible mention must pass the typed branch of
+    # the books predicate, including its card-state check. An unresolved
+    # card alone cannot justify materializing all three sides of every row.
+    plain_sources = _plain_accounts(case_id)
+    if not plain_sources and not db.q_raw("""select 1 from resolved_endpoints
+            where case_id=? and state='unscoped' and reason='explicit_account'
+              and card_state='missing' limit 1""", [case_id]):
+        return {}, {}
+
     rows = db.q_raw("""with lines as (
         select f.id,f.payer_account,f.payee_account,f.self_account,
                f.raw_payer_account p,f.raw_payee_account q,f.raw_self_account own_number,
@@ -80,7 +90,7 @@ def ledger_claims(case_id):
     )
     select b.*,list(c.q) filter(where c.q is not null) peers
     from books b left join candidates c on c.p=b.raw group by all""",
-        [case_id, case_id, _plain_accounts(case_id), case_id])
+        [case_id, case_id, plain_sources, case_id])
     if not rows:
         return {}, {}
 
