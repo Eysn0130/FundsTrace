@@ -1,4 +1,4 @@
-"""Same-class own identity columns read row by row (I1; identity-column-complement-v1).
+"""Same-class own identity columns read row by row (I1; identity-column-complement-v2).
 
 Maintainer ruling of 2026-12-10 04:07Z: 本方账号, 本端账号, 交易账号, 查询账号 and a
 bare 账号 are one kind of column, the own account; 本方卡号, 本端卡号, 交易卡号,
@@ -59,22 +59,23 @@ Layout and mapping (reviews of 354e90df and 48caec55):
 - marks are counted per accepted row while parsing (QUESTION_COUNTS) and
   summed over an archive's members.
 
-The reading is versioned on the prepared session (``SESSION_KEY`` through the
+The reading is versioned on the prepared session (``RECEIPT_KEY`` through the
 import gate, services.imports._READING_GATES) like the long-number reading. A
 source records it (``RECEIPT_KEY``) when its header had a column this reading
 reads otherwise (``AFFECTED``, computed from headers only). The import gate
 never re-reads a committed source; after an upgrade the automatic re-read
-(services.upgrade_reread, generation 6) reads retained originals by this
+(services.upgrade_reread, generation 6, projection corrected at generation 17) reads retained originals by this
 reading, and the user may revert it.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 
-POLICY = "identity-column-complement-v1"
+LEGACY_POLICY = "identity-column-complement-v1"
+POLICY = "identity-column-complement-v2"
 SESSION_KEY = "_identity_column_complement"
 RECEIPT_KEY = "identity_complement"
-VERSION = 1
+VERSION = 2
 REPREVIEW = "identity_complement_repreview"
 REPREVIEW_MESSAGE = ("本方账号、卡号同类列（本方、本端、查询、不带角色的账号或卡号）的读法已更新，"
                      "旧预览中的行现在读法不同。请按同一原件重新预览后确认。")
@@ -96,8 +97,16 @@ ALERT_FLOOR = "0.5"  # the whole reading must close at least this share
 ALERT_GAP = "0.2"
 ALERT_MAX_ROWS = 1_000_000
 
-_ENABLED = ContextVar("identity_complement_enabled", default=True)
+_VERSION = ContextVar("identity_complement_version", default=VERSION)
 _USED = ContextVar("identity_complement_used", default=None)
+
+
+def saved(value):
+    return value if type(value) is int and value in (1, VERSION) else 0
+
+
+def version():
+    return _VERSION.get()
 
 
 @contextmanager
@@ -110,15 +119,15 @@ def reading(enabled):
     if enabled is None:
         yield
         return
-    token = _ENABLED.set(bool(enabled))
+    token = _VERSION.set(VERSION if enabled is True else saved(enabled))
     try:
         yield
     finally:
-        _ENABLED.reset(token)
+        _VERSION.reset(token)
 
 
 def active():
-    return _ENABLED.get()
+    return bool(version())
 
 
 @contextmanager
@@ -147,7 +156,10 @@ def applies(plan):
 
 def readings_of(plan):
     """The receipt of a plan this reading read where it applies."""
-    return {RECEIPT_KEY: POLICY} if (plan or {}).get(PLAN_FLAG) and applies(plan) else {}
+    recorded = (plan or {}).get(PLAN_FLAG)
+    if not recorded or not applies(plan):
+        return {}
+    return {RECEIPT_KEY: POLICY if recorded == VERSION else LEGACY_POLICY}
 
 
 def dumps(value):

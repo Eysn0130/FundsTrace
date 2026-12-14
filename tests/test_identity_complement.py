@@ -1,4 +1,4 @@
-"""Same-class own identity columns are read row by row (I1, identity-column-complement-v1).
+"""Same-class own identity columns are read row by row (I1, identity-column-complement-v2).
 
 Maintainer ruling of 2026-12-10: 本方账号, 本端账号, 账号 and 查询账号 are one
 kind of column; 本方卡号, 本端卡号, 卡号 and 查询卡号 likewise. A row whose own
@@ -804,3 +804,156 @@ def test_a_break_inside_a_stream_never_fails_the_balance_alert(client, make_case
             assert identity_complement.BALANCE_FIELD not in plain["table_summary"].get("question_counts", {})
             _job, plain_flows, _stats = committed(client, int(plain["case_id"]), plain)
         assert edges(flows) == edges(plain_flows), carrier
+
+
+def test_bare_card_and_account_have_separate_preview_evidence(client, database, make_case):
+    case = make_case()
+    head = ["交易时间", "账号", "卡号", "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "SYN-ACC-1", "SYN-CARD-1", "SYN-PEER-1", "收", "10.00", "CNY", "合成文字"]
+    view = preview(client, case, lines(head, data))
+    changed = remap(client, case, view, summary="自定附录")
+    for check in (view, changed):
+        assert (check["mapping"]["self_account"], check["mapping"]["self_card"]) == ("账号", "卡号")
+        assert [(int(e["column_index"]), e["field"], int(e["candidate_count"]))
+                for e in check["table_summary"]["mapping_evidence"] if e["field"] in {"self_account", "self_card"}] == [
+                    (2, "self_account", 1), (3, "self_card", 1)]
+    _job, flows, _stats = committed(client, case, changed)
+    assert [f["raw_self_account"] for f in flows] == ["SYN-ACC-1"]
+    with database._lock:
+        database._con.close()
+        database._con = None
+    review = f"/api/v1/cases/{case}/imports/{view['import_id']}/review"
+    [record] = client.get(review, params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
+    assert [(cell["value"], cell["fields"]) for cell in record["original"][1:3]] == [
+        ("SYN-ACC-1", ["self_account"]), ("SYN-CARD-1", ["self_card"])]
+
+
+@pytest.mark.parametrize("first,second,shown,reason", [
+    ("卡号", "查询卡号", "查询卡号", "conflicting_field"),
+    ("本方卡号", "卡号", "本方卡号", "transaction_valid"),
+])
+def test_summary_change_does_not_remap_two_card_columns(client, make_case, first, second, shown, reason):
+    case = make_case()
+    head = ["交易时间", first, second, "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "SYN-PRI-11", "SYN-BARE-12", "SYN-PEER-1", "收", "10.00", "CNY", "合成文字"]
+    view = preview(client, case, lines(head, data))
+    assert view["table_summary"]["reason_counts"] == {reason: 1}
+    changed = remap(client, case, view, summary="自定附录")
+    assert changed["table_summary"]["reason_counts"] == {reason: 1}
+    for check in (view, changed):
+        assert "self_account" not in check["mapping"]
+        assert check["mapping"]["self_card"] == shown
+        assert sorted((int(e["column_index"]), e["field"], int(e["candidate_count"]))
+                      for e in check["table_summary"]["mapping_evidence"] if e["field"] in {"self_account", "self_card"}) == [
+                          (2, "self_card", 2), (3, "self_card", 2)]
+    _job, flows, _stats = committed(client, case, changed)
+    assert [f["raw_self_account"] for f in flows] == (["SYN-PRI-11"] if reason == "transaction_valid" else [])
+
+
+def test_old_automatic_card_echo_never_becomes_an_account_on_summary_edit(client, make_case, monkeypatch):
+    from app.services import imports
+
+    case = make_case()
+    head = ["交易时间", "卡号", "查询卡号", "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    first = ["2024-01-05 09:00:00", "SYN-BARE-11", "SYN-QUERY-12", "SYN-PEER-1", "收", "10.00", "CNY", "合成文字"]
+    second = ["2024-01-06 09:00:00", "SYN-SAME", "SYN-SAME", "SYN-PEER-2", "付", "5.00", "???", "合成二"]
+    key = identity_complement.RECEIPT_KEY
+    with identity_complement.reading(1), monkeypatch.context() as old:
+        old.setitem(imports._READING_GATES, key, (1, identity_complement.REPREVIEW))
+        view = preview(client, case, lines(head, first, second))
+    assert view["automatic"] is False
+    assert view["mapping"]["self_account"] == "卡号"
+    assert view["mapping"]["self_card"] == "查询卡号"
+    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "invalid_currency": 1}
+    changed = remap(client, case, view, summary="自定附录")
+    assert "self_account" not in changed["mapping"]
+    assert changed["table_summary"]["reason_counts"] == view["table_summary"]["reason_counts"]
+    job, flows, _stats = committed(client, case, changed)
+    assert not flows
+    assert job["result"]["readings"][key] == identity_complement.POLICY
+
+
+@pytest.mark.parametrize("card", ["", "SYN-CARD"])
+def test_old_mark_only_account_cannot_replace_card_after_summary_edit(client, make_case, monkeypatch, card):
+    from app.services import imports
+
+    case = make_case()
+    head = ["交易时间", "账号", "本方卡号", "对方户名", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "SYN-ABC", card, "合成对手", "收", "10.00", "CNY", "合成文字"]
+    with identity_complement.reading(1), monkeypatch.context() as old:
+        old.setitem(imports._READING_GATES, identity_complement.RECEIPT_KEY, (1, identity_complement.REPREVIEW))
+        view = preview(client, case, lines(head, data))
+    assert view["mapping"]["self_account"] == "账号"
+    changed = remap(client, case, view, summary="自定附录")
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid" if card else "missing_identity": 1}
+    assert "self_account" not in changed["mapping"]
+    _job, flows, _stats = committed(client, case, changed)
+    assert [f["raw_self_account"] for f in flows] == ([card] if card else [])
+
+
+def test_v1_merchant_query_card_stays_mark_only_on_repreview(client, make_case, monkeypatch):
+    from app.services import imports
+
+    case = make_case()
+    head = ["交易时间", "本方账号", "查询卡号", "商户附注", "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "", "SYN-222", "合成文字", "SYN-PEER", "收", "10.00", "CNY", "合成文字"]
+    with identity_complement.reading(1), monkeypatch.context() as old:
+        old.setitem(imports._READING_GATES, identity_complement.RECEIPT_KEY, (1, identity_complement.REPREVIEW))
+        view = preview(client, case, lines(head, data))
+    assert view["mapping"]["self_card"] == "查询卡号"
+    changed = remap(client, case, view, summary="自定附录")
+    assert "self_card" not in changed["mapping"]
+    assert changed["table_summary"]["reason_counts"] == {"missing_identity": 1}
+    _job, flows, _stats = committed(client, case, changed)
+    assert not flows
+
+
+@pytest.mark.parametrize("row_proved", [False, True])
+def test_v1_cleared_account_cannot_restore_an_alias_when_committing_or_editing(client, make_case, monkeypatch, row_proved):
+    from app.services import imports
+
+    case = make_case()
+    head = ["交易时间", "卡号", "查询卡号", "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "SYN-BARE-11", "SYN-QUERY-12", "SYN-PEER-1", "收", "10.00", "CNY", "合成文字"]
+    rows = [data]
+    if row_proved:
+        head[1:4] = ["本人卡号", "账号", "对方户名"]
+        rows = [["2024-01-05 09:00:00", "", "7890586541", "合成对手", "收", "10.00", "CNY", "合成文字"],
+                ["2024-01-06 09:00:00", "234567891010", "", "合成对手", "付", "5.00", "???", "合成二"]]
+    with identity_complement.reading(1), monkeypatch.context() as old:
+        old.setitem(imports._READING_GATES, identity_complement.RECEIPT_KEY, (1, identity_complement.REPREVIEW))
+        view = preview(client, case, lines(head, *rows))
+        del view["mapping"]["self_account"]
+        saved = remap(client, case, view)
+    assert saved["mapping"]["self_account"] == ("账号" if row_proved else "卡号")
+    expected = {"missing_identity": 1, "invalid_currency": 1} if row_proved else {"conflicting_field": 1}
+    assert saved["table_summary"]["reason_counts"] == expected
+    body = {"mode": saved["mode"], "mapping": saved["mapping"], "mark_accounts": [],
+            "ready_revision": saved["ready_evidence"]["revision"]}
+    url = f"/api/v1/cases/{case}/imports/{saved['import_id']}/commit"
+    response = client.post(url, json=body)
+    assert response.status_code == 409, response.text
+    assert "identity_complement_repreview" in response.text
+    assert not db.q("select id from flows where case_id=?", [case])
+    changed = remap(client, case, saved, summary="自定附录")
+    assert "self_account" not in changed["mapping"]
+    assert changed["table_summary"]["reason_counts"] == expected
+    _job, flows, _stats = committed(client, case, changed)
+    assert not flows
+
+
+def test_manual_v1_account_choice_survives_summary_edit(client, make_case, monkeypatch):
+    from app.services import imports
+
+    case = make_case()
+    head = ["交易时间", "本方账号", "本方卡号", "查询账号", "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
+    data = ["2024-01-05 09:00:00", "SYN-A", "SYN-K", "SYN-Q", "SYN-OTHER", "收", "10.00", "CNY", "合成文字"]
+    with identity_complement.reading(1), monkeypatch.context() as old:
+        old.setitem(imports._READING_GATES, identity_complement.RECEIPT_KEY, (1, identity_complement.REPREVIEW))
+        view = preview(client, case, lines(head, data))
+        saved = remap(client, case, view, self_account="查询账号")
+    assert saved["mapping"]["self_account"] == "查询账号"
+    changed = remap(client, case, saved, summary="自定附录")
+    assert changed["mapping"]["self_account"] == "查询账号"
+    _job, flows, _stats = committed(client, case, changed)
+    assert [f["raw_self_account"] for f in flows] == ["SYN-Q"]

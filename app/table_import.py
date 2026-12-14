@@ -7669,11 +7669,14 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         actual_mode = "B"
     current_mapping = {field: labels[items[0]["index"]] for field, items in candidates.items() if len(items) == 1}
     if _ranked(candidates):
-        # The preview names the first column of each class's highest tier.
-        for field, items in zip(("self_account", "self_card"), _identity_columns(candidates, "self_account")):
-            top = [item for item in items if item.get("index") is not None and item.get("identity_fill") == "primary"]
-            if top:
-                current_mapping[field] = labels[top[0]["index"]]
+        # A bare card can start in the account alias bucket. Never echo that
+        # bucket as a manual account selection when another field is edited.
+        for field, shown in _identity_shown(candidates).items():
+            if shown is None:
+                if identity_complement.version() >= 2:
+                    current_mapping.pop(field, None)
+            else:
+                current_mapping[field] = labels[shown["index"]]
     if len(payer_banks) == 1:
         [bank] = payer_banks
         current_mapping["payer_account"] = labels[bank]
@@ -8022,6 +8025,9 @@ def _mapping_basis(item):
 
 
 def _region_evidence(headers, candidates, labels, path, header_row):
+    if _ranked(candidates) and identity_complement.version() >= 2:
+        accounts, cards = _identity_columns(candidates, "self_account")
+        candidates = {**candidates, "self_account": accounts, "self_card": cards}
     return [{"field": "voucher_reference" if item.get("reference_role") == "independent_voucher_reference" else item.get("source_text_role", field),
              "column": labels[item["index"]], "column_index": item["index"] + 1,
              "unit": item["unit"], "unit_factor": str(item["factor"]) if item["factor"] is not None else "",

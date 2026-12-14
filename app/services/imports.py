@@ -430,11 +430,11 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
                       else table_import.model_columns(model_columns))
     with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
           unit_statement_reading.reading(unit_statement)):
-        enabled = identity_reading.active()
+        identity_version = identity_reading.version()
         parsed = _parse_read(source, mode, mapping, **options)
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
     if isinstance(plan, dict):
-        plan[identity_reading.PLAN_FLAG] = enabled
+        plan[identity_reading.PLAN_FLAG] = identity_version
         if used[0]:
             plan[identity_reading.AFFECTED] = True
     return parsed
@@ -1666,6 +1666,35 @@ def _table_overrides(session):
     return bool(json.loads(session.get("request_json") or "{}").get("_table_overrides", False))
 
 
+def _legacy_identity_echoes(session, request, profile, mapping):
+    """Find automatic V1 choices that could silently become manual overrides."""
+    if _session_reading(request, identity_reading.RECEIPT_KEY) != 1 or profile in table_archive.SUPPORTED_PROFILES:
+        return set()
+    fields = {"self_account", "self_card"}.intersection(mapping)
+    if not fields or not request.get("_table_overrides"):
+        return fields
+    # V1 could restore a cleared field even on a manually edited preview.
+    # Replay automatic choices on both readings. Some roles need the actual
+    # rows in the region (e.g. 本人卡号), so the stored header is insufficient.
+    options = _run_options(session, request, is_table=True, layout=None, financial_scope=None)
+    options.update(_reading_options(session, request))
+    with _source(session, snapshot=True) as source:
+        for version in (1, identity_reading.VERSION):
+            source.seek(0)
+            options["identity_complement"] = version
+            parsed = _parse(source, **options)
+            try:
+                if version == 1:
+                    fields = {field for field in fields if parsed[3].get(field) == mapping[field]}
+                    if not fields:
+                        return set()
+                else:
+                    fields.difference_update(parsed[3])
+            finally:
+                _close_staging(parsed)
+    return fields
+
+
 def _pdf_parsed(session, frozen):
     try:
         plan = pdf_import.replay(session, frozen)
@@ -2455,7 +2484,7 @@ def _reading_options(session, request):
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
             "unit_statement": _unit_version(request),
-            "identity_complement": _session_reading(request, identity_reading.RECEIPT_KEY) == identity_reading.VERSION,
+            "identity_complement": identity_reading.saved(_session_reading(request, identity_reading.RECEIPT_KEY)),
             **_member_reading_options(request)}
 
 
@@ -2752,6 +2781,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             refresh_ordinary_money = (previous_ordinary_money and not refresh_endpoints and not overrides
                                       and not (explicit_reference_policy or reference_trial))
             if use_request_mapping and chosen_mapping is not None:
+                # V1 also restored a cleared field in a manually edited preview.
+                # Drop only the ambiguous echo, preserving other user choices.
+                if is_table and (echoes := _legacy_identity_echoes(session, request, profile, frozen_mapping)):
+                    chosen_mapping = {k: v for k, v in chosen_mapping.items()
+                                      if k not in echoes or v != frozen_mapping.get(k)}
                 # The frozen fields' own echo stays a model choice, not a manual one.
                 chosen_mapping = import_column_decision.mapping_without_frozen(request, chosen_mapping)
             parsed = _parse(source, body.mode if use_request_mapping else None,
@@ -3052,7 +3086,7 @@ def _reading_off(name, request):
     if name == unit_statement_reading.RECEIPT_KEY:
         return {"unit_statement": _unit_version(request)}
     if name == identity_reading.RECEIPT_KEY:
-        return {"identity_complement": False}
+        return {"identity_complement": identity_reading.saved(_session_reading(request, name))}
     if name == same_ledger_repeat.RECEIPT_KEY:
         return {}  # A binding reading: the parse is the same without it.
     return {"structure_reading": table_structure_reading.session_reading(_session_reading(request, name))}
@@ -4097,6 +4131,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 raise ServiceError(409, "preview_changed", "映射与已校验预览不同，请先重新预览")
             if is_table:
                 _reject_nonposting_amount_mapping(columns, mapping, profile)
+                if _table_overrides(session) and _legacy_identity_echoes(session, stored, profile, mapping):
+                    _refuse_readings([identity_reading.RECEIPT_KEY], stored, import_id)
                 if (_old_direction_alternatives_changed(session, stored, profile, columns)
                         or _stored_direction_alternatives(stored) and revision is None):
                     raise ServiceError(409, "preview_changed", "请按同一原件的当前预览核对收付标志和交易金额")

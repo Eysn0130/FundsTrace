@@ -829,7 +829,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2"}),
                    # identity_complement.POLICY (I1): same-class own identity columns,
                    # recorded where a header had a column the reading reads otherwise.
-                   "identity_complement": frozenset({"identity-column-complement-v1"}),
+                   "identity_complement": frozenset({"identity-column-complement-v1", "identity-column-complement-v2"}),
                    # The ordinary profile a table was decoded under before it was
                    # selected into a family that keeps its own reading (F74).
                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",

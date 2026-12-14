@@ -87,13 +87,15 @@ from .cases import ServiceError
 #      disclaimers within transaction notes, retaining competing scale claims.
 #  16  Standalone auxiliary CSV registrations record the duplicate policy
 #      only. They have no financial cell or unit-statement reading.
-REREAD_GENERATION = 16
+#  17  Same-class identity v2: project account and card evidence by kind.
+#      Editing another field no longer turns an inferred card into an account.
+REREAD_GENERATION = 17
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {16: "5ca4fd2b974632c975d3be29ff0a6f7e"}
+READINGS_PINNED = {17: "d4663a3aa3da59d546fb75a051a5d5cf"}
 
 
 def readings_digest():
