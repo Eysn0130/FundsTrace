@@ -32,7 +32,8 @@ def csv_rows(rows):
 
 def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(client, database, make_case):
     cid = make_case("Synthetic event evidence")
-    inputs = [("sender.csv", csv_rows([transaction("SYN-A")])), ("recipient.csv", csv_rows([transaction("SYN-B")]))]
+    inputs = [("sender.csv", csv_rows([transaction("SYN-A")])),
+              ("recipient.csv", csv_rows([transaction("SYN-B", **{"记账顺序号": "2"})]))]
     _, first = accepted(client, cid, inputs, scope_bank=None)
     summary = event_resolution.summary(cid)
     assert summary["confirmed_events"] == 1
@@ -43,9 +44,22 @@ def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(cli
     assert len(original) == 2 and sum(row["amount"] for row in original) == Decimal("200.00")
     assert {row["balance"] for row in original} == {Decimal("50.00"), Decimal("200.00")}
     metadata = event_resolution.ledger_metadata(cid, [str(row["id"]) for row in original])
-    assert all(value["balance_kind"] == "post_book" and value["posting_order"] == "1" for value in metadata.values())
+    expected_order = {"SYN-A": "1", "SYN-B": "2"}
+    for row in original:
+        value = metadata[str(row["id"])]
+        assert (value["balance_kind"], value["posting_order"]) == ("post_book", expected_order[row["self_account"]])
     _, replay = accepted(client, cid, list(reversed(inputs)), scope_bank=None, zipped=True)
     assert (replay["ok"], replay["rows_dup"]) == (0, 2)
+    # Both members start on the same physical row. Reversing their order
+    # changes journal record numbers, but must keep each book's declarations.
+    with database.read_snapshot():
+        repeated = event_resolution.ledger_metadata(cid, [row["id"] for row in original])
+    assert repeated.keys() == metadata.keys() == {str(row["id"]) for row in original}
+    for key, declaration in repeated.items():
+        assert declaration["posting_order"] == metadata[key]["posting_order"]
+        assert len(declaration["source_ids"]) == 2
+        assert len(declaration["order_scopes"]) == 2
+        assert set(metadata[key]["order_scopes"]) < set(declaration["order_scopes"])
     assert event_resolution.summary(cid)["confirmed_events"] == 1
     _, contradiction = accepted(client, cid, [("conflict.csv", csv_rows([transaction("SYN-A", **{"交易金额": "101.00"})]))], scope_bank=None)
     assert event_resolution.summary(cid)["confirmed_events"] == 0

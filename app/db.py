@@ -1077,8 +1077,11 @@ def con():
                       left join table_cancelled_links c on c.case_id=fs.case_id and c.source_id=fs.source_id
                         and c.source_row=fs.source_row and c.flow_id=fs.flow_id
                       group by fs.case_id,fs.flow_id having count(*)=count(c.flow_id)
-                    )
-                    select f.* from flows f where not exists (
+                    ), active_flow_ids as materialized (
+                    -- Resolve ledger and cancellation membership on narrow keys.
+                    -- Carrying every memo through correlated anti-joins can exhaust
+                    -- the interactive budget even for a single account's LIMIT 1.
+                    select f.id from flows f where not exists (
                       select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
                         and (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')
                     ) and not exists (
@@ -1098,7 +1101,8 @@ def con():
                           json_extract_string(try_cast(c.details_json as json),'$.canonical_currency')=f.currency)
                     ) and not exists (
                       select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
-                    )""")
+                    ))
+                    select f.* from flows f semi join active_flow_ids a on a.id=f.id""")
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
