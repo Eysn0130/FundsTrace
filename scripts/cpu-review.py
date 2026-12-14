@@ -35,7 +35,12 @@ try:
   status,answer=ask('POST',pkt['path'],json.dumps(b,ensure_ascii=False,separators=(',',':')).encode())
   assert status==200
   bits=[x['delta'].get('content','') for line in answer.splitlines()if line.startswith(b'data: {') for x in json.loads(line[5:])['choices']]
-  val=json.loads(''.join(bits))['choice'];assert val in ('direction','NEW','NONE')
+  assert all(t is None or isinstance(t,str) for t in bits)
+  try:parsed=json.loads(''.join(t for t in bits if t is not None))
+  except json.JSONDecodeError:parsed=None
+  val=parsed.get('choice') if isinstance(parsed,dict) else None
+  if val not in ('direction','NEW','NONE'):val='invalid'
+  print('chunks',len(bits),bits.count(None),type(parsed).__name__,flush=True)
   print('synthetic',penalty,val,round(time.monotonic()-a,2),flush=True)
 finally:
  if p.poll()is None:p.terminate()
