@@ -102,6 +102,22 @@ async function fail(message) {
   dialog.showErrorBox('FundsTrace', message);
   app.quit();
 }
+
+async function closeAgentWindows() {
+  const closing = [];
+  for (const win of [...windows]) {
+    if (win.isDestroyed()) continue;
+    // The shell releases its WebContentsView in the native closed
+    // callback. Returning from close() alone does not end its requests.
+    const contents = shells.get(win)?.contents;
+    if (contents && !contents.isDestroyed()) {
+      closing.push(new Promise(resolve => contents.once('destroyed', resolve)));
+    }
+    win.close();
+  }
+  await Promise.all(closing);
+}
+
 if (modelTrial && app.isPackaged) app.exit(2);
 else if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -123,6 +139,9 @@ else {
       try { harnessUnpack?.close?.(); } catch (error) { console.error('[agent-workbench] unpack stop failed:', error?.message); }
       try {
         await preparation?.catch(() => {});
+        // File close was approved above. Let the windows release their
+        // renderers before stopping the servers those renderers still use.
+        if (agentGateway) await closeAgentWindows();
         await agentGateway?.dispose();
         await sourceCopyService?.dispose();
         // Aborts transfers and records resumable progress before the process exits.
@@ -307,9 +326,10 @@ else {
               "window.dispatchEvent(new Event('fundstrace:picker-shortcut'))"
             ).catch(() => { /* Tab closed during the key event. */ });
           });
-          contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
-            if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
-          });
+          // Until the replacement main document commits the old one is
+          // still live (and navigation can be cancelled). Tearing down its
+          // Host at request start interrupts in-flight Harness reads.
+          contents.on('did-navigate', () => agentGateway?.closeAll(contentsId));
           contents.once('destroyed', () => agentGateway?.forget(contentsId));
         }
         windows.add(win); owned.add(contentsId);

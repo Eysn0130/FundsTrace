@@ -119,3 +119,79 @@ test('file close respects a real pending version and never queries an inaccessib
   assert.equal(api.editingFile('SYN'),true);
   assert.equal(await api.confirmFileClose(),false);
 });
+
+test('pending, cancelled and in-page navigation keep the active document until a main-frame commit', () => {
+  const {EventEmitter} = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const start = source.indexOf('const contentsId = contents.id;');
+  const end = source.indexOf('windows.add(win)',start);
+  assert.ok(start > 0 && end > start);
+  const contents = Object.assign(new EventEmitter(), {id:7});
+  const events = [];
+  const agentGateway = {closeAll:id=>events.push(['revoke',id]), forget:id=>events.push(['forget',id])};
+  vm.runInNewContext(source.slice(start,end), {contents,agentWorkbench:true,agentGateway});
+  contents.emit('did-start-navigation',{},'http://127.0.0.1/workspace/',false,true);
+  contents.emit('did-fail-load',{},-3,'ERR_ABORTED','http://127.0.0.1/workspace/',true);
+  contents.emit('did-navigate-in-page',{},'#tools',true);
+  contents.emit('did-frame-navigate',{},'about:blank',200,'OK',false);
+  assert.deepEqual(events,[]);
+  contents.emit('did-start-navigation',{},'http://127.0.0.1/workspace/',false,true);
+  assert.deepEqual(events,[]);
+  contents.emit('did-navigate',{},'http://127.0.0.1/workspace/',200,'OK');
+  assert.deepEqual(events,[['revoke',7]]);
+  contents.emit('destroyed');
+  assert.deepEqual(events,[['revoke',7],['forget',7]]);
+});
+
+test('approved quit waits for both business views even if native close returns first', async () => {
+  const {EventEmitter} = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const start = source.indexOf('async function closeAgentWindows()');
+  const end = source.indexOf('if (modelTrial && app.isPackaged)', start);
+  assert.ok(start > 0 && end > start);
+  const windows = new Set(), shells = new Map(), calls = [];
+  const views = [0,1].map(index=>{
+    const contents = Object.assign(new EventEmitter(),{isDestroyed:()=>false});
+    const win = {isDestroyed:()=>false,close(){calls.push(index);windows.delete(win);}};
+    windows.add(win);shells.set(win,{contents});
+    return contents;
+  });
+  let finished=false;
+  const close = vm.runInNewContext(source.slice(start,end)+';closeAgentWindows',{windows,shells});
+  const quit=close().then(()=>{finished=true;});
+  assert.deepEqual(calls,[0,1]);
+  views[1].emit('destroyed');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(finished,false);
+  views[0].emit('destroyed');
+  await quit;
+  assert.equal(finished,true);
+});
+
+test('cancelled quit keeps the live gateway and an approved update waits for the view and services', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const close=source.slice(source.indexOf('async function closeAgentWindows()'),source.indexOf('if (modelTrial && app.isPackaged)'));
+  const before=source.slice(source.indexOf("  app.on('before-quit'"),source.indexOf("  app.on('window-all-closed'"));
+  const {EventEmitter} = require('node:events');
+  const calls=[],app=new EventEmitter(),contents=Object.assign(new EventEmitter(),{isDestroyed:()=>false});
+  const win={isDestroyed:()=>false,close(){calls.push('close');}};
+  const ctx=vm.createContext({
+    windows:new Set([win]),shells:new Map([[win,{contents}]]),app,console,clearInterval,updateTimer:null,
+    quitting:false,checkingQuit:false,quitApproved:false,shutdownComplete:false,installUpdate:true,
+    previewFrame:()=>true,confirmAllFileWindows:async()=>false,preparation:null,temporaryRoot:null,
+    agentGateway:{dispose:async()=>calls.push('gateway')},harnessUnpack:null,sourceCopyService:null,modelService:null,
+    harnessSettings:{dispose:async()=>{calls.push('settings');return true;}},
+    backend:{stop:async()=>{calls.push('backend');return true;}},
+    updateService:{install:()=>calls.push('install')},
+  });
+  vm.runInContext(close+before,ctx);
+  const quit=async()=>{app.emit('before-quit',{preventDefault(){}});await new Promise(resolve=>setImmediate(resolve));};
+  await quit();
+  assert.deepEqual(calls,[]);
+  ctx.quitApproved=true;
+  await quit();
+  assert.deepEqual(calls,['close']);
+  contents.emit('destroyed');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['close','gateway','settings','backend','install']);
+});
