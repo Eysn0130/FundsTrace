@@ -1087,25 +1087,39 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
         return
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES)
-    cursor = db.con().execute(f"""
-        select m.sha256,r.source_row,json_extract_string(r.details_json,'$.occurrence_scope'),
-               {','.join('v.' + field for field in fields)}
-        from import_records r
-        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
-        join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
-        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-        join flows v on v.case_id=f.case_id and v.id=f.flow_id
-        where r.case_id=? and r.disposition in ('imported','duplicate')
-          and m.sha256 in (select unnest(?::varchar[])) and i.parser_version in (select unnest(?::varchar[]))
-        """ + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-        [case_id, digests, profiles, *([sorted(excluded)] if excluded else [])])
+    # A re-read excludes the source being replaced. Resolve surviving
+    # members first, before touching any wide journal or transaction rows.
+    members = db.con().execute("""
+        select m.source_id,m.member_path,m.sha256
+        from import_members m join import_sources i using(case_id,source_id)
+        join import_source_operations op using(case_id,source_id)
+        where m.case_id=? and op.active and m.sha256 in (select unnest(?::varchar[]))
+          and i.parser_version in (select unnest(?::varchar[]))
+        """ + (" and m.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+        [case_id, digests, profiles, *([sorted(excluded)] if excluded else [])]).fetchall()
+    by_source = {}
+    for source, path, digest in members:
+        by_source.setdefault(source, {})[path] = digest
     registered = {}
-    while batch := cursor.fetchmany(1024):
-        for digest, position, scope, *values in batch:
-            stored = dict(zip(fields, values))
-            registered.setdefault((evidence_resolution.occurrence_key(digest, position), scope or ""), set()).add(
-                (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
+    for source, paths in by_source.items():
+        cursor = db.con().execute(f"""
+            with linked as materialized (
+                select r.member_path,r.source_row,json_extract_string(r.details_json,'$.occurrence_scope') as scope,
+                       f.flow_id
+                from import_records r join flow_sources f
+                  on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+                where r.case_id=? and r.source_id=? and r.disposition in ('imported','duplicate')
+                  and r.member_path in (select unnest(?::varchar[]))
+            )
+            select l.member_path,l.source_row,l.scope,{','.join('v.' + field for field in fields)}
+            from flows v join linked l on v.id=l.flow_id where v.case_id=?""",
+            [case_id, source, list(paths), case_id])
+        while batch := cursor.fetchmany(1024):
+            for path, position, scope, *values in batch:
+                stored = dict(zip(fields, values))
+                key = evidence_resolution.occurrence_key(paths[path], position), scope or ""
+                registered.setdefault(key, set()).add(
+                    (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
     if not registered:
         return
     conflicting = set()

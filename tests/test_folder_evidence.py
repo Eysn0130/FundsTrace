@@ -1128,3 +1128,37 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
         with pytest.raises(ServiceError) as conflict:
             recheck(rows[1])
         assert conflict.value.code == "evidence_context_overlap"
+
+
+def test_occurrence_history_matches_only_active_member_and_honors_replacement(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN occurrence comparison")
+    docs = [("a.csv", table("transaction", [transaction()])),
+            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second", "交易金额": "87.65"})]))]
+    accepted(client, cid, docs, scope_bank=None)
+    rows = database.q_raw("""select v.*, m.sha256, r.source_id, r.source_row,
+            json_extract_string(r.details_json,'$.occurrence_scope') as scope
+        from import_records r join import_members m using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        join flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where r.case_id=? order by r.record_no""", [cid])
+    assert len(rows) == 2 and rows[0]["source_row"] == rows[1]["source_row"]
+    assert rows[0]["sha256"] != rows[1]["sha256"]
+    source = rows[0]["source_id"]
+    plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "members": [{"sha256": row["sha256"]} for row in rows]}
+    changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
+                "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
+               for i, row in enumerate(rows, 1)]
+    changed[1]["amount"] += Decimal("0.01")
+    held = set()
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    with database.import_transaction(single_thread=True):
+        imports._bind_occurrence_history(cid, plan, changed, {}, [source])
+        assert not held
+        imports._bind_occurrence_history(cid, plan, changed, {})
+        assert held == {2}
+        held.clear()
+        database.x("update import_source_operations set active=false where case_id=? and source_id=?", [cid, source])
+        imports._bind_occurrence_history(cid, plan, changed, {})
+        assert not held
