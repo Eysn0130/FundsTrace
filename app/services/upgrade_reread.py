@@ -85,13 +85,15 @@ from .cases import ServiceError
 #      turning customer, account and request metadata into transfers.
 #  15  Recognize equipment inspections, bank fee labels and balance
 #      disclaimers within transaction notes, retaining competing scale claims.
-REREAD_GENERATION = 15
+#  16  Standalone auxiliary CSV registrations record the duplicate policy
+#      only. They have no financial cell or unit-statement reading.
+REREAD_GENERATION = 16
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {15: "ad066b2d01d07933058ca218d8290eb8"}
+READINGS_PINNED = {16: "5ca4fd2b974632c975d3be29ff0a6f7e"}
 
 
 def readings_digest():
@@ -135,9 +137,12 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):
-        readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
-        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
+        # standalone_source_auxiliary retains physical cells via the
+        # auxiliary reader. It never enters the financial table parser.
+        if parser_version != table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE:
+            readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
+            readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING
