@@ -4,7 +4,7 @@ name: Model runtime (Windows and macOS)
 # table, macOS lsof) cannot run on the Linux checks. Synthetic stub servers,
 # and on Windows also the shipped llama.cpp server (pinned files plus the
 # Visual C++ runtime from a Visual Studio 2026 machine) with a tiny public
-# toy GGUF. No product weights, no case data.
+# toy GGUF. Diagnostic dispatch uses the pinned public Qwen file and a synthetic question. No case data.
 on:
   pull_request:
     branches: [main]
@@ -121,6 +121,19 @@ jobs:
           if ((Get-FileHash -LiteralPath $gguf -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TINY_GGUF_SHA256) { throw 'The toy GGUF differs from its pin.' }
           "FUNDS_TRACE_LLAMA_DIR=$llama" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "FUNDS_TRACE_TINY_GGUF=$gguf" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Compare CPU decoding on a single synthetic direction question
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw desktop/model-manifest.json | ConvertFrom-Json
+          $model = $manifest.files | Where-Object id -eq 'qwen35-4b'
+          $source = $model.sources | Where-Object id -eq 'huggingface'
+          $file = Join-Path $env:RUNNER_TEMP $model.name
+          curl.exe --fail --silent --show-error --location --retry 2 --output $file $source.url
+          if ($LASTEXITCODE -ne 0 -or (Get-Item $file).Length -ne $model.bytes) { throw 'Model download failed' }
+          if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $model.sha256) { throw 'Model digest mismatch' }
+          & $env:PY scripts/cpu-review.py
+          if ($LASTEXITCODE -ne 0) { throw 'Direction probe failed' }
       - name: The Microsoft signature check accepts an older genuine runtime and refuses other signers
         if: runner.os == 'Windows'
         shell: pwsh
