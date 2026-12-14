@@ -66,7 +66,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const claim = id => { const map = owners(); map[id] = canvas; localStorage.setItem(mapKey, JSON.stringify(map)); };
   const removed = new Set();
   let removedKnown = false;
-  const caseId = window.frameElement.dataset.caseId;
+  const panel = window.frameElement;
+  const caseId = panel.dataset.caseId;
+  const connected = () => panel.isConnected && window.frameElement === panel;
   async function readRemoved() {
     for (const id of await dock().removedLiveSessions(window)) removed.add(id);
     removedKnown = true;
@@ -75,8 +77,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const historyChanged = event => {
     if (event.detail === caseId) void readRemoved().catch(() => {});
   };
-  window.parent.addEventListener('funds:history-workspace', historyChanged);
-  window.addEventListener('pagehide', () => window.parent.removeEventListener('funds:history-workspace', historyChanged), {once:true});
+  const owner = window.parent;
+  owner.addEventListener('funds:history-workspace', historyChanged);
+  window.addEventListener('pagehide', () => owner.removeEventListener('funds:history-workspace', historyChanged), {once:true});
 
   function rowFor(session) {
     const id = session.harnessId;
@@ -176,6 +179,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (!note.isConnected) host.append(note);
     try {
     const path = await opening;
+    if (!connected()) throw Error('Superseded');
     frame.src = path;
     await new Promise((resolve, reject) => {
       // A first start on a slow, scanned machine can take long to load the conversation page.
@@ -187,11 +191,12 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       };
       frame.addEventListener('load', () => {
         if (check()) return;
-        frame.contentWindow.addEventListener('fundstrace-embed-ready', check, {once: true});
+        frame.contentWindow?.addEventListener('fundstrace-embed-ready', check, {once: true});
       });
     }).then(found => { embed = found; });
     epoch++;
     workspaceId = await embed.workspace();
+    if (!connected()) throw Error('Superseded');
     // Active chats can start immediately; archived rows wait for the case's removal markers.
     void readRemoved().catch(() => {});
     embed.subscribe(apply);
@@ -203,25 +208,28 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       throw error;
     }
     note.remove();
-    queueMicrotask(() => onReady?.());
+    queueMicrotask(() => { if (connected()) onReady?.(); });
     return embed;
   })();
   let failed = false;
   ready.catch(error => {
+    // A case change removes the old panel before cancelling its Host.
+    // Its late rejection must never report failure to the new case.
+    if (!connected()) return;
     failed = true; avatar.state('lost', true); invalidate();
     dock().startupReport?.('failed', error?.reason || 'session_failed');
   });
   // For the startup page: the active Session bound, then the conversation's own input showing.
   void ready.then(async () => {
-    for (let i = 0; i < 600 && !active; i++) await new Promise(resolve => setTimeout(resolve, 100));
-    if (!active) return;
+    for (let i = 0; i < 600 && !active && connected(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    if (!active || !connected()) return;
     const id = await sessionFor(active);
-    if (!await embed.bound(id)) return;
+    if (!await embed.bound(id) || !connected()) return;
     dock().startupReport?.('session-bound');
     // A layout inset may already exist while the editor is inert. Check the
     // actual control in the bound Session, including a pending user decision.
     const deadline = performance.now() + 120000;
-    while (frame.isConnected && performance.now() < deadline) {
+    while (connected() && frame.isConnected && performance.now() < deadline) {
       const main = frame.contentDocument?.querySelector('[data-conversation-variant=main]');
       if (main && main.dataset.conversationSession === active?.harnessId) {
         const controls = main.querySelectorAll('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
@@ -277,12 +285,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     },
     select(session) {
       active = session;
-      queueMicrotask(() => dock().annotationsChanged(window));
+      queueMicrotask(() => { if (connected() && active === session) dock().annotationsChanged(window); });
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
       frame.style.visibility = session.harnessId ? '' : 'hidden';
       syncComposer();
-      if (session.harnessId) void ready.then(() => embed.open(session.harnessId));
+      if (session.harnessId) void ready.then(() => {
+        if (connected() && active === session) return embed.open(session.harnessId);
+      }, () => { /* ready.catch reports startup failure once. */ }).catch(() => {
+        if (connected() && active === session) { avatar.state('lost', true); invalidate(); }
+      });
       // A new panel session gets its Harness Session at once, so even the first message uses the upstream composer.
       else void sessionFor(session).catch(() => {});
     },

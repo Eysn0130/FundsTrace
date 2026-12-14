@@ -109,3 +109,21 @@ test('starting frame observation preserves the target listener and its error che
   assert.ok(h.sessions.has('startup'));
   assert.ok(h.healthy());
 });
+
+test('installed renderer fault diagnostics expose only the fixed event, script and line', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
+  const start = source.indexOf('  function reportPageFault(');
+  const end = source.indexOf('  let errorCount = 0', start);
+  assert.ok(start >= 0 && end > start);
+  const output = [];
+  const report = vm.runInNewContext(source.slice(start,end) + '\nreportPageFault',
+    {errorCount:1,console:{ warn:(...safe) => output.push(safe) }});
+  report({method:'Runtime.exceptionThrown',params:{exceptionDetails:{
+    text:'SYN private text',url:'file:///SYN/local/live.js?secret=SYN',lineNumber:211}}});
+  report({method:'Runtime.consoleAPICalled',params:{type:'error',args:['SYN contents'],
+    stackTrace:{callFrames:[{url:'file:///SYN/unregistered.js',lineNumber:-1}]}}});
+  assert.deepEqual(output, [
+    ['FTQA page fault','Runtime.exceptionThrown','live',212],
+    ['FTQA page fault','Runtime.consoleAPICalled','other',0],
+  ]);
+});
