@@ -583,22 +583,29 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
         start = None if low is None else (low.date() - timedelta(days=2)).isoformat() if low.year > 1 else None
         end = None if high is None else (high.date() + timedelta(days=2)).isoformat() if high.year < 9999 else None
         return [start, start, end, end]
-    return db.q_raw(f"""with own as (select id from effective_flows where case_id=? and (self_account=?
-            or coalesce(self_account,'')='' and (payer_account=? or payee_account=?) or id in (select unnest(?::bigint[])))),
+    # Share one narrow projection across the own-book and opposing-book
+    # checks. An own or shown row can be a fold witness even when neither
+    # endpoint names this account. Keep it regardless of time and currency.
+    return db.q_raw(f"""with related as materialized (
+            select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
+            from effective_flows where case_id=? and (self_account=? or payer_account=? or payee_account=?
+                or id in (select unnest(?::bigint[])))),
+        own as (select id from related where self_account=? or coalesce(self_account,'')=''
+            or id in (select unnest(?::bigint[]))),
         joined as (
             select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
             where m.case_id=? and o.flow_id in (select id from own)
             union all
             select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
-        select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from effective_flows f
-        where f.case_id=? and (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
+        select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from related f
+        where (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
         and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
         and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
         -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
         and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
              and (? is null or cast({clock} as date)<=cast(? as date))))""",
-        [case_id, account, account, account, shown, case_id, case_id, case_id, account, account, account,
+        [case_id, account, account, account, shown, account, shown, case_id, case_id, account, account, account,
          anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
 
 

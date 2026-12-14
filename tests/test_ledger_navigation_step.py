@@ -111,3 +111,62 @@ def test_proof_checks_persisted_balance_and_confirmed_bridge(client, database, m
         database.x("""insert into event_members(case_id,flow_id,event_id,status,reason)
             values (?,?,'SYN-event','confirmed','synthetic')""", [cid, item["id"]])
     assert grade()["balance"] == "unverified"
+
+
+def test_single_account_trace_with_wide_unrelated_memos_stays_in_memory_budget(database, make_case):
+    cid = make_case()
+    anchor, chosen, _ = _book(database, cid)
+    connection = database.con()
+    connection.execute("set threads=1")
+    connection.execute("""insert into flows(case_id,trade_time,self_account,payer_account,payee_account,
+            amount,balance,summary)
+        select ?,timestamp '2041-01-01 09:00:00' + i * interval '1 second','SYN-' || i::varchar,
+            'SYN-' || i::varchar,'SYN-OTHER',1,2,repeat(md5(i::varchar),32)
+        from range(1,65537) t(i)""", [cid])
+    connection.execute("checkpoint")
+    connection.execute("set memory_limit='96MiB'")
+    decision = navigation.proven(cid, "SYN-A", anchor, "target")
+    assert (decision["status"], decision["rule"]) == ("proven", "exact_amount")
+    assert [(r["id"], r["amount"]) for r in decision["rows"]] == [(chosen["id"], AMOUNT)]
+    assert [r["trade_time"][-6:] for r in decision["candidates"]] == ["123457", "123458"]
+
+
+def test_group_balance_requires_one_confirmed_opposite_book_in_the_same_case(database, make_case):
+    from app.services.trace_group_evidence import _other_ledger_balances
+
+    cid = make_case()
+    _, chosen, add = _book(database, cid)
+    peer = add("09:00:01.123459", "SYN-A", "SYN-D", "SYN-D", AMOUNT)
+    same = add("09:00:01.123460", "SYN-A", "SYN-D", "SYN-A", AMOUNT)
+    rival = add("09:00:01.123461", "SYN-A", "SYN-D", "SYN-D", AMOUNT)
+    other = make_case("SYN-other-book")
+    _, _, add_other = _book(database, other)
+    foreign = add_other("09:00:01.123462", "SYN-A", "SYN-D", "SYN-D", AMOUNT)
+    for row in (chosen, same, peer, rival, foreign):
+        database.x("update flows set balance=? where id=?", ["301.29" if row == peer else "999.99", row["id"]])
+        database.x("""insert into event_members(case_id,flow_id,event_id,status,reason)
+            values (?,?,'SYN-opposite',?,'synthetic')""",
+            [row["case_id"], row["id"], "pending" if row == rival else "confirmed"])
+    selected = _other_ledger_balances(cid, [chosen, chosen])
+    assert list(selected) == [str(chosen["id"])]
+    balance = selected[str(chosen["id"])]
+    assert (balance["flow_id"], balance["account"], balance["amount"]) == (str(peer["id"]), "SYN-D", "301.29")
+    database.x("update event_members set status='confirmed' where case_id=? and flow_id=?", [cid, rival["id"]])
+    assert _other_ledger_balances(cid, [chosen]) == {}
+
+
+@pytest.mark.parametrize("witness", ["own", "shown", "unrelated"])
+def test_opposing_book_keeps_only_in_scope_fold_witnesses(database, make_case, witness):
+    cid = make_case()
+    incoming, _, add = _book(database, cid)
+    opposing = add("09:00:01.123459", "SYN-A", "SYN-D", "SYN-D", AMOUNT)
+    outside = add("08:00:01", "SYN-X", "SYN-Y", "SYN-A" if witness == "own" else "", AMOUNT)
+    database.x("update flows set currency='USD' where id=?", [outside["id"]])
+    for row in (opposing, outside):
+        database.x("""insert into event_members(case_id,flow_id,event_id,status,reason)
+            values (?,?,'SYN-event','confirmed','synthetic')""", [cid, row["id"]])
+    shown = [incoming["id"]]
+    if witness == "shown":
+        shown.append(outside["id"])
+    rows = navigation._other_ledger_rows(cid, "SYN-A", incoming, None, None, shown, AMOUNT)
+    assert [r["id"] for r in rows] == ([opposing["id"]] if witness == "unrelated" else [])

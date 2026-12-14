@@ -77,16 +77,24 @@ def _other_ledger_balances(case_id, rows):
         return {}
     # Only already proved, effective opposite ledger observations may supply
     # another account's balance. Same-side observation balances never do.
-    peers = db.q_raw("""select a.flow_id::varchar anchor_id, p.id::varchar id,
-                    p.self_account, p.balance
-        from event_members a join event_members b
-          on b.case_id=a.case_id and b.event_id=a.event_id and b.status='confirmed'
-        join effective_flows f on f.case_id=a.case_id and f.id=a.flow_id
-        join effective_flows p on p.case_id=b.case_id and p.id=b.flow_id
-        where a.case_id=? and a.status='confirmed' and a.flow_id in (select unnest(?::bigint[]))
-          and p.self_account<>f.self_account and p.self_account in (f.payer_account,f.payee_account)
+    # Project the two sides once. Two independent effective_flows joins can
+    # retain both complete identity maps even for a single selected event.
+    peers = db.q_raw("""with pairs as materialized (
+            select a.case_id, a.flow_id anchor_id, b.flow_id peer_id
+            from event_members a join event_members b
+              on b.case_id=a.case_id and b.event_id=a.event_id and b.status='confirmed'
+            where a.case_id=? and a.status='confirmed' and a.flow_id in (select unnest(?::bigint[]))
+              and b.flow_id<>a.flow_id
+        ), book as materialized (
+            select case_id,id,self_account,payer_account,payee_account,balance from effective_flows
+            where case_id=? and id in (select anchor_id from pairs union all select peer_id from pairs)
+        )
+        select a.anchor_id::varchar anchor_id, p.id::varchar id, p.self_account, p.balance
+        from pairs a join book f on f.case_id=a.case_id and f.id=a.anchor_id
+        join book p on p.case_id=a.case_id and p.id=a.peer_id
+        where p.self_account<>f.self_account and p.self_account in (f.payer_account,f.payee_account)
           and f.self_account in (f.payer_account,f.payee_account)
-          and p.balance is not null order by a.flow_id,p.id""", [case_id, ids])
+          and p.balance is not null order by a.anchor_id,p.id""", [case_id, ids, case_id])
     metadata = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in peers])
     grouped = {}
     for row in peers:

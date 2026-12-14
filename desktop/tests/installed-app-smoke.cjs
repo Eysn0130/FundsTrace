@@ -841,9 +841,12 @@ async function restorePresentationPreferences(snapshot) {
     const detail = message.params?.exceptionDetails;
     const frame = (detail?.stackTrace || message.params?.stackTrace)?.callFrames?.[0];
     const line = frame?.lineNumber ?? detail?.lineNumber;
-    const script = /\/(live|dock|app|graph-routing|graph-scene)\.js(?:[?#]|$)/.exec(frame?.url || detail?.url || '')?.[1];
-    if (errorCount <= 5) console.warn('FTQA page fault', message.method, script || 'other',
-      Number.isSafeInteger(line) && line >= 0 && line < 100000 ? line + 1 : 0);
+    const script = /\/(live|dock|outputs|app|graph-routing|graph-scene)\.js(?:[?#]|$)/.exec(frame?.url || detail?.url || '')?.[1];
+    // The installer wrapper discards child stderr. Retain the projection
+    // in the same JSON artifact as the failed check.
+    const faults = report.rendererFaults ??= [];
+    if (faults.length < 5) faults.push({kind:message.method, script:script || 'other',
+      line:Number.isSafeInteger(line) && line >= 0 && line < 100000 ? line + 1 : 0});
   }
   let errorCount = 0, instrumentationFailed = false;
   const sessions = new Map();
@@ -887,7 +890,7 @@ async function restorePresentationPreferences(snapshot) {
               debuggerSessions.delete(item.sessionId);
             }
           }
-        })().catch(() => { if (startupInspectionHeld) instrumentationFailed = true; });
+        })().catch(() => { if (startupInspectionHeld) report.instrumentationFailed = instrumentationFailed = true; });
         return;
       }
       if (message.method !== 'Target.attachedToTarget') return;
@@ -912,7 +915,7 @@ async function restorePresentationPreferences(snapshot) {
           }
         }
         item.ready = true;
-      })().catch(() => { instrumentationFailed = true; });
+      })().catch(() => { report.instrumentationFailed = instrumentationFailed = true; });
     });
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     if (config.startupClose) {
@@ -1443,7 +1446,6 @@ async function restorePresentationPreferences(snapshot) {
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
   });
   await check('noPageExceptions', async () => {
-    if (instrumentationFailed) console.warn('FTQA renderer instrumentation failed');
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
   });
   stage = 'backendReleasedAfterClose';

@@ -753,8 +753,9 @@ def ledger_metadata(case_id, flow_ids):
 
     if not flow_ids:
         return {}
-    result = _explicit_metadata(case_id, flow_ids)
-    evidence = balance_chain.ledger_evidence(case_id, flow_ids)
+    with db.read_lock():
+        result = _explicit_metadata(case_id, flow_ids)
+        evidence = balance_chain.ledger_evidence(case_id, flow_ids)
     for flow_id, chain in evidence.items():
         declared = result.get(flow_id)
         if declared is None or declared.get("undeclared"):
@@ -788,10 +789,11 @@ def _explicit_metadata(case_id, flow_ids):
             result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
-    # An import keeps the declared join order. Build the small lookup
-    # first, never a hash table of the entire journal including its JSON.
+    # Even an empty list of matched registrations can make the planner
+    # hash the whole journal, including its JSON. Resolve the keys first,
+    # then read just those record numbers within each source.
     marks = ",".join("?" for _ in flow_ids)
-    query = f"""with wanted as materialized (
+    query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
                coalesce(o.entity_id,f.self_account) own_account,f.currency
         from flow_sources fs
@@ -803,21 +805,31 @@ def _explicit_metadata(case_id, flow_ids):
                    where case_id=? and role='self' and flow_id in ({marks})) o
           on o.case_id=f.case_id and o.flow_id=f.id
         where fs.case_id=? and fs.flow_id in ({marks})
-          and s.parser_version in ({','.join('?' for _ in profiles)})
-    )
-    select w.flow_id,w.source_id,r.member_path,w.own_account,w.currency,
-           json_extract_string(r.details_json,'$.{LEDGER_FIELD}') evidence
-    from import_records r join wanted w
-      on r.case_id=w.case_id and r.source_id=w.source_id and r.record_no=w.source_row"""
-    for row in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
-        evidence = validate_ledger(row["evidence"]) if row["evidence"] else None
-        scope = None
-        if evidence:
-            region = evidence.pop("posting_scope")
-            if region and row["own_account"]:
-                scope = hashlib.sha256(_json([row["source_id"], row["member_path"], region,
-                                             row["own_account"], row["currency"]]).encode()).hexdigest()
-        values[str(row["flow_id"])].append((row["source_id"], evidence, scope))
+          and s.parser_version in ({','.join('?' for _ in profiles)})"""
+    sources = defaultdict(dict)
+    for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
+        sources[link["source_id"]][link["source_row"]] = link
+    for source, links in sources.items():
+        # A flow can have several registrations. source_row here is the
+        # journal's record_no, not the row within a member of an archive.
+        numbers = sorted(links)
+        for offset in range(0, len(numbers), 4096):
+            page = numbers[offset:offset + 4096]
+            records = db.q_raw(f"""select record_no,member_path,
+                    json_extract_string(details_json,'$.{LEDGER_FIELD}') evidence
+                from import_records where case_id=? and source_id=?
+                  and record_no between ?::bigint and ?::bigint
+                  and record_no in (select unnest(?::bigint[]))""", [case_id, source, page[0], page[-1], page])
+            for record in records:
+                row = links[record["record_no"]]
+                evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
+                scope = None
+                if evidence:
+                    region = evidence.pop("posting_scope")
+                    if region and row["own_account"]:
+                        scope = hashlib.sha256(_json([source, record["member_path"], region,
+                                                     row["own_account"], row["currency"]]).encode()).hexdigest()
+                values[str(row["flow_id"])].append((source, evidence, scope))
     result = {}
     for flow_id, declarations in values.items():
         evidence = {_json(value) for _, value, _ in declarations}

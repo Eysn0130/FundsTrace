@@ -220,3 +220,31 @@ jobs:
           Write-Host "Installed verified candidate $env:GITHUB_SHA"
       - name: Check the installed model controls with public model files
         run: node desktop/harness/tests/installed-model-journey.mjs
+
+      - name: Identify the branch taken before the synthetic decision
+        if: always() && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $db = Join-Path $env:APPDATA 'FundsTrace/data/fund.duckdb'
+          if (-not (Test-Path -LiteralPath $db)) { throw 'No installed test database' }
+          $lock = Join-Path $env:RUNNER_TEMP 'db-read.lock'
+          $lines = Get-Content requirements-dev.lock
+          $chosen = $false
+          $lines | ForEach-Object {
+            if ($_ -match '^duckdb==') { $chosen = $true }
+            if ($chosen) { $_ }
+            if (-not $_.EndsWith('\')) { $chosen = $false }
+          } | Set-Content $lock
+          python -m pip install --require-hashes --only-binary=:all: -r $lock
+          if ($LASTEXITCODE) { throw 'Could not stage verified database reader' }
+          @'
+          import json,sys,duckdb
+          fields = ('qa_agreed','qa_weak','qa_blind_match','qa_grounded','qa_only','review_asked','review_tool_calls')
+          with duckdb.connect(sys.argv[1], read_only=True, config={'enable_external_access':False}) as db:
+              rows = db.execute("select counts_json from model_attempts where domain='import'").fetchall()
+              for (text,) in rows:
+                  d = json.loads(text or '{}')
+                  if 'qa_agreed' in d:
+                      print('SYN-check', {k:int(d.get(k,0)) for k in fields})
+          '@ | python - $db
+          if ($LASTEXITCODE) { throw 'Test receipt could not be read' }

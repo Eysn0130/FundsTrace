@@ -185,13 +185,19 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       // A first start on a slow, scanned machine can take long to load the conversation page.
       const timer = setTimeout(() => reject(Error('Harness 会话未能启动')), 120000);
       const check = () => {
-        const found = frame.contentWindow?.FundsHarnessEmbed;
+        const found = frame.contentDocument?.defaultView?.FundsHarnessEmbed;
         if (found) { clearTimeout(timer); resolve(found); return true; }
         return false;
       };
       frame.addEventListener('load', () => {
         if (check()) return;
-        frame.contentWindow?.addEventListener('fundstrace-embed-ready', check, {once: true});
+        const view = frame.contentDocument?.defaultView;
+        if (!view) {
+          clearTimeout(timer);
+          reject(Error('Harness 会话未能启动'));
+          return;
+        }
+        view.addEventListener('fundstrace-embed-ready', check, {once: true});
       });
     }).then(found => { embed = found; });
     epoch++;

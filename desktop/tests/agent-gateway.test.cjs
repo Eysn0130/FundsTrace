@@ -182,3 +182,43 @@ test('the workbench preserves business request identities and cannot act as Main
     await new Promise(resolve => api.close(resolve));
   }
 });
+
+test('an upstream close applies only to the proxy hop and a reused connection checks each request', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = http.createServer((req, res) => {
+    res.setHeader('connection','close');
+    res.end(req.url === '/api/cases' ? JSON.stringify([{id:1,created_at:'SYN'}]) : 'ok');
+  });
+  await new Promise(resolve => api.listen(0,'127.0.0.1',resolve));
+  const backendOrigin = 'http://127.0.0.1:' + api.address().port;
+  const startHost = async () => ({port:api.address().port,peer:'SYN',stop:async()=>{}});
+  const gateway = await createGateway({backendOrigin, bootstrap:'SYN-only', startHost});
+  const agent = new http.Agent({keepAlive:true, maxSockets:1});
+  function request(headers, path='/api/cases') {
+    return new Promise((resolve,reject)=>{
+      const req = http.get(gateway.origin+path,{headers,agent},response=>{
+        response.on('error',reject);
+        response.on('end',()=>resolve([response.statusCode,req.reusedSocket]));
+        response.resume();
+      });
+      req.on('error',reject);
+    });
+  }
+  try {
+    const headers = gateway.headersFor(7);
+    assert.deepEqual(await request(headers),[200,false]);
+    assert.deepEqual(await request(headers),[200,true]);
+    assert.deepEqual(await request({}),[403,true]);
+    const path = await gateway.open(7, '1');
+    assert.deepEqual(await request(headers,path),[200,true]);
+    assert.deepEqual(await request(gateway.headersFor(8),path),[410,true]);
+    gateway.close(7);
+    assert.deepEqual(await request(headers,path),[410,true]);
+    gateway.forget(7);
+    assert.deepEqual(await request(headers,path),[403,true]);
+  } finally {
+    await gateway.dispose();
+    agent.destroy();
+    await new Promise(resolve=>api.close(resolve));
+  }
+});

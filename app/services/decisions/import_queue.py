@@ -413,6 +413,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                       measured=REVIEW_MEASURED, active=active)
         if not active():
             return "stale"
+        # Non-release synthetic installer test only. Observe the branch
+        # before an investigation replaces the independent gate result.
+        if scope["source_sha256"] == "8ba8e67369497a87cf066280da2c1774735b3056f3477155afc11e80bafdf978":
+            counts = dict(decision.counts)
+            counts["qa_agreed"] = int(all(a.choice == "direction" for a in decision.first.values()))
+            counts["qa_weak"] = int(decision.gate.reason == "confidence_below_gate")
+            counts["qa_blind_match"] = int(decision.review == "direction")
+            counts["qa_grounded"] = int(bool(decision.review_gate and decision.review_gate.reason == "review_vote_unmeasured"))
+            counts["qa_only"] = int(set(scope["fields"]) == {"direction"})
+            decision = replace(decision, counts=counts)
         if (DIRECTION_HINT_VERSION and decision.review_gate
                 and decision.review_gate.reason == "review_vote_unmeasured"
                 and decision.gate.reason == "confidence_below_gate"
