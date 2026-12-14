@@ -1,6 +1,7 @@
 """Closed, standalone CSV sources register physical evidence without claiming ownership."""
 import csv
 import io
+import json
 
 import pytest
 
@@ -61,6 +62,16 @@ def test_single_auxiliary_lifetime(client, database, make_case, role, head):
     job = complete(client, case, again.json())
     assert job["stage"] == "done" and job["result"]["ok"] == 0, job
     reopen(database)
+    from app.services import upgrade_reread
+    [registration] = database.q_raw("select readings_json from import_sources where case_id=? and source_id=?",
+                                    [case, source])
+    readings = json.loads(registration["readings_json"])
+    assert set(readings) == {"posting_identity"}
+    assert upgrade_reread.current_readings(PROFILE) == readings
+    assert upgrade_reread._candidates(case) == ([], [])
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert upgrade_reread.read_otherwise({}, PROFILE)
+    assert upgrade_reread.read_otherwise({"posting_identity": "obsolete"}, PROFILE)
     [leaf] = client.get(base + "/intake").json()["items"]
     assert (leaf["role"], leaf["status"], leaf["auxiliary"]) == (role, "registered", len(rows))
     report = client.get(base + "/review", params={"member_path": "table.csv"}).json()
@@ -187,3 +198,26 @@ def test_single_auxiliary_package_keeps_failed_width_and_rejects_other_roles(cli
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", _archive(parts))})
         assert refused.status_code == 400, (table, sql, refused.text)
     assert database.q_raw("select id from cases order by id") == before
+
+
+def test_prior_auxiliary_receipt_is_compared_once_and_kept(client, database, make_case, monkeypatch):
+    from app.services import upgrade_reread
+
+    cid = make_case("SYN retained metadata")
+    head = HEADERS[-2][1].split()
+    raw = csv_bytes([head, *[[VALUES.get(k, f"SYN-{j}") for k in head] for j in range(2)]])
+    with monkeypatch.context() as prior:
+        prior.setattr(upgrade_reread, "REREAD_GENERATION", 15)
+        view = preview(client, cid, raw)
+        assert view["table_summary"]["profile"] == PROFILE
+        assert complete(client, cid, view)["stage"] == "done"
+    source = view["import_id"]
+    query = "select result_json from import_sessions where case_id=? and import_id=?"
+    before = database.q_raw(query, [cid, source])
+    assert len(before) == 1 and before[0]["result_json"]
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert database.q_raw(query, [cid, source]) == before
+    assert client.get(f"/api/v1/cases/{cid}/sources/{source}/file").content == raw
+    assert not database.q_raw("select 1 from flows where case_id=?", [cid])

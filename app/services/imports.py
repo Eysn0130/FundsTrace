@@ -4388,14 +4388,15 @@ def withdraw_batch(case_id, batch_id):
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
-def _withdraw_batch(case_id, batch_id):
+def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
-    changed_sources = [row["source_id"] for row in db.q_raw("""
-        select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
-          where s.case_id=? and f.batch_id=?
-        union select source_id from import_source_operations where case_id=? and batch_id=?
-        """, [case_id, batch_id, case_id, batch_id])]
+    if not defer_projection:
+        changed_sources = [row["source_id"] for row in db.q_raw("""
+            select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
+              where s.case_id=? and f.batch_id=?
+            union select source_id from import_source_operations where case_id=? and batch_id=?
+            """, [case_id, batch_id, case_id, batch_id])]
     # A flow written by this operation's row and still supported by another
     # ledger's row (stored before each ledger kept its own observation) takes
     # the own account that the remaining originals state, or none. It reads
@@ -4415,12 +4416,13 @@ def _withdraw_batch(case_id, batch_id):
     # batch_id is retained storage ownership, not the historical receipt.
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
-    removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-    from . import tracing
-    changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
-    touched = {account for item in changed for account in item["accounts"]}
-    db.x("delete from tracked_flows where case_id=? and flow_id in "
-         "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
+    if not defer_projection:
+        removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
+        from . import tracing
+        changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        touched = {account for item in changed for account in item["accounts"]}
+        db.x("delete from tracked_flows where case_id=? and flow_id in "
+             "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
     db.x("""update import_records set disposition='removed',reason_code='flow_deleted'
              where case_id=? and not (
@@ -4438,6 +4440,8 @@ def _withdraw_batch(case_id, batch_id):
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
+    if defer_projection:
+        return 0
     evidence_resolution.rebuild(case_id)
     from app import event_resolution, analysis_snapshot
     event_resolution.rebuild(case_id, changed_sources=changed_sources)

@@ -298,3 +298,110 @@ def test_a_remembered_direction_cannot_override_new_balance_evidence(client, mak
     current = preview(client, later, changed)
     assert import_queue.settle(client.app, 10)
     assert not staged(client, later, current).json()["decisions"]
+
+
+@pytest.mark.parametrize("remember", [False, True])
+def test_unfamiliar_marker_with_no_opening_column_checks_unsampled_balance_steps(client, make_case, models, remember):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, attempts, by_field
+    from test_import_column_decision import ready, repreview, staged
+
+    header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
+    rows = [row.rsplit(",", 1)[0] for row in _ROWS]
+    if remember:
+        previous = make_case("SYN previous")
+        view, proposal = ready(client, previous, models[1], _ledger(rows, header))
+        repreview(client, previous, view, column_decisions=[
+            {"receipt_id": proposal["position"], "confirmed_by_user": True}]).raise_for_status()
+        assert import_queue.settle(client.app, 10)
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    cid = make_case("SYN mismatched final marker")
+    rows[-1] = rows[-1].replace(",贷,", ",借,")
+    view = preview(client, cid, _ledger(rows, header))
+    assert import_queue.settle(client.app, 10)
+    assert not staged(client, cid, view).raise_for_status().json()["decisions"]
+    assert attempts(cid)["c3"] == ("undecided", "direction_balance_conflict")
+
+
+def test_preexisting_suggestion_cannot_bypass_the_timed_balance_veto(client, make_case, models, monkeypatch):
+    from app.services.decisions import import_queue
+    from test_import_column_decision import ready, repreview
+
+    case = make_case("SYN historical flag")
+    header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
+    rows = [row.rsplit(",", 1)[0] for row in _ROWS]
+    rows[-1] = rows[-1].replace(",贷,", ",借,")
+    # Stage an otherwise valid receipt as the older version did. Restore
+    # all checks before the public confirmation request.
+    with monkeypatch.context() as previous:
+        previous.setattr(import_queue, "_direction_refusal", lambda *a, **kw: None)
+        view, proposal = ready(client, case, models[1], _ledger(rows, header))
+    reply = repreview(client, case, view, column_decisions=[
+        {"receipt_id": proposal["position"], "confirmed_by_user": True}])
+    assert reply.status_code == 422 and reply.json()["error"]["code"] == "column_decision_invalid"
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+@pytest.mark.parametrize("conflict_in_short_book", [False, True])
+def test_balance_veto_uses_order_evidence_per_account_segment(
+        client, make_case, models, conflict_in_short_book):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, by_field, staged
+
+    case = make_case("SYN mixed balance segments")
+    header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
+    rows = [row.rsplit(",", 1)[0] for row in _ROWS]
+    # At this identical timestamp both orders close by the same amount.
+    # This short segment can neither refute a marker nor clear another segment.
+    rows.extend(["2026-01-01 10:06:00,5.00,贷,80.00,SYN-C,00000456,CNY",
+                 "2026-01-01 10:06:00,5.00,借,75.00,SYN-D,00000456,CNY"])
+    if conflict_in_short_book:
+        rows[-1] = rows[-1].replace(",借,", ",贷,")
+    else:
+        rows[3] = rows[3].replace(",贷,", ",借,")
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    view = preview(client, case, _ledger(rows, header))
+    assert import_queue.settle(client.app, 10)
+    offers = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert bool(offers) is conflict_in_short_book
+    assert all(o["admission"] == "confirm_required" for o in offers)
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_distinct_times_can_refute_the_later_flag_without_proving_the_first(
+        client, make_case, models, reverse):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, attempts, by_field, staged
+
+    case = make_case("SYN short book")
+    rows = ["2026-01-01 10:01:00,100.00,借,1100.00,SYN-C,00000123,CNY",
+            "2026-01-01 10:02:00,20.00,贷,1080.00,SYN-D,00000123,CNY"]
+    if reverse:
+        rows.reverse()
+    header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    view = preview(client, case, _ledger(rows, header))
+    assert import_queue.settle(client.app, 10)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert attempts(case)["c3"] == ("undecided", "direction_balance_conflict")
+
+
+@pytest.mark.parametrize("credit,debit,self_transfer", [("2-贷", "1-借", False), ("J", "D", False), ("J", "D", True)])
+def test_a_shape_match_must_not_drop_already_readable_postings(client, make_case, models, credit, debit, self_transfer):
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, attempts, by_field, staged
+
+    case = make_case("SYN unreadable coded flags")
+    rows = [row.rsplit(",", 1)[0].replace("贷", credit).replace("借", debit) for row in _ROWS]
+    if self_transfer:
+        rows[-1] = rows[-1].replace("SYN-F", "00000123")
+    header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    view = preview(client, case, _ledger(rows, header))
+    assert view["table_summary"]["accepted"] == 3
+    assert import_queue.settle(client.app, 10)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert attempts(case)["c3"] == ("undecided", "answer_shape_mismatch")

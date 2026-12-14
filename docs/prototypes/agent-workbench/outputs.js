@@ -875,6 +875,12 @@
     if (refreshing) return refreshing;
     refreshing = (async () => {
       try {
+        // The gateway's file list belongs to the window's bound case Host.
+        // A case switch can retire it while the new Host is still starting.
+        if (window.FundsAgentWorkbench) {
+          const path = await dock().harnessPath();
+          if (!path || want !== caseId || stamp !== generation) return;
+        }
         const response = await fetch('/__agent/outputs/list', {cache: 'no-store'});
         if (!response.ok) throw Error();
         const next = await response.json();

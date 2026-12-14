@@ -85,13 +85,15 @@ from .cases import ServiceError
 #      turning customer, account and request metadata into transfers.
 #  15  Recognize equipment inspections, bank fee labels and balance
 #      disclaimers within transaction notes, retaining competing scale claims.
-REREAD_GENERATION = 15
+#  16  Standalone auxiliary CSV registrations record the duplicate policy
+#      only. They have no financial cell or unit-statement reading.
+REREAD_GENERATION = 16
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {15: "ad066b2d01d07933058ca218d8290eb8"}
+READINGS_PINNED = {16: "5ca4fd2b974632c975d3be29ff0a6f7e"}
 
 
 def readings_digest():
@@ -135,9 +137,12 @@ def current_readings(parser_version, *, amount_sign=None):
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):
-        readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
-        readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
+        # standalone_source_auxiliary retains physical cells via the
+        # auxiliary reader. It never enters the financial table parser.
+        if parser_version != table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE:
+            readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
+            readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:
         from . import imports
         amount_sign = imports.AMOUNT_SIGN_READING
@@ -422,7 +427,7 @@ def _capture(name, case_id, side):
         left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
           and fs.disposition in ('imported','duplicate')
         left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-        left join effective_flows e on e.case_id=f.case_id and e.id=f.id
+        left join source_effective_flows e on e.case_id=f.case_id and e.id=f.id
         where r.case_id=? and r.source_id in {sources}""", [case_id, case_id])
     db.x(f"""create temp table {name}_src as
         with described as (
@@ -1084,6 +1089,40 @@ def _memory_failure(row):
     return json.loads(row.get("summary_json") or "{}").get("error") in ("MemoryError", "OutOfMemoryException")
 
 
+def _withdraw_originals(case_id, batches):
+    """One projection for the transient withdrawals of an untouched ledger.
+
+    No new import reads the case between these withdrawals. Shared postings
+    still transfer to the next active source one batch at a time. A canvas,
+    main account or judgment can depend on intermediate facts: in that case
+    retain the ordinary withdrawal path, including each trace refresh.
+    """
+    from . import imports, trial_pair_decision
+
+    state = ("main_accounts", "tracked_flows", "untracked_flows", "trace_requests", "trace_pending",
+             "trace_verifications", "trace_judgments", "trace_status", "trace_unfinished",
+             "mirror_decisions", "same_side_decisions")
+    # Older accepted settlement pairs are replayed from event evidence.
+    # An intermediate withdrawal can invalidate that earlier decision.
+    if (len(batches) < 2
+            or any(db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id]) for table in state)
+            or db.q_raw("""select 1 from resolved_events where case_id=?
+                           and json_extract_string(evidence_json,'$.policy')=? limit 1""",
+                        [case_id, trial_pair_decision.POLICY])):
+        for batch in batches:
+            imports._withdraw_batch(case_id, batch)
+        return
+    from .. import event_resolution, evidence_resolution
+
+    for batch in batches:
+        imports._withdraw_batch(case_id, batch, defer_projection=True)
+    # No per-withdrawal receipt exists inside a reread. Reestablish all
+    # projections before the first replacement gets its own durable receipt.
+    analysis_snapshot.invalidate(case_id)
+    evidence_resolution.rebuild(case_id)
+    event_resolution.rebuild(case_id, force_full=True)
+
+
 def reread_case(case_id):
     """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
 
@@ -1158,8 +1197,7 @@ def reread_case(case_id):
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
                     _snapshot(case_id, staging)
-                for old, *_ in prepared:
-                    imports._withdraw_batch(case_id, old["batch_id"])
+                _withdraw_originals(case_id, [old["batch_id"] for old, *_ in prepared])
                 own_retained_flows(case_id)
                 held = []
                 for index, (old, new_id, parsed, expected) in enumerate(prepared):

@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 
-from ... import analysis_snapshot, db, table_financial, table_import
+from ... import analysis_snapshot, db, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
@@ -62,7 +62,7 @@ REVIEW_MEASURED = False
 # Before whole-column checks: 61/61 direction labels on held-out layouts
 # (60 strong agreements and one weak agreement confirmed independently).
 # Only one weak positive: no eligibility for automatic adoption.
-DIRECTION_HINT_VERSION = "direction-confirm-v3"
+DIRECTION_HINT_VERSION = "direction-confirm-v5"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -421,10 +421,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             # The independent vote already agrees with both first answers,
             # of which at least one cleared the threshold. Do not ask the
             # same reviewer to vote again after showing it those answers.
-            texts = _whole_column(case_id, import_id, scope, target_column)
-            if texts is None or not active():
+            region = _whole_region(case_id, import_id, scope)
+            if region is None or not active():
                 return "stale"
-            if _flag_shape(texts):
+            refusal = _direction_refusal(region, target_column, require_pair=True)
+            if refusal == import_proofs.DIRECTION_CONFLICT:
+                return refusal
+            if refusal is None:
                 return replace(decision, review_gate=gates.Gate(True, "direction", None),
                                payload={"field": "direction", "column": target_column})
         # Even an independent match is only a proposal. If we have no
@@ -475,11 +478,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if field == "direction" and decision.gate.passed:
             # Weak matches have already passed the stricter paired-marker
             # check. A strong agreement can also describe a one-sided file.
-            cells = _whole_column(case_id, import_id, scope, column)
-            if cells is None or not active():
+            region = _whole_region(case_id, import_id, scope)
+            if region is None or not active():
                 return "stale"
-            if not _flag_shape(cells, require_pair=False):
-                return SHAPE_VETO if cells else SHAPE_UNTOLD
+            if refusal := _direction_refusal(region, column, require_pair=False):
+                return refusal
         if (field == "direction" and column in asked.open_columns
                 and import_proofs.direction_heading(headings[column])):
             try:
@@ -622,6 +625,35 @@ def _flag_shape(cells, *, require_pair=True):
                 and {left[3], right[3]} in _DIRECTION_MARKERS)
 
 
+def _direction_refusal(region, column, *, require_pair):
+    cells = region.cells.get(column) if region else None
+    if not cells:
+        return SHAPE_UNTOLD
+    if not _flag_shape(cells, require_pair=require_pair):
+        return SHAPE_VETO
+    # A clock-ordered balance change can contradict even an unfamiliar
+    # heading without an opening-balance column. It cannot prove that
+    # heading, establish the first movement or assign a polarity to J/D.
+    # The same source row may also have a direction already resolved
+    # by the parser, e.g. the second row of a two-posting book.
+    unreadable = False
+    for row, value in zip(region.rows, cells):
+        step = region.steps[row] if row in region.timed_rows else region.written.get(row)
+        if step not in ("up", "down") and row not in region.accepted_rows:
+            continue
+        # Shape can establish that codes carry printed directions. It does
+        # not mean the ordinary mapping can parse the combined text. A
+        # proposed column must not turn an accepted posting into a reject.
+        marker = table_import._enum(value)
+        sign = table_amount_sign.flag_word(marker)
+        if sign is None:
+            unreadable |= row in region.accepted_rows
+            sign = table_amount_sign.flag_word(re.split("[-:]", marker)[-1])
+        if (step == "up" and sign == "out") or (step == "down" and sign == "in"):
+            return import_proofs.DIRECTION_CONFLICT
+    return SHAPE_VETO if unreadable else None
+
+
 def _field_shape(field, column, region, profile):
     """Veto an incompatible suggestion before it can reach a mapping cell.
 
@@ -726,7 +758,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
             or _heading_digest(headings[column]) != rows[0]["heading_sha256"]):
         return None
     if field == "direction":
-        if not _flag_shape(_whole_column(case_id, import_id, scope, column), require_pair=False):
+        if _direction_refusal(_whole_region(case_id, import_id, scope), column, require_pair=False):
             return None
         if import_proofs.direction_heading(headings[column]):
             try:
@@ -781,7 +813,9 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue)
-    with _plans_lock:
+    # Never hold the plan mutex while waiting for a case writer. Polls
+    # can already own read admission when they copy the published plan.
+    with db._lock, _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
         current = _live(case_id, import_id, revision)
         if current:
@@ -875,7 +909,7 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
 DECIDING, DECIDED, UNDECIDED = "deciding", "decided", "undecided"
 
 
-def progress(app, case_id, import_id, revision):
+def _poll_inputs(app, case_id, import_id, revision):
     """Publish readiness, the remaining count and the cells from one plan.
 
     Before this plan is published a memory suggestion can already be visible.
@@ -888,9 +922,13 @@ def progress(app, case_id, import_id, revision):
     planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
+    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
+    return ready, planned, queued
+
+
+def _progress(case_id, import_id, revision, ready, planned, queued):
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
-    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
     staged = {row["position"] for row in db.q_raw(
         """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
         [int(case_id), import_id, revision])}
@@ -919,8 +957,19 @@ def progress(app, case_id, import_id, revision):
     return {"planned": ready, "questions": shown, "pending": sum(item["state"] == DECIDING for item in shown)}
 
 
+def poll(app, case_id, import_id, revision):
+    # A plan is published after any remembered suggestions are stored.
+    # Capture it before opening the snapshot, so even an empty final plan
+    # cannot be paired with an older database view missing its suggestions.
+    inputs = _poll_inputs(app, case_id, import_id, revision)
+    with db.read_snapshot():
+        decisions = staged(case_id, import_id, revision)
+        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs)}
+
+
 def cells(app, case_id, import_id, revision):
-    return progress(app, case_id, import_id, revision)["questions"]
+    inputs = _poll_inputs(app, case_id, import_id, revision)
+    return _progress(case_id, import_id, revision, *inputs)["questions"]
 
 
 def pending(case_id, import_id, revision):

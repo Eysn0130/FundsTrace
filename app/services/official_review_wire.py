@@ -9,7 +9,7 @@ from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 # One absolute budget per decision, including the first answers and all MCP turns.
 THINKING_SECONDS = 300
-DIRECTION_REPEAT_PENALTY = 1.01
+DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
 PATHS = {CHAT: "/v1/chat/completions", RESPONSES: "/v1/responses"}

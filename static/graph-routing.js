@@ -161,7 +161,8 @@
         return true;
       }))return {complete:false};
       if(!scene.labelIndex.query(route.label,entry=>{
-        if(!use(budget))return false;if(entry.data.edge.id!==edge.id)hit.edgeLabelHits.add(entry.data.edge.id);
+        if(!use(budget))return false;
+        if(entry.data.edge.id!==edge.id){hit.edgeLabelHits.add(entry.data.edge.id);contacts.amountOverlap=true;}
         return true;
       }))return {complete:false};
       if(!scene.routeIndex.query(route.label,entry=>{
@@ -187,6 +188,9 @@
     }
     for(const key of METRICS){if(a[key]!==b[key])return a[key]<b[key];}
     if(a.lane!==b.lane)return a.lane<b.lane;
+    // Two intersecting paths can still touch one another's labels after
+    // the amounts separate. The pair count alone cannot see that gain.
+    if(!!a.contacts.amountOverlap!==!!b.contacts.amountOverlap)return !a.contacts.amountOverlap;
     // Geometry with identical collision quality must improve visibly. A pixel
     // of sampled-length noise is not a reason to move a clear automatic curve.
     return b.length-a.length>=Math.max(8,b.length*.03);
@@ -233,7 +237,7 @@
       return finite(moved)?moved:{x:point.x,y:point.y};
     });
   }
-  function candidates(edge,scene,endpointApproach=false) {
+  function candidates(edge,scene,endpointApproach=false,amountOverlap=false) {
     const source=scene.nodes.get(edge.source),target=scene.nodes.get(edge.target),dx=target.x-source.x,dy=target.y-source.y;
     const span=Math.hypot(dx,dy);if(!Number.isFinite(span)||span<1)return [];
     const tx=dx/span,ty=dy/span,nx=-ty,ny=tx,mx=source.x+dx/2,my=source.y+dy/2;
@@ -242,6 +246,14 @@
     add(0);const compact=Math.min(28,span*.08);
     for(const side of [1,-1])add(side*compact);
     for(const side of [1,-1]){add(side*amplitude);add(side*amplitude*1.8);add(side*amplitude,span*.22);add(side*amplitude,-span*.22);}
+    // At a crossing, a wider bend alone can separate the two amounts but
+    // still run through the other amount. Shift the control along the chord
+    // as well. Both labels keep their own path anchors.
+    // Reuse the eight endpoint-approach slots only when those are free.
+    if(amountOverlap&&!endpointApproach)for(const side of [1,-1]){
+      const bend=Math.max(amplitude,Math.min(240,2*((Number(edge.labelHeight)||18)+4)));
+      for(const along of [.1,.3]){add(side*bend,span*along);add(side*bend,-span*along);}
+    }
     // Endpoint text needs both a wider normal offset and a sideward approach.
     // Keep .28/.72 chord projections: pushing to .1/.9 clears the path but can
     // move its own centered amount label onto the endpoint text. These points
@@ -305,10 +317,11 @@
       // can still double back; reverse directions retain their independent lane.
       if(METRICS.every(key=>!value[key])&&!excessiveDetour(edge,route,scene)&&(!edge.hasReverse||value.lane===0))continue;
       const original=value;let control=null;
-      for(const point of candidates(edge,scene,value.nodeLabelHits>0)) {
+      for(const point of candidates(edge,scene,value.nodeLabelHits>0,value.contacts.amountOverlap)) {
         const candidate=sampleRoute({...edge,controlPoints:[point],sampledPoints:null,labelAnchor:null},scene.nodes);tried++;
         if(!candidate||!contained(candidate)){outsideBounds++;continue;}
         const candidateValue=score(edge,candidate,scene,budget);if(!candidateValue.complete)break;
+        if(edge.hasReverse&&candidateValue.lane>original.lane)continue;
         if(better(candidateValue,value,conservative,original)){route=candidate;value=candidateValue;control=point;}
       }
       if(control) {const replacement={id:edge.id,source:edge.source,target:edge.target,type:'quadratic',controlPoints:[control],curvePolicy:'obstacle-aware'};

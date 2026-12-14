@@ -835,6 +835,16 @@ async function restorePresentationPreferences(snapshot) {
     }), 10000);
     return instance;
   });
+  // Synthetic installation only. Keep the event category and an allowlisted
+  // source location, never a URL, exception text, stack, payload or case data.
+  function reportPageFault(message) {
+    const detail = message.params?.exceptionDetails;
+    const frame = (detail?.stackTrace || message.params?.stackTrace)?.callFrames?.[0];
+    const line = frame?.lineNumber ?? detail?.lineNumber;
+    const script = /\/(live|dock|app|graph-routing|graph-scene)\.js(?:[?#]|$)/.exec(frame?.url || detail?.url || '')?.[1];
+    if (errorCount <= 5) console.warn('FTQA page fault', message.method, script || 'other',
+      Number.isSafeInteger(line) && line >= 0 && line < 100000 ? line + 1 : 0);
+  }
   let errorCount = 0, instrumentationFailed = false;
   const sessions = new Map();
   let startupInspectionHeld = !priorClientOnly;
@@ -858,7 +868,7 @@ async function restorePresentationPreferences(snapshot) {
       startupFrames?.(message);
       if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
         || message.method === 'Target.targetCrashed'
-        || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') errorCount += 1;
+        || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') { errorCount += 1; reportPageFault(message); }
       if (message.method === 'Debugger.paused') {
         const item = [...sessions.values()].find(value => value.sessionId === message.sessionId);
         void (async () => {
@@ -1433,6 +1443,7 @@ async function restorePresentationPreferences(snapshot) {
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
   });
   await check('noPageExceptions', async () => {
+    if (instrumentationFailed) console.warn('FTQA renderer instrumentation failed');
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
   });
   stage = 'backendReleasedAfterClose';
@@ -1472,7 +1483,7 @@ async function restorePresentationPreferences(snapshot) {
       cdp.onEvent(message => {
         if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
           || message.method === 'Target.targetCrashed'
-          || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') errorCount += 1;
+          || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') { errorCount += 1; reportPageFault(message); }
       });
       const targets = await until(async () => {
         assert.ok(!restarted.done);

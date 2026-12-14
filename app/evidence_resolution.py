@@ -1496,28 +1496,39 @@ def reject_historical_overlap(case_id, plan):
     if not plan or plan["profile"] not in OCCURRENCE_PROFILES or not plan["rows"]:
         return
     digests = sorted({member["sha256"] for member in plan["members"]})
-    placeholders = ",".join("?" for _ in digests)
     from .import_staging import record_map
     store = plan.get("_plan_store")
     previous = store.mapping() if store is not None else {}
     trial_links = plan.get("_trial_occurrence_links", {})
-    cursor = db.con().execute(f"""select distinct m.sha256,r.source_row,s.parser_version from import_members m
-        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        where r.case_id=? and m.sha256 in ({placeholders}) and s.parser_version not in ({','.join('?' for _ in OCCURRENCE_PROFILES)})""", [case_id, *digests, *sorted(OCCURRENCE_PROFILES)])
+    # The import transaction fixes join order. Build only the member and
+    # support keys for these digests, never a hash table of the entire
+    # case's journal JSON. Membership uses record_no, comparison uses the
+    # physical source_row. A withdrawn member without a live link is not
+    # evidence of a conflicting financial occurrence.
+    history = """with wanted as materialized (
+            select m.case_id,m.source_id,m.member_path,m.sha256,s.parser_version
+            from import_members m join import_sources s using(case_id,source_id)
+            where m.case_id=$cid and m.sha256 in (select unnest($digests::varchar[]))
+        ), links as materialized (
+            select source_id,source_row from flow_sources
+            where case_id=$cid and source_id in (select source_id from wanted)
+        ) """
+    linked = """ from import_records r join wanted w using(case_id,source_id,member_path)
+        semi join links f on f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=$cid and w.parser_version """
+    cursor = db.con().execute(history + "select distinct w.sha256,r.source_row,w.parser_version"
+        + linked + "not in (select unnest($profiles::varchar[]))",
+        {"cid": case_id, "digests": digests, "profiles": sorted(OCCURRENCE_PROFILES)})
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile in batch:
             key = digest, position
             previous[key] = previous.get(key, False) or source_profile not in TRIAL_TABLE_PROFILES
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
     records = record_map(plan)
-    cursor = db.con().execute(f"""select distinct m.sha256,r.source_row,s.parser_version,
-        json_extract_string(r.details_json,'$.occurrence_scope') occurrence_scope
-        from import_members m join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        where r.case_id=? and m.sha256 in ({placeholders}) and s.parser_version in ({_PROFILE_SQL})""", [case_id, *digests, *sorted(PROFILES)])
+    cursor = db.con().execute(history + """select distinct w.sha256,r.source_row,w.parser_version,
+            json_extract_string(r.details_json,'$.occurrence_scope') occurrence_scope"""
+        + linked + "in (select unnest($profiles::varchar[]))",
+        {"cid": case_id, "digests": digests, "profiles": sorted(PROFILES)})
     prior_scopes = store.mapping() if store is not None else {}
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile, scope in batch:

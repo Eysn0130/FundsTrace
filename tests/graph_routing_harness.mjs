@@ -387,3 +387,37 @@ if(process.env.FUNDS_GRAPH_BASELINE_DIR)test('routing preserves baseline obstacl
   ];
   for(const fixture of fixtures)for(const maxChecks of [100,500,30000])for(const conservative of [false,true])compare({...fixture,maxChecks,conservative});
 });
+
+test('crossing two-line amounts on a compact four-account canvas retain distinct path anchors',()=>{
+  const nodes=[['A',0,-193,32],['B',194,0,32],['C',0,194,22],['D',-194,0,25]].map(([id,x,y,r])=>({
+    id,x,y,body:{minX:x-r,maxX:x+r,minY:y-r,maxY:y+r},
+    label:{minX:x-45,maxX:x+45,minY:y+r+6,maxY:y+r+44}}));
+  const byId=new Map(nodes.map(n=>[n.id,n]));
+  const edges=['AB','DA','BD','AC','CA','BC','CB'].map(pair=>{
+    const [a,b]=[...pair].map(id=>byId.get(id)), dx=b.x-a.x,dy=b.y-a.y;
+    const bend=Math.min(28/Math.hypot(dx,dy),.08);
+    return edge(a.id,b.id,{labelWidth:['AB','DA','BD'].includes(pair)?57:39,labelHeight:38,
+      controlPoints:[{x:(a.x+b.x)/2-dy*bend,y:(a.y+b.y)/2+dx*bend}]});
+  });
+  const graph={nodes,edges,conservative:true,maxChecks:120000,
+    routingBounds:{minX:-240,minY:-225,maxX:242,maxY:264}};
+  const result=routing.plan(graph),after=merged(graph,result);
+  const collisions=scene=>{
+    const labels=scene.edges.map(e=>routing.sampleRoute(e,nodes).label);
+    return labels.filter((a,i)=>labels.slice(i+1).some(b=>a.minX<b.maxX&&b.minX<a.maxX&&a.minY<b.maxY&&b.minY<a.maxY)).length;
+  };
+  assert.ok(collisions(graph)>0);
+  assert.equal(collisions(after),0);
+  assert.equal(result.stats.limited,false);
+  for(const key of ['edgeLabelHits','nodeHits','nodeLabelHits','overlaps','crossings'])
+    assert.ok(result.stats.final[key]<=result.stats.baseline[key],key);
+  const wide={...graph,edges:edges.map(e=>({...e,labelWidth:e.labelWidth+26}))};
+  const planned=routing.plan(wide),lanes=merged(wide,planned);
+  assert.equal(collisions(lanes),0);
+  assert.ok(planned.stats.candidates<=planned.stats.assessed*19);
+  for(const relation of lanes.edges.filter(e=>lanes.edges.some(o=>o.source===e.target&&o.target===e.source))){
+    const a=byId.get(relation.source),b=byId.get(relation.target),[c]=relation.controlPoints;
+    assert.ok((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)>0,'reverse lanes stay apart');
+  }
+  assert.deepEqual(canonical(routing.plan({...graph,edges:edges.slice().reverse()})),canonical(result));
+});

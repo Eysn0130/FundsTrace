@@ -97,7 +97,8 @@ class Region(NamedTuple):
     region. `steps` maps a ledger row to the movement the balance chain proves
     for it ("up", "down", "flat"), or is None with `chain` naming why the
     balance cannot be read as a chain; `segments` counts the closed segments;
-    `timed` counts the proven rows of segments ordered by two or more times of day;
+    `timed_rows` names the proven rows of segments ordered by two or more times of day;
+    `timed` gives their count. `written` holds the already settled own-account directions;
     `doubted` the steps left unproven because their segment, not ordered by the clock, meets
     a settled direction the other way (see `settle`).
     """
@@ -112,8 +113,14 @@ class Region(NamedTuple):
     steps: Mapping[int, str] | None = None
     chain: str | None = "no_balance_column"
     segments: int = 0
-    timed: int = 0
+    timed_rows: frozenset[int] = frozenset()
+    written: Mapping[int, str] = {}
+    accepted_rows: frozenset[int] = frozenset()
     doubted: int = 0
+
+    @property
+    def timed(self):
+        return len(self.timed_rows)
 
 
 def region(member_path, header_row, headings, rows, **parts):
@@ -463,7 +470,7 @@ def _chain(entries):
 
 
 def settle(entries, written, breaks):
-    """(steps, segments, timed, doubted) of a region once the rules' directions are weighed; pure.
+    """(steps, segments, timed_rows, doubted) of a region once the rules' directions are weighed; pure.
 
     A step against a direction the rules have settled, or on a row they record
     as a chain breakpoint, is CONFLICT. A segment is ordered by the clock only
@@ -472,7 +479,7 @@ def settle(entries, written, breaks):
     reading of its order, and once one of its steps is CONFLICT that reading is
     doubtful, so none of its steps stands as proven (`doubted` counts them). A
     clock-ordered segment keeps its other steps: one wrong flag there blames
-    only its own row. `timed` counts the proven rows of clock-ordered segments.
+    only its own row. Keep the physical rows of the proven clock-ordered steps.
     """
     steps, joined = _chain(entries)
     steps = {row: CONFLICT if row in breaks or written.get(row, step) != step else step
@@ -487,7 +494,7 @@ def settle(entries, written, breaks):
     doubted = [row for row, step in steps.items() if step != CONFLICT and joined.get(row) in against - ordered]
     for row in doubted:
         del steps[row]
-    timed = sum(1 for row, step in steps.items() if step != CONFLICT and joined.get(row) in ordered)
+    timed = frozenset(row for row, step in steps.items() if step != CONFLICT and joined.get(row) in ordered)
     return steps, len(set(joined.values())), timed, len(doubted)
 
 
@@ -503,21 +510,23 @@ _CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 1, threading.Lock()
 
 
 def _written(plan, member_path, header_row, last):
-    """{row: "up" | "down"} the rules read as written, and the rows they record as chain breakpoints."""
+    """Settled directions, chain breakpoints and all accepted rows, including self-transfers."""
     from ... import table_import
 
     results = {result["_source_row"]: result for result in plan["rows"]}
-    written, breaks = {}, set()
+    written, breaks, accepted = {}, set(), set()
     for record in plan["records"]:
         if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
             continue
         if table_amount_sign.BREAKPOINT in (record.get("details") or {}):
             breaks.add(record["source_row"])
         result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
+        if record["disposition"] == "accepted":
+            accepted.add(record["source_row"])
         sign = table_import._ledger_sign(result) if result is not None else 0
         if sign:
             written[record["source_row"]] = "up" if sign > 0 else "down"
-    return written, breaks
+    return written, breaks, frozenset(accepted)
 
 
 def _entries(plan, member_path, header_row, last):
@@ -663,11 +672,12 @@ def _load(session, member_path, header_row, last):
         chain = (None if len(balances) == 1 and balance_chain.eligible_heading(headings.get(balances[0]) or "")
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
-        steps, segments, timed, doubted = None, 0, 0, 0
+        steps, segments, timed, doubted = None, 0, frozenset(), 0
+        written, breaks, accepted = _written(plan, member_path, header_row, last)
         if chain is None:
             entries = _entries(plan, member_path, header_row, last)
             if any(key is not None for _row, key, _entry in entries):
-                steps, segments, timed, doubted = settle(entries, *_written(plan, member_path, header_row, last))
+                steps, segments, timed, doubted = settle(entries, written, breaks)
             else:
                 chain = "no_own_account"
     finally:
@@ -678,8 +688,8 @@ def _load(session, member_path, header_row, last):
     outside = tuple((row, cells, WITHIN if place[row] == FOOTER and row < end else place[row])
                     for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
-                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed=timed,
-                  doubted=doubted)
+                  numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed_rows=timed,
+                  written=written, accepted_rows=accepted, doubted=doubted)
 
 
 def _read(binding, *, allow_committed=False):

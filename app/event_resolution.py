@@ -333,7 +333,9 @@ def _full_rebuild(case_id, *, pair_decision=None):
     # Projection writes need only events and memberships. Release the book
     # evidence before constructing database batches.
     del observations
-    counts = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
+    # Source exclusions determine membership. Rejoining every account and
+    # display projection just to count can exhaust the upgrade transaction.
+    counts = db.q_raw("select count(*) n from source_effective_flows where case_id=?", [case_id])[0]["n"]
     confirmed = sum(row["status"] == "confirmed" for row in memberships)
     conflicted = sum(row["status"] == "conflict" and row["flow_id"] in effective_ids for row in memberships)
     del effective_ids
@@ -529,7 +531,7 @@ def _incremental(case_id, source_ids):
     if not db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id]) and summary(case_id) is None:
         return None
     counts = db.q_raw("""select
-        (select count(*) from effective_flows where case_id=$cid) observed,
+        (select count(*) from source_effective_flows where case_id=$cid) observed,
         (select count(*) from resolved_events where case_id=$cid) events,
         (select count(*) from event_members where case_id=$cid and status='confirmed') confirmed,
         (select count(*) from event_members m where m.case_id=$cid and m.status='conflict'
