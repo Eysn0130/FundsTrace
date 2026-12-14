@@ -813,7 +813,9 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue)
-    with _plans_lock:
+    # Never hold the plan mutex while waiting for a case writer. Polls
+    # can already own read admission when they copy the published plan.
+    with db._lock, _plans_lock:
         # A slower enqueue of an older preview never replaces a newer one.
         current = _live(case_id, import_id, revision)
         if current:
@@ -907,7 +909,7 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
 DECIDING, DECIDED, UNDECIDED = "deciding", "decided", "undecided"
 
 
-def progress(app, case_id, import_id, revision):
+def _poll_inputs(app, case_id, import_id, revision):
     """Publish readiness, the remaining count and the cells from one plan.
 
     Before this plan is published a memory suggestion can already be visible.
@@ -920,9 +922,13 @@ def progress(app, case_id, import_id, revision):
     planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
+    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
+    return ready, planned, queued
+
+
+def _progress(case_id, import_id, revision, ready, planned, queued):
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
-    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
     staged = {row["position"] for row in db.q_raw(
         """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
         [int(case_id), import_id, revision])}
@@ -951,8 +957,19 @@ def progress(app, case_id, import_id, revision):
     return {"planned": ready, "questions": shown, "pending": sum(item["state"] == DECIDING for item in shown)}
 
 
+def poll(app, case_id, import_id, revision):
+    # A plan is published after any remembered suggestions are stored.
+    # Capture it before opening the snapshot, so even an empty final plan
+    # cannot be paired with an older database view missing its suggestions.
+    inputs = _poll_inputs(app, case_id, import_id, revision)
+    with db.read_snapshot():
+        decisions = staged(case_id, import_id, revision)
+        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs)}
+
+
 def cells(app, case_id, import_id, revision):
-    return progress(app, case_id, import_id, revision)["questions"]
+    inputs = _poll_inputs(app, case_id, import_id, revision)
+    return _progress(case_id, import_id, revision, *inputs)["questions"]
 
 
 def pending(case_id, import_id, revision):

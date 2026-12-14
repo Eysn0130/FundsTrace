@@ -590,8 +590,7 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
     from app.services.decisions import import_queue
 
     response.headers["Cache-Control"] = "no-store"
-    progress = import_queue.progress(request.app, case_id, import_id, revision)
-    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision), **progress}
+    return import_queue.poll(request.app, case_id, import_id, revision)
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
@@ -650,14 +649,29 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     from app.services.decisions import queue, registry
 
     response.headers["Cache-Control"] = "no-store"
-    with db._lock:
-        revision = analysis_snapshot.revision(cases.require_case(case_id))
-    runtime = getattr(request.app.state, "model_runtime", None)
-    models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
+    # Read live work first. A completion during the poll may need one more
+    # poll, but an old receipt cannot make a just-finished answer disappear.
     state = queue.for_app(request.app).state(case_id)
     asking = {(item["domain"], item["position"]) for item in state["pending"]}
-    ended = [item for item in registry.ended(case_id, ("pair", "trace"))
-             if (item["domain"], item["position"]) not in asking]
+
+    def committed(cid):
+        revision = analysis_snapshot.revision(cid)
+        ended = [item for item in registry.ended(cid, ("pair", "trace"))
+                 if (item["domain"], item["position"]) not in asking]
+        return revision, ended
+
+    with db.read_snapshot() as private:
+        cid = cases.require_case(case_id)
+        initialize = private and not db.q_raw("select 1 from analysis_state where case_id=?", [cid])
+        if not initialize:
+            revision, ended = committed(cid)
+    if initialize:
+        # An empty or legacy case needs its first revision. Exit read
+        # admission before waiting for the writer and recheck the case.
+        with db.transaction():
+            revision, ended = committed(cases.require_case(case_id))
+    runtime = getattr(request.app.state, "model_runtime", None)
+    models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
     return {"analysis_revision": revision, "models": {"state": models["state"], "reason": models["reason"]},
             **state, "ended": ended}
 
