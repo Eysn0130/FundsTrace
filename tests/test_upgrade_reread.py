@@ -2118,3 +2118,92 @@ def test_saved_settlement_pair_keeps_the_intermediate_recheck(database, make_cas
     with database.transaction():
         upgrade_reread._withdraw_originals(cid, [11, 12])
     assert calls == [(cid, 11, False), (cid, 12, False)]
+
+
+@pytest.mark.parametrize("fail_final", [False, True])
+def test_serial_replacement_projects_final_events_inside_transaction(
+        client, database, make_case, monkeypatch, fail_final):
+    from app import event_resolution, evidence_resolution
+
+    cid = make_case("SYN atomic final projection")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    before = facts(database, cid)
+    old_count = counted(client, cid)
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    rebuild, resolve = event_resolution.rebuild, evidence_resolution.rebuild
+    projections, identities = [], []
+
+    def remember(case_id):
+        summary = resolve(case_id)
+        identities.append(summary)
+        return summary
+
+    def project(case_id, **kwargs):
+        projections.append((case_id, kwargs, database.q_raw(
+            "select count(*) n from batches where case_id=?", [cid])[0]["n"]))
+        result = rebuild(case_id, **kwargs)
+        if fail_final:
+            raise RuntimeError("SYN final projection rejected")
+        return result
+
+    monkeypatch.setattr(evidence_resolution, "rebuild", remember)
+    monkeypatch.setattr(event_resolution, "rebuild", project)
+    upgrade_reread.run_pending()
+    assert projections == [(cid, {"force_full": True}, 2)]
+    assert len(identities) == 3
+    if fail_final:
+        assert status(client, cid)["state"] == "failed"
+        assert facts(database, cid) == before
+        assert counted(client, cid) == old_count
+        return
+    assert status(client, cid)["state"] == "current"
+    assert counted(client, cid) == (6, "300.00")
+    sessions = json.loads(upgrade_reread._row(cid)["summary_json"])["sessions"]
+    for session, expected in zip(sessions, identities[1:], strict=True):
+        receipt = database.q_raw("select result_json from import_sessions where import_id=?", [session])[0]
+        assert json.loads(receipt["result_json"])["resolution"] == expected
+    monkeypatch.setattr(event_resolution, "rebuild", rebuild)
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+
+
+def test_failed_serial_append_creates_no_mapping_in_the_retained_revision(
+        client, database, make_case, monkeypatch):
+    from app import event_resolution
+
+    cid = make_case("SYN retained snapshot")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    missing = []
+    for i in (1, 2):
+        token = load(client, cid, LATER.replace("000505", f"00060{i}"), f"SYN-later-{i}.csv", mark_accounts=[])
+        original = imports._path(token, ".csv")
+        away = original.with_name(original.name + ".moved")
+        original.rename(away)
+        missing.append((original, away))
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    assert start(monkeypatch)["reread"] == 1
+    revision = upgrade_reread._row(cid)
+    folder = Path(revision["snapshot_dir"])
+    mappings = set(folder.glob("mapping-*.parquet"))
+    assert folder / revision["mapping_file"] in mappings
+    for original, away in missing:
+        away.rename(original)
+    before = facts(database, cid)
+    rebuild = event_resolution.rebuild
+    reached = []
+
+    def fail_on_last(case_id, **kwargs):
+        if database.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"] == 3:
+            reached.append(case_id)
+            raise RuntimeError("SYN failed appended projection")
+        return rebuild(case_id, **kwargs)
+
+    monkeypatch.setattr(event_resolution, "rebuild", fail_on_last)
+    start(monkeypatch)
+    assert reached == [cid]
+    assert facts(database, cid) == before
+    assert set(folder.glob("mapping-*.parquet")) == mappings
+    assert upgrade_reread._row(cid)["mapping_file"] == revision["mapping_file"]

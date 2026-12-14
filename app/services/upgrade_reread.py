@@ -1089,7 +1089,7 @@ def _memory_failure(row):
     return json.loads(row.get("summary_json") or "{}").get("error") in ("MemoryError", "OutOfMemoryException")
 
 
-def _withdraw_originals(case_id, batches):
+def _withdraw_originals(case_id, batches, *, serial=False):
     """One projection for the transient withdrawals of an untouched ledger.
 
     No new import reads the case between these withdrawals. Shared postings
@@ -1111,16 +1111,27 @@ def _withdraw_originals(case_id, batches):
                         [case_id, trial_pair_decision.POLICY])):
         for batch in batches:
             imports._withdraw_batch(case_id, batch)
-        return
-    from .. import event_resolution, evidence_resolution
+        return False
+    from .. import account_keys, event_resolution, evidence_resolution
 
+    # Each replacement needs a current identity projection for its own
+    # receipt. Only the final event projection is observed on an untouched
+    # case. Retaining intermediate generations until commit can exhaust
+    # the write budget. A prior fold or card alias may affect later reads.
+    defer_events = serial and not any(
+        db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
+        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
     # No per-withdrawal receipt exists inside a reread. Reestablish all
     # projections before the first replacement gets its own durable receipt.
     analysis_snapshot.invalidate(case_id)
     evidence_resolution.rebuild(case_id)
-    event_resolution.rebuild(case_id, force_full=True)
+    if defer_events:
+        account_keys.refresh(case_id)
+    else:
+        event_resolution.rebuild(case_id, force_full=True)
+    return defer_events
 
 
 def reread_case(case_id):
@@ -1182,7 +1193,7 @@ def reread_case(case_id):
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
         with (db.memory_headroom("upgrade_reread") as limit, _rolled_back_cleanly(),
-              db.import_transaction(single_thread=low_memory or serial_write(case_id, limit))):
+              db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
@@ -1197,12 +1208,18 @@ def reread_case(case_id):
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
                     _snapshot(case_id, staging)
-                _withdraw_originals(case_id, [old["batch_id"] for old, *_ in prepared])
+                # An appended mapping lives in the previous snapshot directory.
+                # Complete event checks before writing into that retained tree.
+                defer_events = _withdraw_originals(
+                    case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
                 own_retained_flows(case_id)
                 held = []
                 for index, (old, new_id, parsed, expected) in enumerate(prepared):
                     prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    imports._run(new_id, parsed)
+                    if defer_events:
+                        imports._run(new_id, parsed, defer_events=True)
+                    else:
+                        imports._run(new_id, parsed)
                     stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
                     if stage["stage"] != "done":
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
@@ -1226,6 +1243,11 @@ def reread_case(case_id):
                 _release(error)
                 raise
             _release()
+            if defer_events:
+                # Still in the same write transaction. All changed sources,
+                # including corrected links, must participate before publish.
+                from .. import event_resolution
+                event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
             if appending:

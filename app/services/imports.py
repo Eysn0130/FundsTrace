@@ -3280,7 +3280,7 @@ def _parse_committed(session, request):
     return parsed
 
 
-def _run(import_id, prepared=None):
+def _run(import_id, prepared=None, *, defer_events=False):
     """Commit a session in ``parsing``; ``prepared`` is its already read original.
 
     Inside an enclosing transaction (upgrade_reread) the writes join it, and a
@@ -3299,6 +3299,8 @@ def _run(import_id, prepared=None):
                 return
             session = found[0]
         request = json.loads(session["request_json"])
+        if defer_events and not (request.get(UPGRADE_REREAD_KEY) and getattr(db._transaction_state, "depth", 0)):
+            raise RuntimeError("Event deferral requires the enclosing case re-read")
         from . import ordinary_posting_review as posting_owner
         financial_scope = request.get(posting_owner.KEY)
         if financial_scope:
@@ -3578,10 +3580,14 @@ def _run(import_id, prepared=None):
                 _close_staging(parsed)
             if not pdf_source_only:
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
-                from .. import event_resolution
-                # A former import whose link this import moved changed too.
-                event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
-                    {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+                if defer_events:
+                    from .. import account_keys
+                    account_keys.refresh(session["case_id"])
+                else:
+                    from .. import event_resolution
+                    # A former import whose link this import moved changed too.
+                    event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
+                        {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -3617,47 +3623,49 @@ def _run(import_id, prepared=None):
         if not getattr(db._transaction_state, "depth", 0):
             with _unreported_lock:
                 _unreported[import_id] = threading.current_thread()
-        # Destinations between main accounts the rule proves are drawn without a
-        # click (F31). Its own transaction: a failure never undoes the import.
-        # Only this batch's steps are considered, and a record the user removed
-        # from the canvas is never put back. A batch past the step limit is
-        # owed and completed by the refresh in chunks; its receipt says so, and
-        # how many automatically drawn steps this batch took off the canvas.
-        try:
-            from . import tracing
-            with db.transaction():
-                # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
-                withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
-                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                               [item["account"] for item in receipt.get("main_detected", [])],
-                                               owe=True, import_id=import_id)
-                if traced["skipped"] is not None:
-                    receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
-                if withdrawn:
-                    receipt["trace_withdrawn"] = {"steps": withdrawn}
-                if traced["skipped"] is not None or withdrawn:
-                    db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
-                         [_json(receipt), import_id, OWNER_TOKEN])
-            if traced["skipped"] is not None:
-                # The owed steps are drawn in the background right away, chunk by chunk.
-                tracing.refresh_later(session["case_id"])
-        except Exception as error:
-            # During a re-read, tracing joins the still-open case transaction.
-            # A failed nested query has already marked it rollback-only.
-            if (getattr(db._transaction_state, "depth", 0)
-                    and getattr(db._transaction_state, "rollback_only", False)):
-                raise
-            diagnostics.record("import_trace_failed", error=error, import_id=import_id)
-            # The import stands; its tracing waits for the next start or opening of the case.
+        # The serial re-read path admits no main accounts or trace state.
+        if not defer_events:
+            # Destinations between main accounts the rule proves are drawn without a
+            # click (F31). Its own transaction: a failure never undoes the import.
+            # Only this batch's steps are considered, and a record the user removed
+            # from the canvas is never put back. A batch past the step limit is
+            # owed and completed by the refresh in chunks; its receipt says so, and
+            # how many automatically drawn steps this batch took off the canvas.
             try:
+                from . import tracing
                 with db.transaction():
-                    tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                       [item["account"] for item in receipt.get("main_detected", [])])
-            except Exception as marking:
+                    # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
+                    withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                    traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
+                                                   [item["account"] for item in receipt.get("main_detected", [])],
+                                                   owe=True, import_id=import_id)
+                    if traced["skipped"] is not None:
+                        receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
+                    if withdrawn:
+                        receipt["trace_withdrawn"] = {"steps": withdrawn}
+                    if traced["skipped"] is not None or withdrawn:
+                        db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
+                             [_json(receipt), import_id, OWNER_TOKEN])
+                if traced["skipped"] is not None:
+                    # The owed steps are drawn in the background right away, chunk by chunk.
+                    tracing.refresh_later(session["case_id"])
+            except Exception as error:
+                # During a re-read, tracing joins the still-open case transaction.
+                # A failed nested query has already marked it rollback-only.
                 if (getattr(db._transaction_state, "depth", 0)
                         and getattr(db._transaction_state, "rollback_only", False)):
                     raise
-                diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
+                diagnostics.record("import_trace_failed", error=error, import_id=import_id)
+                # The import stands; its tracing waits for the next start or opening of the case.
+                try:
+                    with db.transaction():
+                        tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
+                                           [item["account"] for item in receipt.get("main_detected", [])])
+                except Exception as marking:
+                    if (getattr(db._transaction_state, "depth", 0)
+                            and getattr(db._transaction_state, "rollback_only", False)):
+                        raise
+                    diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
