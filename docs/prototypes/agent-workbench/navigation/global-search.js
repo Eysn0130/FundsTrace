@@ -9,7 +9,7 @@ export function openSearch({caseList,frames,demoCase,reviewSession,openTarget,re
     for(const frame of frames.values()){
       const caseId=frame.dataset.caseId;
       if(!allowed.has(caseId))continue;
-      const nav=frame.contentWindow?.agentPreviewPanel?.navigation;
+      const nav=frame.contentDocument?.defaultView?.agentPreviewPanel?.navigation;
       if(!nav)continue;
       seenKeys.add(frame.dataset.key);
       for(const s of nav.searchRecords()){

@@ -436,7 +436,7 @@
   }
   function closeActions() { if (actions.matches(':popover-open')) actions.hidePopover(); }
   function editingFile(id) {
-    return caseFrame.contentWindow?.FundsEditingFiles?.().some(path=>workspaceFile(path)?.id===id);
+    return caseFrame.contentDocument?.defaultView?.FundsEditingFiles?.().some(path=>workspaceFile(path)?.id===id);
   }
   function openActions(item, f, x, y) {
     closeActions(); actionsFor = item;
@@ -996,7 +996,7 @@
 
   sync(); drawPins();
   async function confirmFileClose() {
-    const preview=caseFrame.contentWindow;
+    const preview=caseFrame.contentDocument?.defaultView;
     if (!preview?.FundsPendingFileVersion?.()) return true;
     return await preview.FundsConfirmFileClose();
   }
