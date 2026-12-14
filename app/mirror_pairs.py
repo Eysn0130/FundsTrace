@@ -4291,15 +4291,21 @@ def _pair_sources(case_id, flow_ids):
     upload; a member of an uploaded folder or archive by its own path."""
     if not flow_ids:
         return {}
+    # Restrict the links before joining the wide record journal. Otherwise
+    # the planner can buffer every record's details for a single pair page.
     return {row["flow_id"]: {"source_file": row["filename"] if row["member_path"] in ("", "table.csv") else row["member_path"],
                              "source_sheet": row["sheet"] or None, "source_row": int(row["source_row"])}
-            for row in db.q_raw("""select fs.flow_id,s.filename,r.member_path,r.source_row,
+            for row in db.q_raw("""with focus as materialized (
+                    select case_id,flow_id,source_id,source_row from flow_sources
+                    where case_id=? and flow_id in (select unnest(?::bigint[]))
+                )
+                select fs.flow_id,s.filename,r.member_path,r.source_row,
                     json_extract_string(r.details_json,'$.sheet') sheet
-                from flow_sources fs
+                from focus fs
                 join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
+                where r.disposition<>'removed'
                 qualify row_number() over (partition by fs.flow_id order by
                     (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
                 [case_id, sorted(flow_ids)])}

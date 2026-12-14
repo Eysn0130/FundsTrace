@@ -85,6 +85,12 @@ def test_review_6_a_group_without_suggested_pairs_still_marks_its_edge(client, m
     page = pairs(client, cid, group)
     assert page["total"] == 2 and [item["suggested"] for item in page["items"]] == [False, False]
     assert all(item["reference_conflict"] for item in page["items"])
+    # The second page still identifies physical rows within each member,
+    # even though the archive has one shared record-number sequence.
+    [second] = pairs(client, cid, group, offset=1, limit=1)["items"]
+    assert second == page["items"][1]
+    assert (second["payer"]["source_file"], second["payer"]["source_row"]) == ("payer-ledger.csv", 3)
+    assert (second["payee"]["source_file"], second["payee"]["source_row"]) == ("payee-ledger.csv", 2)
     # The user may name a pair a voucher supports, as in a one-to-one group.
     by_time = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}
     assert name_pair(client, cid, group, by_time["09:30:00"], by_time["10:00:00"], "same").status_code == 200
