@@ -248,6 +248,10 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       if (binding && view.binding !== binding && view.tools !== binding) { response.destroy(); res.writeHead(410).end(); return; }
       const headers = {...response.headers};
       delete headers['set-cookie'];
+      // The upstream request has a private socket. Its lifetime must
+      // not force Chromium to reconnect for every file in the workbench.
+      delete headers.connection;
+      delete headers['keep-alive'];
       if (binding) {
         headers['cache-control']='no-store';
         headers['referrer-policy']='no-referrer';
