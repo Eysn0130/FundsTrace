@@ -28,12 +28,18 @@ def run():
     sample = re.search(r"const source='([^']+)';", source)[1].replace(r"\n", "\n")
     assert "SYN-A" in sample and "SYN-B" in sample and sample.count("\n") == 6
     manifest = json.loads((root/"desktop/model-manifest.json").read_text())
-    weights = {}
+    weights, verified = {}, {}
+    directory = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
     for item in manifest["files"]:
         file = Path(os.environ["RUNNER_TEMP"]) / item["name"]
+        file = file.rename(directory / item["name"])
+        assert file.stat().st_size == item["bytes"]
         with file.open("rb") as stream:
             assert hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]
         weights[item["id"]] = dict(path=str(file), bytes=item["bytes"], sha256=item["sha256"])
+        verified[file.name] = dict(bytes=file.stat().st_size, sha256=item["sha256"],
+                                   mtimeMs=file.stat().st_mtime_ns / 1e6)
+    (directory / "verified.json").write_text(json.dumps(dict(version=1, files=verified)))
     server = Path(os.environ["FUNDS_TRACE_LLAMA_DIR"]) / "funds-trace-llama-server.exe"
     config = dict(server=str(server), lowMemory=False, weights=weights, review=dict(
         runtime=os.environ["FUNDS_TRACE_REVIEW_FILES"], node=os.environ["FUNDS_TRACE_REVIEW_NODE"]))
@@ -60,7 +66,8 @@ def run():
 
     runtime = model_runtime.from_bootstrap(config)
     try:
-        say("runtime", runtime.status()["state"])
+        say("runtime", runtime.status()["state"], runtime.status().get("reason"))
+        assert runtime.status()["state"] == "ready"
         with TestClient(app) as client, patch.object(provider, "single_choice", answer), \
                 patch.object(provider, "_forward", request), patch.object(review, "choice", inspect):
             app.state.model_runtime = runtime
