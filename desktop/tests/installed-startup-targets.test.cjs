@@ -18,7 +18,7 @@ function targetHarness() {
   let callback, infoGate;
   const sessions = new Map(), heldBusinessSessions = new Set(), debuggerSessions = new Set();
   const context = vm.createContext({ startupTarget, titlebarTarget, sessions, heldBusinessSessions, debuggerSessions,
-    startupInspectionHeld:true, instrumentationFailed:false, errorCount:0,
+    startupInspectionHeld:true, instrumentationFailed:false, errorCount:0, report:{},
     businessOrigin(value) {
       try { const u = new URL(value); return u.protocol === 'http:' && u.hostname === '127.0.0.1'
         && u.port && u.pathname === '/' && !u.username && !u.password ? u.origin : null; } catch { return null; }
@@ -115,15 +115,18 @@ test('installed renderer fault diagnostics expose only the fixed event, script a
   const start = source.indexOf('  function reportPageFault(');
   const end = source.indexOf('  let errorCount = 0', start);
   assert.ok(start >= 0 && end > start);
-  const output = [];
-  const report = vm.runInNewContext(source.slice(start,end) + '\nreportPageFault',
-    {errorCount:1,console:{ warn:(...safe) => output.push(safe) }});
-  report({method:'Runtime.exceptionThrown',params:{exceptionDetails:{
+  const report = {};
+  const record = vm.runInNewContext(source.slice(start,end) + '\nreportPageFault', {report});
+  record({method:'Runtime.exceptionThrown',params:{exceptionDetails:{
     text:'SYN private text',url:'file:///SYN/local/live.js?secret=SYN',lineNumber:211}}});
-  report({method:'Runtime.consoleAPICalled',params:{type:'error',args:['SYN contents'],
+  record({method:'Runtime.consoleAPICalled',params:{type:'error',args:['SYN contents'],
     stackTrace:{callFrames:[{url:'file:///SYN/unregistered.js',lineNumber:-1}]}}});
-  assert.deepEqual(output, [
-    ['FTQA page fault','Runtime.exceptionThrown','live',212],
-    ['FTQA page fault','Runtime.consoleAPICalled','other',0],
+  for (let i = 0; i < 7; i++) record({method:'Inspector.targetCrashed'});
+  const saved = JSON.stringify(report);
+  assert.ok(!saved.includes('SYN'));
+  assert.deepEqual(JSON.parse(saved).rendererFaults, [
+    {kind:'Runtime.exceptionThrown',script:'live',line:212},
+    {kind:'Runtime.consoleAPICalled',script:'other',line:0},
+    ...Array(3).fill({kind:'Inspector.targetCrashed',script:'other',line:0}),
   ]);
 });
