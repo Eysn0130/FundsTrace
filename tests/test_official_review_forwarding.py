@@ -591,7 +591,7 @@ def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
             assert review.choice(provider, material, question, choices) == target
             [sent] = seen
             receipt = provider.official_review_receipt
-            expected = 1.01 if target == "direction" else None
+            expected = 1.015 if target == "direction" else None
             assert sent.get("repeat_penalty") == expected
             assert receipt["forwarding"]["fixed_fields"].get("repeat_penalty") == expected
             assert ("repeat_penalty" in receipt["native_turns"][0]["added_fields"]) == (expected is not None)
