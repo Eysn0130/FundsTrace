@@ -496,3 +496,23 @@ def test_card_projection_startup_commits_case_by_case(client, database, make_cas
     assert {row["card_version"] for row in database.q_raw(
         "select card_version from resolution_projection_versions where case_id in (select unnest(?::integer[]))", [cases])} == {
         evidence_resolution.CARD_PROJECTION}
+
+
+def test_sparse_pair_members_read_only_requested_rows_inside_their_id_range(client, make_case, database, monkeypatch):
+    from app import mirror_pairs
+
+    cid, _ = pair_case(client, make_case,
+                       ["2026-04-01 10:00:00", "2026-04-01 12:00:00"], ["2026-04-01 10:00:01"])
+    first, between, last = [r["id"] for r in database.q_raw("select id from flows where case_id=? order by id", [cid])]
+    original = database.q_raw
+    ranges = []
+
+    def check(sql, params=None):
+        if sql == mirror_pairs._ROW_SQL:
+            ranges.append(params)
+        return original(sql, params)
+
+    monkeypatch.setattr(database, "q_raw", check)
+    group = mirror_pairs._GroupPairs(cid, {last: "payee", first: "payer"})
+    assert set(group.rows) == {first, last} and between not in group.rows
+    assert ranges == [[cid, [first, last], first, last]]

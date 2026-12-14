@@ -661,12 +661,16 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
         where case_id=? and self_account=? and currency=? and trade_time is not null"""
     params = [case_id, account, currency]
     inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
-    sides = [("<", start, "max")] + ([(">", end, "min")] if after else [])
+    sides = [("<", start, "desc")] + ([(">", end, "asc")] if after else [])
     rows = {int(row["id"]): row for row in inside}
-    for comparison, bound, pick in sides:
-        near = db.q_raw(columns + f""" and trade_time=(select {pick}(trade_time) from effective_flows where case_id=?
-            and self_account=? and currency=? and trade_time {comparison} ?) limit ?""",
-                        [*params, *params, bound, NEIGHBOUR_TIES + 1])
+    for comparison, bound, order in sides:
+        # A nested min/max expands the entire effective projection twice.
+        # Keep one extra row to detect a crowded nearest time, then discard
+        # all farther times. The order within a tie never decides a posting.
+        near = db.q_raw(columns + f" and trade_time {comparison} ? order by trade_time {order} limit ?",
+                        [*params, bound, NEIGHBOUR_TIES + 1])
+        if near:
+            near = [row for row in near if row["trade_time"] == near[0]["trade_time"]]
         if whole and (not near or len(near) > NEIGHBOUR_TIES):
             return None
         rows.update((int(row["id"]), row) for row in near)

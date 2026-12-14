@@ -4148,7 +4148,19 @@ _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amoun
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
         f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
         case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-    from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"""
+    from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+        and f.id between ?::bigint and ?::bigint"""
+
+
+def _member_rows(case_id, flow_ids):
+    # Push the bounds down to the wide flow scan. The exact set still
+    # decides membership, even when unrelated rows lie between the IDs.
+    ids = sorted(flow_ids)
+    if not ids:
+        return {}
+    return {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, ids, ids[0], ids[-1]])}
+
+
 PAIR_PAGE = 20
 PAIR_PAGE_LIMIT = 64
 OVERSIZE_REFUSAL = '该组记录过多，不能整组认定；请逐对认定（scope: "pair"）'
@@ -4172,7 +4184,7 @@ class _GroupPairs:
 
     def __init__(self, case_id, sides, unpaired=False):
         self.unpaired = unpaired
-        self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+        self.rows = rows = _member_rows(case_id, sides)
         # Records of one time or day are ordered by their original rows, as _pending orders them.
         from . import same_side_pairs
         self.keys = same_side_pairs.stable_keys(case_id, list(rows))
@@ -4629,8 +4641,7 @@ def rule_groups(case_id, flow_ids):
         order by kept_id""", [case_id, named, named])
     if not found:
         return []
-    rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted({row[key] for row in found
-                                                                          for key in ("kept_id", "peer_id")})])}
+    rows = _member_rows(case_id, {row[key] for row in found for key in ("kept_id", "peer_id")})
     result = []
     for pair in found:
         members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]

@@ -40,3 +40,30 @@ def test_closed_spans_answers_each_span_as_closed_rows_does(client, make_case):
     alone = [balance_chain.closed_rows(cid, *span) is not None for span in spans]
     assert balance_chain.closed_spans(cid, spans) == alone
     assert alone == [False, True, False, False, False, True]
+
+
+def test_nearest_time_reads_the_effective_ledger_once_per_statement(client, make_case, monkeypatch):
+    """A second expansion of the full effective view can exhaust the desktop memory budget."""
+    from app import db
+
+    cid = make_case("SYN nearest times")
+    imported(client, cid, statement(), "a.csv")
+    query = db.q_raw
+    scans = []
+
+    def measured(sql, params=None):
+        if "effective_flows" in sql:
+            scans.append(sql.count("effective_flows"))
+        return query(sql, params)
+
+    monkeypatch.setattr(db, "q_raw", measured)
+    stamp = datetime.fromisoformat("2026-05-01 09:00:00")
+    rows = balance_chain._span_rows(cid, A, "CNY", stamp, stamp)
+    assert sorted(row["trade_time"].hour for row in rows.values()) == [8, 9, 10]
+    # A whole nearest tie must make the span fail, even if the first 64
+    # records could form a chain. No distant records should join the tie.
+    later = datetime.fromisoformat("2026-05-01 12:00:00")
+    assert balance_chain._span_rows(cid, A, "CNY", later, later, after=False) is None
+    bounded = balance_chain._span_rows(cid, A, "CNY", later, later, after=False, whole=False)
+    assert sorted(row["trade_time"].hour for row in bounded.values()) == [11] * (balance_chain.NEIGHBOUR_TIES + 1) + [12]
+    assert scans and max(scans) == 1
