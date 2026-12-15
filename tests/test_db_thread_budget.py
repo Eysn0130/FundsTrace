@@ -1,6 +1,21 @@
 """Interactive database concurrency stays bounded across request readers."""
 
 
+def test_query_progress_cannot_mix_with_the_recovery_protocol(database, capfd):
+    def exercise():
+        assert database.q_raw("select count(*) n from range(10000)") == [{"n": 10000}]
+        assert not capfd.readouterr().out
+        assert database.q_raw("select current_setting('enable_progress_bar_print') as printing") == [
+            {"printing": False}]
+
+    connection = database.con()
+    capfd.readouterr()
+    connection.execute("set progress_bar_time=0")
+    exercise()
+    with database.read_snapshot():
+        exercise()
+
+
 def test_initial_thread_budget_is_bounded_and_shared_with_snapshot(database):
     threads = int(database.q_raw("select current_setting('threads') n")[0]['n'])
     assert 1 <= threads <= 4

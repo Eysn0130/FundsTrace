@@ -25,7 +25,15 @@ def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
     # Disable overflow before WAL recovery as well as before normal writes.
-    return duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    connection = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    try:
+        # Local to each connection. Native query progress must never share
+        # stdout with the startup protocol or a recovery process's JSON.
+        connection.execute("set enable_progress_bar_print=false")
+        return connection
+    except Exception:
+        connection.close()
+        raise
 
 
 def in_read_snapshot():
