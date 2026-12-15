@@ -341,6 +341,16 @@ class AgentResult(NamedTuple):
     reason: str | None
     calls: int = 0
     confidence: float | None = None
+    partial: tuple[int, int] = (0, 0)
+    terminal_matched: bool = False
+
+    @property
+    def counts(self):
+        # A matched receipt proves every call was executed and forwarded.
+        # Partial progress never contributes to the existing receipt count.
+        executed, forwarded = (self.calls, self.calls) if self.terminal_matched else self.partial
+        return {"review_tool_calls": self.calls, "review_tools_executed": executed,
+                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False):
@@ -366,6 +376,11 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     lent = as_review_tools(tools, schemas, binding)
     if not lent:
         return AgentResult(None, "investigation_tool_failed")
+
+    def incomplete(reason):
+        # Only consult the provider after this exchange has started.
+        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)))
+
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
                                              tools=lent, answer_schema=schema, thinking=False)
@@ -374,27 +389,27 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     except (ProviderError, TimeoutError, InterruptedError) as error:
         failure = getattr(provider, "last_tool_failure", None)
         if not active() or failure == "stale":
-            return AgentResult(None, "stale")
+            return incomplete("stale")
         if getattr(provider, "last_review_stage", None) == "tool_failed":
             if failure in {"investigation_timeout", "investigation_interrupted"}:
-                return AgentResult(None, failure)
-            return AgentResult(None, "investigation_tool_failed")
+                return incomplete(failure)
+            return incomplete("investigation_tool_failed")
         reason = review.failure_reason(provider, error)
-        return AgentResult(None, {"review_timeout": "investigation_timeout",
-                                  "review_interrupted": "investigation_interrupted",
-                                  "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
+        return incomplete({"review_timeout": "investigation_timeout",
+                           "review_interrupted": "investigation_interrupted",
+                           "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
     if not active():
-        return AgentResult(None, "stale")
+        return incomplete("stale")
     receipt = getattr(provider, "official_review_receipt", None) or {}
     calls = receipt.get("tool_calls", [])
     if (receipt.get("native_and_host_proposal_identical") is not True
             or receipt.get("tool_count") != len(calls)
             or len(receipt.get("native_turns", ())) != len(calls) + 1
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
-        return AgentResult(None, "investigation_unserved")
+        return incomplete("investigation_unserved")
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
     if (type(reply) is not dict or set(reply) != set(schema["required"])
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
-        return AgentResult(None, "investigation_reply_invalid", len(calls))
-    return AgentResult(reply["answer"], None, len(calls), confidence)
+        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True)

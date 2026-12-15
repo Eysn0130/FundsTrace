@@ -117,6 +117,10 @@ class _ReviewExchange:
         self.read_attempted = False
         self.tool_receipt = None
         self.rounds = []
+        # Only lent tools, never page reads. A returned result and a
+        # verified follow-up sent to the model need no terminal proposal.
+        self.tools_executed = 0
+        self.tools_forwarded = 0
         self.mcp_methods = {}
         self.mcp_versions = []
         self.mcp_settled = None
@@ -158,10 +162,18 @@ class _ReviewExchange:
                 raise ValueError("Review is closed")
             self._socket = sock
         try:
-            yield
+            yield self._sent
         finally:
             with self._socket_guard:
                 self._socket = None
+
+    def _sent(self):
+        # Called after the complete approved request was written, even if
+        # the model never replies. Count only the newly returned result.
+        if self.tool_receipt is not None and "target" in self.tool_receipt:
+            with self._socket_guard:
+                if not self.closed:
+                    self.tools_forwarded += 1
 
     def close(self):
         with self._socket_guard:
@@ -414,6 +426,9 @@ class _ReviewExchange:
             self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             self._refuse("tool_failed", "Review tool failed")
         seconds = round(monotonic() - started, 3)
+        with self._socket_guard:
+            if not self.closed:
+                self.tools_executed += 1
         if type(outcome) not in (tuple, list) or len(outcome) != 2:
             self._run_shape_failure()
         text, summary = outcome
@@ -564,6 +579,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.protocol = protocol
         self.first_transport = {}
         self.official_review_receipt = None
+        self.last_review_tool_progress = (0, 0)
         self.last_review_stage = None
         self.last_review_deadline_reached = None
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
@@ -627,6 +643,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
                 thinking=False):
         self.official_review_receipt = None
+        self.last_review_tool_progress = (0, 0)
         self.last_review_stage = "review_unavailable"
         self.last_review_deadline_reached = None
         self.last_tool_failure = None
@@ -730,6 +747,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             finally:
                 # The host is gone: nothing more is read, and a model turn still in flight has no reader.
                 session.close()
+                self.last_review_tool_progress = (session.tools_executed, session.tools_forwarded)
                 server.shutdown()
                 thread.join()
                 # A handler may still be reading a tool or waiting on the model.
@@ -787,8 +805,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
             timer.start()
             try:
                 headers = self._native_headers()
-                with sending(conn.sock):
+                with sending(conn.sock) as sent:
                     conn.request("POST", path, raw, headers)
+                    sent()
                     with conn.getresponse() as response:
                         body = response.read(limit + 1)
                         if (len(body) > limit or response.status != 200

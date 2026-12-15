@@ -107,6 +107,7 @@ def test_tools_ride_beside_the_source_pages_in_one_listing():
     receipt = provider.official_review_receipt
     assert receipt["witness"]["page"] == "P17" and [call["target"] for call in receipt["tool_calls"]] == [{"target": "G1"}]
     assert receipt["tool_count"] == 2
+    assert provider.last_review_tool_progress == (1, 1)
 
 
 @pytest.mark.parametrize("name,target", [(GROUP, "G9"), ("other_tool", "G1")])
@@ -116,6 +117,38 @@ def test_a_tool_or_target_the_review_did_not_lend_closes_it(name, target):
 
     assert (answer, ran) == (None, [])
     assert provider.last_review_stage == ("review_unavailable" if name == GROUP else "native_stream_rejected")
+    assert provider.last_review_tool_progress == (0, 0)
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_failed_followup_counts_only_completed_work_and_next_review_starts_clean(monkeypatch, sent):
+    from app.services import official_review_gateway as gateway
+
+    class FailedFollowup(gateway.HTTPConnection):
+        def request(self, method, path, body, headers):
+            self.followup = json.loads(body)["messages"][-1]["role"] == "tool"
+            if self.followup and not sent:
+                raise OSError("synthetic failure before sending")
+            return super().request(method, path, body, headers)
+
+        def getresponse(self):
+            response = super().getresponse()
+            if self.followup:
+                response.close()
+                raise TimeoutError
+            return response
+
+    monkeypatch.setattr(gateway, "HTTPConnection", FailedFollowup)
+    tool, ran = _tool()
+    replies = [calls(GROUP, "G1")] + [gate.says(gate.ANSWER)] * (1 + int(sent))
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, gate.Host(gate.Session.review), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,))
+        assert ran == ["G1"] and len(seen) == 1 + int(sent)
+        assert provider.official_review_receipt is None and provider.last_review_tool_progress == (1, int(sent))
+        assert provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,)) == gate.ANSWER
+        assert provider.official_review_receipt["tool_count"] == 0 and provider.last_review_tool_progress == (0, 0)
 
 
 def test_the_last_call_the_budget_allows_withdraws_the_tools_and_constrains_the_answer():
@@ -175,6 +208,7 @@ def test_a_tool_result_too_large_for_the_model_is_refused_not_cut():
     answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
 
     assert (answer, provider.last_review_stage) == (None, "witness_over_budget")
+    assert provider.last_review_tool_progress == (1, 0)
 
 
 def test_two_tools_keep_their_order_and_each_its_own_targets():
@@ -478,6 +512,7 @@ def test_interrupted_host_does_not_wait_for_or_forward_an_unfinished_tool():
                 client.join(5)
         assert statuses == [409] and len(seen.tokenized) == len(seen) == 1
         assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
+        assert provider.last_review_tool_progress == (0, 0)
 
 
 def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypatch):

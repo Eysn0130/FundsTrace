@@ -458,7 +458,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                               and result.answer == decision.review else "review_vote_unmeasured")
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
-                               counts={**decision.counts, "review_tool_calls": result.calls})
+                               counts={**decision.counts, **result.counts})
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": decision.review_gate.choice, "column": asked.column})
         return decision

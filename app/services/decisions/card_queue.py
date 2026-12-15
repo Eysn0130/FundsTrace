@@ -75,7 +75,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     else:
         checked = gates.Gate(True, result.answer, None)
     return replace(decision, review=result.answer, review_gate=checked,
-                   counts={**decision.counts, "review_tool_calls": result.calls})
+                   counts={**decision.counts, **result.counts})
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,

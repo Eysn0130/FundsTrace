@@ -285,7 +285,9 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
         "column_profile", "direction_balance"]
     [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])
-    assert json.loads(receipt["counts_json"])["review_tool_calls"] == 2
+    counts = json.loads(receipt["counts_json"])
+    assert counts["review_tool_calls"] == counts["review_tools_executed"] == counts["review_tools_forwarded"] == 2
+    assert counts["review_terminal_matched"] == 1
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
 
@@ -362,6 +364,7 @@ def test_a_blind_match_checks_unfamiliar_flags_against_the_full_balance_chain(
     ("native_stream_incomplete", "review_interrupted"),
     ("tool_timeout", "investigation_timeout"),
     ("tool_interrupted", "investigation_interrupted"),
+    ("after_lookup", "investigation_timeout"),
 ])
 def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         client, make_case, runtime, monkeypatch, stage, reason):
@@ -382,6 +385,8 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
             assert session.rpc("tools/list", version="1900-01-01")[0] == 400
             return ""
         text = session.review(prompt=host.prompt)
+        if stage == "after_lookup" and "首判候选" in host.prompt:
+            provider.deadline = 0  # The native reply arrived, but the host missed the deadline.
         return json.dumps({"choice": "NEW"}) if stage == "host_terminal_mismatch" else text
 
     def interrupted(*args):
@@ -397,6 +402,8 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
     elif stage.startswith("tool_"):
         monkeypatch.setattr(evidence_import, "column_profile", interrupted)
         replies.append(calls("column_profile", {"column": 3}))
+    elif stage == "after_lookup":
+        replies += [calls("column_profile", {"column": 3}), gateway.says({"answer": "direction"})]
     with gateway._model(replies) as (port, seen):
         provider = OfficialReviewProvider({gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         provider.single_choice = firsts.single_choice
@@ -404,7 +411,14 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         case = make_case()
         view = preview(client, case, NO_DIRECTION)
         assert import_queue.settle(client.app, 10)
-        assert provider.last_review_stage == ("tool_failed" if stage.startswith("tool_") else stage)
+        if stage == "after_lookup":
+            assert provider.last_review_stage == "review_interrupted"
+            [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [case])
+            counts = json.loads(row["counts_json"])
+            assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 1
+            assert counts["review_tool_calls"] == counts["review_terminal_matched"] == 0
+        else:
+            assert provider.last_review_stage == ("tool_failed" if stage.startswith("tool_") else stage)
         assert provider.official_review_receipt is None
         assert direction_attempt(case) == ("failed", reason, False, 1)
         url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"

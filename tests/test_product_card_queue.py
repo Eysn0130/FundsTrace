@@ -525,7 +525,9 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
     opened = review(client, cid, body.anchor_id, x=30)
     row = _settled(client, cid, "pair")
     assert row["outcome"] == ("adopted" if valid else "undecided")
-    assert json.loads(row["counts_json"])["review_tool_calls"] == 2
+    counts = json.loads(row["counts_json"])
+    assert counts["review_tool_calls"] == counts["review_tools_executed"] == counts["review_tools_forwarded"] == 2
+    assert counts["review_terminal_matched"] == 1
     assert [r["tool"] for r in runtime.official_review_receipt["tool_calls"]] == ["group_list", "compare_numbers"]
     assert "SYN-A1" in runtime.turns[1]["messages"][-1]["content"]
     assert "SYN-A1" not in repr(runtime.official_review_receipt)
@@ -533,6 +535,62 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
                         headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status().json()
     assert (result["analysis_revision"] != opened["analysis_revision"]) is valid
     assert bool(result["review"].get("pair_check_receipt")) is valid
+
+
+def test_pair_timeout_keeps_completed_reads_separate_from_forwarding_and_terminal(
+        client, make_case, monkeypatch, local):
+    from app.services import trial_pair_decision
+    from app.services.official_review_gateway import OfficialReviewProvider
+
+    cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
+    plan, _ = trial_pair_decision.explicit_claim(cid, body, offer["scope_sha256"])
+    monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
+    runtime = local()
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+
+    class Host(gateway.Host):
+        def available(self):
+            return None
+
+        def run(self, material, **kwargs):
+            self.prompt = material
+            return super().run(material, **kwargs)
+
+    def script(session):
+        read = session.call_tool
+
+        def read_until_expiry(call):
+            status, text = read(call)
+            if call[0] == "call_3" and status == 200:
+                provider.deadline = 0
+            return status, text
+
+        session.call_tool = read_until_expiry
+        return session.review(prompt=host.prompt)
+
+    @contextmanager
+    def lease(roles):
+        yield provider
+
+    host = Host(script, context_window=8192)
+    replies = [gateway.says({"choice": "DEFER"}), tool_call("group_list", {}),
+               tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"), tool_call("group_list", {}, "call_3")]
+    with gateway._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
+        provider.single_choice = lambda *_: Choice(plan + "W1", .55)
+        runtime.lease = lease
+        opened = review(client, cid, body.anchor_id, x=30)
+        row = _settled(client, cid, "pair")
+        assert len(seen) == 4 and provider.official_review_receipt is None
+        assert (row["outcome"], row["reason"]) == ("failed", "investigation_timeout")
+        counts = json.loads(row["counts_json"])
+        assert counts["review_tools_executed"] == 3 and counts["review_tools_forwarded"] == 2
+        assert counts["review_tool_calls"] == counts["review_terminal_matched"] == 0
+        result = client.get(f"/api/context/{body.anchor_id}", params={"case_id": cid, "review": True, "x": 30},
+                            headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status().json()
+        assert result["analysis_revision"] == opened["analysis_revision"]
+        assert result["review"]["model_check"]["timed_out"] is True
+        assert not result["review"].get("pair_check_receipt")
 
 
 @pytest.mark.parametrize("split,proof,expected", [
