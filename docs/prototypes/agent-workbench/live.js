@@ -92,13 +92,17 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       phase: !embed ? 'lost' : running ? 'stream' : error ? 'failed' : session.finished ? 'done' : 'ready',
       queued: [], ending: null, version: ++session.rowVersion};
   }
+  let switching = null;
   function apply(next) {
     state = next;
     dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
       .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
     // A Session upstream navigated to from this canvas (a branch, for instance) joins this canvas when it is new
     // since the last snapshot; while the panel itself is switching or creating, the panel's choice stands.
-    const shown = !creating && active?.harnessId && next.current && active.harnessId !== next.current ? next.current : null;
+    // Retaining the previous Session while it opens also publishes its list.
+    // Follow a real upstream change, not that old selection echoed back to us.
+    const shown = !creating && active?.harnessId && next.current && next.current !== switching?.from
+      && active.harnessId !== next.current ? next.current : null;
     if (shown && owners()[shown] == null && !seen.has(shown)) claim(shown);
     seen = new Set(next.sessions.map(item => item.id));
     const map = owners();
@@ -257,8 +261,23 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     return mine[0]?.id || embed.start(workspaceId);
   };
 
+  async function showSession(session) {
+    const id = session.harnessId;
+    const valid = () => connected() && active === session && session.harnessId === id;
+    const request = switching = {from: state?.current};
+    try {
+      if (!await embed.open(id, valid) || !valid()) return false;
+      frame.style.visibility = '';
+      syncComposer();
+      return true;
+    } finally {
+      if (switching === request) switching = null;
+    }
+  }
+
   async function sessionFor(session) {
     await ready;
+    if (!connected()) throw Error('Superseded');
     if (session.harnessId) return session.harnessId;
     session.creating ??= (async () => {
       creating++;
@@ -267,17 +286,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         const held = id => [...sessions.values()].some(other => other !== session && other.harnessId === id);
         const map = owners();
         const spare = state?.sessions.find(item => item.workspaceId === workspaceId && item.blank && !item.title && !item.archived
-          && (map[item.id] ?? canvas) === canvas && !held(item.id));
-        const id = spare ? spare.id : await embed.start(workspaceId);
-        // Harness hands back its existing blank Session; an empty panel session already holding it gives way.
-        for (const other of sessions.values()) {
-          if (other !== session && other.harnessId === id && !other.turns && other !== active) { sessions.delete(other.id); known.delete(id); }
-        }
+          && (map[item.id] ?? '0') === canvas && !held(item.id));
+        // connectWorkspace can return another canvas's blank Session, including
+        // its unsent draft. Mint a new one when this canvas has no spare.
+        const id = spare ? spare.id : await embed.create(workspaceId);
+        if (!connected()) throw Error('Superseded');
         claim(id);
         session.harnessId = id;
         if (session.manuallyNamed) await embed.rename(session.harnessId, session.name).catch(() => {});
       } finally { creating--; session.creating = null; }
-      if (session === active) { frame.style.visibility = ''; syncComposer(); embed.open(session.harnessId); }
+      if (session === active) await showSession(session);
       return session.harnessId;
     })();
     return session.creating;
@@ -294,10 +312,10 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       queueMicrotask(() => { if (connected() && active === session) dock().annotationsChanged(window); });
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
-      frame.style.visibility = session.harnessId ? '' : 'hidden';
+      frame.style.visibility = session.harnessId && state?.current === session.harnessId ? '' : 'hidden';
       syncComposer();
       if (session.harnessId) void ready.then(() => {
-        if (connected() && active === session) return embed.open(session.harnessId);
+        if (connected() && active === session) return showSession(session);
       }, () => { /* ready.catch reports startup failure once. */ }).catch(() => {
         if (connected() && active === session) { avatar.state('lost', true); invalidate(); }
       });
@@ -322,7 +340,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       invalidate();
       try {
         const id = await sessionFor(session);
-        if (session === active) embed.open(id);
+        if (session === active && !await showSession(session)) return null;
         session.finished = false;
         if (action === 'stop') return {ok: await embed.stop(id)};
         if (claim === 'goal' || claim === 'plan' || claim === 'feedback') {
@@ -348,7 +366,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     async prefill(session, read, done) {
       await ready;
       const id = await sessionFor(session);
-      if (session === active) embed.open(id);
+      if (session === active && !await showSession(session)) return false;
       if (!await embed.bound(id)) return false;
       const text = read();
       if (!text.trim() || !embed.prefill(id, text)) return false;
@@ -394,8 +412,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       await ready;
       if (!session.harnessId) return;
       const id = await embed.fork(session.harnessId);
+      if (!connected()) return;
       claim(id);
-      embed.open(id);
+      await embed.open(id, () => connected() && active === session);
     },
     async pin(session, pinned) {
       await ready;

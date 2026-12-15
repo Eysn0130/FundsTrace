@@ -7,6 +7,84 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const live = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/live.js'), 'utf8');
+const bridge = fs.readFileSync(path.join(__dirname, '../harness/client/embed/client.js'), 'utf8');
+
+test('replacing the main Session waits for the previous sidebar and rechecks navigation', async () => {
+  const code = bridge.slice(bridge.indexOf('let selection = 0;'), bridge.indexOf('async function workspace()'));
+  for (const change of ['none', 'superseded', 'detached', 'upstream', 'disposed']) {
+    let selected = 'SYN-old', valid = true, finish;
+    const opened = [];
+    const opening = new Promise(resolve => { finish = resolve; });
+    const state = { disposed:false, current:null, source:'controllerOperation', emit() {},
+      uiSession:{adapter:{current:{getSnapshot:()=>({key:selected})}}},
+      ctx:{
+        sessions:{using:async (id,options,act)=>{
+          assert.equal(id,'SYN-old');
+          assert.equal(options.source,'controllerOperation');
+          await opening;
+          return act();
+        }},
+        uiWorkspace:{openSession(id){opened.push(id);selected=id;}},
+      }};
+    const open = vm.runInNewContext(code+';openConversation',state);
+    const result = open('SYN-new', () => valid);
+    assert.deepEqual(opened, []);
+    if (change === 'superseded') await open('SYN-old');
+    if (change === 'detached') valid = false;
+    if (change === 'upstream') selected = 'SYN-branch';
+    if (change === 'disposed') state.disposed = true;
+    finish();
+    assert.equal(await result, change === 'none');
+    assert.deepEqual(opened,change === 'none' ? ['SYN-new'] : change === 'superseded' ? ['SYN-old'] : []);
+  }
+});
+
+test('the previous sidebar retention notification cannot undo a panel selection', async () => {
+  const apply = live.slice(live.indexOf('let switching = null;'), live.indexOf('  const ready ='));
+  const show = live.slice(live.indexOf('async function showSession('), live.indexOf('async function sessionFor('));
+  const rows = ['SYN-old','SYN-requested','SYN-branch'].map(harnessId=>({harnessId}));
+  const selected = [];
+  const env = {
+    state:{current:rows[0].harnessId}, active:rows[1], connected:()=>true,
+    dock:()=>({}), creating:0, seen:new Set(), removed:new Set(), owners:()=>({}), known:new Map(), canvas:'0',
+    sessions:new Map(rows.map(row=>[row.harnessId,row])), workspaceId:'SYN', onSessions:null,
+    activate:session=>selected.push(session.harnessId), claim(){}, invalidate(){},
+    frame:{style:{}}, syncComposer(){}, embed:{},
+  };
+  const api = vm.runInNewContext(apply+show+';({apply,showSession})',env);
+  env.embed.open = async () => {
+    api.apply({current:rows[0].harnessId,sessions:[]});
+    assert.deepEqual(selected, []);
+    api.apply({current:rows[2].harnessId,sessions:[]});
+    return false;
+  };
+  assert.equal(await api.showSession(rows[1]),false);
+  assert.deepEqual(selected, ['SYN-branch']);
+  api.apply({current:rows[0].harnessId,sessions:[]});
+  assert.deepEqual(selected, ['SYN-branch','SYN-old']);
+});
+
+test('a cloned canvas never claims another canvas’s unsent draft', async () => {
+  const code = live.slice(live.indexOf('async function sessionFor('),live.indexOf('  return {\n    frame, ready,'));
+  for (const owner of [undefined, '0', '1', '2']) {
+    const claims = [], created = [], opened = [];
+    const active = {};
+    const acquire = vm.runInNewContext(code+';sessionFor',{
+      active, ready:Promise.resolve(), connected:()=>true, creating:0,
+      canvas:'1', workspaceId:'SYN-workspace', sessions:new Map([['new',active]]),
+      state:{sessions:[{workspaceId:'SYN-workspace',blank:true,id:'SYN-empty'}]},
+      owners:()=>({'SYN-empty':owner}), claim:id=>claims.push(id),
+      embed:{create:async id=>{created.push(id);return 'SYN-minted';}},
+      showSession:async session=>opened.push(session.harnessId),
+    });
+    const expected = owner === '1' ? 'SYN-empty' : 'SYN-minted';
+    assert.equal(await acquire(active), expected);
+    assert.deepEqual(claims,[expected]);
+    assert.deepEqual(opened,[expected]);
+    assert.deepEqual(created,owner === '1' ? [] : ['SYN-workspace']);
+  }
+});
+
 function panel() {
   const events = [], queued = [];
   const frameElement = { isConnected:true, dataset:{caseId:'1'} };
