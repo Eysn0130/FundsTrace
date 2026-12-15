@@ -1144,7 +1144,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
-def _bind_table_history(case_id, plan, rows, stats, excluded=()):
+def _bind_table_history(case_id, plan, rows, stats, excluded=(), matched=None):
     """A new interpretation of the same physical row is not a second payment.
 
     Preserve v5-to-v5 advanced mappings. A role-aware assessment on either side
@@ -1154,6 +1154,8 @@ def _bind_table_history(case_id, plan, rows, stats, excluded=()):
         return
     records = plan["records"]
     len(records)  # Preserve closed staged-record rejection without decoding.
+    if matched is not None and not matched:
+        return
     members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
     wanted = ",".join("(?,?)" for _ in members)
     fields = table_import.STORED_FLOW_FIELDS
@@ -1388,18 +1390,17 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
-    if not matched:
-        return matched
-    # A row an earlier structure reading registered differently names
-    # its own remedy (withdraw the old source), ahead of the generic hold.
-    _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
-    _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
-    _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
-    _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+    if matched:
+        # A row an earlier structure reading registered differently names
+        # its own remedy (withdraw the old source), ahead of the generic hold.
+        _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+        _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
+        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
-        _bind_table_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_table_history(case_id, plan, rows, stats, excluded_sources, matched)
         return matched
-    if plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
+    if not matched or plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
         return matched
     from app import table_cancellations
     if (plan["profile"] in table_import.AUXILIARY_SCOPE_PROFILES or plan["profile"] in (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE)):
@@ -4443,14 +4444,20 @@ def source_metadata(case_id, source_id):
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    if getattr(db._transaction_state, "depth", 0):
-        with db.transaction():
+    with db._lock, ExitStack() as stack:
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Never wait for that reader to change global settings.
+        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+            stack.enter_context(db.transaction())
             yield _cid(case_id)
-        return
-    with db.memory_headroom("import") as limit:
-        cid = _cid(case_id)
-        with db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)):
-            yield cid
+            return
+        try:
+            limit = stack.enter_context(db.memory_headroom("import"))
+            cid = _cid(case_id)
+            stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
+        finally:
+            db._read_admission.release()
+        yield cid
 
 
 def withdraw_source(case_id, source_id, expected_batch_id):
