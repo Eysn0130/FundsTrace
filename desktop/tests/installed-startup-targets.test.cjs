@@ -130,3 +130,30 @@ test('installed renderer fault diagnostics expose only the fixed event, script a
     ...Array(3).fill({kind:'Inspector.targetCrashed',script:'other',line:0}),
   ]);
 });
+
+test('unclassified renderer faults retain a bounded source category and lifecycle step without private content', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
+  const start = source.indexOf('  function reportPageFault(');
+  const end = source.indexOf('  let errorCount = 0', start);
+  const report = {};
+  const record = vm.runInNewContext(source.slice(start,end) + '\nreportPageFault',
+    {report,stage:'workspaceGraphLinkOpened'});
+  record({method:'Runtime.consoleAPICalled',params:{type:'error',args:['SYN-raw'],
+    stackTrace:{callFrames:[
+      {url:'http://127.0.0.1/__agent/SYN-id/SYN-path.js?SYN',lineNumber:3617,columnNumber:8,functionName:'SYN'},
+      {url:'http://127.0.0.1/__agent/ui/SYN.js',lineNumber:3,columnNumber:2},
+      {url:'node:electron/js2c/SYN',lineNumber:0,columnNumber:4},
+      {url:'file:///SYN',lineNumber:3,columnNumber:6}
+    ]}}});
+  const encoded = JSON.stringify(report);
+  assert.ok(!/SYN|127\.0\.0\.1|http:|file:/.test(encoded));
+  const [event] = JSON.parse(encoded).rendererFaults;
+  assert.equal(event.line,3618);
+  assert.equal(event.step,'workspaceGraphLinkOpened');
+  assert.deepEqual(event.locations, [['agent',3618,9],['agent-ui',4,3],['electron',1,5]]);
+  record({method:'Runtime.consoleAPICalled',params:{type:'error',
+    args:[{value:'Sidebar Session opening failed:'},{value:'SYN details'}],
+    stackTrace:{callFrames:[{url:'http://127.0.0.1/__agent/SYN/data.js',lineNumber:3617}]}}});
+  assert.equal(report.rendererFaults[1].site,'sidebar-open');
+  assert.ok(!/SYN|Sidebar Session/.test(JSON.stringify(report)));
+});

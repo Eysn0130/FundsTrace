@@ -845,8 +845,35 @@ async function restorePresentationPreferences(snapshot) {
     // The installer wrapper discards child stderr. Retain the projection
     // in the same JSON artifact as the failed check.
     const faults = report.rendererFaults ??= [];
-    if (faults.length < 5) faults.push({kind:message.method, script:script || 'other',
-      line:Number.isSafeInteger(line) && line >= 0 && line < 100000 ? line + 1 : 0});
+    if (faults.length >= 5) return;
+    const coordinate = n => Number.isSafeInteger(n) && n >= 0 && n < 100000 ? n + 1 : 0;
+    const fault = {kind:message.method, script:script || 'other', line:coordinate(line)};
+    if (!script && fault.line && frame) {
+      const source = url => {
+        if (!url) return 'dynamic';
+        if (url.startsWith('node:electron/')) return 'electron';
+        if (url.startsWith('file:')) return 'local';
+        if (url.startsWith('blob:')) return 'blob';
+        if (url.includes('/__agent/ui/')) return 'agent-ui';
+        if (url.includes('/__agent/')) return 'agent';
+        if (url.includes('/workspace/')) return 'workspace';
+        if (url.includes('/static/')) return 'static';
+        return 'other';
+      };
+      // Only the test's own step name, never frame URLs, messages or arguments.
+      fault.step = stage;
+      fault.locations = (detail?.stackTrace || message.params.stackTrace).callFrames.slice(0,3)
+        .map(item => [source(item.url), coordinate(item.lineNumber), coordinate(item.columnNumber)]);
+      // The upstream client bundles several error paths on a single line.
+      const site = new Map([
+        ['Sidebar Session opening failed:', 'sidebar-open'],
+        ['Sidebar layout persistence failed:', 'sidebar-save'],
+        ['Sidebar tab close failed:', 'sidebar-close'],
+        ['Window close failed', 'window-close'],
+      ]).get(message.params.args?.[0]?.value);
+      if (site) fault.site = site;
+    }
+    faults.push(fault);
   }
   let errorCount = 0, instrumentationFailed = false;
   const sessions = new Map();
