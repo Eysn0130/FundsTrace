@@ -461,10 +461,23 @@ def test_pipe_drops_a_client_outside_the_container():
     from app.services import review_isolation_win as isolation
 
     _sid, expected = isolation.container_sid()
-    relay = isolation._PipeRelay(1, expected)
+    sent, rejected = Event(), Event()
+
+    class ObservedRelay(isolation._PipeRelay):
+        def _is_container(self, handle):
+            admitted = super()._is_container(handle)
+            # Let the client finish queuing the test bytes before the server
+            # closes the handle. The real identity verdict is never changed.
+            if sent.wait(5) and not admitted:
+                rejected.set()
+            return admitted
+
+    relay = ObservedRelay(1, expected)
     try:
+        request = b"GET /mcp HTTP/1.0\r\n\r\n"
         with open(relay.name, "r+b", buffering=0) as client:
-            client.write(b"GET /mcp HTTP/1.0\r\n\r\n")
+            assert client.write(request) == len(request)
+            sent.set()
             try:
                 answer = client.read(1)
             except OSError:
@@ -472,9 +485,11 @@ def test_pipe_drops_a_client_outside_the_container():
         deadline = time.monotonic() + 5
         while relay.dropped == 0 and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert rejected.is_set()
         assert answer == b""
         assert (relay.relayed, relay.dropped) == (0, 1)
     finally:
+        sent.set()
         relay.close()
 
 
