@@ -4389,3 +4389,115 @@ def test_dropped_projection_still_counts_against_the_outer_transaction_budget(da
             assert relation == 'effective_flows'
         effective, _ = pairs._projection_inputs(cid, next(iter(books.values())), books)
         assert set(effective) == set(map(str, valid))
+
+
+def test_pressure_checks_dense_typed_pages_against_the_full_view(database, make_case, monkeypatch):
+    cid, foreign = make_case('SYN checked pages'), make_case('SYN other pages')
+    wanted = [*range(-7, 16395, 2), 9007199254740993, 9223372036854775807]
+    candidates = [{'flow_id': value} for value in wanted]
+    source = dict(trade_no=None, payer_account='SYN-A', payee_account='SYN-B',
+                  self_account='SYN-A', currency='USD', balance=None)
+    books = {('SYN-book',): [{'flow_id': value, 'evidence': {'row': source}} for value in (1, 3, 5, 7, 67)]}
+    with database.import_transaction() as con:
+        con.execute("""insert into flows(id,case_id,payer_account,payee_account,self_account,
+                trade_time,trade_time_utc,currency,amount)
+            select i,?,case when i=7 then null else 'SYN-A' end,'SYN-B','SYN-A',
+                timestamp '2040-01-02 12:00:00.123456',timestamp '2040-01-02 04:00:00.123456',
+                case when i=5 then null else 'USD' end,9007199254740991.13
+            from range(-7,16395) t(i)""", [cid])
+        con.execute("insert into flows(id,case_id) values (9007199254740993,?),(9223372036854775807,?)",
+                    [foreign, cid])
+        con.execute("""insert into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason)
+            select ?,id,role,'SYN-' || role,'confirmed','SYN' from flows cross join
+            (values ('payer'),('payee'),('self')) roles(role) where case_id=? and id%3=0""", [cid, cid])
+        con.execute("insert into account_spellings values (?,'SYN-A','SYN-ALIAS')", [cid])
+        con.execute("update flows set amount=0 where case_id=? and id in (1,16393)", [cid])
+        con.execute("insert into source_ledger_index(case_id,flow_id) values (?,1),(?,16393)", [cid, cid])
+        expected, expected_current = pairs._projection_inputs(cid, candidates, books)
+        assert len(expected) == len(wanted) - 3
+        assert expected['5']['amount'].as_tuple() == Decimal('9007199254740991.13').as_tuple()
+        assert expected['5']['currency'] is None and expected['7']['payer_account'] is None
+        assert expected['3']['self_account'] == 'SYN-self' and expected['3']['payee_account'] == 'SYN-payee'
+        assert '1' not in expected and '16393' not in expected and '9007199254740993' not in expected
+        original, reads, probes = database.raw_rows, [], []
+
+        @contextmanager
+        def observe(query, params=None):
+            with original(query, params) as rows:
+                page = list(rows)
+            assert len(page) <= 4096
+            if query.lstrip().startswith('select id,payer_account,'):
+                reads.append(params[1])
+                assert 'from effective_flows' not in query
+            elif not query.lstrip().startswith('select id,trade_no,'):
+                probes.append(len(page))
+                assert 'from effective_flows' in query
+                assert all(len(group) <= 4096 for group in params if isinstance(group, list))
+            yield iter(page)
+
+        class PressureConnection:
+            def execute(self, sql, *args):
+                if 'from duckdb_memory()' in sql:
+                    return con.execute('select 600 * 1024 * 1024')
+                return con.execute(sql, *args)
+
+        monkeypatch.setattr(database, 'con', PressureConnection)
+        monkeypatch.setattr(database, '_limit_text', lambda _: '4.0 GiB')
+        monkeypatch.setattr(database, 'raw_rows', observe)
+        actual, current = pairs._projection_inputs(cid, candidates, books)
+        assert exact_value((actual, current)) == exact_value((expected, expected_current))
+        assert reads == [wanted[start:start + 4096] for start in range(0, len(wanted), 4096)]
+        assert probes[0] == 4096 and len(probes) == 2
+        assert not con.execute("select 1 from duckdb_tables() where temporary and table_name like 'bank_effective_%'").fetchall()
+        con.execute("update account_spellings set account='SYN-NEW' where case_id=?", [cid])
+        changed, _ = pairs._projection_inputs(cid, candidates, books)
+        assert changed['5']['payer_account'] == 'SYN-NEW'
+
+
+def test_pressure_page_failure_marks_enclosing_write_rollback_only(database, make_case, monkeypatch):
+    cid = make_case("SYN failed pressure read")
+    candidates = [{'flow_id': i} for i in range(16385)]
+    original = database.raw_rows
+    # Fit two pages of transient checking, but not the full projection.
+    monkeypatch.setattr(pairs, '_CHECK_PAGES', 2)
+    monkeypatch.setattr(database, '_limit_text', lambda _: '24.0 MiB')
+
+    @contextmanager
+    def fail(query, params=None):
+        if 'from effective_flows' in query:
+            raise RuntimeError("SYN comparison failed")
+        with original(query, params) as rows:
+            yield rows
+
+    monkeypatch.setattr(database, 'raw_rows', fail)
+    with pytest.raises(database.TransactionRollbackError), database.import_transaction() as con:
+        con.execute("insert into flows(id,case_id) values (123,?)", [cid])
+        with pytest.raises(RuntimeError, match='SYN comparison failed'):
+            pairs._projection_inputs(cid, candidates, {})
+    assert not database.q_raw("select id from flows where case_id=?", [cid])
+
+
+def test_pressure_dense_exceptions_do_not_recheck_the_same_window(database, make_case, monkeypatch):
+    cid = make_case('SYN dense account spellings')
+    candidates = [{'flow_id': i} for i in range(32769)]
+    with database.import_transaction() as con:
+        con.execute("""insert into flows(case_id,id,payer_account,payee_account,self_account)
+            select ?,i,if(i<12288,'SYN-A','SYN-C'),'SYN-B','SYN-A1' from range(32769) t(i)""", [cid])
+        con.execute("insert into account_spellings values (?,'SYN-A','SYN-ALIAS')", [cid])
+        monkeypatch.setattr(pairs, '_CHECK_PAGES', 3)
+        monkeypatch.setattr(database, '_limit_text', lambda _: '64.0 MiB')
+        original, checks = database.raw_rows, []
+
+        @contextmanager
+        def observe(query, params=None):
+            if 'limit 4096' in query:
+                checks.append(params[1])
+            with original(query, params) as rows:
+                yield rows
+
+        monkeypatch.setattr(database, 'raw_rows', observe)
+        effective, _ = pairs._projection_inputs(cid, candidates, {})
+        assert len(effective) == len(candidates)
+        assert all(row['payer_account'] == ('SYN-ALIAS' if int(key) < 12288 else 'SYN-C')
+                   for key, row in effective.items())
+        assert checks == [0, 12288, 24576]

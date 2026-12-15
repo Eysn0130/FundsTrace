@@ -480,6 +480,45 @@ def _has_opposite_candidate(rows):
     return False
 
 
+# A cheap reading for pages with many typed accounts. This is never evidence
+# on its own: _page_corrections checks it against the full view in the same
+# write transaction. Both use the very same flows row for money and time.
+_TYPED_FLOWS = """(select f.case_id,f.id,coalesce(p.entity_id,f.payer_account) payer_account,
+        coalesce(q.entity_id,f.payee_account) payee_account,coalesce(s.entity_id,f.self_account) self_account,
+        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f
+    left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
+    left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
+    left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self')"""
+_CHECK_PAGES = 32
+
+
+def _page_corrections(case_id, ids, start):
+    """Check exact groups of IDs, retaining at most one page of exceptions."""
+    pages = [ids[i:i + 4096] for i in range(start, min(len(ids), start + _CHECK_PAGES * 4096), 4096)]
+    requested = " union all ".join("select unnest(?::bigint[])" for _ in pages)
+    bounds = [case_id, pages[0][0], pages[-1][-1]]
+    # Each endpoint is unique by case, flow and role. The full view may
+    # exclude a flow or read any of its three accounts differently (including
+    # an empty string or NULL). Keep those differences per ID, never per name.
+    with db.raw_rows(f"""select b.id,e.id is null as missing,e.payer_account,e.payee_account,e.self_account
+        from (select id,payer_account,payee_account,self_account from effective_flows
+            where case_id=? and id between ?::bigint and ?::bigint) e
+        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS}
+            where case_id=? and id between ?::bigint and ?::bigint and id in ({requested})) b on b.id=e.id
+        where e.id is null or e.payer_account is distinct from b.payer_account
+            or e.payee_account is distinct from b.payee_account or e.self_account is distinct from b.self_account
+        order by b.id limit 4096""", [*bounds, *bounds, *pages]) as raw:
+        changes = {row["id"]: None if row.pop("missing") else row for row in raw}
+    # A full result proves only the prefix through its last ID. Recheck
+    # any partial page together with the next window, keeping page boundaries.
+    last = max(changes) if len(changes) == 4096 else pages[-1][-1]
+    if len(changes) == 4096 and last == pages[0][-1]:
+        # Every ID on page one needs a correction. Read this window directly
+        # from the full view instead of probing it again after each page.
+        return start + sum(map(len, pages)), None
+    return start + sum(len(page) for page in pages if page[-1] <= last), changes
+
+
 @contextmanager
 def _effective_pages(case_id, ids):
     """Do not rebuild the full cancellation and account views for every page."""
@@ -488,13 +527,20 @@ def _effective_pages(case_id, ids):
         return
     # DuckDB keeps dropped table blocks until the outer commit. Budget the
     # measured retained blocks too: identity, events and a reread can each
-    # need a different projection. Prefer the original page queries under
-    # pressure (256 bytes per selected row, one eighth of the engine limit).
+    # need a different projection. Allow 256 bytes per selected row and
+    # at most one eighth of the engine limit for the retained projection.
     con = db.con()
     retained = con.execute("""select coalesce(sum(memory_usage_bytes),0)
         from duckdb_memory() where tag='IN_MEMORY_TABLE'""").fetchone()[0]
-    if retained + len(ids) * 256 > db.memory_bytes(db._limit_text(con)) // 8:
-        yield "effective_flows"
+    limit = db.memory_bytes(db._limit_text(con))
+    if retained + len(ids) * 256 > limit // 8:
+        # No more temporary tables. Keep the original single-page path if
+        # even the transient check would consume much of the remaining budget.
+        if _CHECK_PAGES * 4096 * 256 > (limit - retained) // 8:
+            yield "effective_flows"
+        else:
+            with db.transaction():
+                yield _TYPED_FLOWS
         return
     # Only the caller's write transaction may create a temporary projection.
     # Each reading has its own lifetime: a later identity pass in the very same
@@ -550,13 +596,22 @@ def _projection_inputs(case_id, candidates, books):
     del source_rows, book_ids
     effective = {}
     with db.read_lock(), _effective_pages(case_id, ids) as relation:
+        checked, changes = 0, {}
         for start in range(0, len(ids), 4096):
+            if relation == _TYPED_FLOWS and start >= checked:
+                checked, changes = _page_corrections(case_id, ids, start)
             page = ids[start:start + 4096]
+            source_relation = "effective_flows" if changes is None else relation
             with db.raw_rows(f"""select id,payer_account,payee_account,self_account,
-                currency,amount,trade_time,trade_time_utc from {relation}
+                currency,amount,trade_time,trade_time_utc from {source_relation}
                 where case_id=? and id in (select unnest(?::bigint[]))
                   and id between ?::bigint and ?::bigint""", [case_id, page, page[0], page[-1]]) as raw:
                 for row in raw:
+                    if changes and row["id"] in changes:
+                        correction = changes[row["id"]]
+                        if correction is None:
+                            continue
+                        row.update(correction)
                     key = str(row["id"])
                     current = current_rows.get(key)
                     # Consumers only read these maps. Extra raw fields are harmless;
