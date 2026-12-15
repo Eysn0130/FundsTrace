@@ -259,7 +259,16 @@ def route_bounds(read):
         checked = read()
         if not checked:
             raise Unavailable("source_unavailable")
-        result, window = checked
+        result, window, failure = checked
+        if result is None:
+            # Physical lines go to the reviewer; receipts cite registered record numbers.
+            anchor = window.material["本笔入账"]["原行"]
+            rows = window.material["全部候选出账"]
+            head = (f"已回查入账原第{anchor}行和全部{len(rows)}笔候选出账。{failure}。"
+                    "不能据此确定资金去向或金额区间，全部候选仍须保留。")
+            lines = [f"原第{row['原行']}行。" for row in rows]
+            text, cut, shown = _fit(head, lines, lambda n: f"另{n}笔未列。" if n else "", LIST)
+            return Finding(text, {"outflows": len(rows), "listed": shown}, window.cited, cut)
         proof = result["proof"]
         head = (f"本账同币种全部候选出账合计{proof['total']} {proof['currency']}，"
                 f"按账面余额可来自本笔的合计为{proof['lower']}至{proof['upper']}。逐笔上限不能相加。")

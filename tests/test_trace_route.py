@@ -352,6 +352,174 @@ def test_break_before_the_anchor_refuses_a_falsely_closed_suffix(client, make_ca
     assert graph(client, cid)["trace_pending"]
 
 
+def _broken_book(client, make_case, *, wide=False, padding=0):
+    cid = make_case("SYN pending route with verified rows")
+    outgoing = [(f"2026-05-01 10:{n:02d}:00", C, "出", f"{n + 1}.01") for n in range(6 if wide else 1)]
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"), *outgoing)
+    lines = raw.replace(b",1.00,CNY,0.00,", b",1.00,CNY,35.00,").decode().splitlines()
+    if wide:
+        lines[0] += ", 同列 , 同列 ,," + ",".join(f"合成附加栏{n:02d}原文" for n in range(28))
+        for i in range(1, len(lines)):
+            lines[i] += ", 01 ,02,," + ",".join(f"v{n:02d}" for n in range(28))
+        lines[-1] += "x" * padding
+    job = imported(client, cid, ("\n".join(lines) + "\n").encode(), "broken.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    return cid, rows_by(client, cid)[B, A, "100.03"], job, lines
+
+
+def test_route_tool_returns_the_failed_check_without_proving_the_route(client, make_case, local, monkeypatch):
+    from test_official_review_tools import agent_review, calls, gate
+
+    cid, anchor, _, _ = _broken_book(client, make_case)
+    runtime = _measured(monkeypatch, local)
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+    runtime.single_choice = lambda tag, *_: Choice("R1" if tag == "d1-2b" else "RANGE", .99)
+
+    def decide(prompt, *args, **kwargs):
+        if not kwargs.get("tools"):
+            return {"choice": "DEFER"}
+        return agent_review(runtime, [calls("route_bounds", {}), gate.says({"answer": "R1", "confidence": .99})],
+                            prompt, *args, **kwargs)
+
+    runtime.review_counterparty = decide
+    trace(client, cid, anchor)
+    row = _ended(client, cid, anchor)
+    assert (row["outcome"], row["reason"]) == ("undecided", "proof_failed")
+    assert json.loads(row["counts_json"])["review_tool_calls"] == 1
+    message = runtime.turns[-1]["messages"][-1]
+    assert message["role"] == "tool" and "余额" in message["content"] and "不能" in message["content"]
+    assert "原第3行" in message["content"] and "原第4行" in message["content"]
+    assert "100.03" not in message["content"] and "1.01" not in message["content"]
+    [call] = runtime.official_review_receipt["tool_calls"]
+    assert [place[1] for place in call["summary"]["cited"]] == [2, 3]
+    assert call["summary"]["numbers"]["outflows"] == 1
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert db.q_raw("select route_receipt_json from trace_requests where case_id=?", [cid]) == [
+        {"route_receipt_json": None}]
+
+
+@pytest.mark.parametrize("padding", [0, 6000])
+def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candidate(
+        client, make_case, local, padding):
+    from app.services.decisions import trace_route
+
+    cid, anchor, _, lines = _broken_book(client, make_case, wide=True, padding=padding)
+    runtime = local()
+    runtime.response = "ALL"
+    trace(client, cid, anchor)
+    attempt = _ended(client, cid, anchor)
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    if padding:
+        assert attempt["outcome"] == "over_budget" and not runtime.seen
+        return
+    assert attempt["reason"] == "proof_failed"
+    assert len(runtime.seen) == 2 and runtime.seen[0][1:] == runtime.seen[1][1:]
+    _, text, options = runtime.seen[0]
+    assert set(options) == {"ALL", "RANGE", "DEFER", *(f"R{i}" for i in range(1, 7))}
+    assert len(text) + len(card_queue._json(options)) <= card_queue.MAX_CARD_CHARS == 6000
+    packet = json.loads(text)
+    assert packet["列号、表头"] == [[n, heading] for n, heading in enumerate(lines[0].split(","), 1)]
+    entries = [packet["本笔入账"], *packet["全部候选出账"]]
+    assert [entry["原行"] for entry in entries] == list(range(3, 10))
+    for entry in entries:
+        cells = lines[entry["原行"] - 1].split(",")
+        assert entry["按列号顺序的原值"] == cells + [None] * (41 - len(cells))
+    original = trace_route._read(cid, int(anchor), trace_route.analysis_snapshot.revision(cid)).material
+    assert len(card_queue._json(original)) + len(card_queue._json(options)) > 6000
+    assert (packet["成员"], packet["表头行"]) == (original["成员"], original["表头行"])
+
+
+def test_trace_packet_counts_defer_and_never_shares_conflicting_physical_headings():
+    from app.services.decisions import trace_route
+
+    options = {"R1": "原第4行", "RANGE": "条件区间"}
+    offered = {**options, "DEFER": "证据不足，保留待核"}
+    first = [[1, " 同列 ", " 001 "], [2, " 同列 ", ""], [3, "", None], [4, None, "x"]]
+    second = [[1, " 同列 ", None], [2, " 同列 ", " "], [3, "", ""]]
+    material = {"成员": "SYN", "表头行": "1", "本笔入账": {"原行": 3, "列号、表头、原值": first},
+                "全部候选出账": [{"原行": 4, "列号、表头、原值": second}]}
+    first[3][2] += "x" * (6000 - len(card_queue._json(material)) - len(card_queue._json(offered)))
+    assert trace_route._review_material(material, options) is material
+    first[3][2] += "x"
+    assert len(card_queue._json(material)) + len(card_queue._json(options)) < 6000
+    compact = trace_route._review_material(material, options)
+    assert compact["列号、表头"] == [[1, " 同列 "], [2, " 同列 "], [3, ""], [4, None]]
+    assert compact["本笔入账"]["按列号顺序的原值"] == [entry[2] for entry in first]
+    assert compact["全部候选出账"] == [{"原行": 4, "按列号顺序的原值": [None, " ", ""]}]
+    second[0][1] = "不同表头"
+    assert trace_route._review_material(material, options) is material
+
+
+def test_pending_bounds_still_require_the_live_ticket_and_same_original(client, make_case, local, monkeypatch):
+    from app.services.decisions import evidence, evidence_trace, trace_route
+
+    cid, anchor, job, _ = _broken_book(client, make_case)
+    runtime = local()
+    runtime.response = "R1"
+    tools = []
+    offer = evidence_trace.route_bounds
+
+    def capture(read):
+        tool = offer(read)
+        tools.append(tool)
+        return tool
+
+    monkeypatch.setattr(evidence_trace, "route_bounds", capture)
+    ticket = _bulk(client, cid, anchor, [])
+    client.post("/api/track/review", json=ticket).raise_for_status()
+    assert _ended(client, cid, anchor)["reason"] == "proof_failed"
+    [tool] = tools
+    finding = tool.run({}, {})
+    assert len(finding.cited) == 2 and "不能" in finding.text
+    read = trace_route._read
+    with monkeypatch.context() as patch:
+        patch.setattr(trace_route, "_read", lambda *args: read(*args)._replace(digest="0" * 64))
+        with pytest.raises(evidence.Unavailable, match="source_unavailable"):
+            tool.run({}, {})
+    original = db.DATA_DIR / "uploads" / (job["result"]["source_id"] + ".csv")
+    before = original.read_bytes()
+    original.write_bytes(before.replace(b"100.03", b"101.03"))
+    with pytest.raises(evidence.Unavailable, match="source_unavailable"):
+        tool.run({}, {})
+    original.write_bytes(before)
+    assert tool.run({}, {}) == finding
+    client.request("DELETE", "/api/track/review", json=ticket).raise_for_status()
+    with pytest.raises(evidence.Unavailable):
+        tool.run({}, {})
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+def test_new_tool_evidence_reopens_old_settled_attempt_without_changing_route_policy(
+        client, make_case, local, monkeypatch):
+    from hashlib import sha256
+    from app.services.decisions import trace_route
+
+    cid, anchor, _, _ = _broken_book(client, make_case)
+    runtime = local()
+    runtime.response = "R1"
+    ticket = _bulk(client, cid, anchor, [])
+    schedule = card_queue._schedule
+
+    def former(app, domain, position, body, revision, source, *args, **kwargs):
+        prior = trace_route._tickets(cid, 0, [int(anchor)], revision)[int(anchor)]
+        window = trace_route._read(cid, int(anchor), revision)
+        old = sha256(f"{window.digest}:{prior['tracked_at']}".encode()).hexdigest()
+        return schedule(app, domain, position, body, revision, old, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(card_queue, "_schedule", former)
+        client.post("/api/track/review", json=ticket).raise_for_status()
+        assert _ended(client, cid, anchor)["outcome"] == "undecided"
+    client.post("/api/track/review", json=ticket).raise_for_status()
+    assert queue.for_app(client.app).wait_idle(15)
+    attempts = db.q_raw("select binding_sha256, material_sha256 from model_attempts where case_id=?", [cid])
+    assert len({a["binding_sha256"] for a in attempts}) == 2 and len(runtime.seen) == 4
+    assert len({a["material_sha256"] for a in attempts}) == 1
+    assert trace_route.POLICY == "trace-balance-route-v1"
+
+
 @pytest.mark.usefixtures("rule_miss")
 def test_old_verified_columns_cannot_replace_a_changed_original(client, make_case, local, monkeypatch):
     cid, anchor, out, job = _case(client, make_case)

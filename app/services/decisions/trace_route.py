@@ -20,6 +20,7 @@ from . import card_queue, evidence_trace, registry
 
 
 POLICY = "trace-balance-route-v1"
+_REVIEW_VERSION = "trace-window-evidence-v2"
 _SESSION = uuid4().hex
 _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
@@ -324,6 +325,11 @@ def _outside_window(case_id, account, rows):
 
 
 def _proof(case_id, rows, verdicts, *, share_only=False):
+    proof, _ = _assess(case_id, rows, verdicts, share_only=share_only)
+    return proof
+
+
+def _assess(case_id, rows, verdicts, *, share_only=False):
     """Check all competing books, original positions, posting order and individual extrema."""
     # The identity of an external party is indispensable for a destination.
     # For a read-only bound within this one verified book only, the debit or
@@ -334,7 +340,7 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
         if verdict["evidence_status"] != "supported" and not (
                 share_only and verdict["evidence_status"] == "insufficient"
                 and verdict["reason"] == "counterparty_role_unproven" and verdict.get("record")):
-            return
+            return None, "并非每笔收支的交易对端都已通过原件核对"
     anchor, *outgoing = rows
     account = anchor["self_account"]
     interval = trace_group_evidence.prepare(case_id, account, rows, strict_source_clock=True)
@@ -352,27 +358,31 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     ids = [str(row["id"]) for row in rows]
     joint = group["conditional_group_share"]
     if not joint or not group["checks"]["order"] or group.get("_range_record_ids") != ids:
-        return
+        missing = [label for key, label in (("ledger_roles", "收付方向"), ("currency_amount", "币种和金额"),
+                                           ("order", "记账先后"), ("own_balance", "本方余额衔接"),
+                                           ("interval_records", "区间内其他收支"))
+                   if not group["checks"][key]]
+        return None, "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
     # As for the ordinary proof, include the preceding balance. A chain
     # which starts anew at the credit may conceal a gap just before it.
     times = [row["trade_time"] for row in rows]
     if None in times:
-        return
+        return None, "部分原行缺少记账时刻"
     closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
     if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
-        return
+        return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
     entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
                 "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
                for index, row in enumerate(rows)]
     result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
     if result["status"] != "ok":
-        return
+        return None, "按账面余额未能核出每笔出账的可行份额"
     forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
     unnamed = forced and (not anchor.get("payer_account")
                           or any(not row.get("payee_account") for row in outgoing)
                           or any(verdicts[row["id"]]["evidence_status"] != "supported" for row in rows))
     if forced and share_only != unnamed:
-        return
+        return None, "逐笔归属所需的交易对端身份与核对范围不符"
     ranges = [{"flow_id": t["id"], "lower": principal_ledger.money(t["min"]), "upper": principal_ledger.money(t["max"]),
                "source_row": verdicts[int(t["id"])]["record"][3]} for t in result["targets"]]
     certain = joint["min"] if principal_ledger.units(joint["min"]) else None
@@ -387,7 +397,7 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_range",
                       "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
-                      "currency": group["currency"], "allocations": ranges}}
+                      "currency": group["currency"], "allocations": ranges}}, None
 
 
 def rule_result(case_id, window):
@@ -437,6 +447,23 @@ def revalidate(case_id, anchor_id, revision, receipt):
         checked = _proof(case_id, window.rows, window.verdicts)
         if checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]:
             return {**receipt, **checked, "analysis_revision": revision}
+
+
+def _review_material(material, options):
+    """Only share a physical header inside this one verified book and header scope."""
+    _, over_budget = card_queue._offer(card_queue._json(material), options)
+    if not over_budget:
+        return material
+    rows = [material["本笔入账"], *material["全部候选出账"]]
+    widest = max((row["列号、表头、原值"] for row in rows), key=len)
+    headings = [[n, name] for n, name, _ in widest]
+    packed = []
+    for row in rows:
+        cells = row["列号、表头、原值"]
+        if any(n != i + 1 or headings[i] != [n, name] for i, (n, name, _) in enumerate(cells)):
+            return material
+        packed.append({"原行": row["原行"], "按列号顺序的原值": [value for _, _, value in cells]})
+    return {**material, "列号、表头": headings, "本笔入账": packed[0], "全部候选出账": packed[1:]}
 
 
 def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False, expected=None):
@@ -489,17 +516,19 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
             if not active():
                 return
             current = _read(case_id, anchor_id, revision)
-            if current and current.digest == digest:
-                if result := _proof(case_id, current.rows, current.verdicts):
-                    return result, current
+            if (current and current.material is not None and current.digest == digest
+                    and not any(v["reason"] in {"original_unavailable", "original_unreadable"}
+                                for v in current.verdicts.values())):
+                result, failure = _assess(case_id, current.rows, current.verdicts)
+                return result, current, failure
 
     def check(code, *, publish=False):
         # The queue holds the write transaction across this last reread,
         # publication and the attempt receipt. Tool and first reads never write.
         checked = reread()
-        if not checked:
+        if not checked or checked[0] is None:
             return "insufficient"
-        result, current = checked
+        result, current, _ = checked
         expected = "RANGE" if result["result"] == "range" else "ALL" if len(current.rows) > 2 else "R1"
         if expected != code:
             return "refuted"
@@ -513,9 +542,11 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
     tools = {**evidence_trace.TOOLS, "route_bounds": evidence_trace.route_bounds(reread)}
     # A fresh tracking operation cannot inherit an earlier operation's
     # terminal outcome after the user has removed and re-added the anchor.
-    binding = sha256(f"{digest}:{ticket['tracked_at']}".encode()).hexdigest()
+    # Renew pending questions without invalidating already published route receipts.
+    binding = sha256(f"{_REVIEW_VERSION}:{digest}:{ticket['tracked_at']}".encode()).hexdigest()
     return card_queue._schedule(
         app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
-        material, _QUESTION, options, tools, {name: tool.target_schema for name, tool in tools.items()}, scope,
+        _review_material(material, options), _QUESTION, options, tools,
+        {name: tool.target_schema for name, tool in tools.items()}, scope,
         check, lambda code: check(code, publish=True) == "supported",
         check_only=check_only, review_owner=owner, validate=active)

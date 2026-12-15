@@ -25,6 +25,12 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _offer(text, options):
+    """The actual card options and the input check, including the abstention."""
+    choices = {**options, _ABSTAIN: "证据不足，保留待核"}
+    return choices, len(text) + len(_json(choices)) > MAX_CARD_CHARS
+
+
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, calibration=None):
     first = first_answers(provider, text, question, options, active)
     if first is None:
@@ -79,7 +85,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
               tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None):
     case_id = scope["case_id"]
     text = _json(material)
-    options = {**options, _ABSTAIN: "证据不足，保留待核"}
+    options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
     version = policy + ":card-v4"
     calibration = _CALIBRATION.get(policy)
@@ -101,7 +107,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
         return queue.Evidence(binding, digest)
 
     def answer(provider, snapshot):
-        if len(text) + len(_json(options)) > MAX_CARD_CHARS:
+        if over_budget:
             return queue.OVER_BUDGET
 
         def active():
