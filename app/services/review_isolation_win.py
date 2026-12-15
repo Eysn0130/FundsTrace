@@ -724,30 +724,28 @@ class _Canaries:
     def __init__(self):
         self.sockets, self.hits = [], 0
         self._count = threading.Lock()
-        first = None
-        for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "127.0.0.2"),
-                                (socket.AF_INET6, "::1")):
-            listener = socket.socket(family, socket.SOCK_STREAM)
-            try:
+        try:
+            first = None
+            for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "127.0.0.2"),
+                                    (socket.AF_INET6, "::1")):
+                listener = socket.socket(family, socket.SOCK_STREAM)
+                self.sockets.append(listener)
                 try:
                     listener.bind((address, first or 0))
                 except OSError:
-                    # The shared port may be taken on this address; any free one will do.
+                    if first is None:
+                        raise
+                    # A shared port is optional. Every address must have a working listener.
                     listener.bind((address, 0))
                 listener.listen(8)
-            except OSError:
-                listener.close()
-                # An address this host does not have cannot be reached from the container either.
-                continue
-            first = first or listener.getsockname()[1]
-            self.sockets.append(listener)
-            threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
-        if not self.sockets:
-            raise Unavailable("canary")
-        try:
+                first = first or listener.getsockname()[1]
+            for listener in self.sockets:
+                threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
             self._control()
-        except BaseException:
+        except BaseException as error:
             self.close()
+            if isinstance(error, (OSError, RuntimeError)):
+                raise Unavailable("canary") from None
             raise
 
     def _control(self):
@@ -777,7 +775,10 @@ class _Canaries:
 
     def close(self):
         for listener in self.sockets:
-            listener.close()
+            try:
+                listener.close()
+            except OSError:
+                pass
 
 
 def _job(processes):
@@ -948,9 +949,10 @@ class Container:
             facts["step"] = "relay"
             base = environment(folder, {key: value for key, value in extra.items()
                                         if key != "FUNDS_TRACE_REVIEW_KEY"})
+            targets = [*canaries.targets, canaries.outside]
             side = _Process(relay, folder, _environment_block({
                 **base, "FUNDS_TRACE_REVIEW_PIPE": pipe.name,
-                "FUNDS_TRACE_REVIEW_PROBES": json.dumps([*canaries.targets, canaries.outside])}), sid, expected, job,
+                "FUNDS_TRACE_REVIEW_PROBES": json.dumps(targets)}), sid, expected, job,
                 prefixes=("READY", "CHECK", "ERROR"))
             processes.append(side)
             # Its token was checked: a container token without any capability.
@@ -961,9 +963,11 @@ class Container:
             try:
                 port = json.loads(side.line("READY", limit) or "null")["port"]
                 check = json.loads(side.line("CHECK", limit) or "null")
+                tested = [{"host": probe["host"], "port": probe["port"]} for probe in check["probes"]]
                 outcomes = [probe["outcome"] for probe in check["probes"]]
                 answer, resolved = check["pipe"], check["dns"]
-                if not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved)):
+                if (not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved))
+                        or any(type(probe["port"]) is not int for probe in tested)):
                     raise TypeError
             except (TypeError, KeyError, ValueError):
                 # A review cancelled or out of time while the relay checked is not an isolation fault.
@@ -974,7 +978,7 @@ class Container:
                 raise Unavailable("container_relay") from None
             facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
                          pipe_check=answer[:16])
-            if (type(port) is not int or not 1 <= port <= 65535 or len(outcomes) != len(canaries.targets) + 1
+            if (type(port) is not int or not 1 <= port <= 65535 or len(tested) != 4 or tested != targets
                     or resolved not in ("refused", "timeout")
                     or any(outcome not in ("refused", "timeout") for outcome in outcomes)
                     or facts["canary_hits"] != 0

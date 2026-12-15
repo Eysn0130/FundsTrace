@@ -446,7 +446,8 @@ def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe(subset):
     assert facts["isolation"] == "windows-appcontainer" and facts["capabilities"] == 0
     assert facts["container_sid"].startswith("S-1-15-2-")
     # No listener of this process was reached from inside, and each address was tried.
-    assert facts["canary_hits"] == 0 and len(facts["probes"]) >= 3 and "connected" not in facts["probes"]
+    assert facts["canary_hits"] == 0 and len(facts["probes"]) == 4
+    assert set(facts["probes"]) <= {"refused", "timeout"}
     assert facts["dns"] != "resolved"
     assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
     assert facts["links"] == 0 and facts["timed_out"] is False
@@ -511,9 +512,75 @@ def test_self_check_stops_a_container_that_was_let_out_to_loopback(subset):
 def test_the_hosts_own_control_connections_are_not_counted_as_the_containers():
     canaries = isolation._Canaries()
     try:
-        assert canaries.control == len(canaries.targets) and canaries.hits - canaries.control == 0
+        assert [target["host"] for target in canaries.targets] == ["127.0.0.1", "127.0.0.2", "::1"]
+        assert canaries.control == 3 and canaries.hits - canaries.control == 0
     finally:
         canaries.close()
+
+
+@pytest.mark.parametrize("failure,index", [
+    ("bind", 0), ("bind", 1), ("bind", 2), ("socket", 2), ("listen", 1),
+    ("thread", 1), ("control", 2), ("shared_port", 1),
+])
+def test_all_three_control_listeners_are_required_and_closed_on_failure(monkeypatch, failure, index):
+    """No real sockets. Only a collision on the preferred port may use a different port."""
+    listeners, workers, controls = [], {}, []
+
+    class Listener:
+        def __init__(self, family, kind):
+            self.index = len(listeners)
+            if failure == "socket" and self.index == index:
+                raise OSError
+            self.closed = False
+            listeners.append(self)
+
+        def bind(self, pair):
+            host, port = pair
+            if self.index == index and (failure == "bind" or failure == "shared_port" and port):
+                raise PermissionError
+            self.pair = (host, port or 8000 + self.index)
+
+        def listen(self, backlog):
+            if failure == "listen" and self.index == index:
+                raise OSError
+
+        def getsockname(self):
+            return self.pair
+
+        def close(self):
+            self.closed = True
+            if failure == "thread" and self.index == 0:
+                # A close error during cleanup must not strand the remaining listeners.
+                raise OSError
+
+    def worker(target, args, daemon):
+        listener, = args
+
+        def start():
+            if failure == "thread" and listener.index == index:
+                raise RuntimeError
+            workers[listener.pair] = target.__self__
+        return SimpleNamespace(start=start)
+
+    def connect(pair, timeout):
+        if failure == "control" and len(controls) == index:
+            raise OSError
+        controls.append(pair)
+        workers[pair].hits += 1
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(isolation, "socket", SimpleNamespace(
+        AF_INET=2, AF_INET6=23, SOCK_STREAM=1, socket=Listener, create_connection=connect))
+    monkeypatch.setattr(isolation, "threading", SimpleNamespace(Lock=isolation.threading.Lock, Thread=worker))
+    if failure == "shared_port":
+        canaries = isolation._Canaries()
+        assert controls == [("127.0.0.1", 8000), ("127.0.0.2", 8001), ("::1", 8000)]
+        assert canaries.control == 3
+        canaries.close()
+    else:
+        with pytest.raises(isolation.Unavailable, match="canary"):
+            isolation._Canaries()
+    assert listeners and all(listener.closed for listener in listeners)
 
 
 def test_count_line_of_the_support_module_is_taken_only_in_its_shape():
@@ -659,9 +726,11 @@ def test_expiry_during_launch_reaps_without_transmitting(monkeypatch, tmp_path):
     assert driver._running is None
 
 
-@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch"])
+@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch",
+                                  "local_dumps_configured", "local_dumps_unknown",
+                                  "probe_missing", "probe_duplicate", "probe_port", "probe_extra"])
 def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_path, stop):
-    """A synthetic relay passes every check, but the review loses its grant meanwhile."""
+    """A bad probe or a grant lost after preparation stops the Harness before it receives the task."""
     driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
     container = driver._container = isolation.Container()
     container._prepared = ((str(tmp_path), str(tmp_path / "node")), {})
@@ -673,8 +742,10 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
     monkeypatch.setattr(isolation, "_api", lambda: SimpleNamespace(k32=kernel))
     monkeypatch.setattr(isolation, "container_sid", lambda name: (1, "synthetic"))
     monkeypatch.setattr(isolation, "grant", lambda *args, **kwargs: None)
+    targets = [{"host": name, "port": 8090} for name in ("127.0.0.1", "127.0.0.2", "::1")]
+    targets.append({"host": "203.0.113.7", "port": 443})
     monkeypatch.setattr(isolation, "_Canaries", lambda: SimpleNamespace(
-        targets=[], outside={}, hits=0, control=0, close=lambda: None))
+        targets=targets[:3], outside=targets[3], hits=3, control=3, close=lambda: None))
     monkeypatch.setattr(isolation, "_PipeRelay", lambda *args: SimpleNamespace(
         name="synthetic", stop=Event(), close=lambda: None))
     monkeypatch.setattr(isolation, "_job", lambda *args: 7)
@@ -703,11 +774,25 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
                 assert "FUNDS_TRACE_REVIEW_MS=1000\0" in args[2].raw.decode("utf-16-le")
                 return launch(*args, **kwargs)
             pytest.fail("started the Harness with a lapsed grant")
+        assert "FUNDS_TRACE_REVIEW_PROBES=" + json.dumps(targets) + "\0" in args[2].raw.decode("utf-16-le")
+        probes = [{**target, "outcome": "refused"} for target in targets]
+        if stop == "probe_missing":
+            probes.pop()
+        elif stop == "probe_duplicate":
+            probes[1] = probes[0]
+        elif stop == "probe_port":
+            probes[1]["port"] += 1
+        elif stop == "probe_extra":
+            probes.append(probes[0])
         answers = {"READY": '{"port":12345}',
-                   "CHECK": '{"probes":[{"outcome":"refused"}],"pipe":"HTTP/1.0 405","dns":"refused"}'}
+                   "CHECK": json.dumps({"probes": probes, "pipe": "HTTP/1.0 405", "dns": "refused"})}
         return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
 
     def finish_check():
+        if stop.startswith("local_dumps_"):
+            raise isolation.Unavailable(stop)
+        if stop.startswith("probe_"):
+            pytest.fail("accepted an incomplete or mismatched probe set")
         if stop == "deadline":
             clock[0] = 4.0
         elif stop == "during_launch":
@@ -728,6 +813,13 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
                    page_choices={}, before_request=fresh, deadline=3.0)
     if stop == "revoked":
         assert caught.value.args == ("synthetic source revoked",)
+    elif stop.startswith(("local_dumps_", "probe_")):
+        assert caught.value.stage == "review_isolation_unavailable"
+        assert driver.facts["stopped"] == (stop if stop.startswith("local_dumps_") else "container_check")
+        assert driver.facts["step"] == "relay"
+        if stop.startswith("local_dumps_"):
+            assert driver.facts["probes"] == ["refused"] * 4
+            assert driver.facts["pipe_check"] == "HTTP/1.0 405"
     else:
         assert caught.value.stage == "review_interrupted"
         assert driver.facts["stopped"] == ("cancelled" if stop == "cancelled" else "deadline")
