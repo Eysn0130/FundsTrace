@@ -191,3 +191,161 @@ def test_real_historical_mapping_change_still_rejects_pure_plan_cache(client,dat
     assert source_snapshot(database,cid,historical['import_id']) == old_source
     assert receipt(client,cid,historical['import_id']) == old_job['result']
     assert not list(Path(database.DATA_DIR).glob('funds-trace-binding-*'))
+
+
+def _terminal_preview(client, cid, *, zipped=False):
+    from test_automatic_table_import import preview as upload
+    from test_folder_evidence import archive
+    from test_same_ledger_repeat import _file, _row
+
+    opening = _row("10:00:00", "贷", "1000.00", "1000.00", "SYN-X")
+    debit = _row("10:00:30", "借", "100.00", "900.00")
+    payload = _file(opening, debit, debit)
+    return (upload(client, cid, archive([("SYN.csv", payload)]), "SYN.zip") if zipped
+            else upload(client, cid, payload, "SYN.csv"))
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_preview_overlap_holds_are_shown_but_only_the_pristine_plan_is_reused(
+        client, database, make_case, monkeypatch, zipped):
+    from app.services import import_posting_overlap as overlap
+
+    cid = make_case("SYN temporary posting hold")
+    observed = observe(monkeypatch)
+    calls = []
+    bind = overlap.held_rows
+
+    def checked(case, plan, rows, *args, **options):
+        calls.append((options["commit"], len(rows), plan["records"][2]["disposition"], overlap.HOLD in plan))
+        return bind(case, plan, rows, *args, **options)
+
+    monkeypatch.setattr(overlap, "held_rows", checked)
+    view = _terminal_preview(client, cid, zipped=zipped)
+    summary = view['table_summary']
+    assert (summary['accepted'], summary['unresolved'], view['automatic']) == (2, 1, False)
+    assert observed['retain'] == [True]
+    assert observed['file_equal'] == observed['metadata_equal'] == observed['items_equal'] == [True]
+    parsed = cache._slot[1]
+    plan = parsed[0].attrs['table_plan']
+    assert len(parsed[4]) == 3 and plan['records'][2]['disposition'] == 'accepted'
+    assert not {overlap.HOLD, overlap.NUMBER_CELLS, '_card_conflict_notes', imports._HISTORY_ADMISSION} & plan.keys()
+    job = complete(client, cid, view, ready=True)
+    assert job['stage'] == 'done', job
+    assert observed['take'] == [True] and observed['parse_calls'] == 1
+    assert calls == [(False, 3, 'accepted', False), (True, 3, 'accepted', False)]
+    assert (job['result']['ok'], job['result']['table_summary']['unresolved']) == (2, 1)
+    records = database.q_raw('''select source_row,disposition from import_records where case_id=?
+        and source_id=? order by source_row''', [cid, view['import_id']])
+    assert [(r['source_row'], r['disposition']) for r in records] == [(2, 'imported'), (3, 'imported'), (4, 'unresolved')]
+
+
+@pytest.mark.parametrize("limit", ["edits", "bytes"])
+def test_over_budget_holds_keep_the_bound_preview_and_reparse(client, make_case, monkeypatch, limit):
+    cid = make_case("SYN over-budget hold")
+    seen = observe(monkeypatch)
+    monkeypatch.setattr(import_staging, "PREVIEW_EDIT_LIMIT" if limit == "edits" else "MEMORY_PAYLOAD_BYTES", 1)
+    view = _terminal_preview(client, cid)
+    assert not view['automatic'] and view['table_summary']['unresolved'] == 1
+    assert cache._slot is None and seen['retain'] == [False]
+    job = complete(client, cid, view, ready=True)
+    assert job['stage'] == 'done' and job['result']['ok'] == 2
+    assert job['result']['table_summary']['unresolved'] == 1
+    assert seen['take'] == [False] and seen['parse_calls'] == 2
+
+
+def test_holds_cannot_hide_an_earlier_history_change(client, make_case, monkeypatch):
+    cid = make_case("SYN history before overlap")
+    history = imports._bind_table_plan_history
+
+    def change(case_id, parsed, **options):
+        matched = history(case_id, parsed, **options)
+        parsed[0].attrs['table_plan']['records'][0]['details']['reason'] = 'SYN prior history'
+        return matched
+
+    monkeypatch.setattr(imports, '_bind_table_plan_history', change)
+    view = _terminal_preview(client, cid)
+    assert view['table_summary']['unresolved'] == 1 and cache._slot is None
+
+
+@pytest.mark.parametrize("damage", ["original", "record", "metadata"])
+def test_held_preview_rechecks_original_and_plan_before_any_write(client, database, make_case, damage):
+    from test_import_chunk_transactions import snapshot
+
+    cid = make_case("SYN sealed hold")
+    view = _terminal_preview(client, cid)
+    plan = cache._slot[1][0].attrs['table_plan']
+    before = snapshot(database, cid)
+    if damage == "original":
+        path = imports._path(view['import_id'], '.csv')
+        path.write_bytes(path.read_bytes().replace(b'900.00', b'999.00'))
+        response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit",
+                               json={'mode': view['mode'], 'mapping': view['mapping']})
+        assert response.status_code == 409 and response.json()['error']['code'] == 'source_changed'
+    else:
+        if damage == "record":
+            plan["records"][2]["details"]["reason"] = "SYN damaged"
+        else:
+            plan["stats"]["accepted"] = 10
+        job = complete(client, cid, view, ready=True)
+        assert job['stage'] == 'error' and job['error_code'] == 'import_integrity_failed'
+    assert snapshot(database, cid) == before
+
+
+def test_holds_rollback_spanning_more_than_the_sqlite_page_cache_drops_all_bound_aliases(database):
+    store = import_staging.PlanStore()
+    try:
+        records, rows = store.sequence("records"), store.sequence("rows")
+        records.extend({"record_no": i, "disposition": "accepted", "details": {
+            "reason": "SYN before", "note": hashlib.shake_128(str(i).encode()).hexdigest(2200)}}
+            for i in range(1, 2305))
+        rows.extend({"_source_row": i} for i in range(1, 2305))
+        store._con.commit()
+        path = Path(store._con.execute("pragma database_list").fetchone()[2])
+        assert path.stat().st_size > 4 * 1024 * 1024
+
+        def digest():
+            with path.open('rb') as stream:
+                return hashlib.file_digest(stream, 'sha256').digest()
+
+        before = digest()
+        plan, stats = {"rows": rows, "records": records}, {"ok": len(rows)}
+        with store.preview_holds(plan, stats, "holds"):
+            plan["holds"] = list(range(1, 205))
+            for item in records:
+                item["details"]["reason"] = "SYN bound"
+            rows.remove_numbers(set(plan["holds"]))
+            stats["ok"] = len(rows)
+            assert len(rows) == 2100 and records[0]["details"]["reason"] == "SYN bound"
+            alias = records[0]["details"]
+            assert digest() == before and list(path.parent.iterdir()) == [path]
+        assert digest() == before and len(rows) == stats["ok"] == 2304 and "holds" not in plan
+        assert store._con.execute("pragma journal_mode").fetchone()[0] == "off"
+        assert store._con.execute("pragma cache_spill").fetchone()[0] > 0
+        with pytest.raises(ValueError):
+            alias["reason"] = "SYN stale"
+        assert all(record["details"]["reason"] == "SYN before" for record in records)
+    finally:
+        store.close()
+
+
+def test_hold_budget_counts_the_larger_replacement_before_writing(database, monkeypatch):
+    store = import_staging.PlanStore()
+    try:
+        records = store.sequence("records")
+        original = {"record_no": 1, "disposition": "accepted", "details": {"reason": "SYN short"}}
+        replacement = "SYN " + hashlib.shake_128(b"synthetic replacement").hexdigest(4096)
+        limit = 1024
+        assert len(import_staging._encode_value(original)) < limit
+        assert len(import_staging._pack_value({"reason": replacement})) > limit
+        records.append(original)
+        monkeypatch.setattr(import_staging, "MEMORY_PAYLOAD_BYTES", limit)
+        plan = {"records": records}
+        with store.preview_holds(plan, {}, "holds"):
+            plan["holds"] = [1]
+            records[0]["details"]["reason"] = replacement
+        # Over budget: keep the bound preview. No rollback can make it look pristine.
+        assert plan["holds"] == [1]
+        assert records[0]["details"]["reason"] == replacement
+        assert store._con.execute("pragma journal_mode").fetchone()[0] == "off"
+    finally:
+        store.close()

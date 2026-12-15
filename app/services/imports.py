@@ -1323,7 +1323,8 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=()):
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
+                     preview_changes=None):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -1334,6 +1335,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
+            if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
+                preview_changes.enter_context(store.preview_holds(plan, stats, import_posting_overlap.HOLD))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources)
             if commit:
@@ -2335,7 +2338,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_BATCH] = batch
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
-        with db.transaction():
+        with db.transaction(), ExitStack() as preview_changes:
             if books:
                 books.verify_ready_case(cid)
             if cancelled.is_set():
@@ -2344,7 +2347,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _cid(cid)
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing)
+                ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing,
+                                 preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
                     _remember_history_admission(request, bound_plan)
@@ -2376,6 +2381,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if surface == "v1" and not is_pdf:
                 import_ready_evidence.remember_preview(import_id, result)
             if pure_stamp is not None:
+                preview_changes.close()  # Keep the bound response and request, then verify the pure plan again.
                 cache_session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
                 if import_preview_cache.retain(
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
