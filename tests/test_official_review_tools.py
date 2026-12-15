@@ -448,13 +448,18 @@ def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
 def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypatch):
     from app.services import official_review_gateway as gateway
 
+    # This clock value exposes rounding when a full allowance is added
+    # to the short deadline before subtracting the original allowance.
+    start = 707.998920273
+    monkeypatch.setattr(models, "monotonic", lambda: start)
     provider = OfficialReviewProvider({}, gate.Host(None), wire.CHAT)
     monkeypatch.setattr(provider, "_review", lambda *args, **kwargs: provider.deadline)
     call = lambda thinking: provider.review_counterparty(gate.PROMPT, {}, None, None, None, thinking=thinking)
     short = call(False)
+    assert short == start + models._SECONDS
     monkeypatch.setattr(gateway, "monotonic", lambda: short - 1)
-    assert call(True) == short + wire.THINKING_SECONDS - models._SECONDS
-    assert call(True) == short + wire.THINKING_SECONDS - models._SECONDS
+    assert call(True) == start + wire.THINKING_SECONDS
+    assert call(True) == start + wire.THINKING_SECONDS
     provider.deadline = short - 0.5
     assert call(True) == short - 0.5
     provider.deadline = short
