@@ -188,6 +188,98 @@ def test_a_new_preview_makes_the_old_answer_unreadable(client, make_case, models
         assert staged(client, case, second).json()["decisions"] == []
 
 
+@pytest.mark.parametrize("before,change", [(0, "case"), (1, "preview")])
+def test_first_answer_rechecks_the_question_after_connect(client, make_case, models, monkeypatch, before, change):
+    from app.services import desktop_model_trial as trial
+
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
+    connected, resume = threading.Event(), threading.Event()
+
+    class Paused(trial.HTTPConnection):
+        def connect(self):
+            super().connect()
+            if len(seen) == before and not connected.is_set():
+                connected.set()
+                assert resume.wait(10)
+
+    monkeypatch.setattr(trial, "HTTPConnection", Paused)
+    case = make_case()
+    try:
+        view = preview(client, case, NO_DIRECTION)
+        assert connected.wait(5)
+        if change == "case":
+            decision_queue.for_app(client.app).drop_case(case)
+        else:
+            client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview", json={
+                "mode": view["mode"], "mapping": {**view["mapping"], "direction": "标记"}}).raise_for_status()
+    finally:
+        resume.set()
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == before and attempts(case)["c3"][0] == "stale"
+    assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])
+    other = make_case("SYN next question")
+    preview(client, other, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == before + 2 and attempts(other)["c3"] == ("suggested", None)
+
+
+@pytest.mark.parametrize("domain", ["import", "trace"])
+def test_withdrawal_while_waiting_for_the_live_source_blocks_the_first_send(
+        client, make_case, models, monkeypatch, domain):
+    from app.services import desktop_model_trial as trial
+    from app.services.decisions import card_queue
+
+    seen, rule = models
+    case = make_case()
+    service = decision_queue.for_app(client.app)
+    connected, resume, checking = threading.Event(), threading.Event(), threading.Event()
+    worker = []
+
+    class Paused(trial.HTTPConnection):
+        def connect(self):
+            super().connect()
+            worker.append(threading.current_thread())
+            connected.set()
+            assert resume.wait(10)
+
+    live = import_queue._live
+
+    def validate(*args):
+        if threading.current_thread() in worker:
+            checking.set()
+        with db._lock:
+            return live(*args) if args else True
+
+    monkeypatch.setattr(trial, "HTTPConnection", Paused)
+    try:
+        if domain == "import":
+            monkeypatch.setattr(import_queue, "_live", validate)
+            preview(client, case, NO_DIRECTION)
+        else:
+            rule["answer"] = lambda *_: ("C7", .99)
+            card_queue._schedule(client.app, domain, "sample:7", None, "1", "syn", "SYN", {"row": 7}, "SYN",
+                                 {"C7": "SYN"}, {}, {}, {"case_id": case}, lambda _: "supported",
+                                 lambda _: pytest.fail("revoked card"), check_only=False,
+                                 review_owner=object(), validate=validate)
+        assert connected.wait(5)
+        with db._lock:
+            resume.set()
+            assert checking.wait(5)
+            # The original stays valid. Only the queue grant changes while the reader waits.
+            if domain == "import":
+                service.drop_case(case)
+            else:
+                service.close()
+    finally:
+        resume.set()
+    assert service.wait_idle(10)
+    assert not seen
+    assert db.q_raw("select 1 from model_attempts where case_id=? and outcome='stale'", [case])
+    assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+
+
 def test_the_mapping_cell_asks_again_first(client, make_case, models):
     seen, rule = models
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})

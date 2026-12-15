@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from typing import NamedTuple
 
+from ..desktop_model_trial import first_answers
 from . import gates
 from .queue import OVER_BUDGET, Decision
 
@@ -186,12 +187,8 @@ def material(field, columns):
 
 def answer(provider, asked, *, active=None):
     """Both first answers through the shared gate. The payload names the column when the gate passed."""
-    first = {}
-    for tag in gates.FIRST:
-        if active is not None and not active():
-            return "stale"
-        first[tag] = provider.single_choice(tag, asked.text, asked.question, asked.options)
-    if active is not None and not active():
+    first = first_answers(provider, asked.text, asked.question, asked.options, active)
+    if first is None:
         return "stale"
     gate = gates.first_agreement(first, threshold=THRESHOLD, abstain=(ABSTAIN,))
     payload = None

@@ -402,7 +402,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     shapes = {}
 
     def active():
-        return not service._cancelled_now(item) and _live(case_id, import_id, revision)
+        # Recheck cancellation after waiting for the current preview revision.
+        return (not service._cancelled_now(item) and _live(case_id, import_id, revision)
+                and not service._cancelled_now(item))
 
     def answered(provider, evidence):
         decision = import_columns.answer(provider, asked, active=active)

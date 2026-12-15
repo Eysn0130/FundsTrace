@@ -36,6 +36,51 @@ def test_single_choice_returns_the_option_and_the_servers_confidence(monkeypatch
         "type": "choice", "instructions": "哪一列是本方账号？", "criteria": OPTIONS}}}
 
 
+@pytest.mark.parametrize("stop", ["revoked", "deadline"])
+def test_card_first_answer_rechecks_grant_and_time_before_sending(monkeypatch, stop):
+    from app.services.decisions import card_queue
+    from test_decisions_runtime import serve
+
+    seen, answers, connected, verified = [], {}, [], []
+    server = serve(answers, seen)
+    answers[server.server_port] = ("C5", .9)
+    provider = trial._LoopbackProvider(dict.fromkeys(gates.FIRST, ("127.0.0.1", server.server_port)))
+
+    class Connected(trial.HTTPConnection):
+        def connect(self):
+            super().connect()
+            connected.append(self)
+
+    def active():
+        if connected:
+            if stop == "revoked":
+                return False
+            provider.deadline = 0  # Time spent checking the card consumes this same lease.
+        return True
+
+    def ask(check):
+        return card_queue._answer(provider, "SYN", "q", OPTIONS, "a" * 64, {}, {}, {}, check,
+                                  lambda code: verified.append(code) or "supported", (.75, None))
+
+    monkeypatch.setattr(trial, "HTTPConnection", Connected)
+    try:
+        if stop == "revoked":
+            assert ask(active) == "stale"
+        else:
+            with pytest.raises(ProviderError, match="model deadline reached"):
+                ask(active)
+        assert len(connected) == 1 and connected[0].sock is None and not seen and not verified
+        if stop == "revoked":
+            # A direct trial call on the same provider cannot inherit the cancelled question.
+            assert provider.single_choice("d1-2b", "SYN direct", "q", OPTIONS) == Choice("C5", .9)
+            assert ask(lambda: True).gate.passed
+            assert [body["state"] for _, _, body in seen] == ["SYN direct", "SYN", "SYN"]
+            assert verified == ["C5"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.mark.parametrize("confidence", [None, "0.9", True, math.nan, math.inf, -0.01, 1.01, [0.9]])
 def test_missing_or_malformed_confidence_is_none(monkeypatch, confidence):
     answer = {"choice": "C3"} if confidence is None else {"choice": "C3", "confidence": confidence}

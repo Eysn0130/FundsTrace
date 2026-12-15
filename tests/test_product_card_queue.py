@@ -152,6 +152,28 @@ def _test_card(client, cid, anchor, target, token=None, *, check_only=False, pro
     return check, token, owner.revision
 
 
+def test_revocation_during_proof_cannot_settle_the_next_card(client, make_case, local):
+    cid, runtime = make_case(), local()
+    live = True
+
+    def expired(_choice):
+        nonlocal live
+        live = False
+        return "insufficient"
+
+    def enqueue(verify):
+        return card_queue._schedule(
+            client.app, "trace", "sample:7", None, "1", "syn", TEST_POLICY, {"row": 7}, "SYN",
+            {"C7": "SYN"}, {}, {}, {"case_id": cid}, verify, lambda code: runtime.published.append(code) or True,
+            check_only=False, review_owner=object(), validate=lambda: live)
+
+    assert enqueue(expired)["state"] == "pending"
+    assert _settled(client, cid, "trace")["outcome"] == "stale" and not runtime.published
+    live = True
+    assert enqueue(lambda _: "supported")["state"] == "pending"
+    assert _settled(client, cid, "trace")["outcome"] == "adopted" and runtime.published == ["C7"]
+
+
 def test_synthetic_choice_verifies_only_the_original_field(client, make_case, local):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()

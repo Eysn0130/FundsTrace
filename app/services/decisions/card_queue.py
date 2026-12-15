@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from ... import db, mirror_pairs
 from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
+from ..desktop_model_trial import first_answers
 from . import evidence_pair, gates, investigate, queue, registry, review
 
 # A routing threshold alone never grants permission to publish. Entries are
@@ -25,12 +26,8 @@ def _json(value):
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, calibration=None):
-    first = {}
-    for tag in gates.FIRST:
-        if not active():
-            return "stale"
-        first[tag] = provider.single_choice(tag, text, question, options)
-    if not active():
+    first = first_answers(provider, text, question, options, active)
+    if first is None:
         return "stale"
     threshold, reviewed = calibration or (_THRESHOLD, None)
     gate = gates.first_agreement(first, threshold=threshold, abstain=(_ABSTAIN,))
@@ -106,10 +103,16 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     def answer(provider, snapshot):
         if len(text) + len(_json(options)) > MAX_CARD_CHARS:
             return queue.OVER_BUDGET
+
+        def active():
+            # The queue can revoke this item while the card waits for the case lock.
+            return not service._cancelled_now(item) and evidence() == snapshot and not service._cancelled_now(item)
+
         try:
-            return _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
-                           lambda: not service._cancelled_now(item) and evidence() == snapshot,
-                           verify, calibration)
+            decision = _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
+                               active, verify, calibration)
+            # A revoked reread can look like missing proof. It cannot settle a reopened card.
+            return decision if active() else "stale"
         except (ServiceError, HTTPException) as exc:
             if getattr(exc, "status_code", getattr(exc, "status", None)) in (404, 409):
                 return "stale"
