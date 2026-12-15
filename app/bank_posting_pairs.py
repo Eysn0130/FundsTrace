@@ -480,6 +480,42 @@ def _has_opposite_candidate(rows):
     return False
 
 
+@contextmanager
+def _effective_pages(case_id, ids):
+    """Do not rebuild the full cancellation and account views for every page."""
+    if len(ids) <= 4096 or not getattr(db._transaction_state, "depth", 0):
+        yield "effective_flows"
+        return
+    # DuckDB keeps dropped table blocks until the outer commit. Budget the
+    # measured retained blocks too: identity, events and a reread can each
+    # need a different projection. Prefer the original page queries under
+    # pressure (256 bytes per selected row, one eighth of the engine limit).
+    con = db.con()
+    retained = con.execute("""select coalesce(sum(memory_usage_bytes),0)
+        from duckdb_memory() where tag='IN_MEMORY_TABLE'""").fetchone()[0]
+    if retained + len(ids) * 256 > db.memory_bytes(db._limit_text(con)) // 8:
+        yield "effective_flows"
+        return
+    # Only the caller's write transaction may create a temporary projection.
+    # Each reading has its own lifetime: a later identity pass in the very same
+    # transaction can change the accounts. On failure the nested transaction
+    # marks the outer one rollback-only, including the temporary table.
+    with db.transaction() as con:
+        # The bounds may span unrelated rows. Keep both native parameter
+        # batches and the materialized result limited to the requested IDs.
+        con.execute("create temp table bank_effective_ids (id bigint)")
+        for start in range(0, len(ids), 4096):
+            con.execute("insert into temp.bank_effective_ids select unnest(?::bigint[])", [ids[start:start + 4096]])
+        con.execute("""create temp table bank_effective_rows as
+            select case_id,id,payer_account,payee_account,self_account,
+                   currency,amount,trade_time,trade_time_utc from effective_flows
+            where case_id=? and id between ?::bigint and ?::bigint
+              and id in (select id from temp.bank_effective_ids)""", [case_id, ids[0], ids[-1]])
+        con.execute("drop table temp.bank_effective_ids")
+        yield "temp.bank_effective_rows"
+        con.execute("drop table temp.bank_effective_rows")
+
+
 def _projection_inputs(case_id, candidates, books):
     ids = sorted({int(row["flow_id"]) for row in candidates if row["flow_id"] is not None})
     source_rows = {}
@@ -513,11 +549,11 @@ def _projection_inputs(case_id, candidates, books):
                         row, source.get("balance") if record is not None else None)
     del source_rows, book_ids
     effective = {}
-    with db.read_lock():
+    with db.read_lock(), _effective_pages(case_id, ids) as relation:
         for start in range(0, len(ids), 4096):
             page = ids[start:start + 4096]
-            with db.raw_rows("""select id,payer_account,payee_account,self_account,
-                currency,amount,trade_time,trade_time_utc from effective_flows
+            with db.raw_rows(f"""select id,payer_account,payee_account,self_account,
+                currency,amount,trade_time,trade_time_utc from {relation}
                 where case_id=? and id in (select unnest(?::bigint[]))
                   and id between ?::bigint and ?::bigint""", [case_id, page, page[0], page[-1]]) as raw:
                 for row in raw:

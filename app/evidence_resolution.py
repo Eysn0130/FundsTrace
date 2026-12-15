@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 import glob
 import hashlib
 from itertools import islice
@@ -628,6 +629,7 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
     explicit_accounts, source_conflicts = set(), 0
+    has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
         if data["role"] == "account":
@@ -635,8 +637,11 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
-            explicit_accounts.update((item["bank"], item["account"]) for item in data["endpoints"].values()
-                                     if item["bank"] and item["account"] and item["identifier_type"] == "account")
+            for item in data["endpoints"].values():
+                if item["bank"] and item["account"] and item["identifier_type"] == "account":
+                    explicit_accounts.add((item["bank"], item["account"]))
+                elif not item["account"] and item["card"] and flow_id is not None and data.get("_source_scope"):
+                    has_scoped_card = True
     for scope, item in declarations:
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         if item["account"] and item["card"] and len(possible) == 1 and not item.get("_source_scope_conflict"):
@@ -670,6 +675,9 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
         for parent in values:
             children_by_parent[bank, parent].add(child)
     entities = {}
+    # A ledger recurs as both self and one side of many observations. Cache
+    # only within this replay: the mutable targets belong to these declarations.
+    @lru_cache(maxsize=128)
     def entity(bank, kind, number):
         if not number:
             raise ValueError("empty typed entity identifier")
@@ -707,9 +715,10 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     endpoint_count = 0
     # Read proven scoped role bindings before weaker duplicate observations.
     # Otherwise weak-card + explicit-account may create an irreversible source
-    # conflict before their retained scoped declaration arrives. Replay twice
-    # instead of keeping a flow-sized Python cache or guessing out of conflicts.
-    for scoped_first in ((True, False) if collect_endpoints else (False,)):
+    # conflict before their retained scoped declaration arrives. Only a missing
+    # account and a unique, equal card target can ever take that priority.
+    can_bind_equal = has_scoped_card and any(targets == {card} for (_, card), targets in scoped_card_targets.items())
+    for scoped_first in ((True, False) if collect_endpoints and can_bind_equal else (False,)):
         for source_id, position, flow_id, data in evidence:
             if flow_id is None or data["role"] != "transaction":
                 continue
@@ -745,7 +754,7 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
                 scoped_equal = False
                 if not number:
                     targets = card_targets.get((bank, card), set())
-                    context = _scoped_relation_context(data, bank)
+                    context = _scoped_relation_context(data, bank) if can_bind_equal else None
                     scoped_targets = scoped_card_targets.get((context, card), set()) if context is not None else set()
                     # Text equality has no identity authority. Only a native,
                     # manifest-bound typed declaration in this exact source scope
@@ -820,11 +829,11 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     del projections
     if collect_endpoints:
         for projection in endpoints:
+            conflicts += projection["state"] == "conflict"
+            unresolved += projection["state"] != "resolved"
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-        conflicts += sum(item["state"] == "conflict" for item in endpoints)
-        unresolved = sum(item["state"] != "resolved" for item in endpoints)
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         target["reliable_cards"] = sorted(target["reliable_cards"])

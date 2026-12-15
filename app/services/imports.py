@@ -656,6 +656,15 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
         raise _invalid_file() from None
 
 
+def _matching_member_digests(case_id, plan):
+    # Physical history requires the same member bytes. A standalone CSV may
+    # also support an archive member under a different path, and some readers
+    # retain links without an active operation. Leave those decisions to them.
+    digests = sorted({member["sha256"] for member in plan["members"]})
+    return [row[0] for row in db.con().execute("""select distinct sha256 from import_members
+        where case_id=? and sha256 in (select unnest(?::varchar[]))""", [case_id, digests]).fetchall()]
+
+
 def _bind_feedback_plan(case_id, parsed, excluded=()):
     """Prevent changed auxiliary identity from adding the same physical money.
 
@@ -668,6 +677,9 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     if (case_id is None or plan is None
             or not (rows or plan.get("cancelled_rows"))):
         return
+    matched = _matching_member_digests(case_id, plan)
+    if not matched:
+        return matched
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
     transaction_members = [(member["member_path"], member["sha256"])
                            for member in plan["members"] if member["role"] == "transaction"]
@@ -711,7 +723,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     # under a different auxiliary identity and evade its effective exclusion.
     legacy_guard = plan["profile"] == feedback_import.IDENTITY_PROFILE
     if legacy_guard and not prior_cancellation_members:
-        return
+        return matched
     records = {record["record_no"]: record for record in plan["records"]}
     changed = False
     conflicting_originals = []
@@ -746,7 +758,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
         else:
             kept.append(row)
     if not changed:
-        return
+        return matched
     rows[:] = kept  # The parsed tuple and plan deliberately share this list.
     if plan["profile"] in feedback_import.CANCELLATION_PROFILES:
         feedback_import.refresh_stats(plan)
@@ -755,7 +767,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
         stats["bad_examples"] = [{"row": f"包内记录 {record['record_no']}", "source_row": record["record_no"],
                                   "reason": record["reason_code"]}
                                  for record in plan["records"] if record["disposition"] in ("review", "unresolved")][:3]
-        return
+        return matched
     counts, reasons, totals, directions = {}, {}, {}, {}
     for record in plan["records"]:
         disposition, reason = record["disposition"], record["reason_code"]
@@ -786,6 +798,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     stats["bad_examples"] = [{"row": f"包内记录 {record['record_no']}", "source_row": record["record_no"],
                               "reason": record["reason_code"]}
                              for record in plan["records"] if record["disposition"] in ("review", "unresolved")][:3]
+    return matched
 
 
 def _note_history_admission(plan, numbers, basis, rows=(), records=None):
@@ -1292,7 +1305,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
         return
     store = plan.get("_plan_store") if plan is not None else None
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
-        _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
+        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
         if (case_id is not None and plan is not None
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
@@ -1333,7 +1346,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 previous=details.get("reason","")
                 if note not in previous:
                     details["reason"]=(previous+" "+note).strip()
-
+        return matched
 
 
 def _legacy_table_ready_session(profile, session):
@@ -1365,30 +1378,33 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
     """
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("table_plan")
-    if case_id is not None:
-        if plan is not None:
-            if links := evidence_resolution.trial_occurrence_links(case_id, plan):
-                plan["_trial_occurrence_links"] = links
-            else:
-                plan.pop("_trial_occurrence_links", None)
-        evidence_resolution.reject_historical_overlap(case_id, plan)
-    if case_id is not None and plan is not None:
-        # A row an earlier structure reading registered differently names
-        # its own remedy (withdraw the old source), ahead of the generic hold.
-        _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
-        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
-        _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
-        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
-    if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:
+    if case_id is None or plan is None:
+        return None
+    if links := evidence_resolution.trial_occurrence_links(case_id, plan):
+        plan["_trial_occurrence_links"] = links
+    else:
+        plan.pop("_trial_occurrence_links", None)
+    evidence_resolution.reject_historical_overlap(case_id, plan)
+    # Check again in the commit transaction. Only the same-original checks
+    # below can be skipped; the caller still compares cross-file postings.
+    matched = _matching_member_digests(case_id, plan)
+    if not matched:
+        return matched
+    # A row an earlier structure reading registered differently names
+    # its own remedy (withdraw the old source), ahead of the generic hold.
+    _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
+    _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+    _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
+    _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+    if plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats, excluded_sources)
-        return
-    if (case_id is None or plan is None or plan["profile"] not in table_archive.CANCELLATION_PROFILES
-            or not plan.get("cancelled_rows")):
-        return
+        return matched
+    if plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
+        return matched
     from app import table_cancellations
     if (plan["profile"] in table_import.AUXILIARY_SCOPE_PROFILES or plan["profile"] in (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE)):
         _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded_sources)
-        return
+        return matched
     from app.import_staging import record_map
     records = record_map(plan)
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
@@ -1430,6 +1446,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         table_cancellations.revoke_pairs(plan, conflicting, reason="cancellation_historical_conflict")
         stats.clear()
         stats.update(plan["stats"])
+    return matched
 
 
 def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
@@ -3420,10 +3437,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if profile in table_import.VERIFIED_REFERENCE_PROFILES and _reference_history_conflicts(
                     session, verified=_REFERENCE_COLUMNS_TRIAL in request):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
-            _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
+            feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
             from .import_posting_overlap import HOLD
-            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()), commit=True,
-                             excluded_sources=replaced_sources)
+            table_digests = _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
+                                             commit=True, excluded_sources=replaced_sources)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -3511,6 +3528,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
+                                           occurrence_digests=feedback_digests if plan is not None else table_digests,
                                            posting_keys=overlap_keys, posting_links=overlap_links,
                                            reading_links=reading_links,
                                            trial_occurrence_links=(table_plan or {}).get("_trial_occurrence_links"),
@@ -4421,10 +4439,23 @@ def source_metadata(case_id, source_id):
                 "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
 
 
+@contextlib.contextmanager
+def _withdrawal(case_id):
+    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
+    from . import upgrade_reread
+    if getattr(db._transaction_state, "depth", 0):
+        with db.transaction():
+            yield _cid(case_id)
+        return
+    with db.memory_headroom("import") as limit:
+        cid = _cid(case_id)
+        with db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)):
+            yield cid
+
+
 def withdraw_source(case_id, source_id, expected_batch_id):
     _report_committed()
-    with db.transaction():
-        cid = _cid(case_id)
+    with _withdrawal(case_id) as cid:
         original = _registered_original(cid, source_id)
         batch_id = original["active_batch_id"]
         if batch_id is None or str(batch_id) != expected_batch_id:
@@ -4440,8 +4471,8 @@ def withdraw_batch(case_id, batch_id):
     # As the v1 withdrawal: a lost completion report is published first, so
     # the withdrawal reads every committed session as the import left it.
     _report_committed()
-    with db.transaction():
-        withdrawn = _withdraw_batch(_cid(case_id), batch_id)
+    with _withdrawal(case_id) as cid:
+        withdrawn = _withdraw_batch(cid, batch_id)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 

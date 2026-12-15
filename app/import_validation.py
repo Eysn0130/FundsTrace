@@ -270,11 +270,14 @@ def verify_table_write(case_id, source_id, profile, manifest, money_only=None):
     """
     from .importer import money_facts
     money_only = money_only or {}
+    # Import transactions build the right side of the join. Keep only this
+    # source's narrow links there, including any with a missing target.
     cursor = db.con().execute(f"""
         select s.source_row,s.disposition,{','.join('f.' + name for name in _STORED_FIELDS)}
-        from flow_sources s left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-        where s.case_id=? and s.source_id=?
-        """, [case_id, source_id])
+        from (select * from flows where case_id=?) f
+        right join (select case_id,source_row,disposition,flow_id from flow_sources
+                    where case_id=? and source_id=?) s on f.case_id=s.case_id and f.id=s.flow_id
+        """, [case_id, case_id, source_id])
     while batch := cursor.fetchmany(1024):
         for position, disposition, *values in batch:
             expected = manifest.pop(position, None)

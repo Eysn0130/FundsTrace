@@ -331,3 +331,42 @@ def test_trace_memory_failure_is_not_hidden_by_a_secondary_transaction_error(
     assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
     upgrade_reread.wait_idle(30)
     assert status(client, cid)["state"] == "current"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_withdrawal_borrows_the_import_budget_and_restores_on_failure_and_success(
+        client, database, make_case, monkeypatch, machine, legacy):
+    from app.services import imports
+
+    cid = make_case("SYN withdrawal")
+    source = load(client, cid, HEADER + ROWS)
+    batch = db.q_raw("select batch_id from import_source_operations where source_id=?", [source])[0]["batch_id"]
+    before = _kept(cid)
+    original = imports._withdraw_batch
+
+    def withdraw():
+        if legacy:
+            return imports.withdraw_batch(cid, batch)
+        return imports.withdraw_source(cid, source, str(batch))
+
+    def failing(*args, **kwargs):
+        assert _limit() == "4.0 GiB"
+        original(*args, **kwargs)
+        raise RuntimeError("SYN interruption")
+
+    with monkeypatch.context() as attempted:
+        attempted.setattr(imports, "_withdraw_batch", failing)
+        with pytest.raises(RuntimeError, match="SYN interruption"):
+            withdraw()
+    assert _limit() == "1.0 GiB" and _kept(cid) == before
+    withdraw()
+    assert _limit() == "1.0 GiB" and not db.q_raw("select 1 from flows where case_id=?", [cid])
+
+
+def test_nested_withdrawal_failed_case_check_marks_outer_transaction_rollback_only(database):
+    from app.services import imports
+    from app.services.cases import ServiceError
+
+    with pytest.raises(db.TransactionRollbackError), db.transaction():
+        with pytest.raises(ServiceError, match="案件不存在"):
+            imports.withdraw_batch(2147483648, 1)

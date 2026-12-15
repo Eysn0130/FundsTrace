@@ -4322,3 +4322,70 @@ def test_proof_row_mapping_keeps_fields_objects_alias_updates_and_no_source_dict
     reference = weakref.ref(original)
     del original
     assert reference() is None
+
+
+def test_write_projects_effective_ledger_once_per_reading_and_releases_it(database, make_case, monkeypatch):
+    cid, _, books, valid, _ = raw_page_case(database, make_case)
+    candidates = next(iter(books.values()))
+    original = database.raw_rows
+    reads = []
+
+    @contextmanager
+    def observe(query, params=None):
+        if query.lstrip().startswith('select id,payer_account,'):
+            reads.append(query)
+            if 'from temp.bank_effective_rows' in query:
+                # The requested IDs straddle unrelated rows, including a
+                # candidate from another case. Never stage that whole range.
+                staged = database.q_raw('select id from temp.bank_effective_rows')
+                assert {row['id'] for row in staged} == set(valid)
+        with original(query, params) as rows:
+            yield rows
+
+    monkeypatch.setattr(database, 'raw_rows', observe)
+    with database.import_transaction() as con:
+        effective, _ = pairs._projection_inputs(cid, candidates, books)
+        assert set(effective) == set(map(str, valid))
+        assert len(reads) == 2
+        assert all('from effective_flows' not in sql for sql in reads)
+        assert not con.execute("select 1 from duckdb_tables() where temporary and table_name like 'bank_effective_%'").fetchall()
+        con.execute("update flows set amount=42.50 where case_id=? and id=1000", [cid])
+        again, _ = pairs._projection_inputs(cid, candidates, books)
+        assert again['1000']['amount'] == Decimal('42.50')
+    # Writes get a private projection. A read-only snapshot uses its own view.
+    reads.clear()
+    with database.read_snapshot():
+        result, _ = pairs._projection_inputs(cid, candidates, books)
+    assert exact_value(result) == exact_value(again)
+    assert len(reads) == 2 and all('from effective_flows' in sql for sql in reads)
+
+
+def test_failed_effective_page_leaves_no_temporary_projection(database, make_case, monkeypatch):
+    cid, _, books, _, _ = raw_page_case(database, make_case)
+    original = database.raw_rows
+
+    @contextmanager
+    def fail(query, params=None):
+        if query.lstrip().startswith('select id,payer_account,'):
+            raise RuntimeError("SYN page failure")
+        with original(query, params) as rows:
+            yield rows
+
+    monkeypatch.setattr(database, 'raw_rows', fail)
+    with pytest.raises(RuntimeError, match='SYN page failure'), database.import_transaction():
+        pairs._projection_inputs(cid, next(iter(books.values())), books)
+    assert not database.q_raw("select 1 from duckdb_tables() where temporary and table_name like 'bank_effective_%'")
+
+
+def test_dropped_projection_still_counts_against_the_outer_transaction_budget(database, make_case, monkeypatch):
+    cid, _, books, valid, wanted = raw_page_case(database, make_case)
+    with database.import_transaction() as con:
+        monkeypatch.setattr(database, '_limit_text', lambda _con: '64.0 MiB')
+        with pairs._effective_pages(cid, wanted) as relation:
+            assert relation == 'temp.bank_effective_rows'
+        con.execute('create temp table previous_pass as select repeat(i::varchar, 20) s from range(120000) a(i)')
+        con.execute('drop table previous_pass')
+        with pairs._effective_pages(cid, wanted) as relation:
+            assert relation == 'effective_flows'
+        effective, _ = pairs._projection_inputs(cid, next(iter(books.values())), books)
+        assert set(effective) == set(map(str, valid))

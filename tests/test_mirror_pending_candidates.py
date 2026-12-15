@@ -6,6 +6,7 @@ order by trade_time and id must stay what the one-query reading gave.
 Every row is synthetic (SYN-).
 """
 from decimal import Decimal
+from unittest.mock import Mock
 
 from app import db, mirror_pairs
 from test_cross_source_support import register
@@ -56,3 +57,28 @@ def test_the_candidates_of_two_own_ledgers_are_read_as_before(client, make_case)
     with db.transaction():
         assert [row["id"] for row in mirror_pairs._pending_candidates(int(cid), {rows[0]["id"]})] == [
             row["id"] for row in rows[1:]]
+
+
+def test_crossing_proofs_reopen_both_pairs_without_rereading_the_books(client, make_case, monkeypatch):
+    from test_mirror_second_review import A, B, Z, book, row, state
+
+    cid = make_case("SYN two windows, one ledger read")
+    # The 102 receipt is within 120 seconds of its payment. The 101 receipt
+    # comes later for an earlier payment. Both ledgers balance, but the
+    # crossing proofs put all four records back into one question.
+    rows = [row("2041-03-01 09:00:00", A, Z, "借", 1, 1000),
+            row("2041-03-02 10:00:00.100", A, B, "借", 43, 957, "SYN-101"),
+            row("2041-03-02 10:00:40.200", A, B, "借", 43, 914, "SYN-102"),
+            row("2041-03-03 09:00:00", A, Z, "贷", 1, 915),
+            row("2041-03-01 09:00:00", B, Z, "贷", 1, 500),
+            row("2041-03-02 10:02:01", B, A, "贷", 43, 543, "SYN-102"),
+            row("2041-03-02 10:02:41", B, A, "贷", 43, 586, "SYN-101"),
+            row("2041-03-03 09:00:00", B, Z, "贷", 1, 587)]
+    with monkeypatch.context() as observed:
+        for name in ("_pending", "_pending_candidates", "_coverage", "_reversals"):
+            observed.setattr(mirror_pairs, name, Mock(wraps=getattr(mirror_pairs, name)))
+        register(client, cid, book("SYN-crossing.csv", rows))
+        assert [len(call.args[1]) for call in mirror_pairs._pending.call_args_list] == [2, 0]
+        assert (mirror_pairs._pending_candidates.call_count, mirror_pairs._coverage.call_count,
+                mirror_pairs._reversals.call_count) == (1, 1, 1)
+    assert state(client, cid) == (8, "176.00", 1)

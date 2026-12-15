@@ -4,11 +4,43 @@ import json
 from pathlib import Path
 import weakref
 
+import pytest
+
 from app import evidence_resolution as e
 from app import import_staging
 from app import feedback_import
 from test_folder_evidence import accepted, account, complete, preview, table, transaction
 from test_import_chunk_transactions import snapshot
+from test_scoped_equal_card_account import CARD, members, observed_own
+
+
+@pytest.mark.parametrize("numbers,explicit,kind,passes", [
+    ((), False, "card", 2),
+    (("SYN-ACCOUNT",), False, "account", 2),
+    ((CARD, "SYN-OTHER"), False, "card", 2),
+    ((CARD,), True, "account", 2),
+    ((CARD,), False, "account", 3),
+])
+def test_public_replay_prioritizes_only_missing_scoped_equal_accounts(
+        client, make_case, monkeypatch, numbers, explicit, kind, passes):
+    cid = make_case("Synthetic scoped replay")
+    iterate = e._ContextualEvidence.__iter__
+    replays = []
+
+    def observed(self):
+        if isinstance(self.evidence, e._CaseEvidence):
+            replays.append(self.evidence.case_id)
+        return iterate(self)
+
+    monkeypatch.setattr(e._ContextualEvidence, "__iter__", observed)
+    accounts = [account(number=number, card=CARD) for number in numbers]
+    supplied = members(include_accounts=bool(accounts), account_rows=accounts)
+    if explicit:
+        supplied[0] = (supplied[0][0], table("transaction", [transaction(**{"交易账号": CARD, "交易卡号": CARD})]))
+    accepted(client, cid, supplied, scope_bank=None)
+    row, own = observed_own(client, cid)
+    assert own["kind"] == kind and row["payer_account"] == row["self_account"] == own["entity_id"]
+    assert replays == [cid] * passes
 
 
 def test_pure_replay_streams_ordered_endpoints_and_identical_json(database, monkeypatch):
@@ -22,8 +54,23 @@ def test_pure_replay_streams_ordered_endpoints_and_identical_json(database, monk
         value = e.feedback_evidence(raw, row, context)
         evidence.append(("synthetic-scope", number, flow_id, e.validate_evidence(value)))
     expected = e._compute(copy.deepcopy(evidence))
+    entity_id, iterate = e._entity_id, e._EndpointRows.__iter__
+    lookups, scans = [], []
+
+    def observed_id(*key):
+        lookups.append(key)
+        return entity_id(*key)
+
+    def observed_stream(self):
+        scans.append(len(self))
+        return iterate(self)
+
+    monkeypatch.setattr(e, "_entity_id", observed_id)
+    monkeypatch.setattr(e._EndpointRows, "__iter__", observed_stream)
     with e._ResolutionStaging() as staging:
         entities, endpoints, conflicts, unresolved = e._compute(copy.deepcopy(evidence), staging=staging)
+        assert scans == [12]  # Count and collect reliable cards together before hashing or writing.
+        assert len(lookups) == len(entities)
         assert list.__len__(endpoints) == 0 and len(endpoints) == 12
         assert (entities, list(endpoints), conflicts, unresolved) == expected
         value = [entities, endpoints, conflicts, unresolved]

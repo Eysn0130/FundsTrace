@@ -1750,9 +1750,8 @@ def _sweep(union, payers, payees, dated, widen):
         active[side][:] = [entry for entry in active[side] if entry[0] >= low] + [(end, flow_id)]
 
 
-def _world(case_id, books):
+def _world(case_id, books, paired):
     """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
-    _, paired = _reversals(case_id)
     rows = _two_ledger_rows(case_id, books, cross_basis=True)
     return [row for row in rows if row["id"] not in paired]
 
@@ -2005,9 +2004,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         if withheld is not None:
             withheld.update(row["cls"] for row in rows)
     classes = classes or _Classes(case_id)
-    reversals, _ = _reversals(case_id)
+    reversals, paired = classes.reversals
     key = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
-    rows = [row for row in classes.distinct(_world(case_id, classes.books), key) if row["cls"] not in held]
+    rows = [row for row in classes.distinct(_world(case_id, classes.books, paired), key) if row["cls"] not in held]
     if not rows:
         return []
     dated = _precision(case_id, rows)
@@ -2428,7 +2427,7 @@ def _keeping(found, classes):
     return result
 
 
-def _pending_candidates(case_id, used, books=None):
+def _pending_candidates(case_id, used, classes=None):
     """Opposite own-ledger records of one key left unfolded by the rules.
 
     A record whose counterparty has no own ledger in the case (a card number,
@@ -2448,8 +2447,9 @@ def _pending_candidates(case_id, used, books=None):
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
     # reading every flow whole held about 1 GiB). Both reads see one transaction.
     with nullcontext() if db.in_read_snapshot() else db.transaction():
-        source, params = mirror_relations.comparison_source(
-            _Classes(case_id).books if books is None else books)
+        classes = classes or _Classes(case_id)
+        source, params = mirror_relations.comparison_source(classes.books)
+        reversals, paired = classes.reversals
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
                     raw_payer_account,raw_payee_account,payer_name,payee_name
@@ -2537,7 +2537,6 @@ def _pending_candidates(case_id, used, books=None):
                    ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"])
     # Both records of a proven reversal pair are no candidates; any other marked record waits for
     # judgment and never folds by rule (_reversals).
-    reversals, paired = _reversals(case_id)
     for row in rows:
         row["reversal"] = row["id"] in reversals
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
@@ -3271,7 +3270,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     qualified by the three-day rule before checking their balance chains."""
     classes = classes or _Classes(case_id)
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
-    every = classes.distinct(_pending_candidates(case_id, set(), classes.books), _pending_key)
+    every = classes.pending_rows
     rows = [row for row in every if row["cls"] not in used]
     apart = classes.expand(apart)
     if not rows:
@@ -3294,16 +3293,15 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     for row in rows:
         row["_order"] = keys.get(row["id"], ())
     rules = _Rules((), apart)
-    coverage = _coverage(case_id, {row[side] for row in rows if row["id"] in dated for side in ("payer_account", "payee_account")})
+    buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
+    coverage = classes.pending_coverage if buckets else {}
 
     def boundary(row):
         """A date-only record on the first or last day of either ledger's coverage."""
         return row["id"] in dated and any(row["trade_time"].date() in coverage.get(account, ())
                                           for account in (row["payer_account"], row["payee_account"]))
 
-    buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
-    spans = _coverage(case_id, {row["self_account"] for sides in buckets for row in (*sides[0], *sides[1])})
-    pairs = _three_day(buckets, rules, boundary, spans)
+    pairs = _three_day(buckets, rules, boundary, coverage)
     # A payment the 120-second or same-day rule withheld (unequal counts, or a large day it could not list)
     # still competes here but never folds: the reason it waits holds across days too (item 5).
     pairs = [(payer, payee) for payer, payee in pairs if payer["cls"] not in withheld and payee["cls"] not in withheld]
@@ -3646,6 +3644,23 @@ class _Classes:
     @cached_property
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
+
+    @cached_property
+    def reversals(self):
+        return _reversals(self.case_id)
+
+    @cached_property
+    def pending_rows(self):
+        # One rebuild can reopen disputed pairs. Only the candidate records
+        # are fixed; each pass selects its own rows and recomputes their order.
+        return self.distinct(_pending_candidates(self.case_id, set(), self), _pending_key)
+
+    @cached_property
+    def pending_coverage(self):
+        # Each own ledger is one of the two endpoints. Include both ends
+        # even for records the first pass holds out of a date-only check.
+        return _coverage(self.case_id, {row[side] for row in self.pending_rows
+                                       for side in ("payer_account", "payee_account")})
 
     @cached_property
     @db.read_lock()
@@ -4080,10 +4095,11 @@ def rebuild(case_id):
             group["facts"]["reciprocal_balance_gaps"] = True
             group["score"] = 50
     groups += locked
-    sources = _sources(case_id, {member for group in groups for member in group["members"]})
     # Until judged, a possible same transfer stays as the records show it
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
+    del classes, serials
+    sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
