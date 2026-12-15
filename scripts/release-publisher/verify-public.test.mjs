@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { get as httpsGet } from 'node:https';
 import { PassThrough } from 'node:stream';
-import { fetchPublicNative, resolvePublicAddresses, verifyPublic } from './verify-public.mjs';
+import { fetchPublicDoH, fetchPublicNative, resolvePublicAddresses, verifyPublic } from './verify-public.mjs';
 
 const githubUrl = 'https://api.github.com/repos/Eysn0130/FundsTrace/releases/latest';
 const siteUrl = 'https://analytix.top/fundstrace/latest.yml?verify=12345';
@@ -182,9 +182,9 @@ test('a failed fetch changes transport to native system DNS then DoH within thre
 const dnsDocument = hostname => ({ Status: 0, TC: false, CD: false, AD: false,
   Question: [{ name: `${hostname}.`, type: 1 }],
   Answer: [{ name: hostname, type: 5, data: 'cdn.example.' },
-    { name: 'cdn.example.', type: 1, data: '192.0.2.10' },
-    { name: 'cdn.example.', type: 1, data: '192.0.2.11' },
-    { name: 'cdn.example.', type: 1, data: '192.0.2.10' }] });
+    { name: 'cdn.example.', type: 1, data: '8.8.8.8' },
+    { name: 'cdn.example.', type: 1, data: '1.1.1.1' },
+    { name: 'cdn.example.', type: 1, data: '8.8.8.8' }] });
 const loopbackResolver = async () => [{ address: '127.0.0.1', family: 4 }];
 
 test('fixed DoH requests preserve DNSSEC, suppress client subnet disclosure and deduplicate A addresses', async () => {
@@ -198,7 +198,7 @@ test('fixed DoH requests preserve DNSSEC, suppress client subnet disclosure and 
         headers: { Accept: 'application/json', 'User-Agent': 'FundsTrace-public-verifier' } });
       return json(dnsDocument(hostname));
     } });
-    assert.deepEqual(addresses, [{ address: '192.0.2.10', family: 4 }, { address: '192.0.2.11', family: 4 }]);
+    assert.deepEqual(addresses, [{ address: '8.8.8.8', family: 4 }, { address: '1.1.1.1', family: 4 }]);
   }
 });
 
@@ -214,7 +214,12 @@ test('DoH rejects foreign hosts, transport errors and incomplete or invalid DNS 
     value => { value.Question[0].name = 'foreign.invalid.'; }, value => { value.Question[0].type = 28; },
     value => { value.Answer = []; }, value => { delete value.Answer; },
     value => { value.Answer = [{ type: 5, data: 'cdn.example.' }]; },
-    ...['not-an-ip', '2001:db8::1', '192.0.2.999', null].map(data => value => { value.Answer[1].data = data; })];
+    value => { value.Answer[1].name = 'unrelated.invalid.'; },
+    value => { value.Answer[0].data = value.Question[0].name; },
+    ...['not-an-ip', '2001:db8::1', '192.0.2.999', null, '127.0.0.1', '169.254.169.254', '10.1.2.3',
+      '172.16.2.12', '192.168.255.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255',
+      '192.0.2.10', '198.51.100.5', '203.0.113.1', '198.18.0.1']
+      .map(data => value => { value.Answer[1].data = data; })];
   for (const mutate of mutations) {
     const value = dnsDocument('analytix.top'); mutate(value);
     await assert.rejects(resolvePublicAddresses('analytix.top', { signal, fetchImpl: async () => json(value) }));
@@ -229,6 +234,133 @@ test('DoH rejects foreign hosts, transport errors and incomplete or invalid DNS 
     fetchImpl: async () => { throw networkError('ABORT_ERR'); } }));
 });
 
+// No DNS or network calls: the two earlier download attempts fail, and the real DoH code
+// receives synthetic DNS responses and a stand-in for the single native HTTPS request.
+const downloadAnswer = ips => json({ ...dnsDocument('download.analytix.top'),
+  Answer: ips.map(data => ({ name: 'download.analytix.top.', type: 1, data })) });
+function downloadReadback(dns, result = document) {
+  const h = harness(url => { if (url === downloadUrl) throw networkError('ETIMEDOUT'); });
+  const reads = [];
+  const get = (url, options, receive) => {
+    options.lookup(new URL(url).hostname, { all: true }, (error, records) => {
+      assert.ifError(error);
+      reads.push({ url, options, addresses: records.map(record => record.address) });
+    });
+    const request = new EventEmitter();
+    queueMicrotask(() => {
+      const socket = new EventEmitter();
+      socket.autoSelectFamilyAttemptedAddresses = ['SENSITIVE_ADDRESS_A', 'SENSITIVE_ADDRESS_B'];
+      request.emit('socket', socket);
+      if (options.autoSelectFamilyAttemptTimeout) socket.emit('connectionAttemptTimeout');
+      if (result instanceof Error) return request.emit('error', result);
+      socket.emit('connect'); socket.emit('secureConnect');
+      const response = new PassThrough(); response.statusCode = 200;
+      receive(response); response.end(JSON.stringify(result));
+    });
+    return request;
+  };
+  return { ...h, reads, run: () => h.verify({ expectedSha512: sha512,
+    dohFetchImpl: (url, options) => fetchPublicDoH(url, options, get, dns) }) };
+}
+
+test('download DoH interleaves either address order within the third GET and reports counts only', async () => {
+  const many = Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1));
+  for (const [google, extra] of [[many, ['1.1.1.1']], [['1.1.1.1'], many], [many, ['1.1.1.1', many[1]]]]) {
+    const requests = [];
+    const h = downloadReadback(async (url, options) => {
+      requests.push({ url, options });
+      const primary = url.startsWith('https://dns.google/');
+      await Promise.resolve();
+      assert.equal(requests.length, 2, 'supplemental DNS runs concurrently with Google');
+      assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.Accept, primary ? 'application/json' : 'application/dns-json');
+      return downloadAnswer(primary ? google : extra);
+    });
+    await h.run();
+    assert.deepEqual(requests.map(call => call.url), [
+      'https://dns.google/resolve?name=download.analytix.top&type=A&edns_client_subnet=0.0.0.0%2F0',
+      'https://cloudflare-dns.com/dns-query?name=download.analytix.top&type=A',
+    ]);
+    assert.equal(h.counts.get(downloadUrl), 2);
+    assert.deepEqual(h.waits, [2000, 5000]);
+    assert.equal(h.reads.length, 1);
+    const [{ url, options, addresses }] = h.reads;
+    assert.equal(url, downloadUrl); assert.equal(options.method, 'GET');
+    assert.equal(options.signal, requests[0].options.signal);
+    assert.equal(options.rejectUnauthorized, true); assert.equal(options.agent, false);
+    assert.equal(options.autoSelectFamily, true); assert.equal(options.autoSelectFamilyAttemptTimeout, 1000);
+    assert.deepEqual(addresses, [google[0], extra[0], ...many.slice(1)]);
+    const diagnostic = h.events.find(item => item.transport === 'https-doh');
+    assert.deepEqual(diagnostic, { endpoint: 'download', attempt: 3, transport: 'https-doh', stage: 'body',
+      event: 'json-read', googleAddresses: google.length, cloudflareAddresses: extra.length,
+      uniqueAddresses: 9, addressTimeoutMs: 1000, tcpAttempts: 2, tcpTimeouts: 1 });
+  }
+});
+
+test('slow DNS leaves time for the last TCP address and the HTTPS response', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const h = downloadReadback(async url => {
+    if (!url.startsWith('https://dns.google/')) return downloadAnswer(['1.1.1.1']);
+    now = 26000;
+    return downloadAnswer(Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1)));
+  });
+  await h.run();
+  assert.equal(h.reads[0].options.autoSelectFamilyAttemptTimeout, 250);
+});
+
+test('only the extra resolver can time out or have transient connection errors without losing Google', async t => {
+  const timeout = AbortSignal.timeout, budgets = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    budgets.push(ms);
+    if (ms === 30000) return timeout(ms);
+    const controller = new AbortController();
+    setImmediate(() => controller.abort(new DOMException('own deadline', 'TimeoutError')));
+    return controller.signal;
+  });
+  for (const stall of [false, true]) {
+    const h = downloadReadback(async (url, { signal }) => {
+      if (url.startsWith('https://dns.google/')) return downloadAnswer(['8.8.8.8']);
+      if (!stall) throw networkError('UND_ERR_CONNECT_TIMEOUT');
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    });
+    await h.run();
+    assert.deepEqual(budgets.splice(0), [30000, 30000, 30000, 30000, 30000, 3000]);
+    assert.deepEqual(h.reads.map(call => call.addresses), [['8.8.8.8']]);
+    assert.equal(h.events.find(item => item.transport === 'https-doh').cloudflareAddresses, 0);
+  }
+});
+
+test('Google is mandatory and either invalid DoH response stops before connecting to the download host', async () => {
+  for (const primary of [true, false]) {
+    const faults = [() => new Response('', { status: 503 }), () => new Response('{bad json'),
+      () => { throw networkError('ERR_TLS_CERT_ALTNAME_INVALID'); }, () => { throw networkError('ABORT_ERR'); },
+      () => json(dnsDocument('analytix.top')), () => downloadAnswer(['8.8.8.8', '169.254.169.254'])];
+    if (primary) faults.push(() => { throw networkError('ETIMEDOUT'); });
+    for (const fault of faults) {
+      const h = downloadReadback(async url => url.startsWith('https://dns.google/') === primary
+        ? fault() : downloadAnswer(['1.1.1.1']));
+      await assert.rejects(h.run());
+      assert.equal(h.reads.length, 0);
+      assert.deepEqual(h.waits, [2000, 5000]);
+      assert.equal(h.events.at(-1).stage, 'dns');
+    }
+  }
+});
+
+test('a failed target connection or wrong installer hash on DoH gets no fourth metadata attempt', async () => {
+  const wrong = structuredClone(document);
+  wrong.sha512 = wrong.files[0].sha512 = Buffer.alloc(64, 8).toString('base64');
+  for (const result of [wrong, networkError('ETIMEDOUT'), networkError('ERR_TLS_CERT_ALTNAME_INVALID')]) {
+    const h = downloadReadback(async () => downloadAnswer(['8.8.8.8', '1.1.1.1']), result);
+    await assert.rejects(h.run());
+    assert.equal(h.reads.length, 1);
+    assert.deepEqual(h.waits, [2000, 5000]);
+    assert.equal(h.events.at(-1).tcpAttempts, 2);
+    assert.ok(!JSON.stringify(h.events).includes('SENSITIVE'));
+  }
+});
+
 test('native HTTPS keeps exact URL, GET headers, TLS validation and the caller deadline', async () => {
   const signal = new AbortController().signal;
   const headers = { Accept: 'application/json', 'User-Agent': 'FundsTrace-public-verifier' };
@@ -238,10 +370,10 @@ test('native HTTPS keeps exact URL, GET headers, TLS validation and the caller d
     assert.deepEqual(connectionOptions, { method: 'GET', headers, signal, family: 0, autoSelectFamily: true, agent: false, rejectUnauthorized: true });
     lookup('analytix.top', { all: true }, (error, addresses) => {
       assert.equal(error, null);
-      assert.deepEqual(addresses, [{ address: '192.0.2.10', family: 4 }, { address: '192.0.2.11', family: 4 }]);
+      assert.deepEqual(addresses, [{ address: '8.8.8.8', family: 4 }, { address: '1.1.1.1', family: 4 }]);
     });
     lookup('analytix.top', {}, (error, address, family) => {
-      assert.equal(error, null); assert.equal(address, '192.0.2.10'); assert.equal(family, 4);
+      assert.equal(error, null); assert.equal(address, '8.8.8.8'); assert.equal(family, 4);
     });
     queueMicrotask(() => {
       const incoming = new PassThrough(); incoming.statusCode = 200;
