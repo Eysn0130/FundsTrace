@@ -1144,7 +1144,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
-def _bind_table_history(case_id, plan, rows, stats, excluded=(), matched=None):
+def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
     """A new interpretation of the same physical row is not a second payment.
 
     Preserve v5-to-v5 advanced mappings. A role-aware assessment on either side
@@ -1154,7 +1154,7 @@ def _bind_table_history(case_id, plan, rows, stats, excluded=(), matched=None):
         return
     records = plan["records"]
     len(records)  # Preserve closed staged-record rejection without decoding.
-    if matched is not None and not matched:
+    if not matched:
         return
     members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
     wanted = ",".join("(?,?)" for _ in members)
@@ -1398,7 +1398,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
-        _bind_table_history(case_id, plan, rows, stats, excluded_sources, matched)
+        _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
         return matched
     if not matched or plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
         return matched
