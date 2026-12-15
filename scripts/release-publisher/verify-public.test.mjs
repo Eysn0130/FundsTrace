@@ -238,8 +238,8 @@ test('DoH rejects foreign hosts, transport errors and incomplete or invalid DNS 
 // receives synthetic DNS responses and a stand-in for the single native HTTPS request.
 const downloadAnswer = ips => json({ ...dnsDocument('download.analytix.top'),
   Answer: ips.map(data => ({ name: 'download.analytix.top.', type: 1, data })) });
-function downloadReadback(dns, result = document) {
-  const h = harness(url => { if (url === downloadUrl) throw networkError('ETIMEDOUT'); });
+function downloadReadback(dns, result = document, target = downloadUrl) {
+  const h = harness(url => { if (url === target) throw networkError('ETIMEDOUT'); });
   const reads = [];
   const get = (url, options, receive) => {
     options.lookup(new URL(url).hostname, { all: true }, (error, records) => {
@@ -295,6 +295,23 @@ test('download DoH interleaves either address order within the third GET and rep
       event: 'json-read', googleAddresses: google.length, cloudflareAddresses: extra.length,
       uniqueAddresses: 9, addressTimeoutMs: 1000, tcpAttempts: 2, tcpTimeouts: 1 });
   }
+});
+
+test('the website also uses both address sources without switching the HTTPS request hostname', async () => {
+  const observed = [];
+  const h = downloadReadback(async url => {
+    const request = new URL(url);
+    observed.push(request.hostname);
+    assert.equal(request.searchParams.get('name'), 'analytix.top');
+    const data = request.hostname === 'dns.google' ? '8.8.8.8' : '1.1.1.1';
+    return json({ ...dnsDocument('analytix.top'), Answer: [{ name: 'analytix.top.', type: 1, data }] });
+  }, document, siteUrl);
+  await h.run();
+  assert.deepEqual(observed, ['dns.google', 'cloudflare-dns.com']);
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.reads[0].url, siteUrl);
+  assert.equal(h.reads[0].options.rejectUnauthorized, true);
+  assert.deepEqual(h.reads[0].addresses, ['8.8.8.8', '1.1.1.1']);
 });
 
 test('slow DNS leaves time for the last TCP address and the HTTPS response', async t => {

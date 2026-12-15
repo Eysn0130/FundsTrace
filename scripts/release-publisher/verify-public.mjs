@@ -86,11 +86,11 @@ export async function resolvePublicAddresses(hostname, { signal, fetchImpl = fet
   return [...new Set(records.map(answer => answer.data))].map(address => ({ address, family: 4 }));
 }
 
-// The download host's two DNS answers have alternated in reachability. Interleave their
+// The two public CDN hosts have returned routes with different reachability. Interleave their
 // addresses before one TLS-verified request. The separate single-provider probes stay independent.
 export function fetchPublicDoH(url, options, getImpl = httpsGet, fetchImpl = fetch) {
   const { signal, counts = {} } = options;
-  if (new URL(url).hostname !== 'download.analytix.top')
+  if (!['download.analytix.top', 'analytix.top'].includes(new URL(url).hostname))
     return fetchPublicNative(url, options, getImpl, host => resolvePublicAddresses(host, { signal, fetchImpl }));
   return fetchPublicNative(url, { ...options, counts }, getImpl, async host => {
     const extraDeadline = AbortSignal.timeout(3000);
