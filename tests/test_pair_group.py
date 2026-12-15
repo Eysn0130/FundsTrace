@@ -16,8 +16,8 @@ def _books(client, make_case, mode="linked"):
     cid = make_case("Synthetic dual ledgers")
     paid = [row("10:00:00", A, B, "借", 43, 957, "SN-P008", "本次收款行交易流水号 SN-R009")]
     received = [row("10:00:45", B, A, "贷", 43, 543, "SN-R009", "本次付款行交易流水号 SN-P008")]
-    if mode in {"forced", "ambiguous", "rule"}:
-        if mode != "forced":
+    if mode in {"forced", "forced-empty", "ambiguous", "rule"}:
+        if mode not in {"forced", "forced-empty"}:
             paid[0][-1] = received[0][-1] = ""
         paid.append(row("10:02:10" if mode != "ambiguous" else "10:00:55", A, B, "借", 43, 914, "SN-P010"))
         received.append(row("10:02:25" if mode != "ambiguous" else "10:01:05", B, A, "贷", 43, 586, "SN-R011"))
@@ -36,7 +36,19 @@ def _books(client, make_case, mode="linked"):
                 row("11:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
         received = [row("09:00:00", B, Z, "贷", 1, 500), *received,
                     row("11:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
-    left = register(client, cid, book("debit.csv", paid))
+    if mode == "forced-empty":
+        from test_feedback31_reference import payload, row as native
+        paid[2][9] = ""  # Competing debit has a slip and a log number but no transaction ID.
+        entries = [native(交易时间=stamp, 交易账号=own, 交易卡号="", 交易方户名=name, 交易对手账卡号=other,
+                          对手户名=peer, 收付标志="出" if marker == "借" else "入", 交易金额=amount,
+                          交易余额=balance, 交易流水号=serial, 凭证号="", 摘要说明=summary, 交易类型=kind,
+                          传票号="SYN-SLIP" if amount == "43.00" and not serial else "",
+                          日志号="SYN-LOG" if amount == "43.00" and not serial else "")
+                   for stamp, own, name, other, peer, marker, amount, balance, _, serial, kind, summary in paid]
+        left = register(client, cid, ("debit.csv", payload(entries)))
+        assert left["rows"][4]["details"]["trade_no_basis"] == "none"
+    else:
+        left = register(client, cid, book("debit.csv", paid))
     right = register(client, cid, book("credit.csv", received))
     index = 2 if mode in {"bare", "isolated"} else 3
     return cid, int(left["rows"][index]["flow_id"]), int(right["rows"][index]["flow_id"]), right
@@ -115,6 +127,7 @@ def test_unmeasured_card_cannot_publish_or_resubmit_on_readback(client, make_cas
 
 @pytest.mark.parametrize("mode,choice,accepted", [
     ("forced", "R2", True), ("forced", "R4", False), ("ambiguous", "R2", False),
+    ("forced-empty", "R2", True), ("forced-empty", "R4", False),
     ("bare", "R2", False), ("isolated", "R2", False), ("conflict", "R2", False), ("mixed", "R1", False),
 ])
 def test_clock_matching_must_be_forced_in_the_complete_closed_books(
@@ -128,9 +141,11 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
     result = _settled(client, cid, "pair")
     assert result["outcome"] == ("adopted" if accepted else "undecided")
     assert len(runtime.seen) == 2
-    if mode in {"forced", "ambiguous"}:
+    if mode in {"forced", "forced-empty", "ambiguous"}:
         assert set(runtime.seen[0][2]) == {"R2", "R4", "DEFER"}
         assert len(json.loads(runtime.seen[0][1])["账簿原行"]) == 4
+    if mode == "forced-empty":
+        assert "SYN-SLIP" in runtime.seen[0][1] and "SYN-LOG" in runtime.seen[0][1]
     if accepted:
         # Two debits, two credits, four one-unit bookends. Only the first
         # pair was proposed. The other one is now isolated and folds by rule.
@@ -257,3 +272,116 @@ def test_posting_checks_all_registered_summary_cells(client, make_case, second):
         damaged = deepcopy(original)
         damaged[1][-1].update(patch)
         assert not pair_group._posting(posting, True, damaged)
+
+
+@pytest.mark.parametrize("native28,paying", [(False, True), (False, False), (True, True)],
+                         ids=["bank31", "bank31-empty-cells", "reordered-bank28"])
+def test_closed_posting_uses_the_frozen_transaction_and_untrimmed_summary(client, make_case, native28, paying):
+    import csv
+    import io
+    from copy import deepcopy
+    from app import feedback_import
+    from app.services.decisions import evidence_pair
+    from test_source_contract_68 import HEADERS, POSTINGS, payload
+
+    case = make_case("SYN native references")
+    summary = "  SYN原摘要  " if paying else ""
+    changes = {"摘要说明": summary, "备注": "SYN independent remark", "收付标志": "出" if paying else "入"}
+    if paying:
+        changes.update({"日志号": "SYN-LOG", "传票号": "SYN-SLIP", "凭证种类": "SYN-TYPE"})
+    data = payload(changes=changes, postings=POSTINGS[:1])
+    if native28:
+        _, line = csv.reader(io.StringIO(data.decode("utf-8-sig")))
+        headers = list(reversed(feedback_import.COLUMNS))
+        _, data = book("native.csv", [[line[HEADERS.index(name)] for name in headers]],
+                       head=[f" {name} " if name in {"摘要说明", "交易流水号"} else name for name in headers])
+    source = register(client, case, ("native.csv", data))
+    flow = int(source["rows"][2]["flow_id"])
+    [posting] = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case, flow])
+    records = evidence_pair.load(case, [flow], neighbours=False).records
+    original = evidence_pair.originals(case, records)[flow]
+    assert posting["trade_no"] == "SYN-P1" and posting["summary"] == summary
+    locator, cells, raw = original
+    evidence = json.loads(locator["field_evidence"])
+    primary, = [entry for entry in evidence if entry["role"] == "source_transaction_id"]
+    assert [cell["header"] for cell in cells if "trade_no" in cell["fields"]] == (
+        ["日志号", "交易流水号", "传票号"] if native28 else ["传票号", "交易流水号", "日志号"])
+    assert raw[primary["column_index"] - 1][1] == (" 交易流水号 " if native28 else "交易流水号")
+    assert pair_group._posting(posting, paying, original)
+
+    def rejected(entries):
+        changed = {**locator, "field_evidence": json.dumps(entries)}
+        assert not pair_group._posting(posting, paying, (changed, cells, raw))
+
+    rejected([])
+    rejected([*evidence, primary])
+    for entry in evidence:
+        others = [item for item in evidence if item is not entry]
+        rejected(others)
+        for patch in ({"column_index": 0}, {"column_index": float(entry["column_index"])},
+                      {"column": "SYN-other"}, {"raw": entry["raw"] + " "}, {"field": "other"},
+                      {"role": "source_transaction_id" if entry != primary else "source_log_reference"}):
+            rejected([*others, {**entry, **patch}])
+        pos = entry["column_index"] - 1
+        for patch in ({"present": False}, {"column": 0}, {"header_row": 2}, {"header": "other"},
+                      {"fields": ["trade_no", "summary"]}, {"value": "SYN forged"}):
+            damaged = deepcopy(original)
+            damaged[1][pos].update(patch)
+            assert not pair_group._posting(posting, paying, damaged)
+        for index, replacement in enumerate((0, "other", "SYN forged")):
+            damaged = deepcopy(original)
+            damaged[2][pos][index] = replacement
+            assert not pair_group._posting(posting, paying, damaged)
+
+    for patch in ({"summary": summary.strip()}, {"summary": "SYN independent remark"},
+                  {"trade_no": "SYN-SLIP"}, {"trade_no": "SYN-LOG"}, {"trade_no": "SYN-VOUCHER"}):
+        if patch == {"summary": summary}:
+            continue
+        ledger = json.loads(locator["ledger_evidence"])
+        ledger["row"].update(patch)
+        changed = {**locator, "ledger_evidence": json.dumps(ledger)}
+        assert not pair_group._posting({**posting, **patch}, paying, (changed, cells, raw))
+
+
+def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_slip(client, make_case):
+    from app.services.decisions import evidence_pair
+    from test_source_contract_68 import POSTINGS, payload
+
+    case = make_case("SYN blank primary")
+    data = payload(changes={"交易流水号": "", "凭证号": "", "传票号": "SYN-SLIP", "日志号": "SYN-LOG",
+                            "摘要说明": "SYN ordinary"}, postings=POSTINGS[:1])
+    source = register(client, case, ("empty.csv", data))
+    flow = int(source["rows"][2]["flow_id"])
+    [posting] = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case, flow])
+    assert not posting["trade_no"]
+    records = evidence_pair.load(case, [flow], neighbours=False).records
+    locator, cells, raw = evidence_pair.originals(case, records)[flow]
+    assert pair_group._posting(posting, True, (locator, cells, raw))
+    assert pair_group._posting(posting, True, ({**locator, "field_evidence": None}, cells, raw))
+    for serial in ("SYN-SLIP", "SYN-LOG"):
+        ledger = json.loads(locator["ledger_evidence"])
+        ledger["row"]["trade_no"] = serial
+        changed = {**locator, "ledger_evidence": json.dumps(ledger)}
+        assert not pair_group._posting({**posting, "trade_no": serial}, True, (changed, cells, raw))
+
+
+def test_v1_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v2(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _books(client, make_case, "forced")
+    runtime = local()
+    with monkeypatch.context() as former:
+        former.setattr(pair_group, "POLICY", "mirror-group-correspondence-v1")
+        runtime.response = "R4"
+        review(client, cid, anchor)
+        assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert pair_group.POLICY == "mirror-group-correspondence-v2"
+    runtime.response = "R2"
+    review(client, cid, anchor)
+    assert queue.for_app(client.app).wait_idle(20)
+    attempts = db.q_raw("""select position,binding_sha256,material_sha256,outcome,reason from model_attempts
+                           where case_id=? and domain='pair'""", [cid])
+    assert len(runtime.seen) == 4 and len(attempts) == 2
+    assert len({item["position"] for item in attempts}) == len({item["material_sha256"] for item in attempts}) == 1
+    assert len({item["binding_sha256"] for item in attempts}) == 2
+    assert {(item["outcome"], item["reason"]) for item in attempts} == {
+        ("undecided", "proof_failed"), ("undecided", "first_vote_unmeasured")}
+    assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])

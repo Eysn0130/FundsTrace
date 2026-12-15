@@ -9,19 +9,72 @@ import json
 import re
 from types import SimpleNamespace
 
-from ... import account_keys, balance_chain, counterparty, db, mirror_pairs, time_precision, transaction_time
+from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
+                 table_import, time_precision, transaction_time)
 from .. import trace_review
 from . import card_queue, evidence_pair, registry
 from .evidence import Unavailable
 
-POLICY = "mirror-group-correspondence-v1"
+POLICY = "mirror-group-correspondence-v2"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
 
 
+_NATIVE_LAYOUTS = (frozenset(feedback_import.COLUMNS), table_import.BANK_FEEDBACK_31_COLUMNS)
+_NATIVE_ROLES = {
+    "交易流水号": ("trade_no", "source_transaction_id"),
+    "传票号": ("trade_no", "source_slip_reference"),
+    "日志号": ("trade_no", "source_log_reference"),
+    "凭证号": ("trade_no", "independent_voucher_reference"),
+    "凭证种类": ("voucher_type", "independent_voucher_type"),
+    "摘要说明": ("summary", "summary"),
+    "备注": ("remark", "remark"),
+}
+
+
+def _native_text_matches(row, locator, cells, raw):
+    """Require a one-to-one match of the frozen roles, physical columns and original text."""
+    try:
+        excerpts = json.loads(locator.get("field_evidence") or "[]")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(excerpts, list) or len(raw) != len(cells):
+        return False
+    by_column = {}
+    for entry in excerpts:
+        column = entry.get("column_index") if isinstance(entry, dict) else None
+        if type(column) is not int or not 1 <= column <= len(raw) or column in by_column:
+            return False
+        by_column[column] = entry
+    values = {}
+    for number, (cell, (column, heading, value)) in enumerate(zip(cells, raw), 1):
+        name = heading.strip()
+        entry = by_column.get(number, {})
+        if entry and (entry.get("column") not in (name, heading) or entry.get("raw") != value):
+            return False
+        if name not in _NATIVE_ROLES:
+            if (any(field in ("trade_no", "voucher_reference", "voucher_type", "summary", "remark")
+                    for field in [*cell["fields"], entry.get("field")])
+                    or any(entry.get("role") == role for _, role in _NATIVE_ROLES.values())):
+                return False
+            continue
+        field, role = _NATIVE_ROLES[name]
+        # The layout distinguishes the voucher, while the row receipt groups all numbers under trade_no.
+        mapped = "voucher_reference" if role == "independent_voucher_reference" else field
+        if (type(column) is not int or column != number or type(cell.get("column")) is not int or cell["column"] != number
+                or str(cell.get("header_row")) != locator["header_scope"] or cell.get("header") not in (name, heading)
+                or cell["fields"] != [mapped] or cell.get("present") is not True
+                or not isinstance(value, str) or cell.get("value") != value
+                or (entry.get("field"), entry.get("role")) != (field, role)):
+            return False
+        values[name] = value
+    return (values["交易流水号"].strip() == row["trade_no"]
+            and values["摘要说明"] == (row["summary"] or ""))
+
+
 def _posting(row, paying, original):
     """A recorded financial row with explicit own and opposite account columns."""
-    locator, cells, _ = original
+    locator, cells, raw = original
     ledger = json.loads(locator["ledger_evidence"] or "{}")
     saved = ledger.get("row") or {}
     own, other = ("payer_account", "payee_account") if paying else ("payee_account", "payer_account")
@@ -44,25 +97,30 @@ def _posting(row, paying, original):
     if not all(len(fields.get(role, ())) == 1 and fields[role][0]["present"] for role in (
             "self_account", "counter_account", "direction", "trade_time", "amount", "currency", "balance")):
         return False
-    # Summary may be the ordered, de-duplicated text of several original
-    # columns. Verify every physical cell before using the joined value.
-    # A transaction number still requires one exact source column.
-    summaries = fields.get("summary", ())
-    if row["summary"]:
-        if not summaries or any(not cell["present"] or not isinstance(cell["value"], str) for cell in summaries):
+    headings = frozenset(header.strip() for _, header, _ in raw if isinstance(header, str))
+    # A competing row need not carry a serial. Only a claimed serial needs role disambiguation.
+    if (row["trade_no"] and locator.get("parser_version") in table_import.NATIVE_OBSERVATION_PROFILES
+            and len(raw) == len(headings) and headings in _NATIVE_LAYOUTS):
+        if not _native_text_matches(row, locator, cells, raw):
             return False
-        texts = (cell["value"].strip() for cell in summaries)
-        if "；".join(dict.fromkeys(text for text in texts if text)) != row["summary"]:
+    else:
+        # Ordinary summaries can join several ordered, de-duplicated original cells.
+        summaries = fields.get("summary", ())
+        if row["summary"]:
+            if not summaries or any(not cell["present"] or not isinstance(cell["value"], str) for cell in summaries):
+                return False
+            texts = (cell["value"].strip() for cell in summaries)
+            if "；".join(dict.fromkeys(text for text in texts if text)) != row["summary"]:
+                return False
+        if row["trade_no"] and not (len(fields.get("trade_no", ())) == 1 and fields["trade_no"][0]["present"]
+                                    and fields["trade_no"][0]["value"].strip() == row["trade_no"]):
             return False
     direction, basis = trace_review._review_book_direction(
         row, json.loads(locator["identity_evidence"] or "{}"), locator, fields["direction"][0]["value"], ())
     return (direction == ledger["direction"] and basis == "source_marker"
             and fields["self_account"][0]["value"].strip() == row[own]
             and fields["counter_account"][0]["value"].strip() == row[other]
-            and balance_chain.eligible_heading(fields["balance"][0]["header"])
-            and (not row["trade_no"] or len(fields.get("trade_no", ())) == 1
-                 and fields["trade_no"][0]["present"]
-                 and fields["trade_no"][0]["value"].strip() == row["trade_no"]))
+            and balance_chain.eligible_heading(fields["balance"][0]["header"]))
 
 
 def _reciprocal(payer, payee):
