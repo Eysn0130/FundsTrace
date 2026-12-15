@@ -694,3 +694,108 @@ def test_route_follows_its_remaining_copy_without_losing_the_card(client, make_c
                   params={"expected_batch_id": source["batch_id"]}).raise_for_status()
     _reopen()
     verified()
+
+
+def _split_book(*, mixed=False):
+    # A preceding one-unit debit leaves the recorded pre-credit balance.
+    # The first variant records amounts in cents. The second has ten yuan already there.
+    unit = "" if mixed else "(分)"
+    lines = [f"交易时间,本方账号,对方账号,收付标志,收入金额{unit},支出金额{unit},交易币种,余额,摘要"]
+    for stamp, peer, flag, credit, debit, balance, mixed_balance in (
+        ("2026-04-30 09:00:00", B, "出", "", "1.00", "0.00", "10.00"),
+        ("2026-05-01 09:00:00", B, "进", "100.03", "", "100.03", "110.03"),
+        ("2026-05-01 10:00:00", C, "出", "", "20.01", "80.02", "90.02"),
+        ("2026-05-01 11:00:00", D, "出", "", "30.02", "50.00", "60.00"),
+    ):
+        income, expense = ((credit or "0.00", debit or "0.00") if mixed else
+                           (credit.replace(".", ""), debit.replace(".", "")))
+        lines.append(f"{stamp},{A},{peer},{flag},{income},{expense},CNY,{mixed_balance if mixed else balance},转账")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client, make_case, local, mixed):
+    cid = make_case("SYN split ledger")
+    job = imported(client, cid, _split_book(mixed=mixed).encode(), "split.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor, out = ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+    runtime = local()
+    result = trace(client, cid, anchor, x=1)
+    assert result["picked_ids"] == ([] if mixed else out)
+    _reopen()
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["row_ids"] == out
+    proof = step["proof"]
+    if mixed:
+        assert step["status"] == "pending" and step["conditional_range"] and proof["score"] < 100
+        assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
+        assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    else:
+        assert step["status"] == "proven" and step["route_actor"] == "rule" and proof["score"] == 100
+        assert proof["lower"] == proof["upper"] == "50.03"
+        assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert [(row["source_row"], row["lower"], row["upper"]) for row in proof["allocations"]] == [
+        (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+    source = job["result"]["source_id"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert not graph(client, cid)["tracked_ids"]
+    assert not db.q_raw("select 1 from trace_requests where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("before,after", [
+    ("出,,2001,", "出,-,2001,"),          # A placeholder is not an explicitly empty cell.
+    ("出,,2001,", "出,100,2001,"),        # Competing amounts on this same line.
+    ("出,,2001,", "出,-2001,,"),          # A negative in the other column is not an ordinary debit.
+    ("出,,2001,", "出,,-2001,"),
+    ("出,,2001,", "进,,2001,"),
+    ("2001,CNY,80.02,转账", "2001,CNY,80.02"),  # A short row.
+    ("2001,CNY,80.02,转账", "2001,CNY,80.02,冲正"),
+    ("2001,CNY,", "2001,,"),
+    ("10:00:00,", "10:00:00+08:00,"),
+])
+def test_an_uncertain_split_cannot_complete_the_route(client, make_case, before, after):
+    cid = make_case("SYN uncertain split")
+    raw = _split_book()
+    assert raw.count(before) == 1
+    imported(client, cid, raw.replace(before, after).encode(), "split.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert "route_result" not in step and "conditional_range" not in step
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "missing", "no_marker", "moved", "zone", "rival"])
+def test_split_columns_require_the_same_source_and_complete_window(client, make_case, local, problem):
+    from test_proven_destinations import statement
+
+    cid = make_case("SYN split proof boundaries")
+    raw = _split_book()
+    if problem == "duplicate":
+        # Both occurrences have identical values. There is still no unique physical role.
+        raw = "".join(f"{line},{line.split(',')[4]}\n" for line in raw.splitlines())
+    elif problem in {"missing", "no_marker"}:
+        omitted = 5 if problem == "missing" else 3
+        raw = "".join(",".join(value for i, value in enumerate(line.split(",")) if i != omitted) + "\n"
+                      for line in raw.splitlines())
+    elif problem == "zone":
+        raw = "".join(f"{line},{'时区' if not n else '+08:00'}\n" for n, line in enumerate(raw.splitlines()))
+    job = imported(client, cid, raw.encode(), "split.csv")
+    if problem == "moved":
+        path = db.DATA_DIR / "uploads" / (job["result"]["source_id"] + ".csv")
+        path.write_bytes(raw.replace("收入金额(分),支出金额(分)", "支出金额(分),收入金额(分)").encode())
+    elif problem == "rival":
+        imported(client, cid, statement(B, ("2026-05-01 11:30:00", A, "进", "1.23")), "peer.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    runtime = local()
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert "route_result" not in step and "conditional_range" not in step
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen

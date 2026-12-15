@@ -29,7 +29,7 @@ _PENDING = {"no_exact_amount", "several_exact_amounts", "reverse_ambiguous"}
 
 class _Window(NamedTuple):
     rows: list
-    material: dict
+    material: dict | None
     digest: str
     verdicts: dict
     cited: tuple
@@ -116,6 +116,34 @@ def _originals(case_id, revision, rows):
     return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest())
 
 
+def _split_amount_matches(header, line, columns, ledger, amount):
+    """Corroborate the frozen posting using both physical amount cells and its independent marker."""
+    if (len(line) != len(header) or not ledger["source_currency"]
+            or ledger["reported_status"] not in {"unknown", "source_reported_success"}):
+        return False
+    movement = "income_amt" if ledger["direction"] == "in" else "expense_amt"
+    for field in ("direction", "income_amt", "expense_amt"):
+        if len(columns.get(field, ())) != 1:
+            return False
+        [column] = columns[field]
+        index = column["index"]
+        cell = line[index]
+        if (not header[index]["present"] or header[index]["kind"] != "text"
+                or not cell["present"] or cell["kind"] not in {"text", "number"}
+                or cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [field]):
+            return False
+        if field == "direction":
+            if table_import._text(cell["value"]) != ledger["source_direction"]:
+                return False
+            continue
+        if field != movement and cell["value"] == "":
+            continue
+        value, error = table_import._money(cell["value"], column)
+        if error or value != (amount if field == movement else 0):
+            return False
+    return True
+
+
 def _book(case_id, revision, rows, locators):
     """Read every posting from the same physical area and verify its registered cells."""
     ids = [row["id"] for row in rows]
@@ -144,6 +172,11 @@ def _book(case_id, revision, rows, locators):
     header = cells.get(int(first["header_scope"]))
     if not header:
         return
+    columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
+    split = not columns.get("amount")
+    money_fields = [("balance", table_import._balance_money)]
+    if not split:
+        money_fields.append(("amount", table_import._money))
     material = []
     for row, loc in entries:
         try:
@@ -161,7 +194,8 @@ def _book(case_id, revision, rows, locators):
         line = cells[loc["source_row"]]
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
-        columns = table_import._candidates([cell["value"] for cell in header], loc["parser_version"])
+        if split and not _split_amount_matches(header, line, columns, raw, row["amount"]):
+            return
         if two_ended:
             # Neither a different section's heading nor a saved manual
             # assignment can stand in for the physical endpoints here.
@@ -180,7 +214,7 @@ def _book(case_id, revision, rows, locators):
                         or line[index]["kind"] not in {"text", "number"}
                         or table_import._text(line[index]["value"]) != row["raw_" + field]):
                     return
-        for field, read_money in (("amount", table_import._money), ("balance", table_import._balance_money)):
+        for field, read_money in money_fields:
             if len(columns.get(field, ())) != 1:
                 return
             [column] = columns[field]
@@ -202,7 +236,10 @@ def _book(case_id, revision, rows, locators):
               "本笔入账": material[0], "全部候选出账": material[1:]}
     digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
                                     ids, packet]).encode()).hexdigest()
-    return _Window(rows, packet, digest, verdicts, tuple((source, loc["record_no"]) for _, loc in entries))
+    # Split columns extend the rule proof only. A failed proof does not
+    # grant a new model question about these physical cells.
+    return _Window(rows, None if split else packet, digest, verdicts,
+                   tuple((source, loc["record_no"]) for _, loc in entries))
 
 
 def _read(case_id, anchor_id, revision):
@@ -426,7 +463,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         token = card["review"]["token"] if card else None
         owner = trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id) if token else object()
         window = _read(case_id, anchor_id, revision)
-        if not window or rule_result(case_id, window):
+        if not window or window.material is None or rule_result(case_id, window):
             return
         material, digest = window.material, window.digest
         positions = [entry["原行"] for entry in material["全部候选出账"]]
