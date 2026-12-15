@@ -168,15 +168,39 @@ async function checkFrozenBackend() {
   const check=spawn('pwsh',['-NoProfile','-NonInteractive','-File',script],{stdio:['ignore','inherit','inherit']});
   assert.equal((await once(check,'exit'))[0],0);
 }
-try {
+async function run() {
   console.log('FTQA memory MiB',Math.floor(os.totalmem()/2**20));
+  const lowOnly=process.argv[2]==='--low-memory-only', lowMemory=os.totalmem()<14*2**30;
+  assert.deepEqual(process.argv.slice(2),lowOnly?['--low-memory-only']:[]);
+  if(lowOnly && !lowMemory)throw Error('low-memory-only requires a machine below the memory floor');
   await start();
-  if(os.totalmem()<14*2**30){
-    assert.equal(state.phase,'unsupported');
+  if(lowMemory){
+    phase('low-memory read-only explanation');
+    assert.deepEqual(state,{phase:'unsupported'});
     await panel();
-    assert.equal(await evaluate("Array.from(document.querySelectorAll('#fundsModelPanel button')).filter(el=>el.getClientRects().length).length"),0);
-    phase('low-memory warning only');
-    throw Error('low-memory');
+    assert.match(await evaluate("document.querySelector('#fundsModelPanel').innerText"),/内存不足 16 GB/);
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('#fundsModelPanel :is(button,input,[role=switch])')).filter(el=>el.getClientRects().length).length"),0);
+    // The view blocks these actions itself. Exercise the installed Main through the preload bridge as well.
+    for(const call of ['start()','pause()','import()','setAuto(true)','setAuto(false)']){
+      phase('low-memory Main refusal '+call);
+      assert.deepEqual(await evaluate('window.FundsDesktopModels.'+call),{phase:'unsupported'});
+      assert.deepEqual(await snapshot(),{phase:'unsupported'});
+    }
+    await stop();
+    phase('low-memory clean profile');
+    await assert.rejects(fs.lstat(root),{code:'ENOENT'});
+    const preferences=path.join(process.env.APPDATA,'FundsTrace','preferences.json');
+    const saved=await fs.readFile(preferences,'utf8').catch(error=>{
+      if(error.code==='ENOENT')return '{}';
+      throw error;
+    });
+    assert.equal(Object.hasOwn(JSON.parse(saved),'fund_model_auto'),false);
+    if(!lowOnly){
+      phase('low-memory checks complete, full model journey not run');
+      throw Error('low-memory');
+    }
+    phase('low-memory-only passed');
+    return;
   }
   phase('entry shown');
   await panel();
@@ -243,6 +267,9 @@ try {
   await checkFrozenBackend();
   await stop();
   phase('passed');
+}
+try {
+  await run();
 } catch (failure) {
   console.log('FTQA error',failure.name,failure.code,String(failure.stack).match(/installed-model-journey[.]mjs:(\d+)/)?.[1]);
   console.log('FTQA failed',stage,state?.phase,state?.percent,state?.errorCode,state?.importCode);

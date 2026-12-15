@@ -15,10 +15,14 @@ import tempfile
 import zipfile
 
 if __package__:
+    from . import candidate_recheck
+    from .release_evidence import llama_declaration, verify_llama_receipt
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
     from .upgrade_baseline import parse_baseline, validate_installer_identity
 else:
+    import candidate_recheck
+    from release_evidence import llama_declaration, verify_llama_receipt
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
     from upgrade_baseline import parse_baseline, validate_installer_identity
@@ -264,7 +268,7 @@ def variants(value):
     return values
 
 
-def verify_backend_resources(resources, source_file):
+def verify_backend_resources(resources, source_file, *, packaged=None):
     """Verify the declared backend resources against their reviewed source bytes."""
     sources_checked = 0
     for name, sha in resources.items():
@@ -279,7 +283,23 @@ def verify_backend_resources(resources, source_file):
             assert sha in variants(content)
         sources_checked += 1
     assert "static/graph-selection.js" in resources
-    assert len(resources) == sources_checked + 3
+    compiled = {name: sha for name, sha in resources.items() if name.startswith("frontend/dist/")}
+    if packaged is None:
+        # Historical single-entry builds did not declare a standalone import view.
+        assert len(compiled) == 3 and "frontend/dist/index.html" in compiled
+    else:
+        prefix = candidate_recheck.PAYLOAD + "resources/backend/_internal/"
+        actual = {path[len(prefix):]: item["sha256"] for path, item in packaged.items()
+                  if path.startswith(prefix + "frontend/dist/")}
+        assert actual == compiled, "Compiled frontend differs from the packaged payload"
+        assert {"frontend/dist/index.html", "frontend/dist/assets/import-entry.js"} <= compiled.keys()
+        assets = set(compiled) - {"frontend/dist/index.html", "frontend/dist/assets/import-entry.js"}
+        assert all(re.fullmatch(r"frontend/dist/assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css)", name)
+                   for name in assets)
+        for entry in ("main", "ImportDialog"):
+            for ext in ("js", "css"):
+                assert any(name.startswith("frontend/dist/assets/" + entry + "-") and name.endswith("." + ext)
+                           for name in assets), f"Missing compiled {entry} {ext}"
     return sources_checked
 
 
@@ -370,10 +390,21 @@ def verify_icon_report(icons, candidate, installer, expected_icon_sha):
     assert len(applications) == 1 and icons["application"]["executableSha256"] == applications[0]["sha256"]
 
 
+def verify_transfer_identity(run, source, sha256, size):
+    """The reviewed installer must have been built from the merged release commit."""
+    assert run.get("head_branch") == "main", "Transfer requires a main candidate"
+    assert isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256)
+    assert type(size) is int and 0 < size <= 1024**3, "Installer outside the updater's size limit"
+    comparison = json.loads(gh("api", f"repos/{REPO}/compare/{source}...main?per_page=1"))
+    assert comparison["merge_base_commit"]["sha"] == source, "Candidate is not part of main"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--bytes", type=int, required=True)
     args = parser.parse_args()
     assert re.fullmatch(r"[1-9]\d*", args.run_id)
     assert re.fullmatch(r"v0\.([1-9]\d*)\.(0|[1-9]\d*)", args.tag)
@@ -383,8 +414,11 @@ def main():
     source = run["head_sha"]
     assert re.fullmatch(r"[0-9a-f]{40}", source)
     assert json.loads(gh("api", f"repos/{REPO}/commits/{args.tag}"))["sha"] == source
+    current = tuple(map(int, args.tag[1:].split("."))) >= (0, 2, 1)
+    verify_transfer_identity(run, source, args.sha256, args.bytes)
     release = resolve_draft_release(args.tag)
-    verify_draft_assets(release, f"FundsTrace-{args.tag[1:]}-windows-x64-unsigned.exe")
+    approved = {"sha256": args.sha256, "bytes": args.bytes}
+    verify_draft_assets(release, f"FundsTrace-{args.tag[1:]}-windows-x64-unsigned.exe", approved)
     subprocess.run(["git", "fetch", "--no-tags", "origin", source], check=True)
     source_package = json.loads(subprocess.check_output(["git", "show", f"{source}:desktop/package.json"]))
     assert source_package["version"] == args.tag[1:]
@@ -392,9 +426,11 @@ def main():
         ["git", "show", f"{source}:desktop/upgrade-baseline.json"]), source_package["version"])
 
     with tempfile.TemporaryDirectory(prefix="fundstrace-verified-transfer-") as temporary:
-        root = Path(temporary)
-        subprocess.run(["gh", "run", "download", args.run_id, "--repo", REPO,
-                        "--name", f"fundstrace-windows-x64-candidate-{args.run_id}", "--dir", str(root)], check=True)
+        download = Path(temporary) / "source"
+        candidate_recheck.download_artifact(run, args.run_id, source, download)
+        root = download / "artifact"
+        if current:
+            candidate_recheck.verify_artifact(root, args.tag[1:], args.sha256, args.bytes, baseline)
         candidates = list(root.rglob("windows-candidate.json"))
         assert len(candidates) == 1
         base = candidates[0].parent
@@ -408,11 +444,13 @@ def main():
         installer_records = [item for item in candidate["files"] if item["path"].endswith("/" + installer_name)]
         assert len(installer_records) == 1
         expected = installer_records[0]
+        assert all(expected[key] == value for key, value in approved.items()), "Installer differs from reviewed bytes"
         manifest_path = base / "backend/funds-trace-backend/build-manifest.json"
         manifest = data(manifest_path)
         assert manifest["platform"] == "win32" and manifest["arch"] == "x64" and manifest["protocol"] == 1
         sources_checked = verify_backend_resources(manifest["resources"], lambda name:
-            subprocess.check_output(["git", "show", f"{source}:{name}"]))
+            subprocess.check_output(["git", "show", f"{source}:{name}"]),
+            packaged=candidate_recheck.records(candidate) if current else None)
         assert manifest["sourceEntrySha256"] in variants(subprocess.check_output(["git", "show", f"{source}:desktop_backend.py"]))
 
         host_path = base / "packaged-host-resources.json"
@@ -507,6 +545,9 @@ def main():
             if file.is_file() and file.name != "windows-candidate.sha256":
                 relative = "build/desktop/" + file.relative_to(base).as_posix()
                 assert digest(file) == sums[relative], f"Artifact checksum mismatch: {relative}"
+        if llama_declaration(candidate, args.tag):
+            verify_llama_receipt(candidate, (base / "llama-receipt.json").read_bytes(), sums,
+                                 pin=subprocess.check_output(["git", "show", f"{source}:desktop/llama-runtime.json"]))
         zip_path = base / "standard-user-compatibility.zip"
         standard_archive(standard, zip_path, standard_evidence_files(
             candidate, args.tag, data(standard / "native-installed-app-smoke.json")))

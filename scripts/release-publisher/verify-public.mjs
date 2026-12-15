@@ -112,6 +112,7 @@ export async function fetchPublicNative(url, { method, headers, signal }, getImp
 }
 
 export async function verifyPublic({ expectedTag = process.env.EXPECTED_TAG, run = process.env.GITHUB_RUN_ID,
+  expectedSha512 = process.env.FUNDS_TRACE_INSTALLER_SHA512,
   fetchImpl = fetch, nativeFetchImpl = fetchPublicNative,
   dohFetchImpl = (url, options) => fetchPublicNative(url, options, httpsGet, resolvePublicAddresses),
   wait = sleep, report = value => console.log(JSON.stringify(value)) } = {}) {
@@ -163,6 +164,9 @@ export async function verifyPublic({ expectedTag = process.env.EXPECTED_TAG, run
   const latest = selectRelease(github);
   for (const document of documents) {
     const value = validateCurrent(document);
+    // Standalone metadata checks have no installer bytes. Require both endpoints to agree in that case.
+    if (expectedSha512 === undefined) expectedSha512 = value.sha512;
+    if (value.sha512 !== expectedSha512) throw new Error('Public installer SHA-512 mismatch');
     if (`v${value.version}` !== expectedTag || value.version !== latest.version
         || value.githubReleaseId !== latest.releaseId || value.githubAssetId !== latest.asset.id
         || value.checksumSha256 !== latest.asset.digest.slice(7) || value.files[0].size !== latest.asset.size
@@ -173,10 +177,13 @@ export async function verifyPublic({ expectedTag = process.env.EXPECTED_TAG, run
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  verifyPublic().then(latest => {
-    console.log(`Public FundsTrace ${latest.version} version, installer and release notes verified`);
-  }).catch(() => {
+  try {
+    if (process.env.GITHUB_WORKFLOW_REF?.includes('/.github/workflows/domestic-downloads.yml@')
+        && !process.env.FUNDS_TRACE_INSTALLER_SHA512) throw new Error('Missing published installer SHA-512');
+    const latest = await verifyPublic();
+    console.log(`Public FundsTrace ${latest.version} version, installer and release notes verified from metadata`);
+  } catch {
     console.error('Public FundsTrace metadata verification failed; inspect the fixed endpoint diagnostics.');
     process.exitCode = 1;
-  });
+  }
 }

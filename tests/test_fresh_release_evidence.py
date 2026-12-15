@@ -9,7 +9,7 @@ from scripts import release_evidence as evidence
 from scripts.transfer_windows_candidate import standard_archive
 from test_release_evidence import (
     SOURCE, RUN, candidate, sha, write_json, startup_candidate,
-    rebind_candidate, standard_contents,
+    rebind_candidate, standard_contents, bind_llama,
 )
 
 
@@ -20,14 +20,14 @@ FORMAT_CHECKS = (
 )
 
 
-def fresh_candidate(candidate):
+def fresh_candidate(candidate, *, version="0.1.13"):
     base, old = startup_candidate(candidate)
-    installer = {**old, "path": "build/desktop/electron/FundsTrace-0.1.13-windows-x64-unsigned.exe"}
-    rebind_candidate(base, installer, tag="v0.1.13")
+    installer = {**old, "path": f"build/desktop/electron/FundsTrace-{version}-windows-x64-unsigned.exe"}
+    rebind_candidate(base, installer, tag=f"v{version}")
     fresh = standard_contents(base)
     for name in evidence.UPDATE_SCREENSHOTS:
         fresh.pop(name, None)
-    identity = {"schemaVersion": 1, "status": "passed", "mode": "fresh", "targetVersion": "0.1.13",
+    identity = {"schemaVersion": 1, "status": "passed", "mode": "fresh", "targetVersion": version,
                 "currentInstallerSha256": installer["sha256"], "currentInstallerBytes": installer["bytes"]}
     fresh["compatibility.json"] = json.dumps({**identity, "checks": {"cleanup": True}}).encode()
     lifecycle = json.loads(fresh["native-installer-smoke.json"])
@@ -69,6 +69,19 @@ def fresh_candidate(candidate):
     summary["freshUserArchiveSha256"] = sha((base / evidence.FRESH_ARCHIVE).read_bytes())
     write_json(base / "release-verification.json", summary)
     return base, installer, fresh
+
+
+def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate, tmp_path):
+    base, installer, _ = fresh_candidate(candidate, version="0.2.1")
+    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, installer=installer)
+    with pytest.raises(ValueError, match="requires llama"):
+        evidence.prepare_evidence(base, tmp_path / "incomplete", **params)
+    _, raw, _ = bind_llama(base)
+    output = tmp_path / "archive"
+    manifest = evidence.prepare_evidence(base, output, **params)
+    assert (output / "evidence/llama-receipt.json").read_bytes() == raw
+    assert (output / "evidence" / evidence.FRESH_ARCHIVE).read_bytes() == (base / evidence.FRESH_ARCHIVE).read_bytes()
+    assert evidence.verify_evidence(output) == manifest
 
 
 def test_fresh_archive_roundtrip_and_historical_contract(candidate, tmp_path):

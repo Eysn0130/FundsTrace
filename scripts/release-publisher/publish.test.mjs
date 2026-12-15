@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import OSS from 'ali-oss';
 import { selectRelease, manifestFor, publish, pointer, prefix, normalizeReleaseNotes,
   assertReleaseSnapshot, createDiagnostics } from './publish.mjs';
@@ -30,6 +35,38 @@ function store(seed = []) {
   };
   return { client, objects, gets, puts, uploads, cancellations };
 }
+
+test('the publisher passes the actual GitHub installer SHA-512 to the separate public readback step', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fundstrace-readback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const envFile = join(dir, 'env');
+  // Keep the real CLI and pointer promotion, replacing the network and cloud adapters.
+  const oss = `import { createHash } from 'node:crypto';
+    const sha = ${sha};
+    ${store}
+    const { client } = store();
+    export default class { constructor() { return client; } }`;
+  const bootstrap = `
+    import { registerHooks } from 'node:module';
+    const adapters = new Map([
+      ['ali-oss', ${JSON.stringify(oss)}],
+      ['./prewarm.mjs', 'export const cdnAdapter = () => null, prewarm = () => ({ taskId: "123" });']
+    ]);
+    registerHooks({ resolve(name, context, next) {
+      if (!adapters.has(name)) return next(name, context);
+      return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(adapters.get(name)) };
+    } });
+    globalThis.fetch = async url => url.startsWith('https://api.github.com/')
+      ? Response.json(${JSON.stringify(release())}) : new Response(${JSON.stringify(bytes.toString())});`;
+  const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(bootstrap)}`,
+    fileURLToPath(new URL('./run.mjs', import.meta.url))], {
+    env: { GITHUB_ACTIONS: 'true', GITHUB_ENV: envFile, DOWNLOAD_RELEASE_TAG: release().tag_name },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(envFile, 'utf8'),
+    `FUNDS_TRACE_INSTALLER_SHA512=${createHash('sha512').update(bytes).digest('base64')}\n`);
+});
 
 function multipartStore(seed, fault) {
   const h = store(seed), requests = [], parts = new Map();

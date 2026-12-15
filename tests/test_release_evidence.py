@@ -866,3 +866,134 @@ def test_release_tags_are_stable_v0_versions(tag, valid):
 def test_a_v0_2_candidate_requires_the_native_icon_evidence():
     with pytest.raises(ValueError, match="native icon"):
         release_evidence._icon_declaration({"checks": {}}, "v0.2.1")
+
+
+LLAMA_ROOT = "build/desktop/electron/win-unpacked/resources/llama/"
+LLAMA_PIN = (Path(__file__).resolve().parents[1] / "desktop/llama-runtime.json").read_bytes()
+
+
+def bind_llama(base, *, change=None):
+    """Use the source pin and a synthetic harvest, without any Windows binaries."""
+    pin = json.loads(LLAMA_PIN)
+    files = {name: {"bytes": item["bytes"], "sha256": item["sha256"]} for name, item in pin["files"].items()}
+    for name in pin["crt"]["files"]:
+        files[name] = {"bytes": len(name), "sha256": sha(name.encode()), "crt": True, "version": pin["crt"]["minVersion"]}
+    receipt = {"version": 1, "pin_sha256": sha(LLAMA_PIN), "archive": pin["archive"]["sha256"],
+               "crt": {"redist": "14.52.37025", "folder": "Microsoft.VC145.CRT", "visualStudio": "18.12.1",
+                       "minVersion": pin["crt"]["minVersion"]}, "files": files}
+    if change:
+        change(receipt)
+    write_json(base / "llama-receipt.json", receipt)
+    raw = (base / "llama-receipt.json").read_bytes()
+    manifest = json.loads((base / "windows-candidate.json").read_bytes())
+    manifest["llamaRuntimeReceiptSha256"] = sha(raw)
+    sums_path = base / "windows-candidate.sha256"
+    sums = {path: digest for digest, path in (line.split("  ", 1) for line in sums_path.read_text().splitlines())}
+    for name, entry in files.items():
+        manifest["files"].append({"path": LLAMA_ROOT + name, "bytes": entry["bytes"], "sha256": entry["sha256"]})
+        sums[LLAMA_ROOT + name] = entry["sha256"]
+    write_json(base / "windows-candidate.json", manifest)
+    sums["build/desktop/windows-candidate.json"] = sha((base / "windows-candidate.json").read_bytes())
+    sums["build/desktop/llama-receipt.json"] = sha(raw)
+    sums_path.write_text("".join(f"{digest}  {path}\n" for path, digest in sums.items()))
+    return manifest, raw, sums
+
+
+def test_llama_declaration_is_versioned_and_cannot_be_empty():
+    assert not release_evidence.llama_declaration({"files": []}, "v0.1.17")
+    for tag in ("v0.2.1", "v0.2.2", "v0.10.0"):
+        with pytest.raises(ValueError, match="llama"):
+            release_evidence.llama_declaration({"files": []}, tag)
+    for invalid in (None, False, "", "0" * 63, "x" * 64):
+        with pytest.raises(ValueError, match="llama"):
+            release_evidence.llama_declaration({"llamaRuntimeReceiptSha256": invalid}, TAG)
+
+
+def test_declared_llama_receipt_on_older_candidate_is_bound_and_rechecked_offline(candidate, tmp_path):
+    base, _ = candidate
+    manifest, raw, sums = bind_llama(base)
+    release_evidence.verify_llama_receipt(manifest, raw, sums, pin=LLAMA_PIN)
+    output = tmp_path / "archive"
+    (base / "crt-receipt.json").write_text("private diagnostic")
+    result = prepare(candidate, output)
+    assert {item["path"] for item in result["files"]} == {"evidence/" + name for name in (*EVIDENCE_FILES, "llama-receipt.json")}
+    assert (output / "evidence/llama-receipt.json").read_bytes() == raw
+    assert verify_evidence(output) == result
+    # The file and both checksum lists agree, but the candidate's dedicated digest is stale.
+    (output / "evidence/llama-receipt.json").write_bytes(raw + b"\n")
+    path = output / "evidence/windows-candidate.sha256"
+    path.write_text(path.read_text().replace(sha(raw), sha(raw + b"\n")))
+    for name in ("llama-receipt.json", "windows-candidate.sha256"):
+        rehash(output, name)
+    with pytest.raises(ValueError, match="llama"):
+        verify_evidence(output)
+
+
+@pytest.mark.parametrize("attack", ["missing", "symlink", "undeclared", "original-sum", "runtime-sum"])
+def test_missing_or_unbound_llama_evidence_is_rejected(candidate, tmp_path, attack):
+    base, _ = candidate
+    path = base / "llama-receipt.json"
+    if attack == "undeclared":
+        path.write_bytes(b"{}")
+    else:
+        manifest, raw, sums = bind_llama(base)
+        if attack == "missing":
+            path.unlink()
+        elif attack == "symlink":
+            path.rename(tmp_path / "elsewhere")
+            path.symlink_to(tmp_path / "elsewhere")
+        else:
+            target = "build/desktop/llama-receipt.json" if attack == "original-sum" else LLAMA_ROOT + "msvcp140.dll"
+            check = base / "windows-candidate.sha256"
+            check.write_text(check.read_text().replace(sums[target], "0" * 64))
+    with pytest.raises(ValueError):
+        prepare(candidate, tmp_path / "archive")
+
+
+@pytest.mark.parametrize("change", [
+    lambda report: report.update(diagnostic="private field"),
+    lambda report: report["crt"].update(folder="C:/private/Microsoft.VC145.CRT"),
+    lambda report: report["crt"].update(visualStudio="private path"),
+    lambda report: report["files"]["msvcp140.dll"].update(path="private path"),
+    lambda report: report["files"]["msvcp140.dll"].update(version="14.0.0.0"),
+    lambda report: report["files"]["msvcp140.dll"].update(crt=1),
+    lambda report: report["files"].pop("vcruntime140.dll"),
+    lambda report: report["files"].update({"../other.dll": {"bytes": 1, "sha256": "0" * 64}}),
+])
+def test_llama_receipt_must_be_safe_before_copy_even_if_hashes_agree(candidate, tmp_path, change):
+    bind_llama(candidate[0], change=change)
+    output = tmp_path / "archive"
+    with pytest.raises(ValueError):
+        prepare(candidate, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("change", [
+    lambda report: report.update(pin_sha256="a" * 64),
+    lambda report: report.update(archive="b" * 64),
+    lambda report: report["crt"].update(minVersion="14.0.0.0"),
+    lambda report: report["files"]["llama.dll"].update(sha256="c" * 64),
+    lambda report: report["files"].pop("llama.dll"),
+])
+def test_llama_receipt_must_match_source_pin_even_when_candidate_and_sums_agree(candidate, change):
+    manifest, raw, sums = bind_llama(candidate[0], change=change)
+    with pytest.raises(ValueError, match="llama"):
+        release_evidence.verify_llama_receipt(manifest, raw, sums, pin=LLAMA_PIN)
+
+
+@pytest.mark.parametrize("attack", ["missing", "extra", "duplicate", "wrong-size", "wrong-hash"])
+def test_llama_receipt_matches_complete_candidate_runtime(candidate, attack):
+    manifest, raw, sums = bind_llama(candidate[0])
+    item = manifest["files"][-1]
+    if attack == "missing":
+        manifest["files"].pop()
+    elif attack == "extra":
+        manifest["files"].append({**item, "path": LLAMA_ROOT + "extra.dll"})
+    elif attack == "duplicate":
+        manifest["files"].append(item)
+    elif attack == "wrong-size":
+        item["bytes"] += 1
+    else:
+        item["sha256"] = "a" * 64
+    with pytest.raises(ValueError, match="llama"):
+        release_evidence.verify_llama_receipt(manifest, raw, sums, pin=LLAMA_PIN)

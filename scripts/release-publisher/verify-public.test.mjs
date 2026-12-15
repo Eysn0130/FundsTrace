@@ -110,6 +110,7 @@ test('both documents retain every existing metadata and notes comparison without
     value => { delete value.releaseNotes; }, value => { value.product = 'another-product'; },
     value => { value.path = 'https://foreign.invalid/installer.exe'; },
     value => { value.sha512 = Buffer.alloc(64, 8).toString('base64'); },
+    value => { value.sha512 = value.files[0].sha512 = Buffer.alloc(64, 8).toString('base64'); },
   ];
   for (const url of [siteUrl, downloadUrl]) {
     for (const mutate of mutations) {
@@ -128,17 +129,32 @@ test('both documents retain every existing metadata and notes comparison without
   assert.deepEqual(changedLatest.waits, []);
 });
 
+test('both endpoints must match the original installer SHA-512 even if they agree with each other', async () => {
+  const changed = structuredClone(document);
+  changed.sha512 = changed.files[0].sha512 = Buffer.alloc(64, 8).toString('base64');
+  for (const targets of [[siteUrl], [downloadUrl], [siteUrl, downloadUrl]]) {
+    const h = harness(url => targets.includes(url) ? json(changed) : undefined);
+    await assert.rejects(h.verify({ expectedSha512: sha512 }), /SHA-512/);
+    assert.deepEqual(h.waits, []);
+  }
+  assert.equal((await harness().verify({ expectedSha512: sha512 })).version, '0.1.8');
+});
+
 test('the CLI uses EXPECTED_TAG and reports failures without printing raw exceptions', () => {
   const script = fileURLToPath(new URL('./verify-public.mjs', import.meta.url));
   const bootstrap = `globalThis.fetch=async url=>new Response(JSON.stringify(url.startsWith('https://api.github.com/')?${JSON.stringify(github)}:${JSON.stringify(document)}));`;
-  const run = (expectedTag, code = bootstrap) => spawnSync(process.execPath,
+  const run = (expectedTag, code = bootstrap, env = {}) => spawnSync(process.execPath,
     ['--import', `data:text/javascript,${encodeURIComponent(code)}`, script], {
-      env: { EXPECTED_TAG: expectedTag, GITHUB_RUN_ID: '12345' }, encoding: 'utf8', timeout: 10000,
+      env: { EXPECTED_TAG: expectedTag, GITHUB_RUN_ID: '12345', ...env }, encoding: 'utf8', timeout: 10000,
     });
   const passed = run('v0.1.8');
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /Public FundsTrace 0\.1\.8 version, installer and release notes verified/);
-  for (const result of [run('v0.1.7'), run('v0.1.8', `globalThis.fetch=async()=>{throw new Error('SENSITIVE_RAW_CLI_ERROR')};`)]) {
+  const publishing = { GITHUB_WORKFLOW_REF: 'Eysn0130/FundsTrace/.github/workflows/domestic-downloads.yml@refs/heads/main' };
+  assert.equal(run('v0.1.8', bootstrap, { ...publishing, FUNDS_TRACE_INSTALLER_SHA512: sha512 }).status, 0);
+  for (const result of [run('v0.1.7'), run('v0.1.8', bootstrap, publishing),
+    run('v0.1.8', bootstrap, { ...publishing, FUNDS_TRACE_INSTALLER_SHA512: Buffer.alloc(64, 8).toString('base64') }),
+    run('v0.1.8', `globalThis.fetch=async()=>{throw new Error('SENSITIVE_RAW_CLI_ERROR')};`)]) {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Public FundsTrace metadata verification failed/);
     assert.equal((result.stdout + result.stderr).includes('SENSITIVE'), false);

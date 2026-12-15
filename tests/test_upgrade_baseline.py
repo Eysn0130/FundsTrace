@@ -126,6 +126,10 @@ def test_transfer_report_identity_rejects_another_pair_installer_or_missing_evid
         upgrade_baseline.validate_installer_identity(changed, identity, CURRENT_SHA256, 160000000)
 
 
+TRANSFER = {"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.2.1", "TRANSFER_SHA256": "a" * 64,
+            "TRANSFER_BYTES": "1234", "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true"}
+
+
 @pytest.mark.parametrize("inputs,accepted", [
     ({}, True),
     ({"BUILD_INSTALLER": "true"}, True),
@@ -133,11 +137,20 @@ def test_transfer_report_identity_rejects_another_pair_installer_or_missing_evid
     ({"IN_APP_UPDATE": "true"}, False),
     ({"UPDATE_FIXTURE_PROBE": "tls"}, True),
     ({"UPDATE_FIXTURE_PROBE": "dialog", "BUILD_INSTALLER": "true"}, False),
-    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.1.9"}, True),
-    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.2.1"}, True),
-    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.02.1"}, False),
-    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v1.0.0"}, False),
-    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.0.5"}, False),
+    (dict(TRANSFER, DRAFT_TAG="v0.1.9"), True),
+    (TRANSFER, True),
+    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.2.1"}, False),
+    (dict(TRANSFER, GITHUB_REF="refs/heads/codex/test"), False),
+    (dict(TRANSFER, GITHUB_REF_PROTECTED="false"), False),
+    (dict(TRANSFER, TRANSFER_SHA256="wrong"), False),
+    (dict(TRANSFER, TRANSFER_BYTES=str(1024**3 + 1)), False),
+    (dict(TRANSFER, TARGET_BYTES="1234", TARGET_SHA256="c"*64), False),
+    (dict(TRANSFER, IN_APP_UPDATE="true"), False),
+    ({"TRANSFER_SHA256": "b"*64}, False),
+    ({"TRANSFER_BYTES": "1234"}, False),
+    (dict(TRANSFER, DRAFT_TAG="v0.02.1"), False),
+    (dict(TRANSFER, DRAFT_TAG="v1.0.0"), False),
+    (dict(TRANSFER, DRAFT_TAG="v0.0.5"), False),
     ({"TRANSFER_RUN_ID": "123"}, False),
     ({"DRAFT_TAG": "v0.1.9"}, False),
     ({"TARGET_SHA256": "a" * 64, "TARGET_BYTES": "1234"}, True),
@@ -157,7 +170,7 @@ def test_workflow_rejects_mixed_or_incomplete_manual_modes_before_windows_jobs(i
     validation = workflow.split("        shell: python\n        run: |\n", 1)[1].split("  update-fixture-probe:", 1)[0]
     environment = {**os.environ, "BUILD_INSTALLER": "false", "IN_APP_UPDATE": "false",
                    "UPDATE_FIXTURE_PROBE": "none", "TRANSFER_RUN_ID": "", "DRAFT_TAG": "",
-                   "TARGET_SHA256": "", "TARGET_BYTES": "", **inputs}
+                   "TARGET_SHA256": "", "TARGET_BYTES": "", "TRANSFER_SHA256": "", "TRANSFER_BYTES": "", **inputs}
     result = subprocess.run([sys.executable, "-c", textwrap.dedent(validation)], env=environment,
                             text=True, capture_output=True)
     assert (result.returncode == 0) is accepted

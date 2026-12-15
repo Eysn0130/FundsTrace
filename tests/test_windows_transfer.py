@@ -66,6 +66,52 @@ def test_backend_resource_transfer_preserves_historical_manifest():
     assert set(checked) == set(files)
 
 
+@pytest.mark.parametrize("fault", [None, "omitted", "extra", "changed", "missing-entry", "missing-chunk", "unsafe"])
+def test_dual_entry_assets_match_the_packaged_payload(fault):
+    files, _ = backend_resources(licenses=BACKEND_LICENSES)
+    resources = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+    prefix = transfer.candidate_recheck.PAYLOAD + "resources/backend/_internal/"
+    assets = ["index.html", "assets/import-entry.js", "assets/main-Crf-gG2X.css", "assets/main-DywUJx7y.js",
+              "assets/ImportDialog-CctpMhkp.js", "assets/ImportDialog-DKk9_yD9.css"]
+    if fault == "missing-entry":
+        assets.remove("assets/import-entry.js")
+    if fault == "missing-chunk":
+        assets.remove("assets/ImportDialog-CctpMhkp.js")
+    if fault == "unsafe":
+        assets.append("assets/private.txt")
+    frontend = {"frontend/dist/" + name: hashlib.sha256(name.encode()).hexdigest() for name in assets}
+    resources.update(frontend)
+    packaged = {prefix + name: {"sha256": sha} for name, sha in frontend.items()}
+    if fault == "omitted":
+        del packaged[prefix + "frontend/dist/index.html"]
+    if fault == "extra":
+        packaged[prefix + "frontend/dist/assets/extra-synthetic.js"] = {"sha256": "b" * 64}
+    if fault == "changed":
+        packaged[prefix + "frontend/dist/assets/import-entry.js"]["sha256"] = "a" * 64
+    if fault is None:
+        assert transfer.verify_backend_resources(resources, files.__getitem__, packaged=packaged) == len(files)
+    else:
+        with pytest.raises(AssertionError):
+            transfer.verify_backend_resources(resources, files.__getitem__, packaged=packaged)
+
+
+@pytest.mark.parametrize("fault", [None, "branch", "fork", "hash", "empty", "oversize"])
+def test_transfer_verifies_reviewed_main_installer_before_writes(monkeypatch, fault):
+    commit = "e" * 40
+    run = {"head_branch": "codex/test" if fault == "branch" else "main"}
+    sha = "invalid" if fault == "hash" else "a" * 64
+    size = {"empty": 0, "oversize": 1024**3 + 1}.get(fault, 1024**3)
+    def compare(method, path):
+        assert method == "api" and path == f"repos/{transfer.REPO}/compare/{commit}...main?per_page=1"
+        return json.dumps({"merge_base_commit": {"sha": "f" * 40 if fault == "fork" else commit}})
+    monkeypatch.setattr(transfer, "gh", compare)
+    if fault is None:
+        transfer.verify_transfer_identity(run, commit, sha, size)
+    else:
+        with pytest.raises(AssertionError):
+            transfer.verify_transfer_identity(run, commit, sha, size)
+
+
 WINDOWS_RAR_FILES = {
     'resources/rar-decoder/win32-x64/manifest.json': b'{"version":"26.05"}\n',
     'resources/rar-decoder/win32-x64/7z.exe': b'MZ synthetic executable\r\n',

@@ -46,6 +46,9 @@ CANDIDATE_REPORTS = {
     "importRecoveryReportSha256": "native-import-recovery-smoke.json",
 }
 ICON_REPORT = "native-icon-resources.json"
+LLAMA_RECEIPT = "llama-receipt.json"
+LLAMA_ROOT = "build/desktop/electron/win-unpacked/resources/llama/"
+LLAMA_CRT = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 TASKBAR_SCREENSHOT = "native-installed-app.taskbar.png"
 UPDATE_SCREENSHOTS = {
     "native-installed-app.update-downloading.png", "native-installed-app.update-ready.png",
@@ -60,7 +63,7 @@ STARTUP_NATIVE_SCREENSHOTS = {
     "minimumCapture": "native-installed-app.startup-native-minimum.png",
 }
 OPTIONAL_EVIDENCE_FILES = {name: name for name in (
-    {ICON_REPORT, TASKBAR_SCREENSHOT, FRESH_ARCHIVE} | UPDATE_SCREENSHOTS
+    {ICON_REPORT, LLAMA_RECEIPT, TASKBAR_SCREENSHOT, FRESH_ARCHIVE} | UPDATE_SCREENSHOTS
     | set(STARTUP_RENDERER_SCREENSHOTS.values()) | set(STARTUP_NATIVE_SCREENSHOTS.values()))}
 TASKBAR_UNAVAILABLE_REASONS = {"SHELL_TASKBAR_UNAVAILABLE", "TASKBAR_CAPTURE_FAILED"}
 
@@ -316,6 +319,80 @@ def fresh_evidence_files(candidate, tag, app):
     return standard_evidence_files({**candidate, "inAppUpdateFixture": False}, tag, app) | FRESH_REPORTS
 
 
+def llama_declaration(candidate, tag):
+    """The first shipped model runtime requires its own build receipt."""
+    _require(isinstance(candidate, dict), "Invalid llama candidate")
+    declared = "llamaRuntimeReceiptSha256" in candidate
+    _require(_version(tag) < (0, 2, 1) or declared, "This candidate version requires llama evidence")
+    if declared:
+        _require(_sha(candidate["llamaRuntimeReceiptSha256"]), "Invalid llama receipt digest")
+    return declared
+
+
+def _crt_version(value):
+    _require(isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", value),
+             "Invalid llama CRT file version")
+    return tuple(map(int, value.split(".")))
+
+
+def verify_llama_receipt(candidate, raw, sums, *, pin=None):
+    """Bind the public receipt to the packed runtime. Transfer also supplies the exact source pin."""
+    digest = hashlib.sha256(raw).hexdigest()
+    _require(candidate.get("llamaRuntimeReceiptSha256") == digest == sums.get("build/desktop/" + LLAMA_RECEIPT),
+             "Candidate llama receipt checksum mismatch")
+    try:
+        report = _json_value(raw)
+    except ValueError:
+        raise ValueError("Invalid llama receipt JSON") from None
+    _require(isinstance(report, dict) and set(report) == {"version", "pin_sha256", "archive", "crt", "files"}
+             and type(report["version"]) is int and report["version"] == 1
+             and _sha(report["pin_sha256"]) and _sha(report["archive"]), "Invalid llama receipt")
+    crt, files = report["crt"], report["files"]
+    _require(isinstance(crt, dict) and set(crt) == {"redist", "folder", "visualStudio", "minVersion"}
+             and all(isinstance(value, str) for value in crt.values())
+             and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", crt["redist"])
+             and re.fullmatch(r"Microsoft\.VC[0-9]+\.CRT", crt["folder"])
+             and re.fullmatch(r"18\.[0-9]+(?:\.[0-9]+)?", crt["visualStudio"]), "Invalid llama CRT source")
+    minimum = _crt_version(crt["minVersion"])
+    _require(isinstance(files, dict) and LLAMA_CRT | {"funds-trace-llama-server.exe"} <= files.keys(),
+             "Missing llama runtime files")
+    versions = set()
+    expected = {}
+    for name, entry in files.items():
+        fields = {"bytes", "sha256", "crt", "version"} if name in LLAMA_CRT else {"bytes", "sha256"}
+        _require(re.fullmatch(r"[A-Za-z0-9_-]+\.(?:exe|dll|txt)", name)
+                 and isinstance(entry, dict) and set(entry) == fields
+                 and type(entry["bytes"]) is int and entry["bytes"] > 0 and _sha(entry["sha256"]),
+                 "Invalid public llama file metadata")
+        if name in LLAMA_CRT:
+            version = _crt_version(entry["version"])
+            _require(entry["crt"] is True and version >= minimum, "Invalid llama CRT version")
+            versions.add(version)
+        expected[LLAMA_ROOT + name] = (entry["bytes"], entry["sha256"])
+    _require(len(versions) == 1, "Mixed llama CRT file versions")
+    _require(isinstance(candidate.get("files"), list), "Missing llama candidate file list")
+    packed = {}
+    for entry in candidate["files"]:
+        _require(isinstance(entry, dict) and isinstance(entry.get("path"), str), "Invalid llama candidate file")
+        path = entry["path"]
+        if path.lower().startswith(LLAMA_ROOT):
+            _require(path not in packed and type(entry.get("bytes")) is int, "Invalid or duplicate llama file")
+            packed[path] = (entry["bytes"], entry.get("sha256"))
+    _require(packed == expected, "Candidate llama runtime differs from receipt")
+    _require({path: digest for path, digest in sums.items() if path.lower().startswith(LLAMA_ROOT)}
+             == {path: item[1] for path, item in expected.items()}, "Original llama runtime checksum mismatch")
+
+    if pin is not None:
+        source = _json_value(pin)
+        _require(report["pin_sha256"] == hashlib.sha256(pin).hexdigest()
+                 and report["archive"] == source["archive"]["sha256"]
+                 and crt["minVersion"] == source["crt"]["minVersion"]
+                 and set(source["crt"]["files"]) == LLAMA_CRT
+                 and set(files) == source["files"].keys() | LLAMA_CRT
+                 and all(expected[LLAMA_ROOT + name] == (entry["bytes"], entry["sha256"])
+                         for name, entry in source["files"].items()), "Source llama runtime pin mismatch")
+
+
 def _fresh_reports(candidate, tag, contents, installer, sums):
     """Bind the separate fresh lifecycle to this exact EXE and original artifact."""
     compatibility = _json_value(contents["compatibility.json"])
@@ -384,6 +461,8 @@ def _required_files(candidate, tag, app, installer, standard, fresh=None):
         _account_icon_reports(app, installer, "main")
         _account_icon_reports(standard_app, _json_value(standard["native-installer-smoke.json"]), "standard-user")
     files = dict(EVIDENCE_FILES)
+    if llama_declaration(candidate, tag):
+        files[LLAMA_RECEIPT] = LLAMA_RECEIPT
     standard_files = standard_evidence_files(candidate, tag, standard_app)
     if icons:
         files[ICON_REPORT] = ICON_REPORT
@@ -480,6 +559,9 @@ def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
     fresh = _standard_contents(_regular(base, FRESH_ARCHIVE)) if fresh_declaration(candidate, tag) else None
     required, _, _ = _required_files(candidate, tag, app, installed, standard, fresh)
     sources = {name: _regular(base, relative) for name, relative in required.items()}
+    if LLAMA_RECEIPT in sources:
+        receipt = sources.pop(LLAMA_RECEIPT).read_bytes()
+        verify_llama_receipt(candidate, receipt, _checksums(sources["windows-candidate.sha256"]))
     for name, relative in OPTIONAL_EVIDENCE_FILES.items():
         _require(name in required or not ((base / relative).exists() or (base / relative).is_symlink()),
                  f"Undeclared public evidence source: {name}")
@@ -487,6 +569,8 @@ def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
              "Evidence output and source must be separate directories")
     output.mkdir()
     (output / "evidence").mkdir()
+    if LLAMA_RECEIPT in required:
+        (output / "evidence" / LLAMA_RECEIPT).write_bytes(receipt)
     for name, path in sources.items():
         shutil.copyfile(path, output / "evidence" / name)
     if release_snapshot is not None:
@@ -591,6 +675,12 @@ def verify_evidence(directory: Path) -> dict:
     _require(len(installer_entries) == 1 and _installer(installer_entries[0], manifest["tag"]) == installer,
              "Candidate installer mismatch")
     sums = _checksums(evidence / "windows-candidate.sha256")
+    if LLAMA_RECEIPT in required:
+        verify_llama_receipt(candidate, (evidence / LLAMA_RECEIPT).read_bytes(), sums)
+    else:
+        _require("build/desktop/" + LLAMA_RECEIPT not in sums
+                 and not any(path.lower().startswith(LLAMA_ROOT) for path in candidate_paths | sums.keys()),
+                 "Undeclared llama runtime evidence")
     installer_path = f"build/desktop/electron/{installer['name']}"
     _require(sums.get(installer_path) == installer["sha256"], "Installer candidate checksum mismatch")
     for name, source_path in required.items():
