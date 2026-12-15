@@ -713,7 +713,9 @@
       $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);
       return false;
     } finally {
-      if (pendingQuery === flight && validResolution(flight)) pendingQuery = null;
+      // After a failed first read there is no result window to retain the submitted
+      // filters. Refresh and case capture must still use them, never the editable draft.
+      if (pendingQuery === flight && query && validResolution(flight)) pendingQuery = null;
       if (generation === binding && sequence === request && mounted) $('#flowTableScroll').setAttribute('aria-busy', 'false');
     }
   }

@@ -1615,6 +1615,24 @@ test('both continuation directions retain failed reads until a new boundary whee
   }
 });
 
+test('refresh after a failed replacement keeps the filters of the still visible result', async () => {
+  const f = harness();
+  f.network(paged);
+  f.element('fAccount').value = 'APPLIED';
+  await f.search();
+  f.element('fAccount').value = 'FAILED';
+  f.network(() => { throw new Error('Synthetic offline'); });
+  assert.equal(await f.search(), false);
+  f.element('fAccount').value = 'DRAFT';
+  f.element('fAccount').fire('input');
+  assert.equal(f.drafts.captureSubmitted().filters.account, 'APPLIED');
+  f.network(paged);
+  assert.equal(await f.search(1, { refresh: true }), true);
+  assert.equal(new URL(f.requests.at(-1), 'http://synthetic.local').searchParams.get('entity'), 'APPLIED');
+  assert.equal(f.element('fAccount').value, 'DRAFT');
+  assert.equal(f.element('queryState').textContent, '待查询');
+});
+
 test('a failed submitted query retries its own frozen draft and keeps the previous result readable', async () => {
   const f = harness({ geometry: true }); f.network(paged); f.element('fAccount').value = 'OLD'; await f.search();
   f.element('fAccount').value = 'ATTEMPT'; f.network(() => { throw new Error('合成查询失败'); });

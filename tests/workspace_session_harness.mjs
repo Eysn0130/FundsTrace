@@ -790,6 +790,57 @@ for (const revision of ['same','changed']) test('case round trip restores the su
   assert.equal(applied.get('entity'),'SYN-C');
 });
 
+for (const next of ['refresh', 'case round trip', 'identity change']) test(
+  'a failed first read preserves the submitted filters and separate draft through ' + next, async () => {
+    const h = accountReturnHarness(), graph = h.authorities.get('1:0');
+    graph.resolution_revision = 'a'.repeat(64);
+    h.authorities.set('2:0', data(['other']));
+    await h.load();
+    h.input('fAccount', 'SYN-A'); h.context.bindFlowAccount(h.element('fAccount'), 'SYN-A');
+    h.input('fKw', 'submitted'); await h.context.doSearch(1);
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-A']);
+    h.input('fAccount', 'SYN-B'); h.input('fKw', 'draft-only');
+    h.element('fTracked').checked = true; h.input('fTracked', 'on');
+    await h.openCase(2);
+    let fail = true;
+    h.beforeRequest(request => {
+      if (fail && request.path.startsWith('/api/flows?')) { fail = false; throw Error('synthetic offline'); }
+    });
+    const start = h.requests.length;
+    await h.openCase(1);
+    assert.equal(flowQueries(h, start)[0].searchParams.get('kw'), 'submitted');
+    assert.match(h.element('resultInfo').textContent, /查询失败/);
+    assert.deepEqual(rowIds(h), []);
+    if (next === 'case round trip') {
+      await h.openCase(2);
+      const other = flowQueries(h, start).at(-1).searchParams;
+      assert.equal(other.get('case_id'), '2');
+      for (const key of ['kw', 'account', 'entity', 'tracked']) assert.equal(other.has(key), false);
+      await h.openCase(1);
+    } else {
+      if (next === 'identity change') graph.resolution_revision = 'b'.repeat(64);
+      await h.context.refreshAll();
+    }
+    const reads = flowQueries(h, start).filter(url => url.searchParams.get('case_id') === '1');
+    assert.equal(reads.length, 2);
+    const restored = reads[1].searchParams;
+    assert.equal(restored.get('kw'), 'submitted');
+    assert.equal(restored.has('tracked'), false);
+    assert.equal(restored.get(next === 'identity change' ? 'entity' : 'account'), 'SYN-A');
+    assert.equal(restored.has('account_exact'), next !== 'identity change');
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-A']);
+    assert.equal(h.element('fKw').value, 'draft-only');
+    assert.equal(h.element('fAccount').value, 'SYN-B');
+    assert.equal(h.element('fTracked').checked, true);
+    assert.equal(h.element('queryState').textContent, '待查询');
+    await h.context.doSearch(1);
+    await h.context.refreshAll();
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-B']);
+    assert.equal(flowQueries(h, start).at(-1).searchParams.get('kw'), 'draft-only');
+    assert.equal(h.element('queryState').textContent, '已应用');
+    assert.ok(h.requests.every(request => request.method === 'GET'));
+  });
+
 test('a draft left on a named canvas never becomes a query on return, including new edits while opening', async t => {
   const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
   h.authorities.set('1:0',data()); h.authorities.set('1:7',data(['named'])); await h.load();
