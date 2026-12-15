@@ -307,6 +307,11 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
                 raise ReviewToolFailure("target_invalid")
             try:
                 finding = tools[name].run(binding, arguments)
+            except (TimeoutError, InterruptedError) as exc:
+                # The MCP gateway keeps only a coded failure. Preserve the
+                # same retryable outcomes as a product-run evidence read.
+                reason = "investigation_timeout" if isinstance(exc, TimeoutError) else "investigation_interrupted"
+                raise ReviewToolFailure(reason) from None
             except EvidenceUnavailable as exc:
                 raise ReviewToolFailure(exc.args[0] if exc.args else "unavailable") from None
             except errors as exc:
@@ -367,9 +372,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:
-        if not active() or getattr(provider, "last_tool_failure", None) == "stale":
+        failure = getattr(provider, "last_tool_failure", None)
+        if not active() or failure == "stale":
             return AgentResult(None, "stale")
         if getattr(provider, "last_review_stage", None) == "tool_failed":
+            if failure in {"investigation_timeout", "investigation_interrupted"}:
+                return AgentResult(None, failure)
             return AgentResult(None, "investigation_tool_failed")
         reason = review.failure_reason(provider, error)
         return AgentResult(None, {"review_timeout": "investigation_timeout",

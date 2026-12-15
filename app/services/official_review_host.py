@@ -476,7 +476,7 @@ class ReviewHost:
                 relay=[*start, str(support / "relay.mjs")],
                 harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
-                gate_port=gate_port, deadline=end)
+                gate_port=gate_port, deadline=end, before_request=before_request)
         except isolation.Unavailable as stopped:
             # The receipt of a review that never ran is not written; the facts say why, without paths or values.
             self.facts = {**stopped.facts, "stopped": stopped.reason}

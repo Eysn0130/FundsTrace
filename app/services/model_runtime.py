@@ -533,6 +533,9 @@ class ModelRuntime:
                 pass
 
     def _endpoint(self, role, lease, deadline):
+        # An expired review has no claim on the foreground's Qwen, even if warm.
+        if monotonic() >= deadline:
+            raise ProviderError("model deadline reached")
         if role == RECHECK:
             self._claim_qwen(lease)
         elif lease is not self._lease:
@@ -540,7 +543,14 @@ class ModelRuntime:
         return ("127.0.0.1", self._ensure(role, deadline))
 
     def _ensure(self, role, deadline=None):
-        with self._start_lock:
+        # A foreground cold start can still own the launcher when a review
+        # asks for Qwen. Waiting for it spends the review's original grant.
+        wait = -1 if deadline is None else max(0, deadline - monotonic())
+        if not self._start_lock.acquire(timeout=wait):
+            raise ProviderError("model deadline reached")
+        try:
+            if deadline is not None and monotonic() >= deadline:
+                raise ProviderError("model deadline reached")
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
@@ -570,6 +580,8 @@ class ModelRuntime:
             with self._state:
                 self._failed_starts = 0
             return port
+        finally:
+            self._start_lock.release()
 
     def _start(self, role, deadline=None):
         port = _free_port()

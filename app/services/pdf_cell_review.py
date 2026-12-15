@@ -190,14 +190,16 @@ class PixelExchange(_ReviewExchange):
         if self.call is None or self.read_attempted or len(self.requests)!=1 or payload!={
             'page':LABEL,'tool_call_id':self.call.tool_id}:raise denied()
         self.read_attempted=True
-        self.before_request()
+        self._check_active()
         raw, size = self.read(LABEL)
-        self.before_request()
+        self._check_active()
         sha=digest(raw); encoded=b64encode(raw).decode('ascii')
         self.witness=(encoded,size,sha)
         self.tool_receipt={'call_id_sha256':digest(self.call.call_id.encode()),'png_sha256':sha,
                            'rgb_sha256':self.binding.pixel_hash,'size':list(size),'png_bytes':len(raw)}
-        return json.dumps({'page':LABEL,'width':size[0],'height':size[1],'sha256':sha,'png':encoded}).encode()
+        data = json.dumps({'page':LABEL,'width':size[0],'height':size[1],'sha256':sha,'png':encoded}).encode()
+        self._check_active()
+        return data
 
 class PixelProvider(OfficialReviewProvider):
     exchange_type = PixelExchange

@@ -195,6 +195,22 @@ def test_a_host_that_fails_during_review_keeps_the_question_open(client, make_ca
     assert row[0]["material_sha256"]
 
 
+@pytest.mark.parametrize("at_stop,error,reason", [
+    (False, ProviderError("official review unavailable"), "review_interrupted"),
+    (True, ProviderError("official review unavailable"), "review_timeout"),
+    (False, TimeoutError(), "review_timeout"),
+    (False, ProviderError("model deadline reached"), "review_timeout"),
+    (None, ProviderError("official review unavailable"), "review_timeout"),
+])
+def test_cleanup_time_does_not_reclassify_an_interrupted_review(monkeypatch, at_stop, error, reason):
+    provider = Provider({}, error)
+    provider.deadline = 61
+    provider.last_review_stage = "review_interrupted"
+    provider.last_review_deadline_reached = at_stop
+    monkeypatch.setattr(review, "monotonic", lambda: 61.25)
+    assert review.failure_reason(provider, error) == reason
+
+
 def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case, runtime):
     from app.services.model_runtime import Unavailable
 
@@ -337,3 +353,67 @@ def test_a_blind_match_checks_unfamiliar_flags_against_the_full_balance_chain(
     assert len(provider.prompts) == 1
     assert direction_attempt(case)[:2] == ("undecided", "direction_balance_conflict")
     assert not db.q_raw("select 1 from flows where case_id=?", [case])
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("mcp_protocol_version_rejected", "review_invalid"),
+    ("host_terminal_mismatch", "review_invalid"),
+    ("proposal_shape_invalid", "review_invalid"),
+    ("native_stream_incomplete", "review_interrupted"),
+    ("tool_timeout", "investigation_timeout"),
+    ("tool_interrupted", "investigation_interrupted"),
+])
+def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
+        client, make_case, runtime, monkeypatch, stage, reason):
+    from app.services.decisions import evidence_import
+    from app.services.official_review_gateway import OfficialReviewProvider
+
+    class ReviewHost(gateway.Host):
+        def available(self):
+            return None
+
+        def run(self, material, **kwargs):
+            self.prompt = material
+            return super().run(material, **kwargs)
+
+    def script(session):
+        if stage == "mcp_protocol_version_rejected":
+            session.connect()
+            assert session.rpc("tools/list", version="1900-01-01")[0] == 400
+            return ""
+        text = session.review(prompt=host.prompt)
+        return json.dumps({"choice": "NEW"}) if stage == "host_terminal_mismatch" else text
+
+    def interrupted(*args):
+        raise TimeoutError if stage == "tool_timeout" else InterruptedError
+
+    host = ReviewHost(script, context_window=8192)
+    firsts = Answers({"d1-2b": ("direction", .95), "d3-nano": ("NEW", .91)}, None)
+    replies = [gateway.says({"choice": "direction"})]
+    if stage == "proposal_shape_invalid":
+        replies = [gateway.says(["direction"])]
+    elif stage == "native_stream_incomplete":
+        replies = [gateway._stream(gateway._chunk({"content": "{"}, "length"))]
+    elif stage.startswith("tool_"):
+        monkeypatch.setattr(evidence_import, "column_profile", interrupted)
+        replies.append(calls("column_profile", {"column": 3}))
+    with gateway._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
+        provider.single_choice = firsts.single_choice
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 10)
+        assert provider.last_review_stage == ("tool_failed" if stage.startswith("tool_") else stage)
+        assert provider.official_review_receipt is None
+        assert direction_attempt(case) == ("failed", reason, False, 1)
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        revision = view["ready_evidence"]["revision"]
+        assert client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"] == []
+        assert len(seen) == (0 if stage == "mcp_protocol_version_rejected" else len(replies))
+        firsts.firsts["d3-nano"] = ("direction", .93)
+        ask = {"revision": revision, "member_path": "table.csv", "header_row": 1, "field": "C3"}
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 10)
+        assert direction_attempt(case)[:2] == ("suggested", None)
+        assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0

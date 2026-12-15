@@ -60,9 +60,23 @@ def failure_reason(provider, error):
     stage = getattr(provider, "last_review_stage", None)
     if stage in {"prompt_over_budget", "witness_over_budget", "tool_budget_exceeded"}:
         return "input_over_budget"
+    # A named gateway refusal predates any time spent shutting down the
+    # host. It is not an isolation failure and cannot count as a vote.
+    if stage in {"mcp_protocol_version_rejected", "mcp_request_unregistered", "native_stream_rejected",
+                 "proposal_unparseable", "proposal_shape_invalid", "host_terminal_invalid", "host_terminal_mismatch"}:
+        return "review_invalid"
+    if stage in {"native_stream_incomplete", "host_terminal_unavailable"}:
+        return "review_interrupted"
+    if isinstance(error, TimeoutError) or error.args == ("model deadline reached",):
+        return "review_timeout"
+    # Shutdown can finish after the deadline even when the host stopped
+    # before it. Older providers only expose the deadline itself.
+    if stage in {"review_interrupted", UNAVAILABLE}:
+        expired = getattr(provider, "last_review_deadline_reached", None)
+        if expired is not None:
+            return "review_timeout" if expired else stage
     deadline = getattr(provider, "deadline", None)
-    if (isinstance(error, TimeoutError) or error.args == ("model deadline reached",)
-            or deadline is not None and monotonic() >= deadline):
+    if deadline is not None and monotonic() >= deadline:
         return "review_timeout"
     if (isinstance(error, InterruptedError) or stage == "review_interrupted"
             or getattr(error, "stage", None) == "review_interrupted"):

@@ -25,6 +25,7 @@ from app.services import desktop_model_trial as models, official_review_host as 
 from app.services import official_review_runtime as runtime, official_review_wire as wire
 from app.services import review_isolation_win as isolation
 from app.services.official_review_gateway import OfficialReviewProvider
+from test_decisions_import_queue import models as import_models  # noqa: F401
 import test_official_review_mcp as gate
 
 
@@ -282,6 +283,44 @@ def test_real_harness_review_without_a_registered_page_offers_no_tool(subset):
 
     assert (done.answer, done.stage) == (gate.ANSWER, "terminal_matched")
     assert "tools" not in done.seen[0]
+
+
+@installed
+def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset, client, make_case, import_models):
+    """Ordinary preview and real Harness, scripted first answers and local Qwen endpoint."""
+    from app import db
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import DIRECTION, NO_DIRECTION, by_field, staged
+    from test_official_review_tools import calls
+
+    first, rule = import_models
+    rule["answer"] = by_field({DIRECTION: [("C3", 0.49), ("C3", 0.68)]})
+    stub = client.app.state.model_runtime
+    stub._host = host.ReviewHost(subset, NODE, PROFILE)
+    replies = [gate.says({"choice": "direction"}), calls("column_profile", {"column": 3}),
+               calls("direction_balance", {"column": 3}, "call_2"), gate.says({"answer": "direction"})]
+    with gate._model(replies) as (port, seen):
+        stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 120)
+    assert len(first) == len({port for port, _ in first}) == 2
+    assert first[0][1] == first[1][1]
+    blind, lookup, profile, balance = seen
+    prompt = blind["messages"][0]["content"]
+    assert prompt.startswith(json.loads(first[0][1])["state"]) and '待判 R1C3表头="标记"' in prompt
+    assert "首判候选" not in prompt and "tools" not in blind
+    assert "首判候选" in lookup["messages"][0]["content"]
+    assert all(turn["chat_template_kwargs"] == {"enable_thinking": False} for turn in seen)
+    assert [turn["messages"][-1]["tool_call_id"] for turn in (profile, balance)] == ["call_1", "call_2"]
+    [attempt] = db.q_raw("select outcome, gate_passed, counts_json from model_attempts "
+                         "where case_id=? and position like '%:c3'", [case])
+    counts = json.loads(attempt["counts_json"])
+    assert counts["review_asked"] == 1 and counts["review_tool_calls"] == 2
+    assert attempt["outcome"] == "undecided" and not attempt["gate_passed"]
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == []
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
 
 
 @installed
@@ -618,3 +657,80 @@ def test_expiry_during_launch_reaps_without_transmitting(monkeypatch, tmp_path):
     assert caught.value.stage == "review_interrupted"
     assert actions[:2] == ["stop", "reaped"]
     assert driver._running is None
+
+
+@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch"])
+def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_path, stop):
+    """A synthetic relay passes every check, but the review loses its grant meanwhile."""
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
+    container = driver._container = isolation.Container()
+    container._prepared = ((str(tmp_path), str(tmp_path / "node")), {})
+    clock, active, ended = [1.0], [True], []
+    monkeypatch.setattr(host, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(isolation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
+    kernel = SimpleNamespace(TerminateJobObject=lambda job, code: ended.append(job), CloseHandle=lambda job: None)
+    monkeypatch.setattr(isolation, "_api", lambda: SimpleNamespace(k32=kernel))
+    monkeypatch.setattr(isolation, "container_sid", lambda name: (1, "synthetic"))
+    monkeypatch.setattr(isolation, "grant", lambda *args, **kwargs: None)
+    monkeypatch.setattr(isolation, "_Canaries", lambda: SimpleNamespace(
+        targets=[], outside={}, hits=0, control=0, close=lambda: None))
+    monkeypatch.setattr(isolation, "_PipeRelay", lambda *args: SimpleNamespace(
+        name="synthetic", stop=Event(), close=lambda: None))
+    monkeypatch.setattr(isolation, "_job", lambda *args: 7)
+    monkeypatch.setattr(isolation, "environment", lambda folder, extra: extra)
+
+    launch = isolation._Process
+    if stop == "during_launch":
+        def spawn(*args):
+            clock[0] = 4.0
+            return SimpleNamespace(hProcess=8, hThread=9, dwProcessId=10)
+
+        kernel.AssignProcessToJobObject = lambda *args: True
+        kernel.ResumeThread = lambda *args: pytest.fail("resumed an expired review")
+        kernel.TerminateProcess = lambda process, code: ended.append(process)
+        pipes = SimpleNamespace(CreatePipe=lambda *args: (10, 11), CloseHandle=lambda handle: None)
+        monkeypatch.setattr(isolation, "_winapi", pipes, raising=False)
+        monkeypatch.setattr(os, "set_handle_inheritable", lambda *args: None, raising=False)
+        monkeypatch.setattr(isolation, "_spawn", spawn)
+        monkeypatch.setattr(isolation, "_token_facts", lambda handle: {
+            "contained": True, "sid": "synthetic", "capabilities": 0, "low_integrity": True})
+
+    def process(*args, **kwargs):
+        if not kwargs.get("prefixes"):
+            if stop == "during_launch":
+                # The relay took one second of the original two-second grant.
+                assert "FUNDS_TRACE_REVIEW_MS=1000\0" in args[2].raw.decode("utf-16-le")
+                return launch(*args, **kwargs)
+            pytest.fail("started the Harness with a lapsed grant")
+        answers = {"READY": '{"port":12345}',
+                   "CHECK": '{"probes":[{"outcome":"refused"}],"pipe":"HTTP/1.0 405","dns":"refused"}'}
+        return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
+
+    def finish_check():
+        if stop == "deadline":
+            clock[0] = 4.0
+        elif stop == "during_launch":
+            clock[0] = 2.0
+        elif stop == "cancelled":
+            container.cancel()
+        else:
+            active[0] = False
+
+    def fresh():
+        if not active[0]:
+            raise models.ProviderError("synthetic source revoked")
+
+    monkeypatch.setattr(isolation, "_Process", process)
+    monkeypatch.setattr(isolation, "_check_local_dumps", finish_check)
+    with pytest.raises(models.ProviderError) as caught:
+        driver.run("SYN", protocol=wire.CHAT, gate_port=12345, client_key="SYN",
+                   page_choices={}, before_request=fresh, deadline=3.0)
+    if stop == "revoked":
+        assert caught.value.args == ("synthetic source revoked",)
+    else:
+        assert caught.value.stage == "review_interrupted"
+        assert driver.facts["stopped"] == ("cancelled" if stop == "cancelled" else "deadline")
+    if stop == "during_launch":
+        assert 8 in ended
+    assert 7 in ended and container._running is driver._running is None

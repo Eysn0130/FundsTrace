@@ -472,7 +472,7 @@ def _spawn(command, folder, block, stdio, sid):
 class _Process:
     """One contained process with its three pipes. Output is kept up to a fixed size."""
 
-    def __init__(self, command, folder, block, sid, expected, job, payload=b"", prefixes=()):
+    def __init__(self, command, folder, block, sid, expected, job, payload=b"", prefixes=(), *, before_resume=None):
         w = _api()
         self.lines = {}
         self._seen = threading.Condition()
@@ -499,6 +499,10 @@ class _Process:
                     and facts["low_integrity"]):
                 raise Unavailable("container token")
             _check(w.k32.AssignProcessToJobObject(job, info.hProcess))
+            # Spawning and checking the suspended process can outlast the grant.
+            # On refusal the cleanup below kills it before stdin carries any material.
+            if before_resume is not None:
+                before_resume()
             if w.k32.ResumeThread(info.hThread) == 0xFFFFFFFF:
                 raise ctypes.WinError(ctypes.get_last_error())
         except BaseException:
@@ -891,7 +895,7 @@ class Container:
             if self._running is not None:
                 self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
-    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline):
+    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None):
         """Run `harness` (a command line) with `payload` on stdin; its model and tool are behind `gate_port`.
 
         `relay` is the command line of the in-container relay. `folder` is this
@@ -902,7 +906,7 @@ class Container:
         """
         facts = {"isolation": "windows-appcontainer"}
         try:
-            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
+            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request)
         except Unavailable as stopped:
             raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
@@ -916,7 +920,7 @@ class Container:
         with self._guard:
             return self._cancelled
 
-    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline):
+    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request):
         w = _api()
         started = time.monotonic()
         sid, expected = container_sid(self.name)
@@ -978,10 +982,25 @@ class Container:
                 raise Unavailable("container_check")
             # The installation may have been prepared long before this review.
             _check_local_dumps()
+            # The relay's probes and the last policy check spend the same grant
+            # as the Harness. Recheck the source before the task can reach it.
+            def check_grant():
+                if before_request is not None:
+                    before_request()
+                if self._cancelled_now():
+                    raise Unavailable("cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Unavailable("deadline")
+                return max(1, int(remaining * 1000))
+
+            remaining_ms = check_grant()
+            if "FUNDS_TRACE_REVIEW_MS" in base:
+                base["FUNDS_TRACE_REVIEW_MS"] = str(min(remaining_ms, int(base["FUNDS_TRACE_REVIEW_MS"])))
             facts["step"] = "harness"
             main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
                                                                  "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),
-                            sid, expected, job, payload)
+                            sid, expected, job, payload, before_resume=check_grant)
             processes.append(main)
             if self._cancelled_now():
                 raise Unavailable("cancelled")

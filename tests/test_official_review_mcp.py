@@ -9,13 +9,14 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic
 from types import SimpleNamespace
 
 import pytest
 
-from app.services import desktop_model_trial as models, official_review_wire as wire, pdf_cell_review
+from app.services import desktop_model_trial as models, official_review_gateway as gateway, official_review_wire as wire, pdf_cell_review
+from app.services.official_review_host import ReviewEnded
 from app.services.cases import ServiceError
 from app.services.official_review_gateway import OfficialReviewProvider
 
@@ -617,6 +618,42 @@ def test_read_is_not_attempted_once_the_revision_is_stale():
     assert (statuses, source.reads) == ([409], [])
 
 
+@pytest.mark.parametrize("revoke_at", ["read", "tokenize"])
+def test_revoked_witness_never_returns_to_the_host_or_a_later_model_turn(monkeypatch, revoke_at):
+    active, statuses = True, []
+    request = OfficialReviewProvider._request
+
+    class Revoked(Source):
+        def read(self, page):
+            nonlocal active
+            answer = super().read(page)
+            if revoke_at == "read":
+                active = False
+            return answer
+
+    def tokenized(self, tag, route, payload, **options):
+        nonlocal active
+        answer = request(self, tag, route, payload, **options)
+        if revoke_at == "tokenize" and route == "/tokenize" and "original_cells" in payload["content"]:
+            active = False
+        return answer
+
+    def fresh():
+        if not active:
+            raise models.ProviderError("synthetic source revoked")
+
+    def script(session):
+        _, _, call = session.ask([USER], session.connect())
+        statuses.append(session.call_tool(call)[0])
+        return ""
+
+    monkeypatch.setattr(OfficialReviewProvider, "_request", tokenized)
+    done = _review([asks("P17")], script, source=Revoked(), fresh=fresh, window=8192)
+    assert (done.answer, done.receipt, done.reads, statuses) == (None, None, ["P17"], [409])
+    assert len(done.seen) == 1
+    assert len(done.seen.tokenized) == (1 if revoke_at == "read" else 2)
+
+
 def test_version_probe_before_the_handshake_is_answered_without_failing_the_review():
     seen = {}
 
@@ -1157,7 +1194,7 @@ def _image_request(turns, tools):
     return {**_native_request(turns, pages=()), "tools": tools}
 
 
-def _image_review(replies, script):
+def _image_review(replies, script, *, active=lambda: True):
     """One image review through the product's approved-cell entry, which sets its read grant."""
     with _model(replies) as (port, seen):
         provider = pdf_cell_review.PixelProvider({MODEL: ("127.0.0.1", port)}, Host(script, IMAGE_QUESTION),
@@ -1165,7 +1202,7 @@ def _image_review(replies, script):
         scope = SimpleNamespace(case="7", source="a" * 32, question=IMAGE_QUESTION, pixel_hash="f" * 64,
                                 pixels=lambda label: (PNG, (40, 12)), fresh=lambda: None,
                                 claim_once=lambda directory: None)
-        cell = pdf_cell_review.ApprovedCell(scope, lambda: provider, None, lambda: True)
+        cell = pdf_cell_review.ApprovedCell(scope, lambda: provider, None, active)
         try:
             answer = cell.observe("7", "a" * 32)["proposal"]
         except ServiceError:
@@ -1218,6 +1255,25 @@ def test_image_review_refuses_a_read_over_mcp():
     assert statuses == [200, 409]
     assert (answer, provider.official_review_receipt, provider.last_review_stage) == (
         None, None, "mcp_request_unregistered")
+
+
+def test_image_revoked_during_encoding_does_not_reach_the_host(monkeypatch):
+    active, replies = True, []
+
+    def encode(raw):
+        nonlocal active
+        active = False
+        return b64encode(raw)
+
+    def script(session):
+        assert session.send("/v1/chat/completions", _image_request([IMAGE_USER], [IMAGE_TOOL]))[0] == 200
+        replies.append(session.send("/read_source_witness", {"page": "P1", "tool_call_id": "call_1"}))
+        return ""
+
+    monkeypatch.setattr(pdf_cell_review, "b64encode", encode)
+    answer, provider, seen = _image_review([asks("P1", name=PLUGIN_TOOL)], script, active=lambda: active)
+    assert replies == [REFUSED] and len(seen) == 1
+    assert answer is provider.official_review_receipt is None
 
 
 def test_image_review_grants_one_read_and_refuses_a_second():
@@ -1389,6 +1445,157 @@ def test_nothing_reaches_the_model_server_before_the_source_is_found_current():
 
     assert (done.answer, done.receipt) == (None, None)
     assert (list(done.seen), done.seen.tokenized) == ([], [])
+
+
+def test_expiry_during_preflight_is_an_interruption_before_any_model_request():
+    with _model([says(ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(Session.review, context_window=8192),
+                                          wire.CHAT)
+
+        def expires():
+            provider.deadline = monotonic() - 1
+
+        with pytest.raises(models.ProviderError, match="deadline"):
+            provider.review_counterparty(PROMPT, {}, None, expires, BINDING)
+    assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
+    assert not seen and not seen.tokenized
+
+
+@pytest.mark.parametrize("tokenize", [True, False])
+def test_revocation_inside_connect_closes_the_socket_without_sending(monkeypatch, tokenize):
+    active, actions = True, []
+
+    class RevokingConnection(HTTPConnection):
+        def connect(self):
+            nonlocal active
+            super().connect()
+            active = False
+            actions.append("connected")
+
+        def request(self, *args, **kwargs):
+            actions.append("sent")
+            return super().request(*args, **kwargs)
+
+        def close(self):
+            if self.sock is not None:
+                actions.append("closed")
+            super().close()
+
+    def fresh():
+        if not active:
+            raise models.ProviderError("synthetic source revoked")
+
+    monkeypatch.setattr(models if tokenize else gateway, "HTTPConnection", RevokingConnection)
+    done = _review([says(ANSWER)], offers={}, fresh=fresh, window=8192 if tokenize else None)
+    assert actions == ["connected", "closed"]
+    assert not done.seen and not done.seen.tokenized
+    assert done.answer is done.receipt is None and done.stage != "terminal_matched"
+
+
+def test_late_connection_cannot_use_the_next_reviews_grant_or_send_its_prompt(monkeypatch):
+    connecting, release, closed = Event(), Event(), Event()
+    sent, clients, statuses = [], [], []
+
+    class SlowFirst(HTTPConnection):
+        def connect(self):
+            super().connect()
+            self.old = not connecting.is_set()
+            if self.old:
+                connecting.set()
+                release.wait(8)
+
+        def request(self, *args, **kwargs):
+            if not self.old:
+                # The new session already owns its socket. Resume the abandoned
+                # thread while that new socket is still in use.
+                release.set()
+                if not closed.wait(5):
+                    raise OSError("synthetic stalled connection")
+            sent.append("old" if self.old else "new")
+            return super().request(*args, **kwargs)
+
+        def close(self):
+            super().close()
+            if self.old:
+                closed.set()
+
+    def abandon(session):
+        client = Thread(target=lambda: statuses.append(session.ask([USER], None)[0]), daemon=True)
+        clients.append(client)
+        client.start()
+        assert connecting.wait(3)
+        raise ReviewEnded("review_interrupted")
+
+    monkeypatch.setattr(gateway, "HTTPConnection", SlowFirst)
+    with _model([says(ANSWER), says(ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(abandon), wire.CHAT)
+        try:
+            with pytest.raises(ReviewEnded):
+                provider.review_counterparty(PROMPT, {}, None, lambda: None, BINDING)
+            assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
+            provider.host = Host(lambda session: session.review(prompt="SYN-new"), prompt="SYN-new")
+            assert provider.review_counterparty("SYN-new", {}, None, lambda: None, BINDING) == ANSWER
+        finally:
+            release.set()
+            for client in clients:
+                client.join(5)
+    assert closed.is_set() and sent == ["new"] and statuses == [409]
+    assert [turn["messages"][0]["content"] for turn in seen] == ["SYN-new"]
+    assert provider.official_review_receipt["source_prompt_sha256"] == _digest("SYN-new")
+
+
+def test_non_thinking_reply_is_not_delivered_after_revocation(monkeypatch):
+    active, replies = True, []
+
+    class RevokedAfterSend(HTTPConnection):
+        def getresponse(self):
+            nonlocal active
+            response = super().getresponse()
+            active = False
+            return response
+
+    def fresh():
+        if not active:
+            raise models.ProviderError("synthetic source revoked")
+
+    def script(session):
+        replies.append(session.send("/v1/chat/completions", _native_request([USER], pages=())))
+        return ""
+
+    monkeypatch.setattr(gateway, "HTTPConnection", RevokedAfterSend)
+    done = _review([says(ANSWER)], script, offers={}, fresh=fresh)
+    assert replies == [REFUSED] and len(done.seen) == 1
+    assert done.answer is done.receipt is None
+
+
+@pytest.mark.parametrize("elapsed", [False, True])
+@pytest.mark.parametrize("stage", ["review_interrupted", "review_isolation_unavailable"])
+def test_interruption_uses_the_deadline_at_host_exit_before_gateway_cleanup(monkeypatch, elapsed, stage):
+    from app.services.decisions import review
+
+    clock = [100.0]
+    monkeypatch.setattr(gateway, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(models, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(review, "monotonic", lambda: clock[0])
+    shutdown = gateway.ThreadingHTTPServer.shutdown
+
+    class Interrupted(Host):
+        def run(self, material, **kwargs):
+            clock[0] = kwargs["deadline"] - (0 if elapsed else 0.25)
+            raise ReviewEnded(stage)
+
+    def cleanup(server):
+        clock[0] += 0.5
+        shutdown(server)
+
+    monkeypatch.setattr(gateway.ThreadingHTTPServer, "shutdown", cleanup)
+    provider = OfficialReviewProvider({}, Interrupted(None), wire.CHAT)
+    with pytest.raises(ReviewEnded) as failure:
+        provider.review_counterparty(PROMPT, {}, None, lambda: None, None)
+    assert clock[0] > provider.deadline and provider.last_review_stage == stage
+    assert review.failure_reason(provider, failure.value) == ("review_timeout" if elapsed else stage)
+    assert provider.last_review_deadline_reached is elapsed
+    assert provider.official_review_receipt is None
 
 
 def test_nothing_reaches_the_model_server_while_the_host_is_unavailable():

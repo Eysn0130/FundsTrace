@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Event, Thread
 
 import pytest
 
@@ -443,6 +444,40 @@ def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
     assert len(seen) == len(seen.tokenized) == 1
     assert "SYN-after-revocation" not in repr(seen.tokenized)
     assert provider.official_review_receipt is None
+
+
+def test_interrupted_host_does_not_wait_for_or_forward_an_unfinished_tool():
+    started, release, finished = Event(), Event(), Event()
+    statuses, clients = [], []
+
+    def slow_tool(_arguments):
+        started.set()
+        release.wait(4)
+        finished.set()
+        return "SYN-late-evidence", {"rows": 3}
+
+    def stop_during_tool(session):
+        _, _, call = session.ask([gate.USER], session.connect())
+        client = Thread(target=lambda: statuses.append(session.call_tool(call)[0]), daemon=True)
+        clients.append(client)
+        client.start()
+        assert started.wait(2)
+        raise host.ReviewEnded("review_interrupted")
+
+    tool, _ = _tool(run=slow_tool)
+    with gate._model([calls(GROUP, "G1")]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(stop_during_tool, context_window=8192), wire.CHAT)
+        try:
+            with pytest.raises(host.ReviewEnded):
+                provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,))
+            assert not finished.is_set()
+        finally:
+            release.set()
+            for client in clients:
+                client.join(5)
+        assert statuses == [409] and len(seen.tokenized) == len(seen) == 1
+        assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
 
 
 def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypatch):

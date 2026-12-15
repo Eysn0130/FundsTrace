@@ -379,6 +379,66 @@ def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
     assert runtime.status()["state"] == "ready"
 
 
+def test_review_deadline_also_bounds_waiting_for_a_foreground_load(lab):
+    runtime = lab.runtime()
+    errors = []
+    with runtime.lease(mr.FIRST) as provider:
+        def request_qwen():
+            try:
+                provider.endpoints[mr.RECHECK]
+            except ProviderError as error:
+                errors.append(error.args)
+
+        # A cold foreground start owns this lock independently of the review.
+        with runtime._start_lock:
+            provider.deadline = time.monotonic() + 0.1
+            caller = threading.Thread(target=request_qwen)
+            caller.start()
+            caller.join(1)
+            stopped_in_time = not caller.is_alive()
+        caller.join(5)
+        assert stopped_in_time and errors == [("model deadline reached",)]
+    assert lab.started(mr.RECHECK) == [] and runtime.last_start_failure is None
+
+
+def test_expired_review_cannot_interrupt_a_ready_foreground_model(lab):
+    runtime = lab.runtime()
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append("cut"))
+    with runtime.front(5):
+        with runtime.lease(mr.FIRST) as provider:
+            provider.deadline = time.monotonic() - 1
+            with pytest.raises(ProviderError, match="deadline"):
+                provider.endpoints[mr.RECHECK]
+            assert cuts == []
+
+
+def test_revocation_while_loading_qwen_blocks_even_prompt_tokenization(lab, monkeypatch):
+    import test_official_review_mcp as gate
+
+    runtime = lab.runtime()
+    active = True
+
+    def fresh():
+        if not active:
+            raise ProviderError("synthetic source revoked")
+
+    with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
+        def cold_load(role, deadline):
+            nonlocal active
+            assert role == mr.RECHECK
+            active = False
+            return port
+
+        monkeypatch.setattr(runtime, "_host", gate.Host(gate.Session.review, context_window=8192))
+        with runtime.lease(mr.FIRST) as provider:
+            monkeypatch.setattr(runtime, "_ensure", cold_load)
+            with pytest.raises(ProviderError):
+                provider.review_counterparty(gate.PROMPT, {}, None, fresh, gate.BINDING)
+            assert not active and not seen.tokenized and not seen
+            assert provider.official_review_receipt is None
+
+
 def test_idle_models_unload_but_not_during_a_lease(lab, monkeypatch):
     monkeypatch.setattr(mr, "IDLE_SECONDS", 0.3)
     runtime = lab.runtime()

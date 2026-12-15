@@ -1,5 +1,6 @@
 """Evidence assistance for an explicitly enabled local desktop trial."""
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -494,7 +495,7 @@ class _LoopbackProvider:
             raise ProviderError("model deadline reached")
         return remaining
 
-    def _request(self, tag, route, payload):
+    def _request(self, tag, route, payload, *, sending=nullcontext):
         body = _json(payload).encode()
         if len(body) > _MAX_BYTES:
             raise ProviderError("model input too large")
@@ -508,11 +509,13 @@ class _LoopbackProvider:
             timer.daemon = True
             timer.start()
             try:
-                conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
-                with conn.getresponse() as response:
-                    if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
-                        raise ProviderError("model HTTP response rejected")
-                    data = response.read(_MAX_BYTES + 1)
+                # A review must still own its grant after lazy loading and connecting.
+                with sending(conn.sock):
+                    conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
+                    with conn.getresponse() as response:
+                        if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
+                            raise ProviderError("model HTTP response rejected")
+                        data = response.read(_MAX_BYTES + 1)
                 self._remaining()
             finally:
                 timer.cancel()
