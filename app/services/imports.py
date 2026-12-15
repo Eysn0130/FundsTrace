@@ -1231,9 +1231,46 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
+def _cancellation_history_batches(case_id, positions, excluded, fields):
+    """Bound the wide history join to the requested physical proof rows."""
+    from app import table_cancellation_links
+    pending = iter(positions)
+    while page := list(islice(pending, 4096)):
+        # A standalone CSV can match an archive under another name. Use the
+        # digest and physical row here; the caller still checks path and role.
+        cursor = db.con().execute(f"""with wanted as (
+                select unnest(?::varchar[]) digest, unnest(?::bigint[]) source_row
+            ), history as materialized (
+                select r.case_id,r.source_id,r.record_no,i.parser_version,i.filename,i.sheet,i.row_kind,
+                    i.sha256 source_sha,r.member_path,m.sha256 digest,m.role,m.encoding,r.source_row,r.disposition,
+                    ({table_cancellation_links.conflict_sql('i', 'r')}) validation_conflict,
+                    json_extract_string(r.details_json,'$.source_ledger_evidence') historical_ledger
+                from import_records r
+                join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+                join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+                join wanted w on w.digest=m.sha256 and w.source_row=r.source_row
+                where r.case_id=? {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}
+            ), linked as materialized (
+                select h.*,s.flow_id from history h
+                left join flow_sources s on s.case_id=h.case_id and s.source_id=h.source_id and s.source_row=h.record_no
+            ), facts as materialized (
+                select f.case_id,f.id,{','.join('f.' + field for field in fields)} from flows f
+                join (select distinct case_id,flow_id from linked) k on k.case_id=f.case_id and k.flow_id=f.id
+            )
+            select h.parser_version,h.filename,h.sheet,h.row_kind,h.source_sha,
+                h.member_path,h.digest,h.role,h.encoding,h.source_row,h.disposition,h.validation_conflict,
+                h.flow_id,f.id,f.amount<=0 and exists(select 1 from source_ledger_index l
+                    where l.case_id=f.case_id and l.flow_id=f.id) ledger_observation,
+                h.historical_ledger,{','.join('f.' + field for field in fields)}
+            from linked h left join facts f on f.case_id=h.case_id and f.id=h.flow_id""",
+            [[digest for digest, _ in page], [row for _, row in page], case_id, *([sorted(excluded)] if excluded else [])])
+        while batch := cursor.fetchmany(1024):
+            yield batch
+
+
 def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
     """Recheck all three proof positions against direct actual history before write."""
-    from app import table_cancellation_links, table_cancellations
+    from app import table_cancellations
     from app.import_staging import record_map
     records = record_map(plan)
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
@@ -1246,24 +1283,9 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
             item = (pair["original_record_no"], role, record["details"])
             exact.setdefault(position, []).append(item)
             bridge.setdefault(position[1:], []).append(item)
-    digests = sorted({digest for _path, digest, _row in exact})
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
-    cursor = db.con().execute(f"""select i.parser_version,i.filename,i.sheet,i.row_kind,i.sha256,
-            r.member_path,m.sha256,m.role,m.encoding,r.source_row,r.disposition,
-            ({table_cancellation_links.conflict_sql('i', 'r')}) validation_conflict,
-            s.flow_id,f.id,f.amount<=0 and exists(select 1 from source_ledger_index l
-                where l.case_id=f.case_id and l.flow_id=f.id) ledger_observation,
-            json_extract_string(r.details_json,'$.source_ledger_evidence') historical_ledger,{','.join('f.' + field for field in fields)}
-        from import_records r
-        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
-        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-        left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-        where r.case_id=? and m.sha256 in ({','.join('?' for _ in digests)})"""
-        + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-        [case_id, *digests, *([sorted(excluded)] if excluded else [])])
     conflicting = set()
-    while batch := cursor.fetchmany(1024):
+    for batch in _cancellation_history_batches(case_id, bridge, excluded, fields):
         for (profile, filename, sheet, row_kind, source_sha, path, digest, member_role, encoding,
              position, disposition, conflict, linked_id, fid, ledger_observation, historical_ledger, *facts) in batch:
             source = {"filename": filename, "sheet": sheet, "row_kind": row_kind, "sha256": source_sha}
