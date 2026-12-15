@@ -147,6 +147,32 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (target && target !== active) activate?.(target);
     invalidate();
   }
+  // The first composer can mount after a case switch while a workbench
+  // control already owns focus. A late autofocus would also close a menu
+  // portaled to the body. Guard only until the first controls appear.
+  let bindingFocus;
+  const releaseFocus = () => bindingFocus?.abort();
+  const guardFocus = () => {
+    const root = frame.contentDocument.documentElement;
+    if (root.inert) return;
+    bindingFocus = new AbortController();
+    const { signal } = bindingFocus, owner = window.parent.document;
+    const sync = () => {
+      const focused = owner.activeElement;
+      const outsideAgent = focused && focused !== owner.body && focused !== owner.documentElement
+        && !focused.closest('#agentPreviewDock, #agentPreviewReopen');
+      root.inert = !!(outsideAgent || owner.querySelector('#flowTableScroll:hover, #editorToolbar:hover, .toolbar-menu:hover'));
+    };
+    owner.addEventListener('focusin', sync, {signal});
+    owner.addEventListener('pointerover', sync, {signal});
+    window.addEventListener('pagehide', releaseFocus, {signal});
+    // Let the first press reach its target. Merely crossing the frame should
+    // still protect the table if the pointer comes back without a click.
+    frame.contentWindow.addEventListener('pointerover', () => { root.inert = false; }, {capture:true, signal});
+    frame.contentWindow.addEventListener('pointerdown', releaseFocus, {capture:true, signal});
+    signal.addEventListener('abort', () => { root.inert = false; }, {once:true});
+    sync();
+  };
   const ready = (async () => {
     // First use of the installed app: the Harness may still be unpacking. Progress shows in place of the conversation;
     // a failure says why (no paths) and leaves the rest of the app working.
@@ -190,6 +216,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         frame.contentWindow.addEventListener('fundstrace-embed-ready', check, {once: true});
       });
     }).then(found => { embed = found; });
+    guardFocus();
     epoch++;
     workspaceId = await embed.workspace();
     // Active chats can start immediately; archived rows wait for the case's removal markers.
@@ -226,14 +253,19 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       if (main && main.dataset.conversationSession === active?.harnessId) {
         const controls = main.querySelectorAll('[data-composer-seat] [data-composer-input][contenteditable=true], ' +
           '[data-composer-seat] :is([data-approval-key],[data-question-key]) :is(button,input,textarea):enabled');
-        if ([...controls].some(control => control.checkVisibility({visibilityProperty:true}) && !control.closest('[inert]'))) {
+        const visibleControls = [...controls].filter(control => control.checkVisibility({visibilityProperty:true}));
+        if (visibleControls.some(control => {
+          const disabled = control.closest('[inert]');
+          return !disabled || disabled === frame.contentDocument.documentElement;
+        })) releaseFocus();
+        if (visibleControls.some(control => !control.closest('[inert]'))) {
           dock().startupReport?.('input-ready');
           return;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-  }).catch(() => {});
+  }).catch(() => {}).finally(releaseFocus);
   // The file area (files, browser, terminal, boards) works on a Session as upstream's right sidebar does: the case's
   // most recent one, or a new empty one in the case folder (nothing is sent; no model runs). Used before any chat.
   window.FundsLivePreviewSession = async () => {

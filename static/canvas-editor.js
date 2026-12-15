@@ -97,7 +97,8 @@
     ]) {
       const node = $(selector); if (!node) continue;
       node.disabled = unavailable || !available;
-      node.title = `${name}（${shortcut}）${label ? '：' + label : ''}${status.message ? '；' + status.message : ''}`;
+      const action = available ? name : `暂无可${name}的画布编辑`;
+      node.title = `${action}（${shortcut}）${label ? '：' + label : ''}${status.message ? '；' + status.message : ''}`;
     }
     if (!bound) { publishMembership(); return; }
     $$(controls).forEach(node => { node.disabled = unavailable; });
@@ -709,12 +710,20 @@
       const ids = window.FundsTableDrafts?.selectedIds?.()
         ?? $$('#flowTbody .flow-ck').filter(node => node.checked).flatMap(flowObservationIds).map(String);
       if (!ids.length) { $('#flowCkCount').textContent = '请先勾选要追踪的流水'; $('#flowCkAll').focus(); return Promise.resolve(false); }
-      return traceAnchors(ids, { direction: $('#bulkDir').value, x: $('#bulkX').value });
+      const field = $('#bulkX');
+      if (!/^0*(?:[1-9]|[1-4]\d|50)$/.test(field.value)) {
+        field.focus();
+        field.setCustomValidity?.('请输入 1 到 50 之间的整数');
+        field.reportValidity?.(); field.setCustomValidity?.('');
+        return Promise.resolve(false);
+      }
+      return traceAnchors(ids, { direction: $('#bulkDir').value, x: Number(field.value) });
     };
     $('#btnClearGraph').onclick = async () => {
       const where = state.canvasName ? `画布「${state.canvasName}」` : '默认画布';
       const scope = caseContext();
       if (!await confirmFeedback({ title: '清空当前画布', message: `清空${where}的全部追踪（已上图流水）？其他画布不受影响，原始流水保留。`, accept: '清空当前画布', danger: true, scope })) return false;
+      if (!isCurrentCase(scope)) return false;
       return command('清空画布', async context => {
         const result = await mutateTracked(context, before => replaceTracked(context, before, []), () => {
           state.positions = {}; state.edgeLabelPos = {}; state.edgeBendPos = {}; state.edgeSnapshotLabels = {}; state.edgeTypes = {};state.graphView.autoRoutes={};

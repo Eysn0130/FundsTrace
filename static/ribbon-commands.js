@@ -108,9 +108,29 @@
     enable('restoreHidden', p.hiddenAccounts.length > 0 || p.onlyAccounts !== null);
     for (const command of ['labelFontFamily','labelFontSize','labelBold','labelItalic','labelUnderline','labelColor']) enable(command, !!edge || ids.length > 0);
     for (const command of ['nodeBorderColor','nodeBorderWidth','nodeSize']) enable(command, ids.length>0 && !edge);
-    for (const id of ['btnNodeBorder','btnNodeSize']) { const button=$('#'+id);if(button)button.disabled=!ready()||!ids.length||!!edge; }
+    for (const [id, allowed, reason] of [
+      ['btnNodeBorder', ids.length && !edge, '请先选择账户'],
+      ['btnNodeSize', ids.length && !edge, '请先选择账户'],
+      ['btnTextStyle', ids.length || edge, '请选择账户或关系，再设置文字样式'],
+      ['btnEdgeStyle', edge, '请先选择一条关系'],
+    ]) {
+      const button = $('#' + id);
+      if (!button) continue;
+      button.disabled = !ready() || !allowed;
+      button.setAttribute('aria-description', button.disabled ? !ready() ? '画布正在更新' : reason : '');
+    }
     for (const command of ['edgeColor','edgeDash']) enable(command, !!edge);
     enable('edgeWidth', !!edge && !p.amountWidth.enabled);
+    for (const [id, active, description] of [
+      ['btnWidthActions', p.amountWidth.enabled, '已开启金额线宽'],
+      ['btnRelationFilter', p.relationFilter.active, '已应用关系筛选'],
+    ]) {
+      const button = $('#' + id);
+      if (button && button.dataset.active !== String(active)) {
+        button.dataset.active = String(active);
+        button.setAttribute('aria-description', active ? description : '');
+      }
+    }
     const nextFilter = JSON.stringify(p.relationFilter);
     if (!relationFilter && filterKey !== nextFilter) {
       filterKey = nextFilter;
@@ -151,7 +171,7 @@
     const edgeWidth = $('#edgeWidth');
     if (edgeWidth) edgeWidth.title = p.amountWidth.enabled ? '金额线宽已启用；关闭后可设置固定线宽' : '所选关系的固定线宽';
     relationFilter?.update();
-    for (const command of ['createGroup','addToGroup','nodeShape','nodeIcon','fixLayout']) enable(command, ids.length > 0 && !edge);
+    for (const command of ['createGroup','nodeShape','nodeIcon','fixLayout']) enable(command, ids.length > 0 && !edge);
     enable('addToGroup', ids.length > 0 && !edge && (p.groups || []).length > 0);
     enable('unfixLayout', ids.some(id => (p.pinnedAccounts || []).includes(id)));
     for (const command of ['manageGroups','findGraphPaths','timeWindow','timePlayback','presetDefault','presetReport']) enable(command, !!state.caseId && !!state.lastGraph.nodes.length);
@@ -309,6 +329,9 @@
     if (command === 'presetDefault' || command === 'presetReport') return root.FundsCanvasDisplay?.preset(command === 'presetReport' ? 'report' : 'default');
     if (command === 'findNode') return root.FundsNodeFinderActions?.search(value) ?? false;
     if (command === 'canvasAction') return executeCanvasAction(value);
+    const shell=$('#workspace')?.fundsWorkspaceShell;
+    if(command==='toggleSidebar'){shell?.setSidebarCollapsed(!shell.getState().sidebarCollapsed);return true;}
+    if(command==='focusCanvas'&&shell){shell.toggleFocus();return true;}
     const cameraCommand=['zoomIn','zoomOut','zoomReset','fitSelection','focusSelection','locateNew'].includes(command);
     if (!(cameraCommand?graphCameraInteractionAllowed():ready())) { sync(); return false; }
     const ids=selected(),edge=selectedEdge();
@@ -436,11 +459,19 @@
       return edit('更改关系线样式',p=>{Object.defineProperty(p.edgeStyles,key,{value:{...(p.edgeStyles[key]||{}),...safe},enumerable:true,configurable:true,writable:true});});
     }
     if (command === 'annotateSelection') return openAnnotationEditor();
-    if(command==='styleReset')return edit('恢复默认图谱样式',p=>{p.nodeLabels={};p.nodeStyles={};p.edgeLabels={};p.edgeStyles={};p.annotations=[];});
+    if (command === 'styleReset') {
+      const scope = caseContext(), before = state.presentation;
+      if (before.annotations?.length) {
+        const confirmed = await confirmFeedback({ title: '重置样式并移除标注？',
+          message: `将重置当前整张画布的节点和关系样式，并移除 ${before.annotations.length} 条自定义标注。可通过撤销恢复。`,
+          accept: '重置并移除标注', danger: true, scope });
+        if (!confirmed || !isCurrentCase(scope) || state.presentation !== before) return false;
+      }
+      return edit('恢复默认图谱样式', p => {
+        p.nodeLabels = {}; p.nodeStyles = {}; p.edgeLabels = {}; p.edgeStyles = {}; p.annotations = [];
+      });
+    }
     if(command==='toggleLegend'){$('#legend').hidden=!$('#legend').hidden;return true;}
-    const shell=$('#workspace')?.fundsWorkspaceShell;
-    if(command==='toggleSidebar'){shell?.setSidebarCollapsed(!shell.getState().sidebarCollapsed);return true;}
-    if(command==='focusCanvas'&&shell){shell.toggleFocus();return true;}
     return false;
   }
   function applyFilter() {

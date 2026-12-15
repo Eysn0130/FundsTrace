@@ -917,3 +917,97 @@ describe('settled original import result observation', () => {
     } finally { h.close(); }
   });
 });
+
+describe('case ledger controls', () => {
+  it('clears a list filter without changing the open case or issuing a ledger query', async () => {
+    const api = fakeApi(); api.flows = vi.fn(api.flows);
+    render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    fireEvent.click(screen.getByRole('button', { name: '收起案件列表' }));
+    const input = screen.getByLabelText('筛选案件');
+    fireEvent.change(input, { target: { value: '乙' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询案件' }));
+    expect(screen.getByRole('button', { name: '收起案件列表' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByRole('button', { name: '合成案件甲' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '清除案件筛选' }));
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole('button', { name: '合成案件甲' }).getAttribute('aria-pressed')).toBe('true');
+    expect(api.flows).toHaveBeenCalledOnce();
+  });
+
+  it('separates draft reset, applied reset and column disclosure without losing full row values', async () => {
+    const api = fakeApi(); api.flows = vi.fn(api.flows);
+    render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    const account = screen.getByLabelText<HTMLInputElement>('账号筛选');
+    fireEvent.change(account, { target: { value: '000SYN-A' } });
+    const toggle = screen.getByRole('button', {name: '显示流水号和摘要'});
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Synthetic transfer')).toBeTruthy();
+    expect(screen.getByText('SYN-1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name:'清除筛选'}));
+    expect(document.activeElement).toBe(account); expect(account.value).toBe('');
+    expect(api.flows).toHaveBeenCalledOnce();
+    fireEvent.change(account, { target: { value: '000SYN-A' } });
+    fireEvent.click(screen.getByRole('button', {name:'查询'}));
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    expect(api.flows).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', {name:'清除筛选'}));
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    expect(api.flows).toHaveBeenCalledTimes(3);
+    expect(api.flows).toHaveBeenLastCalledWith('1', { account:'', kw:'', page:1 }, expect.any(AbortSignal));
+  });
+
+  it('does not present missing currency totals as confirmed zero', async () => {
+    const api = fakeApi();
+    api.stats = async id => ({ ...stats(id), flows:null, amount_total:null, currency:null, amount_totals:[] });
+    render(<App api={api} />); await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    const summary = screen.getByLabelText('案件汇总');
+    expect(summary.textContent).toContain('金额待定'); expect(summary.textContent).not.toContain('0.00');
+  });
+});
+
+it('returns to the last available page after a case shrinks without submitting the retained draft', async () => {
+  const api = fakeApi();
+  let reduced = false;
+  const reads = vi.fn(async (id: string, filters: {account:string; kw:string; page:number}) => {
+    const total = reduced ? 10 : 51;
+    return { ...page(id, reduced && filters.page > 1 ? [] : [row(id)]), page:filters.page, total };
+  });
+  api.flows = reads;
+  render(<App api={api} />);
+  await screen.findByText('第 1 / 2 页');
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  await screen.findByText('第 2 / 2 页');
+  fireEvent.change(screen.getByLabelText('摘要或流水号'), { target:{ value:'未提交' } });
+  fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+  await screen.findByRole('button', { name: '核对流水 SYN-2' });
+  reduced = true;
+  fireEvent.click(screen.getByRole('button', { name: '合成案件甲' }));
+  await waitFor(() => expect(reads.mock.calls.slice(-2).map(([id,filter])=>[id,filter.page,filter.kw])).toEqual([['1',2,''],['1',1,'']]));
+  await screen.findByRole('button', { name:'核对流水 SYN-1' });
+  expect(screen.getByText('第 1 / 1 页')).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('摘要或流水号').value).toBe('未提交');
+  expect(screen.queryByText('当前案件还没有流水')).toBeNull();
+});
+
+it('pairs both parties in the verification dialog without replacing the source identifiers or reinterpreting time', async () => {
+  const api = fakeApi();
+  api.flows = async id => page(id, [{...row(id), payer_display_account:'00000000000000000001', payee_display_account:'90071992547409931234',
+    raw_payer_account:'RAW-DEBIT', raw_payee_account:'RAW-CREDIT', trade_time_utc:'2026-01-01T02:00:00', trade_time_offset:'+08:00'}]);
+  render(<App api={api} />);
+  fireEvent.click(await screen.findByRole('button', {name:'核对流水 SYN-1'}));
+  const dialog = within(screen.getByRole('dialog',{name:'流水核对'}));
+  const value = (label: string) => dialog.getByText(label).nextElementSibling?.textContent;
+  expect(value('交易时间')).toBe('2026-01-01 10:00:00');
+  expect(value('UTC瞬间')).toBe('2026-01-01 02:00:00');
+  expect(value('来源偏移')).toBe('+08:00');
+  expect(value('付款账号／卡号')).toBe('00000000000000000001');
+  expect(value('收款账号／卡号')).toBe('90071992547409931234');
+  expect(value('来源付款标识')).toBe('RAW-DEBIT');
+  expect(value('来源收款标识')).toBe('RAW-CREDIT');
+  expect(value('交易金额')).toBe('9,999,999,999,999,999.99 CNY');
+  expect(value('交易后余额')).toBe('未提供');
+  expect(dialog.getByRole('region',{name:'流水来源'})).toBeTruthy();
+});

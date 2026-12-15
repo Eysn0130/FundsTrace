@@ -177,6 +177,7 @@ function harness() {
   vm.runInContext(section('async function loadBatches()', '/* ---------------- 事件绑定'), context);
   vm.runInContext(section('function switchTab(name)', 'function bindWorkspaceActions('), context);
   vm.runInContext('bindBatchUI()', context);
+  vm.runInContext(section('  // 左侧 tab', '  // 查询\n  $(\'#btnSearch\')'), context);
   return { state, document, window, requests, notices, confirmations, refreshStages,
     get importClicks() { return importClicks; }, element: id => document.getElementById(id),
     network(handler) { network = handler; }, confirm(handler) { confirmation = handler; }, refresh(handler) { refreshStage = handler; },
@@ -192,6 +193,25 @@ function harness() {
 async function listed(h, rows = [batch(17)]) { h.network(async () => rows); await h.load(); }
 async function menuFor(h, index = 0) { const trigger = h.element(`batch-more-${index}`); assert.ok(trigger, 'rendered row has its menu trigger'); trigger.focus(); await trigger.click(); return trigger; }
 const writes = h => h.requests.filter(request => request.options?.method === 'DELETE');
+
+test('sidebar tabs follow keyboard focus and restore the layout chosen by the current workspace', async () => {
+  const h = harness(), query = h.element('tab-search-button'), batches = h.element('tab-batches-button');
+  h.network(async () => [batch(17)]);
+  h.switchTab('search'); query.focus();
+  assert.equal(h.key(query, 'ArrowRight').defaultPrevented, true);
+  await flush();
+  assert.equal(h.document.activeElement, batches);
+  assert.equal(batches.getAttribute('aria-selected'), 'true');
+  assert.equal(query.tabIndex, -1);
+  assert.equal(h.rows().length, 1);
+  h.key(batches, 'Home');
+  assert.equal(h.document.activeElement, query);
+  assert.equal(query.getAttribute('aria-selected'), 'true');
+  assert.equal(query.tabIndex, 0);
+  assert.equal(h.element('tab-search').style.display, '', 'an inline flex declaration breaks the split grid');
+  assert.equal(batches.getAttribute('aria-selected'), 'false');
+  assert.equal(writes(h).length, 0);
+});
 
 test('same-case batch responses publish only the latest request', async () => {
   const h = harness(), older = deferred(), latest = deferred(); let reads = 0;

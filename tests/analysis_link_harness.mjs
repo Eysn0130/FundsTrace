@@ -455,3 +455,52 @@ test('native modal visibility follows the host binding and hello replay without 
   await h.window.fire('pagehide').completion;
   assert.equal(observer.active, false); assert.equal(modalMessages().at(-1).open, false);
 });
+
+test('only a current, visible analysis shortcut can change the draft and it never runs the analysis', async () => {
+  const h = await linkedHarness();
+  const message = { type: 'algorithm', algorithm: 'paths', caseId: '1', generation: 1, revision: 0 };
+  const chosen = () => h.document.querySelectorAll('.alg').filter(node => node.checked).map(node => node.value).join(',');
+  await h.algorithms(['cycles']); await h.edit('subjects', 'SYN-RETAIN');
+  for (const old of [{caseId:'2'}, {generation:0}, {revision:2}, {algorithm:'constructor'}]) {
+    await h.receive({ ...message, ...old }); assert.equal(chosen(), 'cycles');
+  }
+  await h.bind('1',1,{active:false}); await h.receive(message); assert.equal(chosen(), 'cycles');
+  await h.bind(); await h.element('btnAnalysisConfig').click(); assert.equal(h.element('panel').hidden, true);
+  await h.receive(message);
+  assert.equal(chosen(), 'paths'); assert.equal(h.element('panel').hidden, false);
+  assert.equal(h.element('subjects').value, 'SYN-RETAIN'); assert.equal(posts(h).length, 0);
+});
+
+test('a menu shortcut during a pending run cannot edit the locked controls', async () => {
+  const h = await linkedHarness(), job = deferred();
+  await h.algorithms(['cycles']); h.network(() => job.promise);
+  const running = h.run('run()');
+  await h.receive({ type: 'algorithm', algorithm: 'paths', caseId: '1', generation: 1, revision: 0 });
+  assert.equal(h.document.querySelector('.alg').checked, true);
+  job.resolve(result()); await running;
+  assert.equal(h.document.querySelector('.alg').checked, true);
+  assert.equal(posts(h).length, 1);
+});
+
+test('retry through the visible case button consumes only a still-current shortcut after restoring the draft', async () => {
+  for (const change of ['same','leave','rebind','revision']) {
+    const h = await linkedHarness(), reading = deferred();
+    await h.algorithms(['cycles']); await h.edit('pSrc','SYN-RETRY');
+    h.network(path => path === '/api/cases' ? reading.promise : { flows: 3, accounts: 2 });
+    await h.receive({type:'cases-changed'});
+    await h.receive({type:'algorithm',caseId:'1',generation:1,revision:0,algorithm:'paths'});
+    reading.resolve(response({detail:'synthetic outage'},503)); await h.ready();
+    assert.equal(h.element('caseRetry').hidden,false);
+    assert.equal(h.element('btnRun').disabled,true);
+    if (change === 'leave') { await h.bind('1',1,{active:false}); await h.bind(); }
+    if (change === 'rebind') await h.bind('1',2);
+    if (change === 'revision') await h.bind('1',1,{revision:1});
+    h.network(path => path === '/api/cases' ? cases : {flows:3,accounts:2});
+    await h.element('caseRetry').click(); await h.ready();
+    assert.equal(h.element('btnRun').disabled,false);
+    assert.equal(h.document.querySelectorAll('.alg').filter(node=>node.checked).map(node=>node.value).join(','),
+      change === 'same' ? 'paths' : 'cycles',change);
+    assert.equal(h.element('pSrc').value,'SYN-RETRY');
+    assert.equal(posts(h).length,0);
+  }
+});

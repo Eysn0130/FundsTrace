@@ -54,6 +54,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   const matches = (node, selector) => {
     if (selector.includes(',')) return selector.split(',').some(part => matches(node, part.trim()));
     if (selector === '[inert]') return node.inert;
+    if (selector === '[data-amount-edge]') return !!node.dataset.amountEdge;
     if (selector.startsWith('#')) return node.id === selector.slice(1);
     if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
     if (selector === 'tr[data-id]') return node.tagName === 'TR' && node.dataset.id !== undefined;
@@ -144,6 +145,8 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     setAttribute(key, value) { this.attributes.set(key, String(value)); }
     getAttribute(key) { return this.attributes.get(key) ?? null; }
     removeAttribute(key) { this.attributes.delete(key); }
+    setCustomValidity(message) { this.validationMessage = message; }
+    reportValidity() { this.reported = this.validationMessage || 'bad input'; }
     focus(options) { doc.activeElement = this; this.lastFocusOptions = options; }
     addEventListener(type, callback, options = false) {
       const list = this.listeners.get(type) || []; list.push({ callback, capture: options === true || !!options.capture }); this.listeners.set(type, list);
@@ -199,10 +202,14 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   };
   const sidebar = add(doc.body, 'left'), tab = add(sidebar, 'tab-search'), query = add(tab, 'queryFields');
   const toggle = add(tab, 'btnQueryToggle', 'button'); toggle.setAttribute('aria-expanded', 'true'); add(toggle, '', 'img');
+  add(toggle, 'queryState', 'span');
   for (const id of ['fAccount', 'fName', 'fCounter', 'fKw', 'fMin', 'fMax', 'fFrom', 'fTo', 'fTracked']) add(query, id, 'input');
   add(query, 'btnReset', 'button'); add(query, 'btnSearch', 'button');
   add(tab, 'flowCkAll', 'input'); add(tab, 'flowCkCount');
+  add(tab, 'btnBulkToggle', 'button'); add(tab, 'bulkTrackBar'); add(tab, 'btnClearFlowAnchors', 'button');
+  add(tab, 'bulkBadge', 'span');
   const tools = add(tab, 'flowTools', 'div', 'flow-table-tools');
+  add(tools, 'btnFlowDisplay', 'button'); add(tools, 'flowDisplayOptions');
   add(tools, 'resultInfo'); add(tools, 'btnFlowOverview', 'button'); add(tools,'btnFlowColumnsReset','button');
   const density = add(tools, 'flowTableDensity', 'select'), wrap = add(tools, 'flowTableWrap', 'select');
   const viewport = add(tab, 'flowTableScroll');
@@ -211,6 +218,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   wrap.onchange = () => { viewport.dataset.flowWrap = wrap.value; viewport.scrollLeft = viewport.scrollLeft; };
   const table = add(viewport, 'flowTable', 'table'), head = add(table, 'flowTableHead', 'thead'), heading = add(head, 'flowTableHeading', 'tr');
   const horizontal = add(tab, 'flowHorizontalScroll', 'div', 'flow-horizontal-scroll');
+  add(horizontal, 'jumpAmount', 'button', 'flow-jump').dataset.flowColumn = '4';
   add(horizontal, 'flowScrollLeft', 'button'); add(horizontal, 'flowHorizontalPosition', 'input'); add(horizontal, 'flowScrollRight', 'button');
   add(heading, 'flowSelectionHeader', 'th'); for (let column = 1; column < 7; column++) add(heading, 'flowHeader' + column, 'th');
   add(table, 'flowTbody', 'tbody');
@@ -395,6 +403,46 @@ test('a pending text-mode geometry callback cannot restore sidebar offsets into 
   f.open();assert.equal(viewport.scrollLeft,0);f.drainFrames();
   assert.equal(viewport.scrollLeft,0,'the old sidebar callback does not write the new presentation slot');
   f.close();assert.equal(viewport.scrollLeft,190);
+});
+
+test('the sticky column and the right viewport edge never expose a bare fragment of an amount', async () => {
+  const f = harness({geometry:true}); await f.search();
+  const table=f.element('flowTable'), viewport=f.element('flowTableScroll'), headers=table.querySelectorAll('th');
+  viewport.clientLeft=1;
+  viewport.getBoundingClientRect=()=>({left:9,top:0,height:120});
+  headers[0].getBoundingClientRect=()=>({left:10,right:50,width:40});
+  const rect=(left,right)=>({left,right,width:right-left});
+  let column=rect(-26,150);
+  headers[4].getBoundingClientRect=()=>column;
+  const addAmount=(row,width,text)=>{
+    const label=f.doc.createElement('span');label.className='flow-amount-value';label.textContent=text;
+    label.getBoundingClientRect=()=>rect(column.right-4-width,column.right-4);
+    row.children[0].appendChild(label);return label;
+  };
+  const full='¥9,999,999,999,999,999.99', original=f.rows();
+  const large=addAmount(original[0],165,full), small=addAmount(original[1],36,'¥0.01');
+  const scroll=x=>{viewport.scrollLeft=x;viewport.fire('scroll');};
+  scroll(244);
+  assert.equal(large.dataset.amountEdge,'left');
+  assert.equal(small.dataset.amountEdge,undefined,'a fully visible short value remains readable');
+  column=rect(220,396);scroll(101);
+  assert.equal(large.dataset.amountEdge,'right');
+  assert.equal(small.dataset.amountEdge,'right');
+  column=rect(53,229);scroll(153);
+  assert.equal(large.dataset.amountEdge,undefined);assert.equal(small.dataset.amountEdge,undefined);
+  assert.equal(large.textContent,full);assert.equal(f.requests.length,1);
+  assert.equal(f.writes.length,0);
+});
+
+test('the amount shortcut aligns an oversized manual column to the end of the readable slot', async () => {
+  const f = harness({geometry:true}); await f.search();
+  const viewport=f.element('flowTableScroll'), headers=f.element('flowTable').querySelectorAll('th');
+  viewport.clientLeft=1; viewport.getBoundingClientRect=()=>({left:9,top:0,height:120});
+  headers[0].getBoundingClientRect=()=>({left:10,right:50,width:40});
+  headers[4].getBoundingClientRect=()=>({left:60,right:510,width:450});
+  f.element('jumpAmount').click();
+  assert.equal(viewport.scrollLeft,140);
+  assert.equal(f.requests.length,1); assert.equal(f.writes.length,0);
 });
 
 test('overflow full-value popover copies original text and clears it on a case change', async () => {
@@ -679,6 +727,86 @@ test('renderer refresh and page returns retain independent sidebar anchors with 
   assert.equal(f.box(1).checked, true); assert.equal(f.element('flowCkAll').indeterminate, true);
   await f.search(2); assert.equal(f.box(3).checked, true); assert.equal(f.box(4).checked, false);
   assert.equal(f.membershipCalls.length, 0);
+});
+
+test('tracking controls follow a new selection, and clear includes anchors outside the result without touching membership', async () => {
+  const f = harness(); await f.search();
+  const toggle = f.element('btnBulkToggle'), bar = f.element('bulkTrackBar');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  f.toggleAnchor(1, true);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(bar.inert, false);
+  toggle.click();
+  assert.equal(bar.inert, true);
+  f.network(async () => ({page:1, size:50, total:1, rows:[flow(3)]}));
+  await f.search(); f.toggleAnchor(3, true);
+  assert.equal(bar.inert, true, 'a refresh or second check must not override manual collapse');
+  assert.equal(f.element('bulkBadge').textContent, '2');
+  toggle.click(); f.element('btnClearFlowAnchors').click();
+  assert.equal(f.box(3).checked, false);
+  assert.deepEqual([...f.drafts.selectedIds()], []);
+  assert.equal(f.element('flowCkAll').checked, false);
+  assert.equal(bar.inert, true);
+  assert.equal(f.doc.activeElement, toggle);
+  assert.equal(f.membershipCalls.length, 0);
+  assert.equal(f.writes.length, 0);
+});
+
+test('opening tracking keeps the focused last row above the footer without starting another read', async () => {
+  const f=harness({geometry:true,resizeObserver:true}); await f.search();
+  const viewport=f.element('flowTableScroll');
+  let height=120;
+  Object.defineProperty(viewport,'clientHeight',{get:()=>height});
+  f.box(2).focus(); f.toggleAnchor(2,true);
+  height=65;f.resizeTable(360);viewport.fire('scroll');await flush();
+  assert.equal(viewport.scrollTop,15);
+  assert.equal(f.box(2),f.doc.activeElement);
+  assert.equal(f.rows()[1].getBoundingClientRect().bottom,height);
+  assert.equal(f.requests.length,1);
+  assert.equal(f.writes.length,0);
+});
+
+test('query state distinguishes unsent drafts, applied filters and reset without displaying criteria', async () => {
+  const f = harness({ entityInputs:true }); await f.search();
+  const flag = f.element('queryState');
+  f.chooseCandidate('fCounter', {key:'1:000001', value:'000001', account:'000001', label:'Synthetic'});
+  assert.equal(flag.textContent, '待查询');
+  await f.element('btnSearch').onclick(); assert.equal(flag.textContent, '已应用');
+  f.element('fCounter').fire('input');
+  assert.equal(flag.textContent, '待查询', 'same display text switches from exact to free');
+  f.element('btnQueryToggle').click();
+  assert.equal(flag.textContent, '待查询');
+  await f.element('btnReset').onclick(); assert.equal(flag.textContent, '');
+  f.element('fTracked').checked = true; f.element('fTracked').fire('input');
+  f.context.activateCanvas(9); assert.equal(flag.textContent, '');
+});
+
+test('invalid count cannot silently become a different bulk write', async () => {
+  const f = harness(); await f.search(); f.toggleAnchor(1, true); f.installEditorCommands();
+  const count = f.element('bulkX');
+  for (const bad of ['', '0', '50.1', '1.5', '4.9999999999999999', '51']) {
+    count.value = bad;
+    assert.equal(await f.element('btnBulkTrack').onclick(), false);
+    assert.equal(f.doc.activeElement, count);
+    assert.equal(f.writes.length, 0);
+  }
+  count.value = '50'; assert.equal(await f.element('btnBulkTrack').onclick(), true);
+  assert.equal(f.writes[0].x, 50);
+});
+
+test('unparseable bounds and reversed dates cannot issue a broader query via button, Enter or picker', async () => {
+  const f = harness({entityInputs:true}); await f.search();
+  const amount = f.element('fMin');
+  amount.validity = {badInput:true};
+  await f.element('btnSearch').onclick();
+  assert.equal(f.requests.length, 1); assert.equal(f.doc.activeElement, amount);
+  amount.validity = {badInput:false};
+  f.element('fFrom').value = '2026-01-02'; f.element('fTo').value = '2026-01-01';
+  f.element('fName').fire('keydown', {key:'Enter'}); f.pickerOptions.get('fCounter').onSubmit();
+  assert.equal(f.requests.length, 1); assert.equal(f.doc.activeElement, f.element('fTo'));
+  assert.deepEqual(f.rows().map(r=>r.dataset.id), ['1','2']);
+  f.element('fTo').value = '2026-01-02'; await f.element('btnSearch').onclick();
+  assert.equal(f.requests.length, 2);
 });
 
 test('overview moves the same table nodes and retains separate scroll positions and selection meanings', async () => {
@@ -1100,6 +1228,25 @@ test('resizing one split column preserves the already expanded summary width', a
   assert.equal(cols.reduce((sum, col) => sum + parseFloat(col.style.width), 0), 3608);
 });
 
+test('shrinking the viewport leaves wide manual columns scrollable in split and overview', async () => {
+  for (const view of ['split','overview']) {
+    const f=harness({geometry:true,resizeObserver:true}); await f.search();
+    const wrap=f.element('flowTableWrap'); wrap.value='two-line'; wrap.fire('change'); f.drainFrames();
+    f.resizeTable(1500);
+    if (view === 'split') f.view('split'); else f.open();
+    const table=f.element('flowTable'), header=table.querySelectorAll('thead th')[2];
+    const handle=header.querySelector('.flow-column-resize');
+    const before=header.getBoundingClientRect().width;
+    handle.fire('pointerdown',{button:0,pointerId:1,clientX:before});
+    handle.fire('pointermove',{pointerId:1,clientX:1000}); handle.fire('pointerup',{pointerId:1});
+    const payer=()=>parseFloat(table.querySelector('colgroup').children[2].style.width);
+    assert.equal(payer(),1000);
+    f.resizeTable(600); assert.equal(payer(),1000);
+    f.resizeTable(1500); assert.equal(payer(),1000);
+    assert.equal(f.requests.length,1); assert.deepEqual(f.writes,[]);
+  }
+});
+
 test('reselecting the current workspace preset keeps its current table position', async () => {
   const f = harness(); await f.search(); const viewport = f.element('flowTableScroll');
   viewport.scrollLeft = 190; viewport.scrollTop = 32;
@@ -1354,6 +1501,30 @@ async function wheelEdge(f, direction) {
   const event = viewport.fire('wheel', { deltaY: direction * 80, deltaX: 0 });
   await flush(); return event;
 }
+
+test('a late continuation cannot append rows or revive obsolete exact keys after an identity refresh', async () => {
+  const f=harness({geometry:true}), old=deferred();
+  f.state.lastGraph={resolution_revision:'a'.repeat(64)};
+  f.element('fAccount').value='000-account';f.context.bindFlowAccount(f.element('fAccount'),'old-key');
+  f.element('fCounter').value='000-counter';f.context.bindFlowAccount(f.element('fCounter'),'old-counter');
+  f.network(paged);await f.search();
+  f.network(()=>old.promise);await wheelEdge(f,1);
+  f.element('fKw').value='later edit'; f.element('fKw').fire('input');
+  f.graph(async()=>{ f.state.lastGraph={resolution_revision:'b'.repeat(64)}; });
+  f.network(paged);await f.context.loadGraph();
+  old.resolve(pageResult(2));await flush();
+  assert.equal(f.rows().length,50);
+  await wheelEdge(f,1);
+  assert.equal(f.rows().length,100);
+  assert.equal(f.requests.length,4);
+  for(const url of f.requests.slice(-2)) {
+    const params=new URL(url,'http://synthetic.local').searchParams;
+    assert.equal(params.get('entity'),'000-account');
+    assert.equal(params.get('counter'),'000-counter');
+    assert.equal(params.has('account_exact')||params.has('counter_exact')||params.has('kw'),false);
+  }
+  assert.equal(f.element('fKw').value,'later edit');
+});
 
 test('continuous scrolling reads only adjacent pages and bounds its real rows while retaining offscreen anchors', async () => {
   const f = harness({ geometry: true }); f.network(paged); await f.search();
@@ -1616,6 +1787,60 @@ test('display modes keep separate seven-column geometry and horizontal offsets w
   wrap.value = 'wrap'; wrap.fire('change'); f.drainFrames();
   assert.equal(viewport.scrollLeft, 130);
   assert.equal(f.rows().length, 250); assert.equal(f.box(1), undefined);
+});
+
+test('full-text overview and sidebar never exchange their remembered horizontal offsets', async () => {
+  const f = harness({geometry:true}); await f.search();
+  const wrap = f.element('flowTableWrap'), viewport = f.element('flowTableScroll');
+  const mode = value => { wrap.value=value; wrap.fire('change'); f.drainFrames(); };
+  viewport.scrollLeft = 133; mode('single'); viewport.scrollLeft = 221;
+  f.open(); mode('wrap'); viewport.scrollLeft = 54; mode('single'); viewport.scrollLeft = 80;
+  f.close(); mode('wrap'); assert.equal(viewport.scrollLeft,133);
+  mode('single'); assert.equal(viewport.scrollLeft,221);
+  f.open(); mode('wrap'); assert.equal(viewport.scrollLeft,54);
+});
+
+test('automatic two-line widths fit the first four columns when possible without clipping money or shrinking below minima', async () => {
+  const f = harness({geometry:true, resizeObserver:true}); await f.search();
+  const wrap=f.element('flowTableWrap'); wrap.value='two-line'; wrap.fire('change'); f.drainFrames();
+  const widths = () => f.element('flowTable').querySelector('colgroup').children.map(col=>parseFloat(col.style.width));
+  for (const available of [370,271,395,420]) {
+    f.resizeTable(available);
+    const values=widths();
+    assert.equal(values.length,7); assert.equal(values[2],values[3]);
+    assert.ok(values[1]>=88 && values[2]>=112 && values[4]>=112 && values[6]>=112);
+    if (available>=370) assert.ok(values.slice(0,4).reduce((a,b)=>a+b,0)<=available);
+  }
+});
+
+test('at 300px, two-line preview shares the space left after the date without narrowing money or actions', async () => {
+  const f = harness({geometry:true,resizeObserver:true}); await f.search();
+  const wrap=f.element('flowTableWrap'); wrap.value='two-line'; wrap.fire('change'); f.drainFrames();
+  const table=f.element('flowTable'), headers=table.querySelectorAll('thead th');
+  const widths=()=>table.querySelector('colgroup').children.map(col=>parseFloat(col.style.width));
+  const regular=widths();
+  for (const available of [297,290,286,281,350]) {
+    f.resizeTable(available);
+    const sizes=widths();
+    assert.equal(f.element('flowTableScroll').dataset.narrowParties,'true');
+    assert.equal(sizes.length,7);
+    assert.equal(sizes[0],40); assert.equal(sizes[1],regular[1]);
+    assert.equal(sizes[2],sizes[3]); assert.ok(sizes[2]>=72);
+    assert.ok(sizes.slice(0,4).reduce((a,b)=>a+b,0)<=available);
+    assert.deepEqual(sizes.slice(4),regular.slice(4));
+    for (const i of [2,3]) {
+      const grip=headers[i].querySelector('.flow-column-resize');
+      assert.equal(Number(grip.getAttribute('aria-valuenow')),sizes[i]);
+      assert.ok(Number(grip.getAttribute('aria-valuemin'))<=sizes[i]);
+    }
+  }
+  f.resizeTable(360); assert.deepEqual(widths(),regular);
+  assert.equal(f.element('flowTableScroll').dataset.narrowParties,'false');
+  f.resizeTable(297); f.open();
+  assert.equal(f.element('flowTableScroll').dataset.narrowParties,'false');
+  assert.ok(widths()[2]>=112 && widths()[3]>=112);
+  f.close(); assert.ok(widths()[2]<112 && widths()[2]===widths()[3]);
+  assert.equal(f.requests.length,1); assert.deepEqual(f.writes,[]);
 });
 
 test('a failed submitted query never retries on middle-of-table wheel or viewport Arrow browsing', async () => {

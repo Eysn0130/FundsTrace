@@ -245,7 +245,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
-    if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller' });
+    if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller', openingCase: true });
     const startupContext = caseContext();
     if (!(scopedCanvas > 0)) {
       await loadGraph(true, startupContext, { tableQuery: 'caller' });
@@ -254,10 +254,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       await applyPendingFocusEdge();
       await refreshCanvasList(null).catch(() => {});
     } catch (error) {
-      try { if (isCurrentCase(startupContext) && !state.graphLoading) await doSearch(1); }
+      try { if (isCurrentCase(startupContext) && !state.graphLoading) await doSearch(1, { refresh: true }); }
       finally { throw error; }
     }
-    await doSearch(1);
+    await doSearch(1, { refresh: true });
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
@@ -391,23 +391,58 @@ function updateHeader() {
 
 /* ---------------- 流水查询（当前案件） ---------------- */
 function searchParams(page) {
-  const p = {
-    case_id: state.caseId,
+  return flowQueryParameters(page, readFlowFilters());
+}
+
+function readFlowFilters() {
+  return {
     account: $('#fAccount').value.trim(), name: $('#fName').value.trim(),
     counter: $('#fCounter').value.trim(), kw: $('#fKw').value.trim(),
     min_amount: $('#fMin').value, max_amount: $('#fMax').value,
-    tfrom: $('#fFrom').value, tto: $('#fTo').value,
-    page, size: state.search.size, granularity: 'events',
+    tfrom: $('#fFrom').value, tto: $('#fTo').value, tracked: !!$('#fTracked')?.checked,
+    accountKey: exactFlowAccount($('#fAccount')), counterKey: exactFlowAccount($('#fCounter')),
   };
-  if ($('#fTracked') && $('#fTracked').checked) {
-    p.tracked = 1;
-    p.canvas_id = state.canvasId || 0;
-  }
-  if ($('#fAccount')?.dataset?.exactAccount && ($('#fAccount').dataset.exactValue || $('#fAccount').dataset.exactAccount) === p.account) { p.account_exact = 1; p.account = $('#fAccount').dataset.exactAccount; }
+}
+
+function flowQueryParameters(page, { accountKey, counterKey, tracked, ...values }) {
+  const p = { case_id: state.caseId, ...values, page, size: state.search.size, granularity: 'events' };
+  if (tracked) { p.tracked = 1; p.canvas_id = state.canvasId || 0; }
+  if (accountKey) { p.account_exact = 1; p.account = accountKey; }
   else { p.entity = p.account; delete p.account; }
-  if ($('#fCounter')?.dataset?.exactAccount && ($('#fCounter').dataset.exactValue || $('#fCounter').dataset.exactAccount) === p.counter) { p.counter_exact = 1; p.counter = $('#fCounter').dataset.exactAccount; }
+  if (counterKey) { p.counter_exact = 1; p.counter = counterKey; }
   Object.keys(p).forEach(k => { if (p[k] === '' || p[k] == null) delete p[k]; });
   return new URLSearchParams(p);
+}
+
+function exactFlowAccount(field) {
+  const key = field.dataset?.exactAccount;
+  if (field.dataset?.exactRevision != null && field.dataset.exactRevision !== (state.lastGraph?.resolution_revision ?? '')) return null;
+  return key && (field.dataset.exactValue || key) === field.value.trim() ? key : null;
+}
+
+function bindFlowAccount(field, key, display = field.value) {
+  if (key == null) {
+    delete field.dataset.exactAccount;
+    delete field.dataset.exactValue;
+    delete field.dataset.exactRevision;
+    return;
+  }
+  field.dataset.exactAccount = key;
+  field.dataset.exactValue = display.trim();
+  field.dataset.exactRevision = state.lastGraph?.resolution_revision ?? '';
+}
+
+function showAccountFlows(account, display, counterAccount = '', counterDisplay = '') {
+  switchTab('search');
+  $('#workspace')?.fundsWorkspaceShell?.setSidebarCollapsed(false);
+  for (const id of ['#fName', '#fKw', '#fMin', '#fMax', '#fFrom', '#fTo']) $(id).value = '';
+  $('#fTracked').checked = false;
+  for (const [id, key, value] of [['#fAccount', account, display], ['#fCounter', counterAccount, counterDisplay]]) {
+    const field = $(id);
+    field.value = value;
+    bindFlowAccount(field, key);
+  }
+  return doSearch(1);
 }
 
 async function doSearch(page = 1) {
@@ -486,7 +521,7 @@ function renderFlows(rows) {
         <button class="btn tiny act-ctx" title="查看前后 X 条记录" aria-label="查看前后 X 条记录">前后</button>
       </span></td>
     </tr>`).join('')
-    : '<tr><td colspan="7" class="muted" style="text-align:center;padding:20px">无数据</td></tr>';
+    : '<tr><td colspan="7" class="flow-empty muted"><span>暂无匹配的流水</span></td></tr>';
   $('#flowCkAll').checked = false;
   $('#flowCkAll').indeterminate = false;
   syncFlowCkCount();
@@ -2555,7 +2590,7 @@ function promptText(title, defval) {
   });
 }
 
-async function refreshCanvasList(keepId) {
+async function refreshCanvasList(keepId, { openingCase = false } = {}) {
   const context = caseContext();
   const lst = await api(`/api/canvases?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
@@ -2581,7 +2616,7 @@ async function refreshCanvasList(keepId) {
     return;
   }
   if (wanted && resolvedId !== wanted) revokePendingGraphTarget();
-  if (resolvedId !== state.canvasId) activateCanvas(resolvedId);
+  if (resolvedId !== state.canvasId) activateCanvas(resolvedId, { openingCase });
   state.canvasName = state.canvasId
     ? (lst.find(c => c.id === state.canvasId) || {}).name || '' : '';
 }
@@ -2694,17 +2729,24 @@ function scheduleCanvasOpeningFit() {
   timer=setTimeout(consume,250);
 }
 
-async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
+async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = {}) {
   if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
   const context = caseContext();
   const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
-  activateCanvas(r.id);
+  activateCanvas(r.id, { openingCase });
   const activated = caseContext();
-  await loadGraph(true, activated, { tableQuery });
+  await loadGraph(true, activated, { tableQuery: 'caller' });
   if (!isCurrentCase(activated)) return;
-  applyCanvasSnapshot(r.snapshot);
-  window.FundsWorkspaceSession?.restore();
+  try {
+    applyCanvasSnapshot(r.snapshot);
+    window.FundsWorkspaceSession?.restore();
+  } finally {
+    if (tableQuery !== 'caller' && isCurrentCase(activated) && !state.graphLoading) {
+      await doSearch(state.search.page || 1, { refresh: true });
+    }
+  }
+  if (!isCurrentCase(activated)) return;
   state.canvasName = r.name;
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
 }
@@ -2786,7 +2828,7 @@ function bindCanvases() {
         if (action === 'delete') {
           try { window.FundsWorkspaceSession?.restore(); }
           catch (error) {
-            try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
+            try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1, { refresh: true }); }
             finally { throw error; }
           }
           await doSearch(state.search.page || 1, { refresh: true });
@@ -2833,7 +2875,7 @@ function bindCanvases() {
         if (snapshot) applyCanvasSnapshot(snapshot);
         window.FundsWorkspaceSession?.restore();
       } catch (error) {
-        try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
+        try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1, { refresh: true }); }
         finally { throw error; }
       }
       await doSearch(state.search.page || 1, { refresh: true });
@@ -4463,14 +4505,8 @@ function browseNodeFlows(workspace, counter = '') {
   const display = String(node.display_account || profile.display_account || node.account_number || profile.account_number || account).trim();
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
-  closeDrawer(false, { keepSelection: true }); switchTab('search');
-  $('#workspace')?.fundsWorkspaceShell?.setSidebarCollapsed(false);
-  for (const id of ['#fAccount','#fName','#fCounter','#fKw','#fMin','#fMax','#fFrom','#fTo']) $(id).value = '';
-  $('#fTracked').checked = false;
-  for (const [id, canonical, value] of [['#fAccount', account, display], ['#fCounter', counterAccount, counterDisplay]]) {
-    const field = $(id); field.value = value; field.dataset.exactAccount = canonical; field.dataset.exactValue = value;
-  }
-  doSearch(1);
+  closeDrawer(false, { keepSelection: true });
+  return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
   if (!nodeWorkspaceIsCurrent(workspace) || (nodeWrites.size > 0) || trigger.disabled) return;
@@ -7262,8 +7298,13 @@ function bindBatchUI() {
 /* ---------------- 事件绑定 ---------------- */
 function switchTab(name) {
   closeBatchMenu(false);
-  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-  $('#tab-search').style.display = name === 'search' ? 'flex' : 'none';
+  $$('.tab').forEach(tab => {
+    const selected = tab.dataset.tab === name;
+    tab.classList.toggle('active', selected);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
+  $('#tab-search').style.display = name === 'search' ? '' : 'none';
   $('#tab-batches').style.display = name === 'batches' ? 'flex' : 'none';
   if (name === 'batches') return loadBatches().catch(() => {});
 }
@@ -7441,7 +7482,7 @@ async function openManagedCase(id, context, options = {}) {
     await refreshStats();
     if (!isCurrentCase(opened)) return true;
     const retainedCanvas = window.FundsWorkspaceSession?.lastCanvas(id);
-    await refreshCanvasList(retainedCanvas);
+    await refreshCanvasList(retainedCanvas, { openingCase: true });
     const canvasBinding = caseContext();
     restoreContext = canvasBinding;
     if (!isCurrentCase(opened, false)) return true;
@@ -7457,7 +7498,7 @@ async function openManagedCase(id, context, options = {}) {
       if (snapshot) applyCanvasSnapshot(snapshot);
       window.FundsWorkspaceSession?.restore();
     } catch (error) {
-      try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1); }
+      try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1, { refresh: true }); }
       finally { throw error; }
     }
     await doSearch(state.search.page || 1, { refresh: true });
@@ -7806,7 +7847,21 @@ function bindUI() {
   bindFlowTableScroll();
   bindBatchUI();
   // 左侧 tab
-  $$('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
+  const sidebarTabs = $$('.tab');
+  sidebarTabs.forEach((tab, index) => {
+    tab.onclick = () => switchTab(tab.dataset.tab);
+    tab.onkeydown = event => {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+      const last = sidebarTabs.length - 1;
+      const next = { ArrowLeft: index ? index - 1 : last, ArrowRight: index === last ? 0 : index + 1,
+        Home: 0, End: last }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      if (index === next) return;
+      sidebarTabs[next].focus();
+      switchTab(sidebarTabs[next].dataset.tab);
+    };
+  });
 
   // 查询
   $('#btnSearch').onclick = () => doSearch(1);

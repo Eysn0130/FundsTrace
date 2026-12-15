@@ -5,6 +5,7 @@
   const channel='fundstrace:workspace', version=1, pending=new Map();
   const instanceId=root.crypto.randomUUID();
   let binding=null, serial=0, applying=false, dataRevision=-1, feedbackEpoch=0;
+  let pendingAlgorithm=null;
   const drafts=new Map();
   const fields=['subjects','cycDays','ffWin','ffTol','pSrc','pDst','pHops','pOrder'];
   const post=message=>parent.postMessage({channel,version,...message},location.origin);
@@ -47,6 +48,22 @@
     for(const input of $$('.alg'))input.checked=saved.algorithms.includes(input.value);
     draftBaseline=saved.baseline;syncAlgorithmFields();
   }
+  const ownsShortcut = (message, owner) => owner?.active && message.caseId === owner.caseId
+    && message.generation === owner.generation && message.revision === owner.revision;
+  function applyShortcut(message){
+    if (!ownsShortcut(message, binding) || !Object.hasOwn(analysisMethods, message.algorithm)) return;
+    if (analysisBusy() || confirmation) {
+      analysisError('当前任务尚未结束，分析方法保持不变。请在任务结束后重新选择。');
+      return;
+    }
+    if (casesLoading || !analysisCases.length) { pendingAlgorithm = message; return; }
+    if (String(caseId) !== message.caseId || !analysisCases.some(item => String(item.id) === message.caseId)) return;
+    pendingAlgorithm = null;
+    for (const input of $$('.alg')) input.checked = input.value === message.algorithm;
+    if (invalidField) analysisError();
+    showAnalysisConfig(true);
+    syncAlgorithmFields();
+  }
   function applyContext(message,captureCurrent=true){
     if(!analysisCases.length) {binding=message;publishModal();return;}
     if(String(caseId)!==message.caseId || binding?.generation!==message.generation){
@@ -79,25 +96,32 @@
     if(event.origin!==location.origin || event.source!==parent || event.data?.channel!==channel || event.data.version!==version)return;
     const message=event.data;
     if(message.type==='feedback-hello'){postReady();publishModal(true);}
-    else if(message.type==='context' && typeof message.caseId==='string' && Number.isSafeInteger(message.generation))applyContext(message);
+    else if(message.type==='context' && typeof message.caseId==='string' && Number.isSafeInteger(message.generation)){
+      if (pendingAlgorithm && !ownsShortcut(pendingAlgorithm, message)) pendingAlgorithm = null;
+      applyContext(message);
+    }
     else if(message.type==='result'){
       const item=pending.get(message.requestId);if(!item)return;pending.delete(message.requestId);
       if(item.binding.caseId!==binding?.caseId || item.binding.generation!==binding?.generation){item.resolve(undefined);return;}
       message.ok?item.resolve(message.result):item.reject(new Error(message.error||'操作未完成'));
     } else if(message.type==='cases-changed') void loadCases();
-    else if(message.type==='algorithm' && analysisMethods[message.algorithm]){
-      for(const input of $$('.alg'))input.checked=input.value===message.algorithm;syncAlgorithmFields();
-    }
+    else if(message.type==='algorithm')applyShortcut(message);
   });
   const originalLoad=loadCases;
   loadCases=async function(){
     capture();const before=analysisContext();
-    await originalLoad();
+    const loading=originalLoad(), request=caseLoadRequest;
+    await loading;
+    if (request !== caseLoadRequest) return;
     if(binding){
       // The loader may clear its local selection after a failed read. Never
       // capture those cleared fields over the case's retained editing intent.
       applyContext(binding,false);
       if(!analysisCases.length || before.caseId!==caseId || before.generation!==caseGeneration)restoreDraft(binding.caseId);
+      if (pendingAlgorithm && !casesLoading && analysisCases.length && String(caseId) === binding.caseId) {
+        const message = pendingAlgorithm; pendingAlgorithm = null;
+        applyShortcut(message);
+      }
     }
   };
   const originalApi=api;

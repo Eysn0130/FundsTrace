@@ -903,9 +903,12 @@ function openingProjectionScene() {
     presentation:{timeWindow:{start:'2026-01-03 10:02:00',end:'2026-01-04 10:03:00',includeUndated:false}},
     display:{labelMode:'all',edgeLabels:['money','time']}};
   const projected={nodes:nodes.slice(0,2),edges:full.edges.slice(0,1),summary:{selected_count:1},timeline:[]};
+  const ledger=full.edges.map(item=>({id:item.ids[0],payer_account:item.source,payee_account:item.target,
+    trade_time:item.tmin,amount:item.total,currency:'CNY'}));
   f.h.network(path=>{
     if(path==='/api/canvases/7?case_id=1')return response({id:7,name:'合成时间窗口',snapshot});
     if(path.startsWith('/api/graph?'))return response(full);
+    if(path.startsWith('/api/flows?'))return response({rows:ledger,page:1,size:50,total:ledger.length});
     if(path==='/api/canvas/investigation/time'){const request=deferred();pending.push(request);return request.promise}
     if(path.startsWith('/api/export/tracked.xlsx'))return {ok:true,blob:async()=>new Blob(['synthetic'])};
     return response({});
@@ -926,6 +929,7 @@ function openingProjectionScene() {
 
 test('opening projection: a named time-window canvas fits the visible result once after the opening timer has elapsed',async()=>{
   const f=openingProjectionScene();await f.open();
+  assert.equal(f.state.search.total,2,'the opening ledger includes both transfers, independently of the projected graph');
   assert.equal(f.pending.length,1);assert.equal(f.state.graph.getNodes().length,0);
   const before=f.geometry();f.settle(300);
   assert.deepEqual(f.fits,[],'the opening fit must wait beyond 250ms rather than fit an empty placeholder');
