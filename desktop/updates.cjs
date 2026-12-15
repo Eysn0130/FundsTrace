@@ -103,7 +103,7 @@ function updateController({ createUpdater, version, enabled, notify = () => {}, 
   return {
     snapshot,
     async action(action) {
-      if (!enabled) return snapshot();
+      if (!enabled || installing) return snapshot();
       if (action === 'check' && !['ready', 'installing'].includes(state.phase)) await run(async () => {
         accepted = undefined;
         set({ phase: 'checking', version: '', percent: 0, errorCode: '' });
@@ -127,13 +127,17 @@ function updateController({ createUpdater, version, enabled, notify = () => {}, 
         // The updater has verified SHA-512 (and Authenticode when configured).
         set({ phase: 'ready', percent: 100 });
       });
-      else if (action === 'install' && state.phase === 'ready' && !installing) {
+      else if (action === 'install' && state.phase === 'ready') {
         installing = true;
         try {
+          // The native dialog can disappear before its Promise resolves.
+          // Do not invite a second click while the first one still owns confirmation.
+          set({ phase: 'confirming' });
           const latest = releaseInfo((await check(currentClient()))?.updateInfo);
           if (!accepted || latest.version !== accepted.version || latest.file.sha512 !== accepted.file.sha512
               || latest.file.size !== accepted.file.size) throw new Error('Downloaded release is no longer current');
-          if (await restart()) set({ phase: 'installing' });
+          const confirmed = await restart();
+          if (state.phase === 'confirming') set({ phase: confirmed ? 'installing' : 'ready' });
         } catch (error) { failed(error); }
         finally { installing = false; }
       }

@@ -488,7 +488,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     clearTimer(timer) { if (timer) timer.cleared = true; },
     Menu: { buildFromTemplate: template => ({ template, popup: options => state.menuPopups.push({ template, options }) }),
       setApplicationMenu: menu => { state.applicationMenu = menu; state.applicationMenus.push(menu); } },
-    dialog: { showErrorBox: (_title, message) => state.errors.push(message), showMessageBox: async () => ({ response: restartResponse }) } };
+    dialog: { showErrorBox: (_title, message) => state.errors.push(message), showMessageBox: async () => ({ response: await restartResponse }) } };
   state.ipcHandlers = new Map();
   electron.ipcMain.handle = (name, handler) => { state.ipcHandlers.set(name, handler); if (name === 'funds-trace:updates') state.updateRequest = handler; };
   const policy = { ...require('../host-policy.cjs'), launchConfig: input => input };
@@ -1362,4 +1362,35 @@ test('outside Windows the model directory stays under the FundsTrace user data f
   h.ready.resolve({ origin, token: 'SYNTHETIC-MAIN-ONLY' }); await h.flush();
   assert.equal(h.state.modelOptions.directory, path.join(os.tmpdir(), 'FundsTrace synthetic user', 'models'));
   h.app.quit(); await h.flush();
+});
+
+test('revoking the cached release while confirmation is open never authorizes exit or installation', async () => {
+  const dialog = deferred(), updater = new EventEmitter(), installed = [];
+  const file = { url: 'https://download.analytix.top/releases/fundstrace/windows/0.1.8/FundsTrace-0.1.8-windows-x64-unsigned.exe',
+    sha512: Buffer.alloc(64, 1).toString('base64'), size: 160000000 };
+  updater.checkForUpdates = async () => ({ updateInfo: { product: 'com.eysn.fundstrace', version: '0.1.8', files: [file] } });
+  updater.downloadUpdate = async () => ['main-owned-cache-file'];
+  updater.quitAndInstall = () => installed.push(true);
+  const harness = mainHarness({ updater, restartResponse: dialog.promise });
+  await harness.flush();
+  harness.ready.resolve({ origin: 'http://127.0.0.1:55123', token: 'synthetic-only-token' });
+  await harness.flush();
+  const sender = harness.state.windows[0].businessView.webContents;
+  const action = name => harness.state.updateRequest({ sender, senderFrame: sender.mainFrame }, name);
+  assert.equal((await action('download')).phase, 'ready');
+  const attempt = action('install');
+  await harness.flush();
+  assert.equal((await action('state')).phase, 'confirming');
+  updater.emit('error', new Error('synthetic update failure'));
+  dialog.resolve(1);
+  assert.equal((await attempt).phase, 'error');
+  await harness.flush();
+  assert.equal(harness.state.backendStops, 0);
+  assert.equal(harness.state.quitCount, 0);
+  assert.deepEqual(installed, []);
+  harness.app.quit();
+  await harness.flush();
+  assert.equal(harness.state.backendStops, 1);
+  assert.equal(harness.state.quitCount, 1);
+  assert.deepEqual(installed, []);
 });

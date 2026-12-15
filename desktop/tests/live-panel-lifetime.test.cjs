@@ -260,7 +260,7 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
     agentGateway:{dispose:async()=>calls.push('gateway')},harnessUnpack:null,sourceCopyService:null,modelService:null,
     harnessSettings:{dispose:async()=>{calls.push('settings');return true;}},
     backend:{stop:async()=>{calls.push('backend');return true;}},
-    updateService:{install:()=>calls.push('install')},
+    updateService:{snapshot:()=>({phase:'installing'}),install:()=>calls.push('install')},
   });
   vm.runInContext(close+before,ctx);
   const quit=async()=>{app.emit('before-quit',{preventDefault(){}});await new Promise(resolve=>setImmediate(resolve));};

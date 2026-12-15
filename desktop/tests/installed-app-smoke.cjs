@@ -1605,7 +1605,8 @@ async function restorePresentationPreferences(snapshot) {
     } catch {}
     const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     const cache = path.join(local, 'fundstrace-updater');
-    report.updateFixtureDiagnostics = { ...updateFixture.requests, lastPhase: updateFixture.lastPhase || 'not-started', errorCode,
+    report.updateFixtureDiagnostics = { ...updateFixture.requests, waitingFor: updateFixture.waitingFor || 'initial',
+      lastPhase: updateFixture.lastPhase || 'not-started', errorCode,
       cacheUnderOwnProfile: within(os.homedir(), cache),
       cacheDirectoryPresent: await fs.stat(cache).then(value => value.isDirectory(), () => false),
       cachePendingPresent: await fs.stat(path.join(cache, 'pending')).then(value => value.isDirectory(), () => false),

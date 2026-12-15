@@ -91,7 +91,6 @@ async function confirmAllFileWindows() {
       }));
       if (pending.some(Boolean)) return false;
     }
-    quitApproved = true;
     return true;
   } finally { checkingQuit = false; }
 }
@@ -129,7 +128,7 @@ else {
     event.preventDefault();
     if (quitting || checkingQuit) return;
     if (!quitApproved && [...windows].some(previewFrame)) {
-      void confirmAllFileWindows().then(ok => { if (ok) app.quit(); });
+      void confirmAllFileWindows().then(ok => { if (ok) { quitApproved = true; app.quit(); } });
       return;
     }
     quitting = true;
@@ -161,7 +160,7 @@ else {
       }
       finally {
         shutdownComplete = true;
-        if (installUpdate) updateService.install();
+        if (installUpdate && updateService.snapshot().phase === 'installing') updateService.install();
         else app.quit();
       }
     })();
@@ -714,6 +713,15 @@ else {
         createUpdater: updates.createUpdater,
         enabled: updatesEnabled, version: app.getVersion(),
         notify: value => {
+          if (value.phase === 'installing') {
+            // The controller rechecks the release after both native and file prompts.
+            setImmediate(() => {
+              if (quitting || updateService.snapshot().phase !== 'installing') return;
+              installUpdate = true;
+              quitApproved = true;
+              app.quit();
+            });
+          }
           if (value.phase === 'error' && installUpdate && shutdownComplete) {
             dialog.showErrorBox('FundsTrace 更新', '安装程序未能启动。请从 analytix.top 下载最新版覆盖安装，已有案件和设置会保留。');
             installUpdate = false; app.quit(); return;
@@ -730,12 +738,8 @@ else {
             detail: '请先保存所有窗口中的画布，并等待导入、导出等操作完成。已有案件和设置会保留。',
             buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true };
           const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
-          if (result.response !== 1 || quitting) return false;
-          // A cancelled document close must leave the updater in its ready state.
-          if (!await confirmAllFileWindows()) return false;
-          installUpdate = true;
-          setImmediate(() => app.quit());
-          return true;
+          if (result.response !== 1 || quitting || updateService.snapshot().phase !== 'confirming') return false;
+          return confirmAllFileWindows();
         },
       });
       ipcMain.handle(updates.CHANNEL, (event, action) => {

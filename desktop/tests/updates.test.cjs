@@ -181,3 +181,41 @@ test('confirmed restart uses the real NSIS adapter in silent mode and forces rel
   assert.ok(launched[0].args.includes('--updated'));
   assert.ok(launched[0].args.includes('--force-run'), 'The updated application must reopen');
 });
+
+test('restart stays unavailable in all windows until the native later response has settled', async () => {
+  const dialogs = [];
+  const { controller, calls, states } = fixture({
+    restart: () => new Promise(resolve => dialogs.push(resolve)),
+  });
+  await controller.action('check');
+  await controller.action('download');
+  const first = controller.action('install');
+  assert.equal(controller.snapshot().phase, 'confirming');
+  await new Promise(setImmediate);
+  assert.equal(dialogs.length, 1);
+  // The native window may have closed before its callback reaches Main.
+  for (const action of ['install', 'check', 'download']) {
+    assert.equal((await controller.action(action)).phase, 'confirming');
+  }
+  assert.deepEqual(calls, ['check', 'download', 'check']);
+  dialogs[0](false);
+  assert.equal((await first).phase, 'ready');
+  const second = controller.action('install');
+  await new Promise(setImmediate);
+  assert.equal(dialogs.length, 2);
+  assert.deepEqual(calls, ['check', 'download', 'check', 'check']);
+  dialogs[1](true);
+  assert.equal((await second).phase, 'installing');
+  assert.deepEqual(states.slice(-4).map(value => value.phase), ['confirming', 'ready', 'confirming', 'installing']);
+});
+
+test('an update error during confirmation cannot restore the revoked ready action', async () => {
+  let finish;
+  const { controller, updater } = fixture({ restart: () => new Promise(resolve => { finish = resolve; }) });
+  await controller.action('check'); await controller.action('download');
+  const first = controller.action('install');
+  await new Promise(setImmediate);
+  updater.emit('error', new Error('failed'));
+  finish(false);
+  assert.equal((await first).phase, 'error');
+});
