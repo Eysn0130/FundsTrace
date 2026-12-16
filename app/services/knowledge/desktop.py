@@ -44,18 +44,18 @@ class EngineCheck:
 
 
 class ProductModels:
-    """models.KnowledgeModels over the desktop's model runtime: the product Qwen is the one chat model."""
+    """models.KnowledgeModels over the desktop's model runtime: the product Qwen is the one chat model, and the embed
+    role (Qwen3-Embedding-0.6B) the embedding model. Questions use the knowledge base's "chat" forwarder; indexing
+    and Wiki extraction its "batch" forwarder, below the 2+1 review (agent_model.route)."""
 
-    # TODO(embedding): the embedding role arrives in a later change; libraries stay keyword-only until then.
-    embedding_model_id = None
     params = None
 
     def __init__(self, app, engine):
         self._app = app
         self._engine = engine
 
-    def _route(self):
-        return agent_model.describe(self._app)
+    def _route(self, kind="chat"):
+        return agent_model.route(self._app, kind)
 
     def engine_reason(self):
         """Why the engine cannot run now (history checks start it), or None."""
@@ -68,19 +68,21 @@ class ProductModels:
         return None if route.get("available") else route.get("reason") or "runtime_absent"
 
     def batch_ready(self):
-        # Wiki extraction (long batches) waits for model_runtime's batch tier: foreground chat, then the 2+1 review,
-        # then the knowledge base. Until then the knowledge base indexes, answers questions and exports.
-        return False
+        return bool(self._route("batch").get("available"))
+
+    @property
+    def embedding_model_id(self):
+        # Ready on its own: until the fourth download is in, a new library is keyword-only and rebuilt later.
+        return self._route("batch").get("embedding")
 
     def chat_models(self):
         # Only an installed runtime offers the product Qwen; there is no second size.
         return {"9b": model_runtime.RECHECK} if hasattr(model_runtime.current(self._app), "front") else {}
 
     def upstream_spec(self, priority):
-        # The foreground agent's forwarder: it answers 429/503 with Retry-After while the 2+1 review
-        # holds Qwen, which the relay treats as Yield.
-        # TODO(model_runtime): the batch priority class plugs in here after D1's model_runtime change.
-        route = self._route()
+        # Each tier's forwarder answers 429/503 with Retry-After while a higher tier holds the model, which the
+        # relay treats as Yield, and cuts requests in flight when it must give way.
+        route = self._route("chat" if priority == "foreground" else "batch")
         if not route.get("available"):
             raise RuntimeError("Local model unavailable")
         return {"kind": "loopback", "port": urlsplit(route["baseUrl"]).port, "key": route["apiKey"]}
