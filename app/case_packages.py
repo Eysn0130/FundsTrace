@@ -1128,7 +1128,11 @@ def _verify_package_reference_fields(details, flow, source_id, known_columns, me
         _invalid("同一原表的编号用途指向不同物理列")
 
 
-def _ordered_records(check, query, window=16384):
+# Journal rows read and sorted together when checking records in order.
+ORDER_WINDOW = 16384
+
+
+def _ordered_records(check, query):
     """Batches of the rows of ``query`` (import_records as r) in (source, record) order.
 
     Sorting whole journal rows at once needs memory for all their details,
@@ -1136,8 +1140,9 @@ def _ordered_records(check, query, window=16384):
     spill. Sort only the keys, then read and sort one window of rows at a time.
     """
     bounds = check.execute("""select source_id,record_no from (
-            select source_id,record_no,row_number() over (partition by source_id order by record_no) n
-            from import_records) where (n-1) % ? = 0 order by source_id,record_no""", [window]).fetchall()
+            select r.source_id,r.record_no,row_number() over (partition by r.source_id order by r.record_no) n
+            from import_records r join import_sources s on s.source_id=r.source_id where s.row_kind='table_record')
+        where (n-1) % ? = 0 order by source_id,record_no""", [ORDER_WINDOW]).fetchall()
     for index, (source_id, low) in enumerate(bounds):
         following = bounds[index + 1] if index + 1 < len(bounds) else None
         high = following[1] if following and following[0] == source_id else None
@@ -2266,9 +2271,10 @@ def _table_cancellation_flow(details, flow, policy):
     signed_read = details["cancellation_movement"] == "negative" and "source_signed_amount" in details
     # The importer digests the source cell as written. A placeholder such as
     # "-" reads as no number (trade_no_basis "none"), so the flow cannot show
-    # the digested text; such a row may carry it only while it pairs nothing.
+    # the digested text; such a row may carry it only while its flow has no
+    # number and it pairs nothing.
     unbound_placeholder = (details.get("trade_no_basis") == "none" and "cancellation_role" not in details
-                           and details["cancellation_reference_sha256"] != "")
+                           and not (flow.get("trade_no") or "") and details["cancellation_reference_sha256"] != "")
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
             or details["cancellation_scope_sha256"] not in actual_scopes
