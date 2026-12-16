@@ -7,7 +7,8 @@ folds and trace scores can be read back against the truth without reading serial
 
 World axioms the program may rely on (coordinator 2026-12-11): W2 a declared serial or scoped reference is
 unique to one transfer; W3/W3t the two sides of a transfer are booked within 120 seconds (cross-day entries
-up to ten days); W5 a closed balance chain has no missing rows, unless another imported original shows one
+up to ten days); C the payee books no earlier than 30 seconds before the payer (advisor 2026-12-16, read
+only where both sides write seconds on one time basis); W5 a closed balance chain has no missing rows, unless another imported original shows one
 may be missing. A cell that breaks an axiom carries the axiom's name in `outside`; its violations are reported
 separately and fail the same gate as every other wrong pairing.
 """
@@ -26,7 +27,7 @@ BASE = datetime(2041, 3, 2, 10, 0, 0)
 # Each dimension's first value is its "off" value.
 DIMENSIONS = {
     "count": (1, 2, 3),                       # transfers 甲 -> 乙 of the same amount
-    "delay": ("near", "same", "edge120", "over120ms", "over121", "cross", "days", "far"),
+    "delay": ("near", "same", "edge120", "over120ms", "over121", "cross", "days", "far", "early30", "early31"),
     "spacing": ("apart", "close", "same_second"),
     "precision": ("sec", "ms", "min", "date", "zero", "mixed"),
     "basis": ("bare", "offset", "far_offset"),
@@ -41,7 +42,7 @@ DIMENSIONS = {
     "other_currency": ("no", "ends"),
 }
 NEAR_DELAYS = {"near": (3, 60), "same": (0, 0), "edge120": (120, 120), "over120ms": (120.8, 120.8),
-               "over121": (121, 121)}
+               "over121": (121, 121), "early30": (-30, -1), "early31": (-90, -31)}
 
 
 @dataclass
@@ -157,6 +158,8 @@ def _ordered(rows):
 
 
 def _axioms(cell):
+    if any((paid - received).total_seconds() > 30 for _, paid, received in cell.transfers):
+        cell.outside.add("C")
     if any(abs((received - paid).total_seconds()) > 120 and (received - paid).days < 1 for _, paid, received in cell.transfers):
         cell.outside.add("W3")
     """W5: a run of hidden rows between two shown rows of one ledger and currency nets to zero, so the
