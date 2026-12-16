@@ -191,9 +191,16 @@ def test_two_scripted_accounts_with_one_source_and_one_sink_are_two_ledgers():
     assert _twice(_busy(), serial="SYN-BATCH", counter=counter) == ("open", "copy_short_counters", 60, 0, 0)
 
 
-def test_legs_not_written_to_the_second_are_not_counted():
+def test_legs_not_written_to_the_second_need_twice_the_count_and_one_place_each():
+    """A leg stating its date or its minute counts where the balances leave it one place in its day,
+    and then a hundred are needed."""
     assert _twice(_busy(), to_second=False) == ("open", "copy_short_rows", 60, 0, 0)
     assert _twice(_busy(), date_only=True) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(_busy(120), date_only=True) == ("same", None, 120, 0, 0)
+    # Four a day, in and out twice over: each leg has two places in its day, and none is counted.
+    twice_a_day = [(str(sign * (50 + day)), str(20000 + (50 + day if sign > 0 else 0)))
+                   for day in range(30) for sign in (1, -1, 1, -1)]
+    assert _twice(twice_a_day, date_only=True, step=timedelta(hours=6)) == ("open", "copy_short_rows", 120, 0, 0)
 
 
 def test_rows_of_a_zero_amount_are_not_counted():
@@ -241,15 +248,27 @@ def test_one_number_on_two_postings_refuses_the_pair():
     assert verdict[:2] == ("open", "copy_serial_differs") and "differs clock=1" in verdict.detail
 
 
-def test_equal_legs_under_two_numbers_are_two_postings():
-    """Beside fifty-nine legs both exports number alike, one leg equal in all but its number."""
-    twin = [leg._replace(serial="SYN-OTHER-007") if number == 7 else leg for number, leg in enumerate(_export(_busy()))]
-    assert _copies(_export(_busy()), twin) == ("open", "copy_twin_serials", 59, 1, 1)
+def _renumbered(count, rows):
+    return _export(_busy(count)), [leg._replace(serial=f"SYN-OTHER-{number:03d}") if number in rows else leg
+                                   for number, leg in enumerate(_export(_busy(count)))]
+
+
+def test_a_stray_leg_under_two_numbers_is_a_number_written_two_ways():
+    """F line's real ledgers: one leg in thousands equal in all but its number. One ledger holds no two
+    postings of one instant and amount that leave one balance, so it is compared as a leg without one."""
+    verdict = account_identity.copies(*_renumbered(200, {7}))
+    assert verdict[:5] == ("same", None, 199, 0, 0) and "numbered=199 twins=1" in verdict.detail
+
+
+def test_many_legs_under_two_numbers_refuse_the_pair():
+    """More than one in a hundred: no stray difference of writing."""
+    assert _copies(*_renumbered(200, {7, 70, 170})) == ("open", "copy_twin_serials", 197, 0, 0)
+    assert _copies(*_renumbered(60, {7})) == ("open", "copy_twin_serials", 59, 0, 0)
 
 
 def test_two_numberings_throughout_are_left_open():
     """Every leg equal and numbered otherwise: nothing refuses the pair and no rule joins it."""
-    assert _copies(_export(_busy()), _export(_busy(), serial="SYN-R-{:03d}")) == ("open", "copy_two_numberings", 0, 60, 60)
+    assert _copies(_export(_busy()), _export(_busy(), serial="SYN-R-{:03d}")) == ("open", "copy_two_numberings", 0, 0, 0)
 
 
 def test_only_the_days_both_exports_cover_are_compared():
@@ -289,7 +308,63 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     minutes = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None)
                for leg in _export(_busy(), start=START + timedelta(seconds=7))]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), minutes)
-    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail.endswith("near clock=60")
+    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60"
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
-    assert verdict.reason == "copy_short_rows" and verdict.detail.endswith("rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 near clock=30")
+    assert verdict.reason == "copy_short_rows" and verdict.detail == (
+        "numbered=0 twins=0 two_ways=30 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
+
+
+def _rewritten(change, rows=range(10, 14)):
+    """The busy ledger, and an export of it that writes four of its rows another way."""
+    full = _export(_busy())
+    return full, [change(leg) if number in rows else leg for number, leg in enumerate(full)]
+
+
+def test_a_posting_written_with_its_date_only_in_one_export_is_one_posting():
+    """F line's real pair: four rows state the time in one export and only the date in the other. Each
+    is one posting, taken once; written two ways, it is not counted towards the bar."""
+    full, dated = _rewritten(lambda leg: leg._replace(
+        clock=balance_chain.clock(leg.clock[1].replace(hour=0, second=0)), to_second=False))
+    verdict = account_identity.copies(full, dated)
+    assert verdict[:5] == ("same", None, 56, 0, 0) and "two_ways=4" in verdict.detail
+
+
+def test_a_posting_one_export_writes_without_seconds_serial_or_counterparty_is_one_posting():
+    full, bare = _rewritten(lambda leg: leg._replace(
+        clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None, counter=""))
+    assert _copies(full, bare) == ("same", None, 56, 0, 0)
+
+
+def test_two_counterparties_or_two_times_on_one_movement_stay_two_legs():
+    """Nothing is left out on either side: the two exports state two different postings, and both
+    cannot stand in one ledger."""
+    full, other = _rewritten(lambda leg: leg._replace(counter="6217000000000066", serial=None))
+    verdict = account_identity.copies([leg._replace(serial=None) for leg in full],
+                                      [leg._replace(serial=None) for leg in other])
+    assert verdict[:5] == ("open", "copy_union_open", 56, 4, 4) and verdict.detail.endswith("near counter=4")
+    full, later = _rewritten(lambda leg: leg._replace(
+        clock=balance_chain.clock(leg.clock[1] + timedelta(seconds=30)), serial=None))
+    assert _copies([leg._replace(serial=None) for leg in full], [leg._replace(serial=None) for leg in later])[1] == (
+        "copy_union_open")
+
+
+def test_holder_names_are_apart_only_where_none_can_be_another():
+    apart = account_identity.names_apart
+    assert apart({"李四"}, {"王五"}) and apart({"*四"}, {"王五"})
+    assert not apart({"李四"}, {"李 四"}) and not apart({"李四"}, {"李四（借记卡）"}) and not apart({"ＡＢ商贸"}, {"ab商贸"})
+    assert not apart({"李*"}, {"李四"}) and not apart({"李四", "王五"}, {"王五"})
+    # A side that states no name keeps nothing apart.
+    assert not apart({"李四"}, set()) and not apart({""}, {"王五"})
+
+
+def test_a_transfer_between_two_ledgers_is_a_leg_only_one_of_them_holds():
+    clock = balance_chain.clock(START)
+    leg = (clock, Decimal("12"), Decimal("988"), -1)
+    between = [(X, START, False, Decimal("12"), Decimal("988"), -1)]
+    apart = account_identity.transfers_apart
+    # The other export holds the same leg, or the same instant, amount and balance without a direction.
+    assert not apart(between, {Y: {leg}}, {}, X, Y) and not apart(between, {}, {Y: {leg[:3]}}, X, Y)
+    # It holds the credit of a transfer, on its own balance, or nothing at that instant.
+    assert apart(between, {Y: {(clock, Decimal("12"), Decimal("5012"), 1)}}, {}, X, Y) and apart(between, {}, {}, X, Y)
+    assert apart([("6230000000000999", START, False, Decimal("12"), None, -1)], {Y: {leg}}, {}, X, Y)

@@ -4,23 +4,26 @@
 
 ## 怎么触发
 
-- 已有案件：启动后后台线程自动跑 `account_identity.ensure_all()`（每案一个事务，失败记诊断 `ledger_identity_failed`，该案保持未算状态，下次启动再试）。
-- 要单独计时：
+- 影子阶段不在导入事务里算：每次导入、撤回、升级重读、案件包恢复只把该案标成“未算”，提交后由后台线程在自己的事务里算（`account_identity.read_later`）。算失败只记诊断 `ledger_identity_failed`，该案保持未算，不影响导入。正式启用读取时才改回同一事务、失败整笔回滚。
+- 已有案件：启动后后台线程跑 `account_identity.ensure_all()`，逐案一个事务。
+- 要单独计时（同步执行，返回即算完）：
   ```python
   from app import account_identity, db
-  with db.memory_headroom("ledger_identity"), db.import_transaction(single_thread=True):
-      account_identity.refresh(case_id)
+  db.x("delete from ledger_identity_state where case_id=?", [case_id])
+  account_identity._read(case_id)
   ```
-  请记：耗时、进程内存峰值、DuckDB 是否写了临时文件（溢写）。`refresh` 对案件自有记录做约 8 次视图扫描，没有案件自连接；重合键的记录按连通分量流式读入 Python，一次只留一个分量。
-- 之后每次导入、撤回、升级重读都在同一事务里重算（`event_resolution.rebuild` 开头）。请另量一次大案上“再导入一份小文件”的增量耗时。
+  请记：耗时、进程内存峰值、DuckDB 是否写了临时文件（溢写）。一次计算对案件自有记录做约 8 次视图扫描，没有案件自连接；重合键的记录按连通分量流式读入 Python，一次只留一个分量。
 
 ## 要的数字
 
 ```sql
 -- 1 每一对重合键的落档分布（verdict='same' 即规则并；其余是原因码）
 select verdict, count(*) pairs, sum(shared) records from ledger_identity_pairs where case_id=? group by verdict order by pairs desc;
--- 2 校准用：每对的计数明细（detail 只有计数：numbered 唯一同号全同行数、twins 全同不同号行数、
---   rows/balances/counters/each_way/days/amounts 为最长闭合段内到秒非零重合行的各项计数；differs 为同号不全同时各字段不同的行数）
+-- 2 校准用：每对的计数明细。detail 只有计数：
+--   numbered 唯一流水号且全同的行数；twins 全同但各带一个不同唯一流水号的行数；two_ways 同一笔两种写法（一侧缺时刻、秒、流水号或对手）的行数；
+--   rows/balances/counters/each_way/days/amounts 为最长闭合段内“到秒、非零”重合行的各项计数；
+--   coarse 为该段内没写到秒的重合行数，placed 为其中位置被余额唯一确定、可按 placed_rows 档计数的行数；
+--   near <字段>=n 为两侧各自独有、只差这一项的行对数（并集不闭合时看它）；differs <字段>=n 为同号同向却不同的行各字段不同次数。
 select verdict, shared, detail from ledger_identity_pairs where case_id=?;
 -- 3 并类规模
 select count(*) members, count(distinct ledger) ledgers from ledger_identities where case_id=?;

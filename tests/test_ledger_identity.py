@@ -1,7 +1,7 @@
 """Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v1).
 
 Every case is synthetic. Stored only: no reader of the case uses these tables yet, so the canvas and the
-totals still count as before.
+totals still count as before, and the case is read after each write, in the background.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -35,6 +35,8 @@ def _book(name, column, own, rows, *, holder="李四", serial=True):
 
 
 def _read(cid):
+    # The read after the last write may still wait for its turn: do it here.
+    account_identity.ensure_all()
     return (
         {row["member"]: row["ledger"] for row in db.q_raw(
             "select member,ledger from ledger_identities where case_id=?", [cid])},
@@ -129,6 +131,44 @@ def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_c
     assert _read(cid)[2] == {"records": 4, "legs": 2, "held": 2}
     assert {row["held"] for row in db.q_raw(
         "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+
+
+def test_a_holder_name_written_two_ways_keeps_no_keys_apart(client, make_case):
+    """Width, spaces and a bracketed note are writing, not another holder."""
+    cid = make_case("identity name writing")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(), holder="李 四（借记卡）"))
+    joined, held, _ = _read(cid)
+    assert len(joined) == 1 and held == {}
+
+
+def test_a_posting_that_names_its_own_ledger_is_no_transfer_between_two(client, make_case):
+    """Both exports hold one row whose counterparty is the account itself: under the account number both
+    ends are the own key, under the card number it reads as the card paying the account. One leg on one
+    balance is one ledger's posting, not a transfer between two."""
+    cid = make_case("identity own transfer")
+    rows = _busy()
+    stamp, _, _, _, balance, _ = rows[-1]
+    own = rows + [(stamp + timedelta(hours=1), ACCOUNT, "借", Decimal("12.00"), balance - 12, "SYN-L-OWN")]
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, own))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, own))
+    joined, held, _ = _read(cid)
+    assert len(joined) == 1 and held == {}
+
+
+def test_reading_the_identities_never_fails_an_import(client, make_case, monkeypatch):
+    """Stored only: a failure in this reading leaves the import committed and the case unread."""
+    cid = make_case("identity failure")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+
+    def broken(case_id):
+        raise RuntimeError("synthetic failure")
+    monkeypatch.setattr(account_identity, "_joined", broken)
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["observation_count"] == 120
+    assert _read(cid)[0] == {} and not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    monkeypatch.undo()
+    assert len(_read(cid)[0]) == 1
 
 
 def test_a_case_written_before_the_policy_is_read_after_start(client, make_case):
