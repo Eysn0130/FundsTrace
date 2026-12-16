@@ -666,7 +666,8 @@ else {
             if (chosen && !quitting && !primary.isDestroyed()) await gateway.prewarm(chosen);
           })().catch(error => {
             // Starting ahead is only a head start: the first window's panel opens the case itself.
-            console.warn('[agent-workbench] Host not started ahead:', error?.message);
+            // Closing the app ends it on purpose.
+            if (!quitting) console.warn('[agent-workbench] Host not started ahead:', error?.message);
           });
         } catch (error) {
           console.error('[agent-workbench] unavailable:', error?.message);
@@ -694,7 +695,11 @@ else {
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
           if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
-          return agentGateway.open(event.sender.id, caseId).catch(error => { console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动'); });
+          // An open that gave way to a newer request is no failure: it answers null and logs nothing.
+          return agentGateway.open(event.sender.id, caseId).catch(error => {
+            if (error?.message === 'Superseded') return null;
+            console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动');
+          });
         });
         ipcMain.on('fundstrace:agent-revoke', event => {
           if (updates.allowed(event, origin, owned)) agentGateway.close(event.sender.id);
