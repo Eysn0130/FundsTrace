@@ -2553,4 +2553,4 @@ dialog.trace-anchor-modal {
 .repeat-compare-body { max-height: min(62dvh, 640px); overflow: auto; margin-top: 8px; }
 .repeat-compare-body h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; }
 .repeat-compare-body .tbl td { vertical-align: top; }
-.repeat-compare-body .tbl td.amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.repeat-compare-body .tbl .amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
