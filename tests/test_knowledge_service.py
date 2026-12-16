@@ -1,0 +1,292 @@
+"""The knowledge page's routes: window and session binding, case libraries, previews and tasks."""
+import json
+import re
+import subprocess
+import sys
+import time
+
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+import pytest
+
+from app import paths as app_paths
+from app.services.knowledge import engine, library, paths, routes, service as service_module
+from app.services.knowledge.service import KnowledgeService
+
+P = routes.PREFIX
+CREATED = "2026-12-01T08:00:00"
+
+
+class Models:
+    embedding_model_id = None
+    params = None
+
+    engine = None
+
+    def available(self):
+        return None
+
+    def engine_reason(self):
+        return self.engine
+
+    batch = True
+
+    def batch_ready(self):
+        return self.batch
+
+    def chat_models(self):
+        return {"9b": "qwen35-9b", "4b": "qwen35-4b"}
+
+    def upstream_spec(self, priority):
+        return {"kind": "loopback", "port": 9, "key": "k", "priority": priority}
+
+
+@pytest.fixture
+def kb(tmp_path, monkeypatch):
+    data = (tmp_path / "data").resolve()
+    bundle = tmp_path / "bundle"
+    (bundle / "static" / "knowledge").mkdir(parents=True)
+    (bundle / "static" / "knowledge" / "desk.js").write_text('window.FTKB="__FTKB_WINDOW__";', "utf8")
+    monkeypatch.setattr(app_paths, "DATA_DIR", data)
+    monkeypatch.setattr(app_paths, "BUNDLE_DIR", bundle)
+    (tmp_path / "engine").mkdir()
+    (tmp_path / "engine" / engine.EXECUTABLE).write_bytes(b"synthetic engine")
+    cases = {"7": CREATED, "8": CREATED}
+    knowledge = KnowledgeService(tmp_path / "engine", Models(),
+                                 lambda key: (int(key), cases[key]) if key in cases else None)
+    app = FastAPI()
+    routes.attach(app, knowledge)
+    client = TestClient(app)
+    client.cases, client.service = cases, knowledge
+    yield client
+    knowledge.close()
+
+
+def open_page(client):
+    res = client.get(P + "/rail.js")
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+    return re.fullmatch(r'window\.FTKB="([0-9a-f]{32})";', res.text).group(1)
+
+
+def bind(client, window, case="7", *, generation=0, request=1, scope="case"):
+    return client.post(P + "/bind", json={"window": window, "generation": generation, "request": request,
+                                          "case": case, "scope": scope})
+
+
+def opened(client, case="7", scope="case"):
+    window = open_page(client)
+    res = bind(client, window, case, scope=scope)
+    assert res.status_code == 200, res.text
+    return window, res.json()
+
+
+def test_window_token_is_required_and_rotates_on_page_load(kb):
+    assert bind(kb, None).status_code == 409
+    old = open_page(kb)
+    new = open_page(kb)
+    assert old != new
+    refused = bind(kb, old)
+    assert refused.status_code == 409 and refused.json()["detail"] == "原页面已关闭。"
+    res = bind(kb, new)
+    assert res.status_code == 200 and res.json()["allowed"] is True
+    # The same window cannot go back to an older request.
+    assert bind(kb, new, request=1).json()["detail"] == "旧会话已失效"
+    session = res.json()["session"]
+    # Reloading the page ends the session.
+    open_page(kb)
+    assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 409
+
+
+def test_cross_case_requests_are_refused(kb):
+    window, first = opened(kb, "7")
+    session = first["session"]
+    assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 200
+    other = kb.post(P + "/status", json={"case": "8", "session": session, "seq": 0})
+    assert other.status_code == 409 and other.json()["detail"] == "当前案件或会话已经改变。"
+    # Switching the window to another case invalidates the first session.
+    second = bind(kb, window, "8", request=2).json()
+    assert second["allowed"] and second["session"] != session
+    assert kb.post(P + "/status", json={"case": "7", "session": second["session"], "seq": 0}).status_code == 409
+    assert kb.post(P + "/status", json={"case": "8", "session": session, "seq": 0}).status_code == 409
+    assert kb.post(P + "/status", json={"case": "8", "session": second["session"], "seq": 0}).status_code == 200
+    # An unknown case is not bound at all.
+    assert bind(kb, window, "99", request=3).json() == {"allowed": False}
+
+
+def test_deleted_and_recreated_case_is_not_read(kb):
+    window, first = opened(kb, "7")
+    root = paths.case_root("7")
+    assert engine.read(root / "case.json") == {"case_id": "7", "created_at": CREATED}
+    kb.cases["7"] = "2026-12-09T10:00:00"
+    # The open session belonged to the deleted case.
+    assert kb.post(P + "/status", json={"case": "7", "session": first["session"], "seq": 0}).status_code == 409
+    again = bind(kb, window, "7", request=2)
+    assert again.status_code == 409 and "已删除" in again.json()["detail"]
+    assert engine.read(root / "case.json")["created_at"] == CREATED
+
+
+def test_general_and_case_libraries_are_separate(kb):
+    window, case = opened(kb, "7")
+    assert case["scope"] == "case" and case["seq"] == 0 and case["nine"] is True
+    assert (paths.case_root("7") / "current.json").is_file()
+    general = bind(kb, window, "7", request=2, scope="general").json()
+    assert general["scope"] == "general" and general["case_name"] == "通用资料 · 独立存储"
+    assert (paths.general_root() / "current.json").is_file() and not (paths.general_root() / "case.json").exists()
+    assert kb.service.root == paths.general_root()
+    bind(kb, window, "8", request=3)
+    assert kb.service.root == paths.case_root("8")
+    # Only the bound case's library is locked; the previous one is released.
+    library.own(paths.case_root("7")).close()
+    with pytest.raises(RuntimeError):
+        library.own(paths.case_root("8"))
+
+
+def test_unready_models_and_empty_libraries(kb):
+    _, bound = opened(kb)
+    body = {"case": "7", "session": bound["session"], "seq": 0, "id": "doc-1", "model": "4b"}
+    assert kb.post(P + "/compile", json=body).status_code == 409
+    home = kb.post(P + "/home", json={"op": "catalog", "case": "7"}, headers={"x-ftkb-owner": "desktop-main"})
+    assert home.json() == {"enabled": True, "case_key": "7-" + CREATED, "nine": True}
+    assert kb.post(P + "/home", json={"op": "catalog", "case": "8"},
+                   headers={"x-ftkb-owner": "desktop-main"}).json()["enabled"] is False
+    assert kb.post(P + "/home", json={"op": "catalog", "case": "7"}).status_code == 403
+    start = kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
+                    json={"op": "start", "case": "7", "scope": "case", "id": "0" * 36, "question": "退款",
+                          "model": "4b", "skipped": 0})
+    assert start.json() == {"text": "本案知识库还没有原文。请先在左侧知识库中添加文档。"}
+
+
+def plan(kb, bound, name="说明.md", data="# 说明\n\n合成内容。\n".encode()):
+    return kb.post(P + "/plan", data={"case": "7", "session": bound["session"], "seq": "0"},
+                   files=[("documents", (name, data, "text/markdown"))])
+
+
+def upload_body(bound, ticket):
+    return {"case": "7", "session": bound["session"], "seq": 0, "ticket": ticket, "selected": [0],
+            "index_only": True, "model": "4b"}
+
+
+def fake_worker(monkeypatch, script):
+    started = []
+
+    def spawn(payload):
+        started.append(payload)
+        proc = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        proc.stdin.close()
+        started.append(proc)
+        return proc
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+    return started
+
+
+def wait(kb, bound, until):
+    for _ in range(200):
+        status = kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 0}).json()
+        if until(status):
+            return status
+        time.sleep(0.05)
+    raise AssertionError(status)
+
+
+def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
+    window, bound = opened(kb)
+    preview = plan(kb, bound)
+    assert preview.status_code == 200, preview.text
+    ticket = preview.json()["ticket"]
+    assert preview.json()["items"][0]["name"] == "说明.md" and "error" not in preview.json()["items"][0]
+    assert kb.post(P + "/upload", json=upload_body(bound, "0" * 40)).status_code == 409
+    kb.service.staging["expires"] = time.monotonic() - 1
+    expired = kb.post(P + "/upload", json=upload_body(bound, ticket))
+    assert expired.status_code == 409 and expired.json()["detail"] == "本次预览已失效，请重新选择文件。"
+    # A new session (here: a rebind of a new generation) drops the preview.
+    ticket = plan(kb, bound).json()["ticket"]
+    rebound = bind(kb, window, generation=1, request=2).json()
+    assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
+    # A valid preview starts one worker with everything it needs in its payload.
+    ticket = plan(kb, rebound).json()["ticket"]
+    started = fake_worker(monkeypatch, 'import json;print(json.dumps({"event":"failed","code":"capacity",'
+                                       '"reason":"RuntimeError","stage":"loading","requests":[]}))')
+    assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).json() == {"started": True}
+    payload = started[0]
+    assert payload["root"] == str(paths.case_root("7")) and payload["action"] == "upload"
+    assert payload["chat_model"] == "qwen35-4b" and payload["upstream"]["priority"] == "batch"
+    keys = engine.read(paths.case_root("7") / "private.json")
+    assert payload["relay"] == {"port": keys["port"], "key": keys["key"]} and payload["operation"]
+    status = wait(kb, rebound, lambda s: not s["busy"])
+    assert status["event"] == "failed" and status["reason"] == "capacity"
+    # The preview is spent.
+    assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
+
+
+def test_reload_terminates_the_running_worker(kb, monkeypatch):
+    _, bound = opened(kb)
+    ticket = plan(kb, bound).json()["ticket"]
+    started = fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);'
+                                       'time.sleep(60)')
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    status = wait(kb, bound, lambda s: s.get("event") == "loading" and kb.service.task.get("process"))
+    assert status["busy"] and status["action"] == "upload"
+    proc = started[1]
+    run = kb.service.task["run"]
+    wrong = kb.post(P + "/cancel", json={"case": "7", "session": bound["session"], "seq": 0, "run": "x"})
+    assert wrong.status_code == 409 and proc.poll() is None
+    assert kb.service.task["run"] == run
+    open_page(kb)
+    assert proc.poll() is not None
+    events = [json.loads(line) for line in (paths.knowledge_root() / "events.jsonl").read_text().splitlines()]
+    assert events[-1]["event"] == "superseded" and events[-1]["action"] == "upload"
+
+
+def test_libraries_of_deleted_cases_move_to_removed(kb):
+    opened(kb, "7")
+    bind(kb, open_page(kb), "8")
+    removed = paths.knowledge_root() / "removed"
+    # Both cases still exist: nothing moves.
+    assert kb.service.retire_deleted() == 0 and not removed.exists()
+    del kb.cases["7"]
+    kb.cases["8"] = "2026-12-09T10:00:00"
+    # Case 7 was deleted and its library is closed; case 8 was recreated but its old library is still open (locked).
+    assert kb.service.retire_deleted() == 1
+    assert not paths.case_root("7").exists() and paths.case_root("8").is_dir()
+    (moved,) = removed.iterdir()
+    assert moved.name.startswith("7-") and (moved / "current.json").is_file()
+
+
+def test_history_changes_need_the_engine(kb):
+    window, case = opened(kb, "7")
+    kb.service.models.engine = "engine_unavailable"
+    for action in ("rollback", "restore", "branch"):
+        res = kb.post(P + "/" + action, json={"case": "7", "session": case["session"], "seq": 0})
+        assert res.status_code == 503 and "引擎不可用" in res.json()["detail"], (action, res.text)
+
+
+def test_deleting_the_open_case_moves_its_library_at_once(kb):
+    window, case = opened(kb, "7")
+    del kb.cases["7"]
+    assert kb.service.case_deleted(7) == 1
+    assert not paths.case_root("7").exists()
+    (moved,) = (paths.knowledge_root() / "removed").iterdir()
+    assert moved.name.startswith("7-") and (moved / "current.json").is_file()
+    assert kb.post(P + "/status", json={"case": "7", "session": case["session"], "seq": 0}).status_code == 409
+    # The general library stays bound and usable.
+    assert bind(kb, window, "8", request=2, scope="general").status_code == 200
+
+
+def test_wiki_extraction_waits_for_the_batch_tier(kb):
+    window, case = opened(kb, "7")
+    assert case["batch"] is True
+    kb.service.models.batch = False
+    assert bind(kb, window, "7", request=2).json()["batch"] is False
+    case = bind(kb, window, "7", request=3).json()
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(case["session"], 0, "compile", "9b", document="d")
+    assert refused.value.status_code == 409 and "Wiki 提炼暂未开放" in refused.value.detail
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(case["session"], 0, "upload", "9b", inputs=[], index_only=False)
+    assert "Wiki 提炼暂未开放" in refused.value.detail
+
+
+def test_no_knowledge_entry_without_the_engine(kb):
+    (kb.service.engine / engine.EXECUTABLE).unlink()
+    assert kb.get(P + "/rail.js").status_code == 404

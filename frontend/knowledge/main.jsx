@@ -1,0 +1,291 @@
+import React, {useCallback, useEffect, useRef, useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {flushSync} from 'react-dom'
+import {LockSimple} from '@phosphor-icons/react'
+import {Empty} from './atoms.jsx'
+import {KnowledgeRailGlyph} from './icons.jsx'
+import {Workspace} from './workspace.jsx'
+import {sourceLink} from './citation.mjs'
+import {installSettings} from './settings.jsx'
+import './desk.css'
+
+const nav=window.FundsAppNavigation
+const host=document.createElement('section')
+host.id='knowledgePage'
+host.hidden=true
+host.setAttribute('aria-label','知识库')
+Object.assign(host.style,{position:'absolute',inset:'0'})
+document.querySelector('#appPageHost').append(host)
+const rail=document.createElement('button')
+rail.type='button'
+rail.title='知识库'
+rail.setAttribute('aria-label','知识库')
+rail.dataset.navPage='knowledge'
+rail.onclick=()=>nav.show('knowledge')
+document.querySelector('#navAnalysis').after(rail)
+createRoot(rail).render(<KnowledgeRailGlyph/>)
+const face = new FontFace('FTKB Inter', 'url(/static/knowledge/inter.woff2) format("woff2")', {weight:'100 900',display:'swap'})
+document.fonts.add(face)
+const shadow=host.attachShadow({mode:'open'})
+const style=document.createElement('link')
+style.rel='stylesheet'
+style.href='/static/knowledge/desk.css'
+const container=document.createElement('div')
+container.id='root'
+shadow.append(style,container)
+const root=createRoot(container)
+host.addEventListener('keydown',e=>e.stopPropagation())
+let selectedScope='case'
+let visible=false, binding=null, generation=null, requestId=0, citation=null
+const epoch='__FTKB_WINDOW__'
+const valid=b=>visible && binding===b && isCurrentCase(b.context,false)
+
+async function post(path,payload){
+  const form=payload instanceof FormData
+  let r
+  try{
+    r=await fetch('/api/knowledge/'+path,{
+      method:'POST',credentials:'same-origin',headers:form?{}:{'Content-Type':'application/json'},
+      body:form?payload:JSON.stringify(payload)
+    })
+  }catch{
+    throw Error('本机知识库服务未连接，请重新打开循迹并查看当前版本。')
+  }
+  if(r.status===413)throw Error('上传内容过大，请分批添加文档。')
+  if(!r.headers.get('content-type')?.includes('application/json'))
+    throw Error('本机知识库服务未能完成请求，请稍后重新打开。')
+  let data
+  try{data=await r.json()}catch{throw Error('本机服务返回不完整，请重新打开知识库检查版本。')}
+  if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未完成，请检查上传内容。')
+  return data
+}
+
+// Settings live outside a library binding; the server checks the case it last bound.
+installSettings(patch=>post('reading',{case:String(caseContext().caseId||''),window:epoch,patch}))
+
+/** @extends {React.Component<{children: React.ReactNode}>} */
+class Boundary extends React.Component {
+  state={failed:false}
+  static getDerivedStateFromError(){return {failed:true}}
+  render(){
+    if(this.state.failed)return <Empty title="知识库打开失败"><button onClick={bind}>重新打开</button></Empty>
+    return this.props.children
+  }
+}
+
+function Library({b,initial}){
+  const [data,setData]=useState(initial),[task,setTask]=useState({})
+  const seq=useRef(initial.seq), pending=useRef(false), poll=useRef(0), clock=useRef(null)
+  const api=useCallback(async (path,value={})=>{
+    const version=data.seq
+    if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
+    const base={case:String(b.context.caseId||''),session:initial.session,seq:version}
+    if(value instanceof FormData){
+      for(const [k,v] of Object.entries(base))value.set(k,String(v))
+    }else value={...value,...base}
+    const result=await post(path,value)
+    if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
+    return result
+  },[b,data.seq])
+  function say(title,severity='success'){
+    if(valid(b)&&title)window.FundsFeedback.notify({scope:b.context,severity,title,dedupeKey:'knowledge:'+title})
+  }
+  const logNotice=useRef(false)
+  function warnIfUnlogged(info){
+    if(info.diagnostics_unavailable&&!logNotice.current){
+      logNotice.current=true
+      say('部分运行记录未能写入。保存和撤回结果可在整库历史中核对。','warning')
+    }
+  }
+  b.notice=say
+  b.seq=data.seq
+  b.saved=()=>{if(waitingDraft(b))interrupted=null}
+  function publish(manifest,change){
+    warnIfUnlogged(manifest)
+    seq.current=manifest.seq
+    setData({...manifest,source:change?.source,selected:change?.id})
+  }
+  async function inspect(op,report=true){
+    try{
+      const current=await api('status')
+      if(!valid(b) || op!==poll.current)return
+      warnIfUnlogged(current)
+      if(current.manifest){
+        publish(current.manifest,current.mode==='index'?{source:current.manifest.view.documents.at(-1)?.id}:current.change)
+        if(report){
+          const change=current.change?.kind
+          say(change==='exclude'?'已保留原文摘录，生成草稿未采用。':change==='reconsider'?'已放回待核对。':
+            current.change?'笔记已保存。':current.mode==='index'?'已建立原文索引。可在主页查证，或从原文继续提炼。':
+            '原文、Wiki 和图谱已重开核对。')
+        }
+      }
+      pending.current=!!current.busy
+      setTask(current)
+      if(current.busy)clock.current=setTimeout(()=>inspect(op),current.action==='note'?520:1650)
+      else if(current.event==='failed'&&report){
+        const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对对象已改变。',source:'原件或定位信息已改变。',
+          protected_note:'提炼会改变已有笔记，已停止。',model_budget:'模型未能处理完整内容，请拆分文档或切换模型。',
+          missing_wiki:'有片段没有生成可回查的 Wiki，请拆分文档后重试。',no_evidence:'没有查到可核实的原文。',
+          length:'文件超过提炼范围。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
+        say((reasons[current.reason]||'处理未完成。')+'已保留上一版本。','error')
+      }
+    }catch(e){
+      if(valid(b) && op===poll.current){
+        pending.current=false
+        setTask({event:'lost'})
+        say('未能读取任务状态，请重新打开知识库。','error')
+      }
+    }
+  }
+  useEffect(()=>{
+    if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
+    if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
+    if(initial.recovered)say('已找回未写入的草稿。请打开草稿检查并保存。','warning')
+    else if(initial.staleReference)say('这份答复对应较早版本，请在主页重新查证。','warning')
+    inspect(++poll.current,false)
+    return ()=>{poll.current++;clearTimeout(clock.current)}
+  },[])
+  async function run(path,value={}){
+    if(pending.current && path!=='cancel')throw Error('当前任务尚未结束。')
+    pending.current=true
+    const op=++poll.current
+    clearTimeout(clock.current)
+    setTask({busy:true,action:path,event:'starting'})
+    try{
+      const response=await api(path,value)
+      if(!valid(b) || op!==poll.current)return
+      if(['rollback','restore','branch'].includes(path)){
+        publish(response)
+        pending.current=false
+        setTask({})
+        say(path==='branch'?'已切换历史。上一份工作保留在整库历史中。':path==='restore'?'资料、笔记、链接和检索范围已恢复。':'已切换到较早版本，可从历史中恢复。')
+      }else{
+        await inspect(op)
+        if(path==='cancel')say('已停止，未发布的内容没有写入当前库。')
+      }
+    }catch(e){
+      if(valid(b)&&op===poll.current){
+        pending.current=false
+        setTask({})
+        if(path==='cancel')await inspect(op)
+        throw e
+      }
+    }
+  }
+  return <Workspace key={data.seq} data={data} api={api} b={b} run={run} task={task}
+     name={initial.case_name} say={say}/>
+}
+
+// A switch hides the previous case immediately. Keep one failed save in
+// this window until a new, authorized binding to the exact case and revision.
+let settled=Promise.resolve(true), interrupted=null
+function waitingDraft(b){
+  return b?.session && interrupted?.caseId===b.context.caseId && interrupted?.scope===b.scope && interrupted?.seq===b.seq ? interrupted:null
+}
+async function settle(b,detaching=false){
+  const pending=b?.capture?.()||waitingDraft(b)
+  if(!pending)return true
+  const payload={case:String(b.context.caseId||''),draft:pending.draft,seq:pending.seq,session:b.session,request:b.request,stamp:++b.stamp}
+  try{
+    await post('draft',payload)
+    if(waitingDraft(b))interrupted=null
+    return true
+  }catch{
+    if(detaching)interrupted={caseId:b.context.caseId,scope:b.scope,seq:pending.seq,draft:pending.draft}
+    else if(b===binding){
+      const reason='草稿还没有保存，请检查文字长度和磁盘空间。'
+      if(b.onError)b.onError(reason)
+      else b.notice?.(reason,'error')
+    }
+    return false
+  }
+}
+window.FundsKnowledgeSaveDraft=async()=>{
+  await settled
+  if(!await settle(binding))return false
+  return interrupted?'held':true
+}
+function unbind(){
+  if(binding?.capture||waitingDraft(binding))settled=settle(binding,true)
+  binding=null
+  flushSync(()=>root.render(null))
+}
+function bind(){
+  unbind()
+  const context=caseContext()
+  if(generation!==context.generation)selectedScope='case'
+  const b=binding={context, request:++requestId,stamp:0,cite:citation,session:null,seq:null,
+    scope:citation?.scope||selectedScope,notice:null,
+    switchLibrary(){
+      if(!valid(b))return
+      if(interrupted?.scope===b.scope)return b.notice?.('请先保存未写入的草稿。','warning')
+      selectedScope=b.scope==='general'?'case':'general'
+      bind()
+    }
+  }
+  citation=null
+  generation=b.context.generation
+  if(!visible)return
+  const waiting=text=>root.render(<div className="fallback"><Empty icon={LockSimple} title={text}/></div>)
+  waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
+  const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
+  settled.then(()=>post('bind',data))
+    .then(payload=>{
+      if(!valid(b))return
+      if(!payload.allowed)return waiting('当前案件已不存在或已关闭，请重新选择案件。')
+      if(payload.scope!==b.scope)return waiting('知识库范围已改变，请重新打开。')
+      selectedScope=b.scope
+      b.session=payload.session
+      b.seq=payload.seq
+      const held=waitingDraft(b)
+      if(held){payload.recovered=true;payload.draft=held.draft}
+      if(b.cite){
+        const doc=payload.view.documents[b.cite.ordinal]
+        if(payload.seq===b.cite.revision && doc && String(b.context.caseId)===b.cite.caseId){
+          payload.source=doc.id
+          if(b.cite.point){
+            const [block,start,end]=b.cite.point
+            const row=doc.locations[block]
+            if(row&&start<end&&end<=Array.from(row.text).length){
+              payload.sourceBlock=block
+              payload.sourceTerm=Array.from(row.text).slice(start,end).join('')
+            }
+          }
+        }
+        else payload.staleReference=true
+      }
+      root.render(<Boundary key={b.request}><Library b={b} initial={payload}/></Boundary>)
+    }).catch(e=>{
+      if(!valid(b))return
+      root.render(<div className="fallback"><Empty icon={LockSimple} title={e.message}>
+        <button className="outline" type="button" onClick={()=>bind()}>重新打开</button>
+      </Empty></div>)
+    })
+}
+
+window.FundsKnowledgeLocate=(caseId,event)=>{
+  const target=sourceLink(event,window.location.origin)
+  if(!target||nav.page!=='home'||String(caseContext().caseId)!==caseId)return
+  citation={caseId,...target}
+  if(!nav.show('knowledge'))citation=null
+}
+nav.registerPage('knowledge',{element:host,shown(active){
+  visible=active
+  if(active)bind()
+  else unbind()
+}})
+window.addEventListener('funds:feedback-binding',()=>{
+  if(visible&&binding&&!isCurrentCase(binding.context,false))bind()
+  else if(!visible)syncCase()
+})
+function syncCase(){
+  const context=caseContext()
+  if(visible||context.generation===generation)return
+  generation=context.generation
+  selectedScope='case'
+  const data={case:String(context.caseId||''),generation,request:++requestId,window:epoch,background:true}
+  settled.then(()=>post('bind',data))
+    .catch(()=>{if(!visible&&generation===context.generation)generation=null})
+}
+window.addEventListener('funds-trace:workbench',syncCase)
+if(window.fundsWorkbenchReady)syncCase()

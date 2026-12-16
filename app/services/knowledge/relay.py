@@ -1,0 +1,207 @@
+"""Loopback-only, serial OpenAI-compatible relay between the engine or the Harness and the local models.
+
+Two bearer keys: the workspace's engine key (Wiki synthesis and embeddings) and a
+key made for each question (the Harness). Every request is accounted by role. The
+relay never talks to a model port itself: it forwards through an injected
+`upstream(role, path, body) -> response` (see models.open_upstream).
+"""
+import hashlib
+from http.client import HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import secrets
+import threading
+import time
+
+from .models import LOOP, PRIORITIES, Yield, fixed_params
+from .review import model_evidence
+
+MAX_BODY = 4 * 1024 * 1024
+# Tool replies after which the Harness gets one final answer without tools, and
+# the number of Harness requests one question may make.
+FINAL_AFTER = 2
+DSH_REQUESTS = 3
+
+
+class Relay:
+    def __init__(self, upstream, key, listen=0, *, model, embedding=None, generation=True,
+                 priority="foreground", params=None):
+        if priority not in PRIORITIES:
+            raise ValueError("Unknown priority")
+        self.upstream, self.key, self.model, self.embedding = upstream, key, model, embedding
+        # An index-only task may embed but never generate.
+        self.generation = generation
+        # A batch relay holds a refused or cut request and sends the same body again later.
+        self.priority = priority
+        self.params = params or fixed_params()
+        self.calls = []
+        self.tool_evidence = []
+        self.verified_ids = []
+        self.positions = {}
+        self.pages = []
+        self.serial = threading.Lock()
+        self.closed = threading.Event()
+        self.server = ThreadingHTTPServer((LOOP, listen), _Handler)
+        self.server.daemon_threads = True
+        self.server.owner = self
+        self.port = self.server.server_port
+        self.dsh_key = secrets.token_hex(24)
+        self.question_start = 0
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def start_question(self, pages):
+        self.pages = pages
+        self.dsh_key = secrets.token_hex(24)
+        self.tool_evidence = []
+        self.verified_ids = []
+        self.positions = {}
+        self.question_start = len(self.calls)
+        return self.question_start
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.closed.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def summarize(self):
+        return {"count": len(self.calls), "failed": sum(c.get("code", 0) >= 400 for c in self.calls),
+                "inflight": sum("ms" not in c for c in self.calls),
+                "embedding": sum(c["role"] == "embedding" for c in self.calls),
+                "wiki": sum(c["role"] == "wiki" for c in self.calls),
+                "dsh": sum(c["role"] == "dsh" for c in self.calls)}
+
+
+def _observe(event, payload):
+    try:
+        obj = json.loads(payload)
+    except ValueError:
+        return
+    if not isinstance(obj, dict):
+        return
+    usage = obj.get("usage") or {}
+    for key in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+        if key in usage:
+            event[key] = usage[key]
+    for choice in obj.get("choices") or []:
+        if choice.get("finish_reason"):
+            event["finish"] = choice["finish_reason"]
+    if isinstance(obj.get("error"), dict):
+        event["error_type"] = str(obj["error"].get("type", "unknown"))[:60]
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        owner = self.server.owner
+        auth = self.headers.get("Authorization", "")
+        dsh = secrets.compare_digest(auth, "Bearer " + owner.dsh_key)
+        if not dsh and not secrets.compare_digest(auth, "Bearer " + owner.key):
+            return self.send_error(401)
+        embedding = self.path == "/v1/embeddings" and not dsh
+        if not embedding and self.path != "/v1/chat/completions":
+            return self.send_error(404)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.send_error(400)
+        if not 0 < length <= MAX_BODY:
+            return self.send_error(413)
+        raw = self.rfile.read(length)
+        try:
+            params = json.loads(raw)
+        except ValueError:
+            params = None
+        if not isinstance(params, dict):
+            return self.send_error(400)
+        role = "embedding" if embedding else "dsh" if dsh else "wiki"
+        event = {"role": role, "size": length, "sha256": hashlib.sha256(raw).hexdigest()}
+        owner.calls.append(event)
+        if embedding and owner.embedding is None or not embedding and not owner.generation:
+            event.update(code=403, ms=0)
+            return self.send_error(403, "Indexing does not allow generation")
+        start = time.monotonic()
+        try:
+            if embedding:
+                params["model"] = owner.embedding
+            else:
+                params["model"] = owner.model
+                requested = params.get("max_completion_tokens", params.get("max_tokens"))
+                owner.params(role, params)
+                event.update(requested=requested, max_tokens=params.get("max_tokens"),
+                             stream=bool(params.get("stream")))
+                if dsh:
+                    event["tools"] = [t["function"]["name"] for t in params.get("tools", [])]
+                    event["invoked"] = [c["function"]["name"] for m in params["messages"]
+                                        for c in m.get("tool_calls", [])]
+                    owner.tool_evidence, event["tool_replies"] = model_evidence(params["messages"], owner.pages)
+                    event["source_replies"] = len(owner.tool_evidence)
+                    if event["tool_replies"] >= FINAL_AFTER:
+                        # Final response after the retrieval budget. A third tool
+                        # round cannot add evidence under this read-only profile.
+                        params["tool_choice"] = "none"
+                        event["final_only"] = True
+                    if len([x for x in owner.calls[owner.question_start:] if x["role"] == "dsh"]) > DSH_REQUESTS:
+                        event["code"] = 422
+                        return self.send_error(422, "Retrieval budget exceeded")
+            self._forward(owner, role, params, event)
+        except (OSError, HTTPException) as exc:
+            event["transport"] = type(exc).__name__
+            if "code" not in event:
+                event["code"] = 502
+                self.send_error(502)
+        finally:
+            event["ms"] = round(1000 * (time.monotonic() - start))
+
+    def _forward(self, owner, role, params, event):
+        batch = owner.priority == "batch"
+        while True:
+            with owner.serial:
+                try:
+                    res = owner.upstream(role, self.path, params)
+                    try:
+                        kind = res.getheader("Content-Type", "application/json")
+                        stream = "text/event-stream" in kind
+                        body = res if stream else [res.read()]
+                        if batch:
+                            # Nothing reaches the engine until the whole answer is in, so a
+                            # cut answer can be requested again with the same body.
+                            body = list(body)
+                        self._reply(event, res.status, kind, body, stream)
+                    finally:
+                        getattr(res, "close", lambda: None)()
+                    return
+                except Yield as yielded:
+                    wait = yielded.retry_after
+            if "code" in event:
+                # A foreground answer cut after it started: the connection ends without a normal end.
+                event["cut"] = True
+                self.close_connection = True
+                return
+            if not batch or owner.closed.wait(wait):
+                event["code"] = 503
+                self.send_response(503)
+                self.send_header("Retry-After", str(max(1, round(wait))))
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            event["held"] = event.get("held", 0) + 1
+
+    def _reply(self, event, status, kind, body, stream):
+        event["code"] = status
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for line in body:
+            self.wfile.write(line)
+            payload = line[5:].strip() if stream and line.startswith(b"data:") else b"" if stream else line
+            if payload and payload != b"[DONE]":
+                _observe(event, payload)
