@@ -371,14 +371,19 @@ def _follow(case_id):
     """After the new readings are written: the flow each original row now uses."""
     _capture("reread_after", case_id, "new_source")
     db.x("insert into reread_elsewhere select 'a' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
-    for side, source in (("b", "reread_before"), ("a", "reread_after")):
-        db.x(f"""create temp table reread_{side}flows as
-            select {_K}, flow_id, bool_or(counted) counted, any_value(fact_digest) fact_digest,
-                   any_value(fact_hi) fact_hi, any_value(fact_lo) fact_lo, any_value(display_digest) display_digest,
-                   any_value(both_hi) both_hi, any_value(both_lo) both_lo, any_value(pair_digest) pair_digest,
-                   any_value(amount) amount, any_value(currency) currency, any_value(payer_account) payer_account,
-                   any_value(payee_account) payee_account, any_value(trade_time) trade_time, any_value(balance) balance
-            from {source} where flow_id is not null group by {_K}, flow_id""")
+    # Group in the same whole-physical-row partitions as the comparison.
+    # All copies of a row stay together even across registrations; the
+    # digest only routes the work, never proves two postings equal.
+    for index, predicate in _row_partitions():
+        for side, source in (("b", "reread_before"), ("a", "reread_after")):
+            write = f"create temp table reread_{side}flows as" if index == 0 else f"insert into reread_{side}flows"
+            db.x(f"""{write}
+                select {_K}, flow_id, bool_or(counted) counted, any_value(fact_digest) fact_digest,
+                       any_value(fact_hi) fact_hi, any_value(fact_lo) fact_lo, any_value(display_digest) display_digest,
+                       any_value(both_hi) both_hi, any_value(both_lo) both_lo, any_value(pair_digest) pair_digest,
+                       any_value(amount) amount, any_value(currency) currency, any_value(payer_account) payer_account,
+                       any_value(payee_account) payee_account, any_value(trade_time) trade_time, any_value(balance) balance
+                from {source} where flow_id is not null and {predicate} group by {_K}, flow_id""")
 
 
 # Number cells other registrations gained: an upload stores those of registered
@@ -406,8 +411,20 @@ def _capture(name, case_id, side):
     record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
               "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
+    # import_transaction fixes join order. Restrict the links before
+    # building any hash table of wide flow facts. The effective view still
+    # evaluates cancellation and ledger membership against the entire case.
     db.x(f"""create temp table {name} as
-        with cells as (
+        with links as materialized (
+            select case_id, source_id, source_row, flow_id from flow_sources
+            where case_id=? and disposition in ('imported','duplicate') and source_id in {sources}),
+        facts_here as materialized (
+            select id,case_id,{','.join((*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
+            from flows where case_id=? and id in (select flow_id from links)),
+        counted_here as materialized (
+            select id,case_id from source_effective_flows
+            where case_id=? and id in (select flow_id from links)),
+        cells as (
             select source_id, member_path, source_row, sum(md5_number_upper(cell)) hi, sum(md5_number_lower(cell)) lo
             from (select *, to_json(struct_pack(h := header_row, w := header_width, c := column_index, t := heading,
                                                 l := literal, k := kind)) cell
@@ -425,14 +442,14 @@ def _capture(name, case_id, side):
                cast(f.amount as varchar) amount, f.currency, f.payer_account, f.payee_account,
                cast(f.trade_time as varchar) trade_time, cast(f.balance as varchar) balance
         from import_records r
+        semi join {sources} wanted on wanted.{side}=r.source_id
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join cells c on c.source_id=r.source_id and c.member_path=r.member_path and c.source_row=r.source_row
-        left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-          and fs.disposition in ('imported','duplicate')
-        left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-        left join source_effective_flows e on e.case_id=f.case_id and e.id=f.id
-        where r.case_id=? and r.source_id in {sources}""", [case_id, case_id])
+        left join links fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        left join facts_here f on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join counted_here e on e.case_id=f.case_id and e.id=f.id
+        where r.case_id=?""", [case_id] * 5)
     db.x(f"""create temp table {name}_src as
         with described as (
             select i.source_id, i.readings_json reading,

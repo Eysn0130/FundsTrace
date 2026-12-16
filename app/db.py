@@ -1081,36 +1081,46 @@ def con():
                       select * from table_same_path_cancelled_links
                       union select * from a02_shared_links
                     ), table_cancelled_flows as materialized (
+                      -- A posting with no cancelled link cannot lose all its
+                      -- support. For the remaining IDs still count every link.
                       select fs.case_id,fs.flow_id from flow_sources fs
+                      semi join table_cancelled_links k on k.case_id=fs.case_id and k.flow_id=fs.flow_id
                       left join table_cancelled_links c on c.case_id=fs.case_id and c.source_id=fs.source_id
                         and c.source_row=fs.source_row and c.flow_id=fs.flow_id
                       group by fs.case_id,fs.flow_id having count(*)=count(c.flow_id)
-                    ), active_flow_ids as materialized (
-                    -- Resolve ledger and cancellation membership on narrow keys.
-                    -- Carrying every memo through correlated anti-joins can exhaust
-                    -- the interactive budget even for a single account's LIMIT 1.
-                    select f.id from flows f where not exists (
-                      select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
-                        and (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')
-                    ) and not exists (
-                      select 1 from flow_sources fs
-                      join import_records r on r.case_id=fs.case_id
-                        and r.source_id=fs.source_id and r.record_no=fs.source_row
-                      join import_records c on c.case_id=r.case_id and c.record_key=r.record_key
+                    ), feedback_proofs as materialized (
+                      -- Start from the cancellation proofs, never hash every
+                      -- record key against every link during a small reread.
+                      select c.case_id,c.record_key,
+                             p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12') any_currency,
+                             json_extract_string(try_cast(c.details_json as json),'$.canonical_currency') currency
+                      from import_records c
                       join import_sources p on p.case_id=c.case_id and p.source_id=c.source_id
-                      where fs.case_id=f.case_id and fs.flow_id=f.id
-                        and p.row_kind='archive_record'
+                      where p.row_kind='archive_record'
                         and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12')
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12') or
-                          json_extract_string(try_cast(c.details_json as json),'$.canonical_currency')=f.currency)
-                    ) and not exists (
-                      select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
-                    ))
-                    select f.* from flows f semi join active_flow_ids a on a.id=f.id""")
+                    ), feedback_records as materialized (
+                      select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
+                      from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
+                    ), feedback_links as materialized (
+                      select fs.case_id,fs.flow_id,r.any_currency,r.currency
+                      from flow_sources fs join feedback_records r on r.case_id=fs.case_id
+                        and r.source_id=fs.source_id and r.record_no=fs.source_row
+                    ), feedback_cancelled_flows as materialized (
+                      select f.case_id,f.id from flows f join feedback_links p
+                        on p.case_id=f.case_id and p.flow_id=f.id and (p.any_currency or p.currency=f.currency)
+                    ), nonfinancial as materialized (
+                      select l.case_id,l.flow_id from source_ledger_index l join flows f
+                        on l.case_id=f.case_id and l.flow_id=f.id
+                      where f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')=''
+                    )
+                    select f.* from flows f
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
+                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id""")
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
