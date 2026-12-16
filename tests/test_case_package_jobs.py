@@ -109,3 +109,31 @@ def test_a_restore_started_as_the_previous_one_settles_completes(client, databas
             break
         time.sleep(0.05)
     assert _wait(client, follow[0]["job_id"])["stage"] == "done"
+
+
+def test_a_failure_to_record_completion_keeps_the_case_and_its_photos(client, database, make_case, monkeypatch):
+    from app import diagnostics
+
+    cid = make_case("Synthetic completion record fails")
+    photos = database.DATA_DIR / "photos" / f"c{cid}"
+    photos.mkdir(parents=True)
+    database.x("insert into account_photos(case_id,account,fname) values (?,?,?)", [cid, "SYN-PHOTO", "synthetic.png"])
+    (photos / "synthetic.png").write_bytes(b"\x89PNG synthetic")
+    package, _ = case_packages.export_package(cid)
+    monkeypatch.setattr(jobs, "_record", lambda job: (_ for _ in ()).throw(OSError("synthetic disk full"))
+                        if job.get("case_id") else None)
+    monkeypatch.setattr(diagnostics, "record", lambda *args, **kwargs: None)
+    job = _wait(client, client.post("/api/cases/import-jobs", files={"file": ("p.fundcase", package)}).json()["job_id"])
+    assert job["stage"] == "done" and job["error"] is None
+    assert database.q_raw("select count(*) n from cases where id=?", [job["case_id"]]) == [{"n": 1}]
+    restored = database.DATA_DIR / "photos" / f"c{job['case_id']}"
+    assert [path.name for path in restored.iterdir()] == ["synthetic.png"]
+
+
+def test_a_completion_naming_a_case_no_longer_present_is_not_reported_done(client, database):
+    folder = database.DATA_DIR / "case-package-jobs" / "gone"
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_text(json.dumps({"job_id": "gone", "started": time.time(), "stage": "done",
+                                                 "case_id": 987654, "name": "Synthetic", "flows": 0}))
+    last = client.get("/api/cases/import-jobs").json()["last"]
+    assert last["stage"] == "failed" and last["error"] == jobs.INTERRUPTED

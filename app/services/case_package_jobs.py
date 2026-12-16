@@ -71,7 +71,8 @@ def _recover():
         facts = max(earlier, key=lambda item: item.get("started") or 0)
         started = facts.get("started") if isinstance(facts.get("started"), (int, float)) else time.time()
         job = {"job_id": facts["job_id"], "started": started, "ended": time.time()}
-        if facts.get("stage") == "done" and isinstance(facts.get("case_id"), int):
+        if (facts.get("stage") == "done" and isinstance(facts.get("case_id"), int)
+                and db.q_raw("select 1 from cases where id=?", [facts["case_id"]])):
             job.update(stage="done", case_id=facts["case_id"], name=facts.get("name"), flows=facts.get("flows"))
         else:
             job.update(stage="failed", error=INTERRUPTED)

@@ -3013,9 +3013,6 @@ def import_package(content, progress=None):
                         moved = True
                     count = con.execute("select count(*) from flows where case_id=?", [new_cid]).fetchone()[0]
                 result = {"ok": True, "case_id": new_cid, "name": final_name, "flows": count}
-                # Committed: told before the validation files (gigabytes for a large case) are removed.
-                progress("done", result)
-                return result
             except BaseException as error:
                 if moved:
                     os.replace(destination, staged)
@@ -3023,6 +3020,15 @@ def import_package(content, progress=None):
                     raise HTTPException(507, "恢复案件时内存不足，未写入案件。请关闭占用内存的其他应用"
                                              "（包括正在进行的智能判断或对话）后重试。") from error
                 raise
+            # Committed, its photos published: told before the validation files
+            # (gigabytes for a large case) are removed. A failure to tell it
+            # changes neither the case nor its photos.
+            try:
+                progress("done", result)
+            except Exception as error:  # noqa: BLE001 - the restore stands
+                from . import diagnostics
+                diagnostics.record("case_package_progress_failed", error=error, code="case_package_import")
+            return result
 
 
 def delete_package_case(case_id):
