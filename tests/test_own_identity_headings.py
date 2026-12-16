@@ -225,3 +225,35 @@ def test_a_counterparty_account_and_card_on_one_row_are_listed_per_flow(client, 
                          join flows f on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=?""", [case])
     assert [(str(row["amount"]), row["role"], row["counter_account"], row["counter_card"]) for row in listed] == [
         ("100.00", "payee", CNT_ACCOUNT, CNT_CARD)]
+
+
+# S8: a blank own cell carried by the balance chain between rows of one own key.
+S8_HEAD = ["调单账号", "交易时间", "对方户名", "收付标志", "交易金额", "币种", "余额"]
+
+
+def _s8(own_cells, amounts=("100.00", "20.00", "30.00"), balances=("1100.00", "1080.00", "1050.00")):
+    flags = ["收", "付", "付"]
+    return lines(S8_HEAD, *([own, f"2024-01-0{n + 5} 09:00:00", "某人", flag, amount, "CNY", balance]
+                            for n, (own, flag, amount, balance) in enumerate(zip(own_cells, flags, amounts, balances))))
+
+
+def test_a_blank_own_cell_between_rows_of_one_account_is_filled_by_the_chain(client, make_case):
+    case = make_case()
+    view = preview(client, case, _s8(["SYN-ACCT-01", "", "SYN-ACCT-01"]))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
+    complete(client, case, view)
+    cells = _cells(client, case, view)
+    assert cells[3]["self"]["key_from"] == "balance_fill"
+    flows = {row["amount"]: row for row in
+             client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
+    assert flows["20.00"]["self_account"] == "SYN-ACCT-01"
+
+
+@pytest.mark.parametrize("cells,balances", [
+    (["", "SYN-ACCT-01", "SYN-ACCT-01"], ("1100.00", "1080.00", "1050.00")),   # first row: one crossing only
+    (["SYN-ACCT-01", "SYN-ACCT-01", ""], ("1100.00", "1080.00", "1050.00")),   # last row
+    (["SYN-ACCT-01", "", "SYN-ACCT-01"], ("1100.00", "1080.00", "1060.00")),   # the chain does not close
+])
+def test_a_blank_own_cell_the_chain_does_not_carry_stays_waiting(client, make_case, cells, balances):
+    view = preview(client, make_case(str(cells) + str(balances)), _s8(cells, balances=balances))
+    assert view["table_summary"]["reason_counts"].get("missing_identity") == 1
