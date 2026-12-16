@@ -76,7 +76,8 @@ from .table_import import _ISO_CURRENCIES
 
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
-POLICY = "ledger-mirror-pairs-v31"
+# v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
+POLICY = "ledger-mirror-pairs-v32"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2057,6 +2058,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     for row in rows:
         by_key[key(row)].append(row)
     result, found, unclosed = [], [], []
+    vouched = set()   # payers whose pair a card proof or a verified bank posting witnesses
     weak_numbers, isolated = {}, []
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
@@ -2279,6 +2281,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                                            if a["self_source_card"] and b["self_source_card"]
                                            and _clock(a) == _clock(b)])
         if witnesses:
+            vouched.update(witnesses)
             for flow_id in witnesses:
                 weak_numbers.pop(flow_id, None)
             if census is not None:
@@ -2292,6 +2295,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             and a["id"] not in dated and b["id"] not in dated
             and a["id"] not in dated.minute and b["id"] not in dated.minute
             and _clock(a) == _clock(b)])
+        vouched.update(supported)
         for flow_id in supported:
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
@@ -2301,6 +2305,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
         balance_conflicts.update(gaps)
+    timed = []
     for payer, payee in found:
         if payer["id"] in gaps:
             wait("reciprocal_balance_gaps", (payer, payee))
@@ -2321,8 +2326,50 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         if is_dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
         else:
-            result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
+            timed.append((payer, payee))
+    for payer, payee in _lone_nearby(by_key, key, timed, dated, reversals, wait,
+                                     lambda payer, payee: payer["id"] in vouched or _shares(references, payer["id"], payee["id"])):
+        result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
+
+
+LONE_REACH = timedelta(minutes=10)
+
+
+def _lone_nearby(by_key, key, pairs, dated, reversals, wait, independent):
+    """The 120-second pairs that stand, the others waiting with ``lone_nearby`` (advisor ruling of 2026-12-16).
+
+    A pair the rule folds on the clocks or a local serial alone does not stand when a lone record of its
+    relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
+    booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
+    that record may be either one's counterpart. The pair and the lone records wait as one group. A pair
+    let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
+    proof or a verified bank posting witnesses (``independent``) stands."""
+    standing = list(pairs)
+    paired = {row["id"] for pair in standing for row in pair}
+    while True:
+        released = []
+        for payer, payee in standing:
+            if independent(payer, payee):
+                continue
+            near = [row for row in by_key[key(payer)] if row["id"] not in paired and row["id"] not in reversals
+                     and any(row["basis"] != other["basis"] or _within(row, other, dated, LONE_REACH)
+                             for other in (payer, payee))]
+            if near:
+                released.append((payer, payee, near))
+        if not released:
+            return standing
+        gone = {row["id"] for payer, payee, _ in released for row in (payer, payee)}
+        for payer, payee, near in released:
+            wait("lone_nearby", [payer, payee, *near])
+        standing = [pair for pair in standing if pair[0]["id"] not in gone]
+        paired -= gone
+
+
+def _within(row, other, dated, reach):
+    """Whether the two records may stand within ``reach`` of each other, at their written precision."""
+    (low, high), (other_low, other_high) = _reach(row, dated), _reach(other, dated)
+    return other_low <= _clamped(high, reach) and low <= _clamped(other_high, reach)
 
 
 def unproven_reasons(case_id):
