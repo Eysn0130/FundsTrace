@@ -30,6 +30,29 @@ def test_engine_is_usable_only_with_the_given_digest(tmp_path):
     assert desktop.EngineCheck(None).reason() == "engine_unavailable"
 
 
+def test_an_unchanged_engine_is_not_hashed_again(tmp_path, monkeypatch):
+    import os
+    folder = tmp_path / "engine"
+    folder.mkdir()
+    executable = folder / engine.EXECUTABLE
+    executable.write_bytes(b"synthetic engine")
+    entry = {"path": str(folder), "sha256": hashlib.sha256(b"synthetic engine").hexdigest()}
+    record = tmp_path / "knowledge" / "engine-verified.json"
+    assert _wait(desktop.EngineCheck(entry, record)) is None and record.is_file()
+    hashed = []
+    real = engine.verify
+    monkeypatch.setattr(engine, "verify", lambda *args: hashed.append(args) or real(*args))
+    assert _wait(desktop.EngineCheck(entry, record)) is None and hashed == []
+    # Another digest (an update) or a changed file is hashed again, and a damaged file is refused.
+    executable.write_bytes(b"synthetic enginf")
+    os.utime(executable, ns=(1, 1))
+    assert _wait(desktop.EngineCheck(entry, record)) == "engine_unavailable" and len(hashed) == 1
+    executable.write_bytes(b"synthetic engine")
+    assert _wait(desktop.EngineCheck(entry, record)) is None and len(hashed) == 2
+    other = dict(entry, sha256="0" * 64)
+    assert _wait(desktop.EngineCheck(other, record)) == "engine_unavailable" and len(hashed) == 3
+
+
 class Ready:
     def reason(self):
         return None
