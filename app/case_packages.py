@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status, write_resources
+from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -2270,11 +2270,15 @@ def _table_cancellation_flow(details, flow, policy):
     # observed as written; the flow carries the direction that reading gave.
     signed_read = details["cancellation_movement"] == "negative" and "source_signed_amount" in details
     # The importer digests the source cell as written. A placeholder such as
-    # "-" reads as no number (trade_no_basis "none"), so the flow cannot show
-    # the digested text; such a row may carry it only while its flow has no
-    # number and it pairs nothing.
-    unbound_placeholder = (details.get("trade_no_basis") == "none" and "cancellation_role" not in details
-                           and not (flow.get("trade_no") or "") and details["cancellation_reference_sha256"] != "")
+    # "-" reads as no number (trade_no_basis "none", or the row's voucher as
+    # "legacy_voucher_fallback"), so the flow cannot show the digested text;
+    # such a row may carry it only while it pairs nothing and its flow has no
+    # number, or only the voucher (whose digest it is not).
+    basis, stated = details.get("trade_no_basis"), flow.get("trade_no") or ""
+    unbound_placeholder = ("cancellation_role" not in details and details["cancellation_reference_sha256"] != ""
+                           and (basis == "none" and not stated
+                                or basis == "legacy_voucher_fallback"
+                                and details["cancellation_reference_sha256"] != policy.hash_value(stated)))
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
             or details["cancellation_scope_sha256"] not in actual_scopes
@@ -2311,8 +2315,7 @@ def _validation_memory():
     may borrow (db.memory_headroom): a large case's journals need about 1 GiB
     and cannot spill. At most 2 GiB, the interactive budget of the case database.
     """
-    available = write_resources.available_bytes() or 0
-    spare = max(0, min(available // 2, available - 1024**3))
+    spare = db.spare_memory()
     step = 256 * 1024**2
     return max(step, min(2 * 1024**3, spare // step * step))
 
@@ -3009,9 +3012,12 @@ def import_package(content, progress=None):
                         moved = True
                     count = con.execute("select count(*) from flows where case_id=?", [new_cid]).fetchone()[0]
                 return {"ok": True, "case_id": new_cid, "name": final_name, "flows": count}
-            except BaseException:
+            except BaseException as error:
                 if moved:
                     os.replace(destination, staged)
+                if isinstance(error, (MemoryError, duckdb.OutOfMemoryException)):
+                    raise HTTPException(507, "恢复案件时内存不足，未写入案件。请关闭占用内存的其他应用"
+                                             "（包括正在进行的智能判断或对话）后重试。") from error
                 raise
 
 

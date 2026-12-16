@@ -129,11 +129,16 @@ def memory_bytes(text):
     return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
 
 
-def _write_growth():
-    # Leave at least half of what is available, and at least 1 GiB, for
-    # Python, the local models and other applications. Unknown means no loan.
+def spare_memory():
+    """Memory another buffer may borrow now: at most half of what is available,
+    leaving at least 1 GiB for Python, the local models and other applications.
+    Unknown means none."""
     available = write_resources.available_bytes() or 0
     return max(0, min(available // 2, available - 1024**3))
+
+
+def _write_growth():
+    return spare_memory()
 
 
 def headroom_bytes(current, *, used=0, growth=None):
