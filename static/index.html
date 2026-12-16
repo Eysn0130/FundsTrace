@@ -6,7 +6,7 @@
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
-<link rel="stylesheet" href="/static/style.css?v=hover-9-canvas-panes-3">
+<link rel="stylesheet" href="/static/style.css?v=hover-9-canvas-panes-3-repeat-1">
 <link rel="stylesheet" href="/static/desktop-updates.css">
 <link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css?v=canvas-panes-1">
@@ -514,6 +514,12 @@
     <a class="btn small analysis-link" id="analysisLink" aria-label="全案分析" href="/analysis" target="_blank" rel="noopener" title="全案原始流水的独立分析页，与当前图内筛选分开"><img class="ui-icon" src="/static/ui-icons/network.svg" alt=""><span class="header-action-label">全案分析 ↗</span></a>
     <button type="button" class="btn small" id="btnCaseActions" aria-label="案件管理" title="案件管理" data-action-dialog="caseActions" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/settings.svg" alt=""><span class="header-action-label">案件管理</span></button>
   </nav></div>
+<dialog id="repeatCompare" class="action-dialog repeat-compare" aria-labelledby="repeatCompareTitle" aria-describedby="repeatCompareBasis">
+  <div class="action-dialog-head"><h2 id="repeatCompareTitle">可能重复</h2><button id="repeatCompareClose" class="btn small icon-button" type="button" aria-label="关闭可能重复" title="关闭"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button></div>
+  <div id="repeatCompareBasis" class="action-dialog-context"></div>
+  <p id="repeatCompareStatus" class="action-dialog-context" role="status"></p>
+  <div id="repeatCompareBody" class="repeat-compare-body" tabindex="0" role="region" aria-label="可能重复的记录"></div>
+</dialog>
 <dialog id="nodeConfirm" class="action-dialog node-confirm" aria-labelledby="ndConfirmTitle" aria-describedby="ndConfirmMessage">
   <div class="action-dialog-head"><h2 id="ndConfirmTitle">确认操作</h2><button id="ndConfirmClose" class="btn small icon-button" type="button" aria-label="关闭确认"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button></div>
   <p id="ndConfirmMessage" class="action-dialog-context"></p><div class="btn-row node-confirm-actions"><button id="ndConfirmCancel" class="btn" type="button">继续编辑</button><button id="ndConfirmAccept" class="btn primary" type="button">确定</button></div>
@@ -860,7 +866,7 @@
 <script src="/static/main-accounts-view.js?v=neighborhood-search-1"></script>
 <script src="/static/workspace-drafts.js?v=canvas-panes-1"></script>
 <script src="/static/principal-analysis.js?v=2"></script>
-<script src="/static/app.js?v=scene-14c-canvas-panes-3-card-mark-1"></script>
+<script src="/static/app.js?v=scene-14c-canvas-panes-3-card-mark-repeat-1"></script>
 <script src="/static/canvas-history.js?v=scene-13"></script>
 <script src="/static/canvas-editor.js?v=scene-14-canvas-panes-1"></script>
 <script src="/static/table-workspace.js?v=large-graph-3-canvas-panes-3"></script>

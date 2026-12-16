@@ -2107,7 +2107,7 @@ function initGraph() {
     // A subtotal line's dot opens the trace review at its anchor (Mid 4).
     if(REPEAT_DOT_SHAPES.includes(ev.target?.get?.('name'))){
       if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
-      closeDrawer(false); selectItem(ev.item); return;
+      void openPossibleRepeats(ev.item.getModel().id).catch(() => {}); return;
     }
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
@@ -4054,6 +4054,62 @@ const REPEAT_DOT_SHAPES=['funds-repeat-dot-target','funds-repeat-dot'];
 function possibleRepeat(node) {
   const repeats=node?.possible_repeats;
   return !node?.name_leaf && !!repeats && ((repeats.accounts||[]).length>0 || Number(repeats.legs)>0);
+}
+// The dot's panel lists, read only, the rows of this number and of each number stated row for
+// row with it, pair by pair, and this ledger's rows written out twice that could not be confirmed.
+let repeatCompare=null;
+async function openPossibleRepeats(account) {
+  const dialog=$('#repeatCompare'), body=$('#repeatCompareBody'), status=$('#repeatCompareStatus');
+  const node=state.lastGraph?.nodes?.find(n=>n.account===account), repeats=node?.possible_repeats;
+  if(!dialog||!possibleRepeat(node))return;
+  repeatCompare?.abort.abort();
+  const binding=caseContext(), request={abort:new AbortController()}; repeatCompare=request;
+  const live=()=>repeatCompare===request&&isCurrentCase(binding,false)&&dialog.open;
+  const number=n=>n?.display_account||n?.account_number||n?.account||'';
+  $('#repeatCompareTitle').textContent=`可能重复 · ${node.name||'(未知)'} ${number(node)}`;
+  $('#repeatCompareBasis').replaceChildren(...(node.identity_basis||[]).map(text=>{const p=document.createElement('p');p.textContent=text;return p;}));
+  body.replaceChildren(); status.textContent='正在读取记录…';
+  $('#repeatCompareClose').onclick=()=>dialog.close();
+  dialog.onclose=()=>{ if(repeatCompare===request){ request.abort.abort(); repeatCompare=null; } };
+  // Another case or canvas binding retires this panel and its requests.
+  window.addEventListener('funds:feedback-binding',()=>{ if(repeatCompare===request&&dialog.open)dialog.close(); },{once:true});
+  if(!dialog.open)dialog.showModal();
+  const read=query=>api(`/api/graph/possible-repeats?${new URLSearchParams({case_id:binding.caseId,account,...query,limit:'200'})}`,{signal:request.abort.signal});
+  try {
+    const sections=[];
+    for(const other of repeats.accounts||[]) {
+      const data=await read({other:String(other.account)});
+      sections.push({other:String(other.account),records:other.records,pairs:data.pairs||[],total:data.total});
+    }
+    const groups=Number(repeats.legs)>0?await read({}):null;
+    if(!live())return;
+    const ids=[...new Set([...sections.flatMap(section=>section.pairs.flat(2)),...(groups?.groups||[]).flatMap(group=>group.ids)].map(String))];
+    const rows=new Map();
+    for(let i=0;i<ids.length;i+=200) {
+      const chunk=ids.slice(i,i+200);
+      const data=await api(`/api/flows?${new URLSearchParams({case_id:binding.caseId,ids:chunk.join(','),granularity:'observations',size:'500'})}`,{signal:request.abort.signal});
+      for(const row of data.rows||[])rows.set(String(row.id),row);
+    }
+    if(!live())return;
+    const cell=list=>list.map(id=>rows.get(String(id))).filter(Boolean).map(row=>
+      `<div>${esc(fmtTime(row.trade_time))} · <span class="amt">${moneyHtml(row.amount,row.currency)}</span>${row.summary?` · ${esc(row.summary)}`:''}</div>`).join('')||'—';
+    const others=new Map((state.lastGraph?.nodes||[]).map(n=>[n.account,n]));
+    let html='';
+    for(const section of sections) {
+      const peer=others.get(section.other), label=esc(peer?`${peer.name||''} ${number(peer)}`.trim():section.other);
+      html+=`<h3>与 ${label} 逐笔相同 ${fmtCount(section.total ?? section.records)} 笔${section.total>section.pairs.length?`（显示前 ${fmtCount(section.pairs.length)} 笔）`:''}</h3>
+        <table class="tbl"><thead><tr><th scope="col">本号码</th><th scope="col">${label}</th></tr></thead><tbody>${
+        section.pairs.map(([mine,theirs])=>`<tr><td>${cell(mine)}</td><td>${cell(theirs)}</td></tr>`).join('')}</tbody></table>`;
+    }
+    if(groups?.groups?.length) {
+      html+=`<h3>本账重复写出未能确认 ${fmtCount(groups.total ?? groups.groups.length)} 组${groups.total>groups.groups.length?`（显示前 ${fmtCount(groups.groups.length)} 组）`:''}</h3>
+        <table class="tbl"><thead><tr><th scope="col">记录</th></tr></thead><tbody>${groups.groups.map(group=>`<tr><td>${cell(group.ids)}</td></tr>`).join('')}</tbody></table>`;
+    }
+    body.innerHTML=html; status.textContent='';
+  } catch(error) {
+    if(error?.name==='AbortError'||!live())return;
+    status.textContent=String(error?.message||'记录暂时无法读取，请稍后重试').slice(0,200);
+  }
 }
 function labelMarked(id) {
   const view=state.graphView;

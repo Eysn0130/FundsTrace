@@ -2547,3 +2547,10 @@ dialog.trace-anchor-modal {
 .trace-anchor-table-scroll .mono { display: block; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .trace-anchor-pages, .trace-anchor-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .trace-anchor-actions { margin-top: 12px; }
+
+/* Possible repeats: read only, the rows of both numbers side by side (no decision here). */
+.repeat-compare { width: min(980px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); }
+.repeat-compare-body { max-height: min(62dvh, 640px); overflow: auto; margin-top: 8px; }
+.repeat-compare-body h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; }
+.repeat-compare-body .tbl td { vertical-align: top; }
+.repeat-compare-body .tbl td.amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
