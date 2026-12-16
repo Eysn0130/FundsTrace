@@ -1133,8 +1133,10 @@ def _step():
 def _read(case_id):
     """Read one case where it was last read under another policy or never.
 
-    Two transactions: the first stores the identities, the second derives
-    the case again under them and only then lets them stand. A write of the
+    Two transactions where the write hid the identities: the first stores
+    them, the second derives the case again under them and only then lets
+    them stand. Where they stood through the write, one: the identities and
+    what is derived under them change together or not at all. A write of the
     case between the two marks it unread (``read_later``): the second does
     nothing and the case is read again. Until the second commits, readers
     count each record as written.
@@ -1154,15 +1156,31 @@ def _read(case_id):
                 if case_id in _tried:
                     return
                 _tried.add(case_id)
+            # Identities that stood through the write (it touched none of their numbers) stand on until
+            # those read now are taken up: both in this one transaction, so that a failure leaves the
+            # identities and everything derived under them as they were.
+            stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                                  [case_id, POLICY]))
             refresh(case_id)
+            if stood and _taking_up(case_id):
+                _take_up(case_id)
+                return
         if mode() != "on":
             return
         with db.import_transaction(single_thread=True):
             _step()
-            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
-                        [case_id, POLICY + _TAKING_UP]):
-                db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
+            if _taking_up(case_id):
                 _take_up(case_id)
+
+
+def _taking_up(case_id):
+    """Let the identities stored for the case stand, in the caller's transaction, where they wait to."""
+    from . import db
+    if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                    [case_id, POLICY + _TAKING_UP]):
+        return False
+    db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
+    return True
 
 
 def _take_up(case_id):
@@ -1277,6 +1295,22 @@ def read_later(case_id):
         _tried.discard(case_id)
     if enabled():
         _queue([case_id])
+
+
+def readings_changed(case_id):
+    """In the caller's transaction: the numbers the case's records are read as changed under
+    identities that stand (a card the user's answer ties to an account, or no longer). Hide them
+    as a write that touches them would and read the case after the transaction; True where they
+    stood, and what was derived under them is to be derived again."""
+    from . import db
+    if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
+        return False
+    db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    with _guard:
+        _tried.discard(case_id)
+    if enabled():
+        _queue([case_id])
+    return True
 
 
 def ensure_all():

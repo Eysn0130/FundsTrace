@@ -272,7 +272,9 @@ def test_running_out_of_memory_while_taking_up_the_identities_leaves_the_case_as
     assert canvas.pop("unread") == "memory" and expected[0].pop("unread") is None
     assert (canvas, _totals(client, cid)) == expected
     assert db.q_raw("select count(*) n from same_side_folds where case_id=?", [cid]) == [{"n": 0}]
-    assert db.q_raw("select count(*) n from ledger_identities where case_id=?", [cid]) == [{"n": 1}]
+    # Nothing stood through the write (the first export alone joins nothing): read and taken up in one
+    # transaction, the identities rolled back with the rest.
+    assert db.q_raw("select count(*) n from ledger_identities where case_id=?", [cid]) == [{"n": 0}]
 
 
 def test_a_restored_package_is_reported_done_once_its_ledgers_are_joined(client, make_case):
@@ -354,3 +356,82 @@ def test_a_failed_read_after_an_untouched_write_leaves_the_identities_standing(c
         account_identity.read_later(cid)
     assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
     assert _canvas(client, cid)["nodes"] == canvas["nodes"]
+
+
+def test_identities_read_anew_after_an_untouched_write_stand_with_what_is_derived_under_them(client, make_case):
+    """Identities stood through the write; its read finds new ones (a second ledger exported twice) and
+    taking them up runs short. Rolled back together: the first ledger stays joined and counted once,
+    the second ledger's two exports count as written, and the case says why."""
+    from app import event_resolution
+    from test_ledger_identity import THIRD
+    other_card = "6222000099990002"
+    rows = [(stamp, f"62179999000{number:05d}", side, amount, balance, f"SYN-T-{number:03d}")
+            for number, (stamp, _, side, amount, balance, _) in enumerate(_busy(12))]
+    off, cid = make_case("readers anew off"), make_case("readers anew")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "off")
+        _two_exports(client, off)
+        register(client, off, _book("third.csv", "本方账号", THIRD, rows, holder="王五"))
+        register(client, off, _book("third-card.csv", "本方卡号", other_card, rows, holder="王五"))
+        alone = _totals(client, off)
+    _two_exports(client, cid)
+    register(client, cid, _book("third.csv", "本方账号", THIRD, rows, holder="王五"))
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    rebuild = event_resolution.rebuild
+
+    def short(case_id, **how):
+        if how.get("ledgers_read"):
+            rebuild(case_id, **how)
+            raise db.duckdb.OutOfMemoryException("synthetic")
+        return rebuild(case_id, **how)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(event_resolution, "rebuild", short)
+        register(client, cid, _book("third-card.csv", "本方卡号", other_card, rows, holder="王五"))
+        assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas["unread"] == "memory"
+    assert client.get("/api/graph/ledgers-unread", params={"case_id": cid}).json() == {
+        "ledgers_unread": "memory", "analysis_revision": client.get(
+            "/api/graph", params={"case_id": cid}).json()["analysis_revision"]}
+    assert CARD not in canvas["nodes"] and {THIRD, other_card} <= set(canvas["nodes"])
+    assert db.q_raw("select member from standing_ledger_identities where case_id=?", [cid]) == [{"member": CARD}]
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 60}]
+    count, observations, totals = _totals(client, cid)
+    assert observations == alone[1] and count["upper"] == alone[0]["upper"] - 60
+
+
+def test_a_card_an_answer_ties_to_an_account_reads_the_ledgers_again(client, make_case, monkeypatch):
+    """An answer that ties a card to an account changes the number the card's records are read as:
+    the identities read before stand no longer, what was derived under them is derived again with each
+    record as written, and the case is read anew under the new reading."""
+    from app import mirror_pairs
+    tied = "6230000000000999"
+    cid = make_case("readers alias")
+    _two_exports(client, cid)
+    assert account_identity.unread(cid) is None
+    judged = mirror_pairs._judged_cards
+
+    def answered(case_id):
+        if db.q_raw("select 1 from mirror_card_aliases where case_id=?", [case_id]):
+            return False
+        judged(case_id)
+        db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,?)",
+             [case_id, CARD, tied, "synthetic"])
+        return True
+    monkeypatch.setattr(mirror_pairs, "_judged_cards", answered)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        with db.transaction():
+            assert mirror_pairs.rebuild(cid)
+        assert account_identity.wait_idle(120)
+        assert account_identity.unread(cid) == "pending"
+        assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
+        assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id",
+                        [cid]) == [{"n": 0}]
+        assert tied in _canvas(client, cid)["nodes"]
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    canvas = _canvas(client, cid)
+    assert tied not in canvas["nodes"] and CARD not in canvas["nodes"]
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id",
+                    [cid]) == [{"n": 60}]

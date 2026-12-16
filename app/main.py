@@ -1090,6 +1090,17 @@ def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = No
                 **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
 
 
+@app.get("/api/graph/ledgers-unread")
+def graph_ledgers_unread(case_id: int) -> dict:
+    """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
+    ledgers are being checked: it fetches the graph again once either changes."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"ledgers_unread": account_identity.unread(case_id),
+                "analysis_revision": analysis_snapshot.revision(case_id)}
+
+
 class FocusIn(BaseModel):
     case_id: int = 1
     account: str
