@@ -28,7 +28,7 @@ $observed = foreach ($server in $servers) {
     }
     $weight = $Matches[1].Trim('"')
     $role = $Matches[2]
-    if ([bool]$Matches[3] -ne ($role -cne 'qwen35-4b')) { throw 'Unexpected model batch arguments' }
+    if ([bool]$Matches[3] -ne ($role -cne 'qwen35-9b')) { throw 'Unexpected model batch arguments' }
     $modules = @($server.Modules)
     $required = @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','libomp.dll','llama.dll')
     foreach ($name in $required) {

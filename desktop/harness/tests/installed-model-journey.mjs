@@ -188,8 +188,8 @@ async function checkFrozenBackend() {
   }else{
     assert.equal(weak,1);
     assert.equal(decision.reviewAsked,1);
-    assert.deepEqual(decision.review,{model:'qwen35-4b',choice:'direction'});
-    roles.push('qwen35-4b');
+    assert.deepEqual(decision.review,{model:'qwen35-9b',choice:'direction'});
+    roles.push('qwen35-9b');
   }
   phase('verify frozen backend CPU servers and loaded libraries');
   // The lease loads both first roles and starts Qwen on demand. Inspect

@@ -117,7 +117,7 @@ def test_the_shipped_server_stops_a_foreground_stream_the_background_cuts(tmp_pa
         while received.count(b"data:") < 3:
             received += response.read1(65536)
         started = time.perf_counter()
-        with runtime.lease(("qwen35-4b",)) as provider:
+        with runtime.lease(("qwen35-9b",)) as provider:
             claimed = time.perf_counter() - started
             try:
                 while chunk := response.read1(65536):
@@ -125,7 +125,7 @@ def test_the_shipped_server_stops_a_foreground_stream_the_background_cuts(tmp_pa
             except (HTTPException, OSError):
                 pass
             cut = time.perf_counter() - started
-            host, port = provider.endpoints["qwen35-4b"]
+            host, port = provider.endpoints["qwen35-9b"]
             served = time.perf_counter()
             background = HTTPConnection(host, port, timeout=60)
             background.request("POST", "/completion", body=json.dumps({"prompt": "Once", "n_predict": 4}),

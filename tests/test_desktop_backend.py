@@ -365,7 +365,7 @@ def test_a_closed_bootstrap_channel_stops_a_starting_backend(tmp_path):
 def _model_runtime_value(tmp_path):
     weight = {"path": str(tmp_path / "w.gguf"), "bytes": 3, "sha256": "0" * 64}
     return {"server": str(tmp_path / "llama-server"), "lowMemory": False,
-            "weights": {role: dict(weight) for role in ("d1-2b", "d3-nano", "qwen35-4b")}}
+            "weights": {role: dict(weight) for role in ("d1-2b", "d3-nano", "qwen35-9b")}}
 
 
 def test_model_runtime_bootstrap_shape(tmp_path):
@@ -381,7 +381,7 @@ def test_model_runtime_bootstrap_shape(tmp_path):
 
     weights = good["weights"]
     for value in (None, "x", bad(server="relative"), bad(lowMemory=0), bad(extra=1),
-                  bad(weights={k: v for k, v in weights.items() if k != "qwen35-4b"}),
+                  bad(weights={k: v for k, v in weights.items() if k != "qwen35-9b"}),
                   bad(weights=dict(weights, **{"d3-lite": weights["d3-nano"]})),
                   bad(weights=dict(weights, **{"d1-2b": dict(weights["d1-2b"], bytes=0)})),
                   bad(weights=dict(weights, **{"d1-2b": dict(weights["d1-2b"], bytes=True)})),

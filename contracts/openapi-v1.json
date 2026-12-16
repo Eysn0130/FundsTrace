@@ -9926,7 +9926,10 @@
           "explanation_model": {
             "anyOf": [
               {
-                "const": "qwen35-4b",
+                "enum": [
+                  "qwen35-9b",
+                  "qwen35-4b"
+                ],
                 "type": "string"
               },
               {

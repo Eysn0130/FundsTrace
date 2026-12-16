@@ -252,7 +252,7 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
 
 
 @pytest.mark.parametrize("mode,owner", [
-    ({"d1-2b": {"alias": "qwen35-4b"}}, None),
+    ({"d1-2b": {"alias": "qwen35-9b"}}, None),
     ({"d1-2b": {"build": "b9999-other"}}, None),
     ({"d1-2b": {"slots": 4}}, None),
     ({}, lambda port, pid: False),

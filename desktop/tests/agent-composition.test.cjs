@@ -11,21 +11,45 @@ const patch = port => '- id: policy\n  enabled: false\n- insert:\n' + entry(port
 
 test('the local Agent identity follows the selected provider and model at each step', async () => {
   const {apply} = await import('../harness/workbench/local-identity.mjs');
-  let section;
-  const ctx = {systemPrompt: {section: value => { section = value; }, getSectionOrder: () => 10200}};
-  apply(ctx, {model: 'qwen35-4b'});
+  let section, created;
+  const ctx = {systemPrompt: {section: value => { section = value; }, getSectionOrder: () => 10200},
+    on(event, fn) { assert.equal(event, 'agent/created'); created = fn; }};
+  apply(ctx, {model: 'qwen35-9b'});
+  const previous = Object.freeze({provider: 'fundstrace-local', model: 'qwen35-4b'});
+  const choices = [];
+  for (const saved of [previous, {...previous, provider: 'other-provider'}, {...previous, model: 'other-model'},
+    {...previous, model: 'qwen35-9b'}, undefined]) {
+    created({agent: {model: {current: () => saved, select: next => choices.push(next)}}});
+  }
+  assert.deepEqual(choices, [{provider: 'fundstrace-local', model: 'qwen35-9b'}]);
   const read = (provider, model) => section.text({modelSelection: {provider, model}});
-  const local = read('fundstrace-local', 'qwen35-4b');
+  const local = read('fundstrace-local', 'qwen35-9b');
   assert.match(local, /我是循迹模型.*当前版本/);
-  assert.match(local, /Qwen3\.5-4B/);
-  assert.equal(read('other-provider', 'qwen35-4b'), '');
+  assert.match(local, /Qwen3\.5-9B/);
+  assert.equal(read('other-provider', 'qwen35-9b'), '');
   assert.equal(read('fundstrace-local', 'other-model'), '');
   assert.equal(section.text({}), '');
   apply(ctx, {model: 'other-model'});
   assert.ok(read('fundstrace-local', 'other-model').includes('other-model'));
   assert.ok(!read('fundstrace-local', 'other-model').includes('Qwen'));
   apply(ctx, {model: ''});
-  assert.equal(read('fundstrace-local', 'qwen35-4b'), '');
+  assert.equal(read('fundstrace-local', 'qwen35-9b'), '');
+});
+
+test('an unavailable local upgrade leaves the prior choice intact and surfaces a failed save', async () => {
+  const {upgradeLocalDefault} = await import('../harness/workbench/local-identity.mjs');
+  const selected = Object.freeze({provider: 'fundstrace-local', model: 'qwen35-4b'});
+  const writes = [];
+  const defaults = {currentSelection: () => selected, saveSelection: async next => { writes.push(next); }};
+  const ctx = {get: name => name === 'agentDefaultModel' && defaults};
+  await upgradeLocalDefault(ctx, undefined);
+  await upgradeLocalDefault(ctx, 'd1-2b');
+  assert.equal(writes.length, 0);
+  await assert.rejects(upgradeLocalDefault(ctx, 'qwen35-9b'), /Could not update/);
+  assert.deepEqual(writes, [{provider: 'fundstrace-local', model: 'qwen35-9b'}]);
+  defaults.saveSelection = async () => { throw Error('synthetic write failure'); };
+  await assert.rejects(upgradeLocalDefault(ctx, 'qwen35-9b'), /Could not update/);
+  assert.equal(defaults.currentSelection(), selected);
 });
 
 test('a checked patch is kept with the local model address marked, and filled with the address of the next start', async () => {

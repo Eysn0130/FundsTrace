@@ -5,9 +5,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
@@ -264,9 +265,17 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     phase=mark('defaultDump',phase);
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
-    // The local model is the default only until the user picks another in settings (their choice is in the profile).
-    const profilePatch=await readFile(path.join(home,'dsh','profiles','web','cordis.patch.yml'),'utf8').catch(()=>'');
-    const defaultModel=fixture || !/^- id: agent-default-model$/m.test(profilePatch) ? overlay : '';
+    // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
+    let defaultModel=overlay;
+    if (local) {
+      const profilePatch=await readFile(path.join(home,'dsh','profiles','web','cordis.patch.yml'),'utf8').catch(error=>{
+        if (error?.code!=='ENOENT') throw error;
+        return '';
+      });
+      const fromRuntime=createRequire(path.join(runtimeDir,'package.json'));
+      const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
+      if (parseEntryYaml(profilePatch)?.some(row=>row.id==='agent-default-model')) defaultModel='';
+    }
     const content=yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n';
     await writeFile(patch,content,{mode:0o600});
     args.push('--patch',patch);

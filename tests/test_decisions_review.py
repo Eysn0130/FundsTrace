@@ -242,7 +242,7 @@ def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, r
     assert direction_attempt(case)[:2] == ("suggested", None)
     [decision] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                             params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
-    assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "direction"}
+    assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-9b", "choice": "direction"}
     assert decision["admission"] == "confirm_required"
 
 
@@ -431,3 +431,28 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         assert import_queue.settle(client.app, 10)
         assert direction_attempt(case)[:2] == ("suggested", None)
         assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+def test_a_previous_4b_review_cannot_settle_the_same_question_after_the_upgrade(
+        client, make_case, runtime, monkeypatch):
+    provider = Answers({"d1-2b": ("direction", 0.91), "d3-nano": ("direction", 0.46)}, {"choice": "NONE"})
+    runtime(provider)
+    case = make_case()
+    with monkeypatch.context() as previous:
+        # Keep identical model-runtime facts to test the reviewer binding itself.
+        previous.setattr(review, "REVIEW_VERSION", "review-agent-v5-no-thinking")
+        previous.setattr(review, "RECHECK", "qwen35-4b")
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 10)
+        assert len(provider.prompts) == 2  # Blind abstention followed by an original-cell investigation.
+        assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
+
+    provider.reply = {"choice": "direction"}
+    import_queue.enqueue(client.app, case, view["import_id"], view)
+    assert import_queue.settle(client.app, 10)
+    assert len(provider.prompts) == 3
+    assert provider.prompts[0][0] == provider.prompts[2][0]
+    [entry] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                         params={"revision": view["ready_evidence"]["revision"]}).raise_for_status().json()["decisions"]
+    assert entry["review"] == {"model": "qwen35-9b", "choice": "direction"}
+    assert entry["admission"] == "confirm_required" and not db.q_raw("select 1 from flows")

@@ -116,7 +116,7 @@ def provider(client, monkeypatch, *, abstain=False):
 
     monkeypatch.setattr(desktop_model_trial, "_LoopbackProvider", FixedCitation)
     origins = {"d1-2b": "http://127.0.0.1:49001", "d3-nano": "http://127.0.0.1:49002",
-               "qwen35-4b": "http://127.0.0.1:49003"}
+               "qwen35-9b": "http://127.0.0.1:49003"}
     monkeypatch.setattr(client.app.state, "desktop_model_trial",
                         (desktop_model_trial.parse_model_endpoints(origins),), raising=False)
     if abstain:
@@ -751,7 +751,7 @@ def test_selected_order_explanation_is_limited_to_verified_positions_and_upper_b
     assert calls[2][1]["json_schema"]["properties"]["refs"]["enum"] == [["R1", "R2", "R3", "R4"]]
     assert not any(identifier in str(facts) for identifier in ("EARLY-IN", "LATE-OUT", "file_url"))
     assert (result["explanation"], result["explanation_model"]) == (
-        (sentence, "qwen35-4b") if change == "none" else (None, None))
+        (sentence, "qwen35-9b") if change == "none" else (None, None))
     original = base + "/sources/" + saved["source_id"]
     assert client.delete(original + "/operation", params={"expected_batch_id": saved["batch_id"]}).status_code == 200
     assert client.post(url, json={**body, "explain": True}).status_code == 409

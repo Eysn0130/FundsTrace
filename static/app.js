@@ -7443,7 +7443,7 @@ function bindContextExplanations(selection, buttons, suggestions) {
         ...(selection.ledgerBinding ? { ledger_binding: selection.ledgerBinding } : {}) };
       const value = await requestContextReview(selection, body, batch.controller.signal);
       if (!current(button)) return;
-      if (value.explanation_model === 'qwen35-4b' && value.explanation_calls > 0 && value.explanation) {
+      if (['qwen35-9b', 'qwen35-4b'].includes(value.explanation_model) && value.explanation_calls > 0 && value.explanation) {
         completed.set(identity, value.explanation);
         output.textContent = value.explanation;
       } else {
@@ -8076,7 +8076,7 @@ function renderContextModelTrial(wrap, selection, detail) {
               if (reply.packet.packet_sha256 !== value.packet.packet_sha256) {
                 stale();
               } else {
-                output.textContent = reply.explanation_model === 'qwen35-4b' && reply.explanation_calls > 0 && reply.explanation
+                output.textContent = ['qwen35-9b', 'qwen35-4b'].includes(reply.explanation_model) && reply.explanation_calls > 0 && reply.explanation
                   ? reply.explanation : '说明暂未通过核对。';
               }
             } catch (error) {

@@ -753,7 +753,7 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
   };
 }
 
-// Windows keeps the 6.7 GB of models in LocalAppData so roaming profiles never
+// Windows keeps the 9.3 GB of models in LocalAppData so roaming profiles never
 // synchronise them; the folder name is the existing user-data folder name.
 function modelDirectory({ platform = process.platform, env = process.env, userData, appData }) {
   if (platform !== 'win32') return path.join(userData, 'models');

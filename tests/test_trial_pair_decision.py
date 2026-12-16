@@ -17,7 +17,7 @@ from test_trial_delayed_pair import withdraw
 ISSUER = "Synthetic correspondent"
 CHANNEL = "Synthetic channel"
 SCOPE = "Synthetic scope"
-PROVIDER = {"d1-2b": ("127.0.0.1", 49001), "d3-lite": ("127.0.0.1", 49002), "qwen35-4b": ("127.0.0.1", 49003)}
+PROVIDER = {"d1-2b": ("127.0.0.1", 49001), "d3-lite": ("127.0.0.1", 49002), "qwen35-9b": ("127.0.0.1", 49003)}
 
 
 def note(*, issuer=ISSUER, ambiguous=False):

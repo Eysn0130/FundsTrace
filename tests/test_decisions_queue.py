@@ -19,7 +19,7 @@ class Runtime:
         return {"state": self.state, "reason": self.reason}
 
     def facts(self):
-        return {"parameters_sha256": "p" * 64, "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-4b": "w3"}}
+        return {"parameters_sha256": "p" * 64, "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}}
 
     @contextmanager
     def lease(self, roles):

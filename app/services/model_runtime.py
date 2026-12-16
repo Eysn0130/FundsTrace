@@ -27,7 +27,7 @@ from weakref import ref
 from .desktop_model_trial import ProviderError
 
 
-ROLES = ("d1-2b", "d3-nano", "qwen35-4b")
+ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
 FIRST = ROLES[:2]
 RECHECK = ROLES[2]
 REASONS = frozenset({"runtime_absent", "models_missing", "insufficient_memory", "runtime_failed",

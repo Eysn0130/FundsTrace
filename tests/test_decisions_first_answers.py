@@ -10,7 +10,7 @@ from app.services.decisions import gates
 from app.services.desktop_model_trial import Choice, ProviderError
 
 
-ENDPOINTS = {"d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-4b": ("127.0.0.1", 49003)}
+ENDPOINTS = {"d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-9b": ("127.0.0.1", 49003)}
 OPTIONS = {"C3": "第3列", "C5": "第5列", "DEFER": "原件不足"}
 
 
@@ -100,7 +100,7 @@ def test_single_choice_rejects_an_answer_outside_the_question(monkeypatch, answe
         provider.single_choice("d1-2b", "m", "q", OPTIONS)
 
 
-@pytest.mark.parametrize("tag, options", [("qwen35-4b", OPTIONS), ("d1-2b", {}), ("d1-2b", {"C1": 1})])
+@pytest.mark.parametrize("tag, options", [("qwen35-9b", OPTIONS), ("d1-2b", {}), ("d1-2b", {"C1": 1})])
 def test_single_choice_is_a_first_answer_question_with_labelled_options(monkeypatch, tag, options):
     provider, sent = provider_answering(monkeypatch, {"choice": "C3", "confidence": 0.9})
     with pytest.raises(ValueError):
@@ -131,7 +131,7 @@ def test_gate_needs_agreement_and_both_confidences_over_the_callers_threshold(fi
 
 @pytest.mark.parametrize("first, threshold", [
     ({"d1-2b": Choice("C3", 0.9)}, 0.75),
-    ({"d1-2b": Choice("C3", 0.9), "qwen35-4b": Choice("C3", 0.9)}, 0.75),
+    ({"d1-2b": Choice("C3", 0.9), "qwen35-9b": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": Choice("C3", 0.9), "d3-lite": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": ("C3", 0.9), "d3-nano": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": Choice("C3", 0.9), "d3-nano": Choice("C3", 0.9)}, 0),

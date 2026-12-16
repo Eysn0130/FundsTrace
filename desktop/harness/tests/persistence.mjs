@@ -20,7 +20,7 @@ try {
   const trash = async file => { trashed.push(path.basename(file)); await rename(file, path.join(bin, path.basename(file))); };
   // As in the installed app: the local model through the data service's relay, on a new port at every start (a stand-in
   // address only; a Host does not call the model when it starts).
-  let relayPort = 41000, relayModel = 'qwen35-4b';
+  let relayPort = 41000, relayModel = 'qwen35-9b';
   const localModel = async () => ({baseUrl: 'http://127.0.0.1:' + (relayPort++) + '/v1', model: relayModel, apiKey: 'synthetic-relay-key'});
   const prepare = () => prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
     settingsRoot, settingsProfile: () => settings.profile(), caseRoot, dataDir, trash, localModel});
@@ -117,6 +117,26 @@ try {
   assert.equal(await exists(path.join(bin, name, 'dsh', 'profiles')), false, 'without the rebuilt profile copy');
   assert.equal(await exists(path.join(bin, name, 'composition-check.json')), false, 'or its composition check');
   assert.deepEqual(JSON.parse(await readFile(path.join(caseRoot, 'registry.json'), 'utf8')).homes, {});
+  // Upgrade an explicitly selected local default. The same model name on another provider is the user's choice.
+  relayModel = 'qwen35-9b';
+  const upgrade = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
+    temporaryRoot: root, localModel});
+  const upgradedHome = homeFor(root, 'upgrade');
+  const profile = path.join(upgradedHome, 'dsh', 'profiles', 'web', 'cordis.patch.yml');
+  await mkdir(path.dirname(profile), {recursive: true});
+  for (const [provider, model, follows] of [['fundstrace-local', 'qwen35-4b', true],
+    ['other-provider', 'qwen35-4b', false], ['fundstrace-local', 'other-model', false]]) {
+    const saved = '- id: "agent-default-model"\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: ' + provider + '\n    model: ' + model + '\n';
+    await writeFile(profile, saved);
+    const upgraded = await upgrade({caseId: '2', identity: 'upgrade', signal: new AbortController().signal});
+    try {
+      const overlay = await readFile(path.join(upgradedHome, 'workbench.yml'), 'utf8');
+      assert.equal(overlay.includes('provider: fundstrace-local\n    model: qwen35-9b'), false);
+      const written = await readFile(profile, 'utf8');
+      if (follows) assert.match(written, /provider: fundstrace-local\n    model: qwen35-9b/);
+      else assert.equal(written, saved);
+    } finally { await upgraded.stop(); }
+  }
   console.log('case homes: persist, drop keys on stop, go to the Recycle Bin only when confirmed deleted');
 } finally {
   await settings?.dispose().catch(() => {});

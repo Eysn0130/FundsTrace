@@ -100,7 +100,7 @@ def test_bound_original_and_cited_reply_on_the_same_read_only_action(
             requests[2][2]["messages"][0]["content"])
     else:
         assert (result["first_calls"], result["recheck_calls"]) == (1, 0)
-        assert len(requests) == 3 and all(entry[0] == "qwen35-4b" for entry in requests)
+        assert len(requests) == 3 and all(entry[0] == "qwen35-9b" for entry in requests)
         raw = requests[0][2]["messages"][0]["content"]
     transmitted, _ = json.JSONDecoder().raw_decode(raw.split("\n原据=", 1)[1])
     assert transmitted["范围"]["revision"] == body["revision"]
@@ -279,7 +279,7 @@ def test_money_unit_derivation_rejects_an_unresolved_balance_or_an_asserted_unit
 
 @pytest.mark.parametrize(("mode", "first"), [
     ("two_plus_one", ("d1-2b", "/v1/systemone")),
-    ("single_qwen", ("qwen35-4b", "/apply-template")),
+    ("single_qwen", ("qwen35-9b", "/apply-template")),
 ])
 def test_unapproved_host_and_revocation_during_request_stop_before_further_reads(
         client, monkeypatch, review_source, mode, first):

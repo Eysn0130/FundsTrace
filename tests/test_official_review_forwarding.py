@@ -21,7 +21,7 @@ MODEL, PROMPT, ANSWER = gate.MODEL, gate.PROMPT, gate.ANSWER
 TOOL, PLUGIN_TOOL = gate.TOOL, gate.PLUGIN_TOOL
 FIXED = '"temperature":0,"seed":20261122,"cache_prompt":false,"chat_template_kwargs":{"enable_thinking":false}'
 FIXED_NAMES = ["temperature", "seed", "cache_prompt", "chat_template_kwargs"]
-HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_tokens":256,"messages":[{"role":"user","content":"'
+HEAD = ('{"model":"qwen35-9b","stream":true,"store":false,"max_tokens":256,"messages":[{"role":"user","content":"'
         + PROMPT + '"}],"stream_options":{"include_usage":true},')
 GOLDEN_WITHOUT_TOOL = (HEAD + FIXED + "}").encode()
 GOLDEN_WITH_TOOL = (
@@ -194,7 +194,7 @@ def test_repeated_runs_of_a_constrained_review_without_tools_send_identical_byte
                                                    + models._json(SCHEMA).encode() + b"}",)}
 
 
-RESPONSES_HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_output_tokens":256,"input":[{"role":"user",'
+RESPONSES_HEAD = ('{"model":"qwen35-9b","stream":true,"store":false,"max_output_tokens":256,"input":[{"role":"user",'
                   '"content":[{"type":"input_text","text":"' + PROMPT + '"}]}],')
 RESPONSES_TOOL = ('"tools":[{"type":"function","name":"mcp__fundstrace__read_source_witness","description":'
                   '"Read one registered column page of the active source when more evidence is needed.","parameters":'
@@ -467,7 +467,7 @@ def test_other_writings_of_the_output_budget_stay_refused(budget):
 
 
 @pytest.mark.parametrize("text", [
-    '{"model":"qwen35-4b","model":"qwen35-4b","stream":true,"store":false,"max_tokens":256,'
+    '{"model":"qwen35-9b","model":"qwen35-9b","stream":true,"store":false,"max_tokens":256,'
     '"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"' + PROMPT + '"}]}',
     WRITINGS["compact"](gate._native_request([gate.USER], pages=())) + "{}",
     "[" + WRITINGS["compact"](gate._native_request([gate.USER], pages=())) + "]",
@@ -596,3 +596,12 @@ def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
             assert receipt["forwarding"]["fixed_fields"].get("repeat_penalty") == expected
             assert ("repeat_penalty" in receipt["native_turns"][0]["added_fields"]) == (expected is not None)
             assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_a_previous_4b_frame_cannot_prove_a_9b_review_on_either_protocol():
+    assert MODEL == "qwen35-9b"
+    for protocol, response, request in (
+            (wire.CHAT, _chat_answer(MODEL, "qwen35-4b", MODEL), _direct()),
+            (wire.RESPONSES, _responses_answer(completed="qwen35-4b"), _responses_direct)):
+        done = _run([response], request, protocol=protocol, offers={})
+        assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")

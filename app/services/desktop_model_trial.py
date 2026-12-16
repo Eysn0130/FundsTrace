@@ -21,7 +21,7 @@ from .cases import ServiceError
 
 
 _FIRST = ("d1-2b", "d3-nano")
-_RECHECK = "qwen35-4b"
+_RECHECK = "qwen35-9b"
 _MAX_BYTES = 128 * 1024
 _SECONDS = 60
 _CONTEXT = 8192

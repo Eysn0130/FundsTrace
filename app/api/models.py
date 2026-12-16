@@ -1672,7 +1672,7 @@ class ModelTrialResult(ContractModel):
     prepared_preview: ImportPreview | None = None
     explanation: str | None = None
     explanation_calls: int = 0
-    explanation_model: Literal["qwen35-4b"] | None = None
+    explanation_model: Literal["qwen35-9b", "qwen35-4b"] | None = None
     header_role: ImportHeaderRole | None = Field(default=None, exclude_if=lambda role: role is None)
     source_balance_roles: list[ImportSourceBalanceRole] = Field(default_factory=list, exclude_if=lambda roles: not roles)
 

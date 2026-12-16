@@ -11,7 +11,7 @@ import {prepareHosts} from '../workbench/host.mjs';
 
 const root = await mkdtemp(path.join(tmpdir(), 'fundstrace-local-model-'));
 try {
-  let offer = {baseUrl: 'http://127.0.0.1:41999/v1', model: 'qwen35-4b', apiKey: 'synthetic-relay-key-' + Date.now()};
+  let offer = {baseUrl: 'http://127.0.0.1:41999/v1', model: 'qwen35-9b', apiKey: 'synthetic-relay-key-' + Date.now()};
   let asked = 0;
   const startHost = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
     temporaryRoot: root, localModel: async () => { asked++; return offer; }});
@@ -20,7 +20,7 @@ try {
   assert.ok(host.readback.modelProviders.includes('fundstrace-local'), 'the local provider is configured');
   const patch = await readFile(path.join(path.dirname(host.work), 'workbench.yml'), 'utf8');
   assert.match(patch, /"retryPolicy":\{"mode":"normal","maxRetries":60/, 'retries outlast a background review');
-  assert.match(patch, /provider: fundstrace-local\n {4}model: qwen35-4b/, 'it is the default when the user chose none');
+  assert.match(patch, /provider: fundstrace-local\n {4}model: qwen35-9b/, 'it is the default when the user chose none');
   assert.equal(patch.includes(offer.apiKey), false, 'the key is not written to disk');
   const listing = execFileSync('ps', ['-axeww', '-o', 'command='], {encoding: 'utf8'});
   assert.equal(listing.split('\n').some(line => line.includes(offer.apiKey) && line.includes('--profile')), false, 'nor in the arguments');

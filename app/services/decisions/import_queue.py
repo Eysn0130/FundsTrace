@@ -60,10 +60,8 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 # Review votes are recorded, not adopted, until measured on held-out material.
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
-# Before whole-column checks: 61/61 direction labels on held-out layouts
-# (60 strong agreements and one weak agreement confirmed independently).
-# Only one weak positive: no eligibility for automatic adoption.
-DIRECTION_HINT_VERSION = "direction-confirm-v5"
+# This review can suggest a value only. A 4B result cannot qualify a 9B answer.
+DIRECTION_HINT_VERSION = "direction-confirm-v6-qwen35-9b"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line

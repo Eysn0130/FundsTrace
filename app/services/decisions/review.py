@@ -19,12 +19,10 @@ from ..model_runtime import Unavailable
 from . import gates
 
 
-# Single-factor comparison on the same 110 original questions: off 102
-# correct, 512-token thinking 98, full thinking 98. The intermediate
-# budget had already missed more than eight. Temperature zero tied the
-# best result. Receipt and original checks remain independent of this choice.
-REVIEW_VERSION = "review-agent-v5-no-thinking"
-RECHECK = "qwen35-4b"
+# A different reviewer must get a fresh attempt, even when the host
+# reports no weight metadata. Earlier decisions keep the recorded model.
+REVIEW_VERSION = "review-agent-v6-qwen35-9b-no-thinking"
+RECHECK = "qwen35-9b"
 
 
 def ready(provider):

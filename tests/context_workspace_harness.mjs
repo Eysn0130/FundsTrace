@@ -508,7 +508,7 @@ test('source and target cards show only the scoped Qwen explanation, with one re
     const body = JSON.parse(options.body);
     assert.equal(body.explain, true);
     assert.deepEqual([body.kind, body.group_flow_id], body.kind === 'trace_source' ? ['trace_source', '11'] : ['trace_target', '13']);
-    return { state: body.kind === 'trace_source' ? 'proposal' : 'rule', explanation_calls: 1, explanation_model: 'qwen35-4b',
+    return { state: body.kind === 'trace_source' ? 'proposal' : 'rule', explanation_calls: 1, explanation_model: 'qwen35-9b',
       explanation: body.kind === 'trace_source' ? '还要核对本方余额，才能追查这笔钱。' : '这笔入账最多可覆盖这笔支出中的 ¥1.00。',
       packet: { facts: { case_id: '1', canvas_id: '0', kind: body.kind,
         anchor_id: '12', group_flow_id: body.group_flow_id, revision: data.analysis_revision } } };
@@ -594,7 +594,7 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
     const sequence = explainRequests.length;
     if (body.explain && sequence === 1) await firstExplanation.promise;
     return { state: 'pending', reason: 'ledger_evidence_missing',
-      ...(body.explain ? { explanation: '已核证的条件上界和限制。', explanation_calls: 1, explanation_model: 'qwen35-4b' } : {}),
+      ...(body.explain ? { explanation: '已核证的条件上界和限制。', explanation_calls: 1, explanation_model: 'qwen35-9b' } : {}),
       receipt: { status: 'pending', proposition: 'conditional_range' },
       packet: { packet_sha256: sequence > 2 ? 'changed-packet' : 'initial-packet', facts: { case_id: '1', canvas_id: '0', revision: data.analysis_revision,
         kind: body.kind, anchor_id: body.anchor_id, selected_source_flow_ids: body.source_flow_ids,
@@ -758,7 +758,7 @@ test('closing the review aborts an in-place model request and discards its late 
   await h.close();
   assert.equal(request.options.signal.aborted, true);
   await opened(h);
-  late.resolve({ state: 'proposal', explanation_calls:1, explanation_model:'qwen35-4b', explanation:'过期的说明。',
+  late.resolve({ state: 'proposal', explanation_calls:1, explanation_model:'qwen35-9b', explanation:'过期的说明。',
     packet: { facts: { case_id: '1', canvas_id: '0', kind: 'trace_source',
       anchor_id: '12', group_flow_id: '11', revision: data.analysis_revision } } });
   await flush();

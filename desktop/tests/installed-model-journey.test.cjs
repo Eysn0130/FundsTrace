@@ -88,7 +88,7 @@ function installedPreview(reviewed) {
       { model: 'd3-nano', choice: 'direction', confidence_bucket: reviewed ? 'lt_0_75' : 'ge_0_95' },
     ],
     gate: { threshold: '0.75' }, material_counts: reviewed ? { review_asked: 1 } : {},
-    review: reviewed ? { model: 'qwen35-4b', choice: 'direction' } : null,
+    review: reviewed ? { model: 'qwen35-9b', choice: 'direction' } : null,
   };
   const reply = {
     revision, pending: 0, planned: true, decisions: [direction],
@@ -180,7 +180,7 @@ test('installed process roles and weights must match the receipt and share one b
     e => { e.servers[1].parent = 333; },
     e => { e.servers[1].alias = 'd1-2b'; },
     e => { e.servers[1].weight = e.servers[0].weight; },
-    e => { e.servers[0].weight = 'C:\\other\\Qwen3.5-4B-Q4_K_M.gguf'; },
+    e => { e.servers[0].weight = 'C:\\other\\Qwen3.5-9B-Q4_K_M.gguf'; },
   ]) {
     const check = installedPreview(true);
     defect(check.evidence);
@@ -218,7 +218,7 @@ test('the Windows probe checks the owned executable, CPU command and all model D
               return @{ ProcessId=222; ExecutablePath=Join-Path $app 'resources\backend\funds-trace-backend.exe' }
           }
           $n = [int]($Filter -replace '^ProcessId=','')
-          $role = @('d1-2b','d3-nano','qwen35-4b')[$n-300]
+          $role = @('d1-2b','d3-nano','qwen35-9b')[$n-300]
           $argsLine = '"{0}" --model "C:\SYN weights\{1}.gguf" --alias {1} --port 5000 --threads 4 --host 127.0.0.1 --offline --no-webui --no-slots --parallel 1 --no-cache-prompt --ctx-size 8192 --gpu-layers 0 --device none --log-disable' -f $program,$role
           if ($n -ne 302) { $argsLine += ' --batch-size 8192 --ubatch-size 8192' }
           if ($bad -eq 'alias' -and $n -eq 302) { $argsLine += ' --alias d1-2b' }
@@ -240,6 +240,6 @@ test('the Windows probe checks the owned executable, CPU command and all model D
     assert.equal(result.status, 0, result.stderr);
     const { backend, servers } = JSON.parse(result.stdout);
     assert.equal(backend, 222);
-    assert.deepEqual(servers.map(s => s.alias), ['d1-2b', 'd3-nano', 'qwen35-4b']);
-    assert.equal(servers[2].weight, 'C:\\SYN weights\\qwen35-4b.gguf');
+    assert.deepEqual(servers.map(s => s.alias), ['d1-2b', 'd3-nano', 'qwen35-9b']);
+    assert.equal(servers[2].weight, 'C:\\SYN weights\\qwen35-9b.gguf');
   });
