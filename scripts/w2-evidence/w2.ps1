@@ -1,7 +1,7 @@
 # W2 on the acceptance PC as it is (-Mode acceptance: no system or security setting is changed), one command. Fetched by its user from this public branch:
-#   iwr -Headers @{Accept='application/vnd.github.raw'} 'https://api.github.com/repos/Eysn0130/FundsTrace/contents/w2get/w2.ps1?ref=claude/project-thread-3e703u' -OutFile C:\w2.ps1
+#   iwr -Headers @{Accept='application/vnd.github.raw'} 'https://api.github.com/repos/Eysn0130/FundsTrace/contents/scripts/w2-evidence/w2.ps1?ref=<branch>' -OutFile C:\w2.ps1
 #   powershell -ep bypass -File C:\w2.ps1
-# The two download links below are short-lived Actions artifact links, filled in just before the run:
+# The download links below are short-lived Actions artifact links, filled in on a throwaway branch just before the run:
 # the bundle (Python, hash-checked wheels, source, kit) and the candidate installer. Synthetic only.
 param([string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
@@ -27,12 +27,12 @@ function Get-Parallel([string]$Url, [string]$Target) {
     L "downloaded $(Split-Path -Leaf $Target) bytes=$size"
 }
 
-$BundleUrl = 'https://productionresultssa3.blob.core.windows.net/actions-results/013220f7-48c9-8519-b666-cf7c730dce4b/workflow-job-run-3b912852-c9cf-5ffb-a1ba-e0a1e4a83494/artifacts/cfa98518f3a1bffd6599603c797b5bff555809425e86d760f163c977effdf30e.zip?rscd=attachment%3B+filename%3D%22w2-bundle.zip%22&rsct=application%2Fzip&se=2026-12-16T15%3A33%3A19Z&sig=x6WmYCpVsndkh8piXiO1hkxz3DQsFBV66DqPeNFrPmM%3D&ske=2026-12-16T17%3A00%3A33Z&skoid=ca7593d4-ee42-46cd-af88-8b886a2f84eb&sks=b&skt=2026-12-16T13%3A00%3A33Z&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skv=2025-11-05&sp=r&spr=https&sr=b&st=2026-12-16T15%3A23%3A14Z&sv=2025-11-05'
-$CandidateUrl = 'https://productionresultssa11.blob.core.windows.net/actions-results/afaa13ff-532d-41ae-9628-81c3135156f8/workflow-job-run-9fc4c158-a9f1-54be-a1ab-72e4dfa8f049/artifacts/a7f793eddf819d8854a2ca8f5ec7077b4a1e99fa3f3ebeb20a98f70686d79b45.zip?rscd=attachment%3B+filename%3D%22fundstrace-windows-x64-candidate-49819293486.zip%22&rsct=application%2Fzip&se=2026-12-16T15%3A33%3A23Z&sig=qmQmLSsS7CFzMN3Wa6xAYd5szWdexpD8CfIvmzrQCQQ%3D&ske=2026-12-16T17%3A01%3A22Z&skoid=ca7593d4-ee42-46cd-af88-8b886a2f84eb&sks=b&skt=2026-12-16T13%3A01%3A22Z&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skv=2025-11-05&sp=r&spr=https&sr=b&st=2026-12-16T15%3A23%3A18Z&sv=2025-11-05'
+$BundleUrl = '__BUNDLE_URL__'
+$CandidateUrl = '__CANDIDATE_URL__'
 # The published 0.1.17 installer: installed first, so the candidate goes on as an upgrade.
 $PreviousUrl = '__PREVIOUS_URL__'
 $PreviousSha = '__PREVIOUS_SHA__'
-$CandidateSha = '3A2901032D986732CFA9CF5CF0662442B6962BBDF8AE5D7463159B1EF753389E'
+$CandidateSha = '__CANDIDATE_SHA__'
 L "user=$env:USERNAME os=$((Get-CimInstance Win32_OperatingSystem).Caption) defender=$((Get-MpComputerStatus).RealTimeProtectionEnabled)"
 if ($Step -in 'all', 'download') {
     Get-Parallel $BundleUrl (Join-Path $Root 'bundle.zip')
@@ -40,8 +40,8 @@ if ($Step -in 'all', 'download') {
 }
 # The upgrade step only on a PC without FundsTrace: never put 0.1.17 over a newer installation that holds data.
 $PreviousArgs = @()
-$Existing = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\b56dd6f8-a8a1-5427-b970-3e6cc301a2c0' -ErrorAction SilentlyContinue
-L "existing installation: $(if ($Existing) { $Existing.DisplayVersion } else { 'none' })"
+$Existing = Get-ItemProperty -LiteralPath 'HKCU:\Software\b56dd6f8-a8a1-5427-b970-3e6cc301a2c0' -ErrorAction SilentlyContinue
+L "existing installation: $(if ($Existing) { 'present' } else { 'none' })"
 if (-not $Existing -and $PreviousUrl -notlike '__*') {
     $Previous = Join-Path $Root 'previous.exe'
     & curl.exe -sS -L --retry 8 -o $Previous $PreviousUrl

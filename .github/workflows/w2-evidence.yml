@@ -1,30 +1,25 @@
 # W2 evidence on disposable GitHub-hosted Windows machines (advisor ruling R5, 2026-12-16).
-# Rehearsal branch only: not for main. Everything that changes system settings (firewall
-# on / off / managed policy, audit and pktmon capture, WER for fail-fast cells, Defender
-# real-time, loopback exemption) runs here; the acceptance PC runs the kit in -Mode acceptance.
-# Synthetic inputs only.
+# Everything that changes system settings (firewall on / off / managed policy, audit and
+# pktmon capture, WER and LocalDumps for the crash cells, Defender real-time, loopback
+# exemption) runs here only; the acceptance PC runs the same kit in -Mode acceptance and
+# changes nothing. Run by hand for a candidate before the Windows review switch changes or
+# the Harness, the review runtime or the isolation module change. Synthetic inputs only.
 name: W2 evidence (disposable Windows)
 
 on:
-  push:
-    branches: [claude/project-thread-3e703u]
-    paths:
-      - w2kit/**
-      - .github/workflows/w2-evidence.yml
   workflow_dispatch:
     inputs:
       candidate_run:
         description: windows-candidate run id whose installer is tested
         type: string
-        default: ''
+        required: true
 
 permissions:
   contents: read
   actions: read
 
 env:
-  # windows-candidate run of the installer under test (this branch: DNS self-check, local-dumps rule and dump cleanup).
-  CANDIDATE_RUN: ${{ inputs.candidate_run || '49819293486' }}
+  CANDIDATE_RUN: ${{ inputs.candidate_run }}
 
 jobs:
   evidence:
@@ -61,13 +56,13 @@ jobs:
           git archive --format=zip -o (Join-Path $bundle 'repo.zip') HEAD app tests contracts resources static desktop scripts desktop_backend.py requirements-dev.lock pyproject.toml
           # The fail-fast stand-in for item 9 (static CRT, kernel32 only).
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT w2kit\w2-failfast.c /Fe:w2kit\w2-failfast.exe /link /SUBSYSTEM:CONSOLE"
-          if (-not (Test-Path w2kit/w2-failfast.exe)) { throw 'fail-fast stand-in' }
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /Od /MT w2kit\w2-av.c /Fe:w2kit\w2-av.exe /link /SUBSYSTEM:CONSOLE"
-          if (-not (Test-Path w2kit/w2-av.exe)) { throw 'access-violation stand-in' }
-          Remove-Item w2kit/w2-av.obj -ErrorAction SilentlyContinue
-          Remove-Item w2kit/w2-failfast.obj -ErrorAction SilentlyContinue
-          Compress-Archive -Path w2kit/* -DestinationPath (Join-Path $bundle 'kit.zip')
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT scripts\w2-evidence\w2-failfast.c /Fe:scripts\w2-evidence\w2-failfast.exe /link /SUBSYSTEM:CONSOLE"
+          if (-not (Test-Path scripts/w2-evidence/w2-failfast.exe)) { throw 'fail-fast stand-in' }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /Od /MT scripts\w2-evidence\w2-av.c /Fe:scripts\w2-evidence\w2-av.exe /link /SUBSYSTEM:CONSOLE"
+          if (-not (Test-Path scripts/w2-evidence/w2-av.exe)) { throw 'access-violation stand-in' }
+          Remove-Item scripts/w2-evidence/w2-av.obj -ErrorAction SilentlyContinue
+          Remove-Item scripts/w2-evidence/w2-failfast.obj -ErrorAction SilentlyContinue
+          Compress-Archive -Path scripts/w2-evidence/* -DestinationPath (Join-Path $bundle 'kit.zip')
           "W2_BUNDLE=$bundle" >> $env:GITHUB_ENV
           Get-ChildItem $bundle | Select-Object Name, Length | Format-Table -AutoSize | Out-String
       - name: Keep the bundle
