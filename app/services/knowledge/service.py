@@ -30,6 +30,9 @@ from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
 SCOPES = ("case", "general")
+# A page polls its task's status every 0.5–1.7 seconds; one silent this long has been closed, reloaded or hidden.
+PAGE_SILENT_SECONDS = 8
+OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
 
 
 def spawn_worker(payload):
@@ -98,7 +101,7 @@ class KnowledgeService:
         self.issued = collections.deque(maxlen=32)
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
-                       "case": None}
+                       "case": None, "seen": 0.0}
         self.task = {"busy": False, "event": None}
         self.staging = {}
         self.last_export = {}
@@ -265,7 +268,9 @@ class KnowledgeService:
 
     def session(self, body):
         self.same_case(body)
-        return self.current(body.get("session"))
+        version = self.current(body.get("session"))
+        self.active["seen"] = time.monotonic()
+        return version
 
     def checked(self, body):
         version = self.session(body)
@@ -321,15 +326,24 @@ class KnowledgeService:
             window = body.get("window")
             if not isinstance(window, str) or window not in self.issued:
                 raise HTTPException(409, "原页面已关闭。")
-            if window != self.active["window"]:
-                # Another page (a reload or another window). A background bind never takes over a library that
-                # a page has bound; opening the page does, which ends the earlier page's session and task.
-                if body.get("background") is True and self.active["session"]:
-                    return {"allowed": False, "busy": True}
-                self.invalidate()
-                self.active.update(window=window, generation=-1, request=0)
             if type(generation) is not int or type(seq) is not int or generation < 0:
                 raise HTTPException(400, "无效会话")
+            if window != self.active["window"]:
+                # Another page (a reload or another window). A background bind never takes over a library that
+                # a page has bound. A running task is never taken from a page that still follows it; once that
+                # page has gone quiet, a page for the same library adopts the session and the task goes on.
+                if body.get("background") is True and self.active["session"]:
+                    return {"allowed": False, "busy": True}
+                if self.task["busy"]:
+                    quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
+                    same = (self.active["case"] == self.lookup(body.get("case"))
+                            and body.get("scope", "case") == self.active["scope"])
+                    if not (quiet and same):
+                        raise HTTPException(409, OTHER_WINDOW_BUSY)
+                    self.active.update(window=window, generation=generation, request=-1)
+                else:
+                    self.invalidate()
+                    self.active.update(window=window, generation=-1, request=0)
             if (generation, seq) <= (self.active["generation"], self.active["request"]):
                 raise HTTPException(409, "旧会话已失效")
             case = self.lookup(body.get("case"))
@@ -355,6 +369,7 @@ class KnowledgeService:
             if body.get("background") is True:
                 return {"allowed": True}
             version = self.current(self.active["session"])
+            self.active["seen"] = time.monotonic()
             self.record("bound", generation=generation, seq=version["sequence"], scope=requested)
             return {"allowed": True, "session": self.active["session"],
                     "case_name": "本案知识库" if requested == "case" else "通用资料 · 独立存储",

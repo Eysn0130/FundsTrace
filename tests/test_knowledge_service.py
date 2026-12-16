@@ -231,7 +231,7 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
 
 
-def test_reloading_the_entry_keeps_the_running_task_and_opening_another_page_ends_it(kb, monkeypatch):
+def test_a_running_task_stays_with_its_page_and_passes_on_when_that_page_goes_quiet(kb, monkeypatch):
     _, bound = opened(kb)
     ticket = plan(kb, bound).json()["ticket"]
     started = fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);'
@@ -248,12 +248,34 @@ def test_reloading_the_entry_keeps_the_running_task_and_opening_another_page_end
     other = open_page(kb)
     time.sleep(0.3)
     assert proc.poll() is None and kb.service.task["busy"]
-    # Opening the knowledge page there takes the library over and stops the task.
-    assert bind(kb, other, request=1).json()["allowed"] is True
+    # While the first page still follows its task, another page cannot take the library, for any case or scope.
+    for case, scope in (("7", "case"), ("8", "case"), ("7", "general")):
+        refused = bind(kb, other, case, request=1, scope=scope)
+        assert refused.status_code == 409 and refused.json()["detail"] == service_module.OTHER_WINDOW_BUSY
+    assert proc.poll() is None and kb.service.task["run"] == run
+    # The first page closed or reloaded: once it is quiet, a page for the same library adopts the session and
+    # the task goes on; another case still waits for it.
+    monkeypatch.setattr(service_module, "PAGE_SILENT_SECONDS", 0)
+    time.sleep(0.05)
+    assert bind(kb, other, "8", request=2).status_code == 409
+    adopted = bind(kb, other, request=3).json()
+    assert adopted["allowed"] is True and adopted["session"] == bound["session"]
+    assert proc.poll() is None and kb.service.task["run"] == run
+    assert kb.post(P + "/status", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"]}
+                   ).json()["busy"] is True
+    # The adopting page can stop it like its own.
+    cancelled = kb.post(P + "/cancel", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"],
+                                             "run": run})
+    assert cancelled.json() == {"cancelled": True}
     assert proc.poll() is not None or proc.wait(timeout=10) is not None
-    events = [json.loads(line) for line in (paths.knowledge_root() / "events.jsonl").read_text().splitlines()]
-    stopped = [e for e in events if e["event"] == "superseded"]
-    assert stopped and stopped[-1]["action"] == "upload"
+
+
+def test_opening_another_page_takes_over_an_idle_library(kb):
+    first, bound = opened(kb)
+    taken = bind(kb, open_page(kb), "8").json()
+    assert taken["allowed"] is True and taken["session"] != bound["session"]
+    assert kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": bound["seq"]}
+                   ).status_code == 409
 
 
 def test_libraries_of_deleted_cases_move_to_removed(kb):
