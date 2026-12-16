@@ -1364,10 +1364,27 @@ async function restorePresentationPreferences(snapshot) {
   });
   await check('analysisLinkClicked', async () => {
     await clickElement(`document.querySelector('#ribbonTab-trace')`);
-    // #290 keeps the four algorithm links in the 追踪分析 menu.
-    await until(()=>evaluate(visibleControl(`document.querySelector('#btnCaseAlgorithms')`)),5000);
+    // #290 keeps the four algorithm links in the 追踪分析 menu. Record which step and why a control
+    // was not usable, without page text, so a timeout names its cause.
+    const why=selector=>`(() => { const node=document.querySelector(${JSON.stringify(selector)});
+      if(!node)return 'missing'; if(node.disabled)return 'disabled';
+      const r=node.getBoundingClientRect(),s=getComputedStyle(node);
+      if(s.visibility!=='visible'||s.display==='none'||Number(s.opacity)===0)return 'hidden';
+      if(r.width<16||r.height<16)return 'small';
+      if(r.left<-1||r.top<-1||r.right>innerWidth+1||r.bottom>innerHeight+1)return 'outside';
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return hit&&(hit===node||node.contains(hit))?'ok':'covered:'+(hit?.id||hit?.tagName||'none'); })()`;
+    const usable=async (step,selector)=>{
+      report.analysisLink={step};
+      await evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'nearest',inline:'nearest'})`);
+      try { await until(()=>evaluate(visibleControl(`document.querySelector(${JSON.stringify(selector)})`)),5000); }
+      catch(error) { report.analysisLink={step,reason:await evaluate(why(selector)).catch(()=>'unreadable'),
+        menuOpen:await evaluate(`document.querySelector('#btnCaseAlgorithms')?.getAttribute('aria-expanded')`).catch(()=>null)}; throw error; }
+    };
+    await usable('menu-button','#btnCaseAlgorithms');
     await clickElement(`document.querySelector('#btnCaseAlgorithms')`);
-    await until(()=>evaluate(visibleControl(`document.querySelector('[data-analysis-algorithm="paths"]')`)),5000);
+    await usable('menu-item','[data-analysis-algorithm="paths"]');
+    report.analysisLink={step:'click'};
     // Ctrl is a real CDP pointer modifier (bit 2), preserving the product's
     // explicit external-window path instead of synthesizing window.open().
     await clickElement(`document.querySelector('[data-analysis-algorithm="paths"]')`,page,{modifiers:2});
