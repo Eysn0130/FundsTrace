@@ -1,6 +1,15 @@
 # “是否已证同一本账”统一判定：接口约定（E 线，2026-12-16，待 D1、C 线对接口）
 
-临时评审材料，开 PR 前移除。第一版是纯读的小 PR，只包住 main 上已成立的依据，不依赖并类表；并类（两份导出、交错承接）启用读取后，同一个函数多出新的依据代码，调用方不改。
+临时评审材料，开 PR 前移除。**已实现：PR #312（分支 `claude/e-line-ledger-proof`，提交 b211cdea，基于 main 87f8d98）。下面与实现不一致处以本段为准：**
+
+- `Reading` 多一列 `premise_ledger`：只凭原件证据（逐字、写法归一、同行并现）读成的键。遮蔽号、损坏号和空号的 `premise_ledger` 是每端唯一的占位键（`?记录号:端`），不与任何端相等。
+- `Verdict.code` 在 `same` 时是两端全部步骤里最弱的一种依据；`Verdict.premise` 即两端 `premise_ledger` 相等。两条记录都写同一个卡号、卡号靠用户答案读成账号时：`same`、`code='answer_read'` 或 `user_same`、`premise=True`（因为逐字相同）。
+- 依据代码多一个 `answer_read`：同笔答案对被答的那条记录本身的读法（account_partials 里“按用户认定同一笔”的那一类），来源按答案的认定人报 `user` 或 `model`。`user_same`／`model_same` 专指答案带出的、作用到该卡号其他记录上的归属。
+- 可作前提的只有 `written`、`spelling`、`same_row`。`typed_entity`、`masked`、`answer_read`、`user_same`、`model_same` 以及将来的 `counter_ledger`（档乙）都不作前提（顾问 12-16：凡由同笔结论推出的归并不得作同笔前提；`typed_entity`、`masked` 等占比数字再定）。只有将来用户明确回答“是同一账户”的裁决可作前提。
+- SQL 形态：`ledger_proof.FLOW_LEDGERS`，每条记录一行，列为 `case_id, id` 和每端一组 `{payer|payee|self}_written, _ledger, _premise_ledger, _blank, _typed, _spelled, _partial, _alias, _stepped`。用法 `select ... from ({ledger_proof.FLOW_LEDGERS}) where case_id=?`。同笔规则按 `payer_premise_ledger, payee_premise_ledger` 分组，黄点和题面按 `_ledger`。
+- 不提供 `pairs()`；D1、C 线都按组一次问 `readings`。
+- 并类启用读取后，本模块读三张派生表之前先核 `ledger_identity_state.policy` 等于当前策略版本。
+第一版是纯读的小 PR，只包住 main 上已成立的依据，不依赖并类表；并类（两份导出、交错承接）启用读取后，同一个函数多出新的依据代码，调用方不改。
 
 ## 模块与函数
 

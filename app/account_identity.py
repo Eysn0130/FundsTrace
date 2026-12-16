@@ -664,9 +664,9 @@ def _joined(case_id):
                 return "members_transact"
             return None
 
-        _step()
         verdicts = {}
         for left, right in compared:
+            _step()
             verdict = copies(legs.get(left, ()), legs.get(right, ()))
             reason = verdict.reason
             if verdict.status == "same":
