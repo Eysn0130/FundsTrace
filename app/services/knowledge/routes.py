@@ -1,18 +1,21 @@
 """HTTP routes of the knowledge page under /api/knowledge. The service holds all state and checks."""
 from fastapi import File, Form, HTTPException, Request, Response, UploadFile
 
+from app.services import knowledge
+
 PREFIX = "/api/knowledge"
 
 
 def mount_entry(app):
     """GET /api/knowledge/rail.js, which every workbench page loads: the entry script with a new window token when the
-    desktop mounted the knowledge base (app.state.knowledge) with its engine and built page, else an empty script.
+    desktop mounted the knowledge base (app.state.knowledge) with its engine and built page and the entry is open
+    (knowledge.ENTRY_OPEN), else an empty script.
     Always mounted, so a page never asks for a missing resource (web mode, an installation without the engine)."""
     @app.get(PREFIX + "/rail.js", include_in_schema=False)
     def rail():
         service = getattr(app.state, "knowledge", None)
         page = ""
-        if service is not None and service.engine_installed():
+        if knowledge.ENTRY_OPEN and service is not None and service.engine_installed():
             try:
                 page = service.open_page()
             except FileNotFoundError:

@@ -103,6 +103,9 @@ function modelRuntimeConfig({ resourcesPath, localModels }) {
     return { server, lowMemory: belowMemoryFloor(totalMemory), weights, review: reviewRuntime(resourcesPath, directory) };
   } catch { return undefined; }
 }
+// Whether the Agent offers 知识库查证: equal to ENTRY_OPEN in app/services/knowledge/__init__.py (a test keeps them
+// equal), which also decides the workbench entry. Closed until the local embedding model is in place.
+const KNOWLEDGE_ENTRY = false;
 // The knowledge base: the engine folder with the digest its receipt records (the backend checks the executable
 // before use) and the Harness's Node for its Markdown link helper. Installed: beside app.asar. Development: a built
 // engine named by FT_KNOWLEDGE_ENGINE and FT_KNOWLEDGE_ENGINE_SHA256, and FT_HARNESS_NODE. Absent parts are left out.
@@ -177,4 +180,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig, KNOWLEDGE_ENTRY };

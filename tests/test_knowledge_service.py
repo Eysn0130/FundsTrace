@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import paths as app_paths
+from app.services import knowledge as knowledge_package
 from app.services.knowledge import engine, library, paths, routes, service as service_module
 from app.services.knowledge.service import KnowledgeService
 
@@ -49,6 +50,8 @@ def kb(tmp_path, monkeypatch):
     (bundle / "static" / "knowledge" / "rail.js").write_text('window.FTKB="__FTKB_WINDOW__";', "utf8")
     monkeypatch.setattr(app_paths, "DATA_DIR", data)
     monkeypatch.setattr(app_paths, "BUNDLE_DIR", bundle)
+    # These tests cover the page itself; the closed product entry is tested on its own.
+    monkeypatch.setattr(knowledge_package, "ENTRY_OPEN", True)
     (tmp_path / "engine").mkdir()
     (tmp_path / "engine" / engine.EXECUTABLE).write_bytes(b"synthetic engine")
     cases = {"7": CREATED, "8": CREATED}
@@ -300,6 +303,25 @@ def test_wiki_extraction_waits_for_the_batch_tier(kb):
     with pytest.raises(HTTPException) as refused:
         kb.service.begin(case["session"], 0, "upload", "9b", inputs=[], index_only=False)
     assert "Wiki 提炼暂未开放" in refused.value.detail
+
+
+def test_a_closed_entry_serves_the_empty_script_with_everything_installed(kb, monkeypatch):
+    monkeypatch.setattr(knowledge_package, "ENTRY_OPEN", False)
+    closed = kb.get(P + "/rail.js")
+    # No navigation button, page or settings tab (appearance.js adds the tab only for FundsKnowledgeSettings).
+    assert closed.status_code == 200 and closed.headers["content-type"].startswith("text/javascript")
+    assert "FTKB" not in closed.text and "FundsKnowledge" not in closed.text and not kb.service.issued
+    monkeypatch.setattr(knowledge_package, "ENTRY_OPEN", True)
+    assert "FTKB" in kb.get(P + "/rail.js").text
+
+
+def test_the_entry_is_closed_in_this_release_on_both_sides():
+    import re
+    from pathlib import Path
+
+    assert knowledge_package.ENTRY_OPEN is False
+    policy = (Path(__file__).resolve().parents[1] / "desktop" / "host-policy.cjs").read_text("utf8")
+    assert re.findall(r"^const KNOWLEDGE_ENTRY = (true|false);$", policy, re.M) == ["false"]
 
 
 def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):

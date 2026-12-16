@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -658,7 +658,7 @@ else {
           hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           // A case Host also offers 知识库查证 when this installation has the knowledge engine. Nothing is asked at the
           // Host start: each question asks the data service, with Main's own token, whether the case's library is bound.
-          const { homeRoute } = knowledgeInstalled && !fixture
+          const { homeRoute } = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture
             ? await import(pathToFileURL(path.join(paths.adapterRoot, 'knowledge', 'home-bridge.mjs')).href) : {};
           const startHost = async options => {
             const start = await hostsReady;

@@ -118,3 +118,12 @@ test('a knowledge page that never answers the draft check does not hold closing,
   // A page that answers in time is still obeyed.
   assert.equal(await run(Promise.resolve(false)), false);
 });
+
+test('知识库查证 is offered only when the knowledge entry is open, as the workbench entry is', () => {
+  const { KNOWLEDGE_ENTRY } = require('../host-policy.cjs');
+  assert.equal(KNOWLEDGE_ENTRY, false, 'closed until the local embedding model is in place');
+  const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
+  // The bridge module is not even imported while closed: no Host gets the knowledge model or preset.
+  assert.match(source, /const \{ homeRoute \} = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture\n\s+\? await import\(/);
+  assert.equal(source.match(/home-bridge\.mjs/g).length, 1);
+});
