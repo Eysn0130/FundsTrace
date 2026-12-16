@@ -926,6 +926,27 @@ def test_background_work_of_a_case_stops_at_its_run_budget_but_the_users_click_d
     spent = queue.spent(case)
     run(queue, rest.item(), front=True)
     assert rest.adopted and queue.spent(case) == spent
+    # Switching away from the case does not renew its budget.
+    queue.drop_case(case)
+    assert queue.spent(case) == spent
+
+
+def test_work_left_over_by_a_spent_budget_continues_in_the_next_run(make_queue, make_case, monkeypatch):
+    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
+    case = make_case()
+    first = make_queue(Runtime())
+    slow = Domain(case, "m1:h2:c5")
+    slow.during_answer = lambda: threading.Event().wait(0.3)
+    run(first, slow.item())
+    rest = Domain(case, "m1:h2:c6")
+    run(first, rest.item())
+    assert receipt(rest)["reason"] == "run_budget_exhausted"
+    # Within the same run a background trigger adds nothing; another failure would wait for the user too.
+    assert run(first, rest.item()) == [False]
+    first.close()
+    # The next run of the application: the same background trigger asks it again, on that run's budget.
+    second = make_queue(Runtime())
+    assert run(second, rest.item()) == [True] and rest.adopted
 
 
 def test_time_waiting_for_the_conversation_is_not_spent(make_queue, make_case, monkeypatch):

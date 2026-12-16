@@ -35,7 +35,10 @@ _YIELD_SECONDS = 0.2
 # The most model time background work of one case may take in one run of the application. An item
 # asked by the user is never held back by it. What is left when it is spent ends as
 # "run_budget_exhausted" (unfinished, kept in the denominator) and is asked again on the user's click.
-# Only time inside a model lease counts, never time spent waiting for the conversation or a write.
+# Only time inside a model lease counts (the time the item holds the models, waits for the database within
+# its lease included), never time spent waiting for the conversation or a write before it. It accumulates
+# over the whole run: switching away from a case and back does not renew it. Work it left over continues by
+# itself in a later run, on that run's budget.
 RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
 # Runtime reasons that mean "models cannot answer on this machine now"; the
@@ -216,8 +219,12 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
+        # Work left over when a run's budget was spent continues by itself in a later run (each run has its
+        # own budget); any other failure waits for the user.
+        resumed = (settled is not None and settled["reason"] == "run_budget_exhausted"
+                   and self.spent(item.case_id) < RUN_BUDGET_SECONDS)
         if settled is not None and (settled["outcome"] in registry.SETTLED
-                                    or settled["outcome"] == "failed" and not front):
+                                    or settled["outcome"] == "failed" and not front and not resumed):
             return False
         with self._cond:
             provider = None
@@ -286,7 +293,6 @@ class DecisionQueue:
                 del self._follow[key]
             for key in [key for key in self._again if key[0] == case_id]:
                 del self._again[key]
-            self._spent.pop(case_id, None)
             if self._current is not None and self._current.key[0] == case_id:
                 provider = self._cut(self._current, "case_changed")
         self._end(provider)

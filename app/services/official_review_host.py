@@ -390,11 +390,12 @@ class ReviewHost:
         has begun but not yet started its process ends at the first check after this.
         """
         with self._guard:
-            self._interrupted = monotonic()
+            at = self._interrupted = monotonic()
             if self._running is not None:
                 _end(self._running)
         if self._container is not None:
-            self._container.interrupt()
+            # This instant, not the container's own later one: a review that began after it is not ended.
+            self._container.interrupt(at)
 
     def _ended(self, start):
         # Under self._guard. Whether the run that began at `start` was cancelled or interrupted.

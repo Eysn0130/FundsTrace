@@ -1219,3 +1219,17 @@ def test_windows_interrupt_ends_only_the_running_job_and_the_next_review_gets_a_
     result = driver.run("SYN", protocol=wire.CHAT, gate_port=12345, client_key="SYN",
                         page_choices={}, before_request=None, deadline=3.0)
     assert result.returncode == 0 and 17 in ended and "interrupt_terminated" not in driver.facts
+
+
+def test_a_late_container_interrupt_leaves_a_review_that_began_after_it(monkeypatch, windows_container):
+    driver, targets, clock, kernel, ended = windows_container
+    container = driver._container
+    kernel.TerminateJobObject = lambda job, code: ended.append(job) or True
+    container._running, container._run_started = 7, 5.0
+    # Decided at 4.0 by the host, delivered after the next review (begun at 5.0) published its Job.
+    container.interrupt(4.0)
+    assert 7 not in ended
+    with container._guard:
+        assert not container._ended()
+    container.interrupt(6.0)
+    assert 7 in ended

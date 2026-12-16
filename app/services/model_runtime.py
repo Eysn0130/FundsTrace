@@ -492,6 +492,8 @@ class ModelRuntime:
         self._front_active = 0
         self._front = dict.fromkeys(KINDS, 0)
         self._front_loading = None
+        # Whether a conversation is waiting for that load (it may have been told "loading" and come back).
+        self._chat_loading = False
         self._background_qwen = False
         self._front_yield = {kind: [] for kind in KINDS}
         self._chat_until = 0.0
@@ -829,7 +831,7 @@ class ModelRuntime:
         """Whether the 2+1 queue should wait: a conversation is using Qwen or has only just ended, or a
         write holds the memory. Never starts a process."""
         with self._state:
-            return bool(self._holds or self._front["chat"] or monotonic() < self._chat_until)
+            return bool(self._holds or self._front["chat"] or monotonic() < self._chat_until or self._chat_loading)
 
     def take_preempted(self):
         """Whether a lease gave way to a conversation since the last call. The queue asks such an item again."""
@@ -870,6 +872,8 @@ class ModelRuntime:
             if not ready and loading is None:
                 loading = self._front_loading = Event()
                 Thread(target=self._front_load, args=(loading,), daemon=True, name="agent-model-load").start()
+            if not ready and kind == "chat":
+                self._chat_loading = True
             self._front_active += 1
             self._front[kind] += 1
         try:
@@ -902,8 +906,8 @@ class ModelRuntime:
         """Give the models' memory to a large database write. Yields whether it is held.
 
         A large write comes after the foreground conversation and before background work: held unless a
-        conversation is using Qwen or has only just ended (then nothing is interrupted and the writer
-        writes in smaller parts or later). When held, a background lease is cut (its item is asked again
+        conversation is using Qwen, has only just ended or waits for Qwen's load (then nothing is
+        interrupted and the writer writes in smaller parts or later). When held, a background lease is cut (its item is asked again
         later and keeps no receipt), batch requests are cut, the review host's run ends and every model
         process stops. Until the block ends no lease starts a model (it waits) and foreground requests
         are refused (FrontBusy).
@@ -913,7 +917,10 @@ class ModelRuntime:
         # stopped process's exit, at most STOP_SECONDS each.
         held, cut, provider, lease, processes = False, [], None, None, []
         with self._state:
-            if not self._closed and (self._holds or not self._front["chat"] and monotonic() >= self._chat_until):
+            # A conversation that was told "loading" is still in use while that load runs: stopping it would
+            # turn the user's next try into a refusal.
+            chatting = self._front["chat"] or monotonic() < self._chat_until or self._chat_loading
+            if not self._closed and (self._holds or not chatting):
                 held = True
                 self._holds += 1
                 if self._holds == 1:
@@ -954,7 +961,7 @@ class ModelRuntime:
     def background_wait(self):
         """What background work is waiting for now: "conversation", "write" or None. Never starts a process."""
         with self._state:
-            if self._front["chat"] or monotonic() < self._chat_until:
+            if self._front["chat"] or monotonic() < self._chat_until or self._chat_loading:
                 return "conversation"
             return "write" if self._holds else None
 
@@ -967,6 +974,7 @@ class ModelRuntime:
         finally:
             with self._state:
                 self._front_loading = None
+                self._chat_loading = False
             done.set()
 
     def close(self):

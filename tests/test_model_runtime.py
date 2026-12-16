@@ -839,3 +839,24 @@ def test_with_little_memory_a_lease_that_gave_way_at_the_launcher_starts_nothing
     with runtime._state:
         runtime._front["chat"] -= 1
     assert errors == [("model lease ended",)] and not entered.is_set() and lab.started("d1-2b") == []
+
+
+def test_a_load_a_conversation_waits_for_is_not_stopped_by_a_write(lab, monkeypatch):
+    # The conversation was told "loading" and will come back: its load counts as a conversation in use.
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    lab.modes(**{mr.RECHECK: {"load_seconds": 2}})
+    runtime = lab.runtime()
+    with pytest.raises(mr.FrontLoading):
+        with runtime.front(0.1):
+            pass
+    with runtime.hold_for_write() as held:
+        assert held is False and runtime.background_wait() == "conversation" and runtime.background_blocked()
+    for _ in range(100):
+        if runtime._front_loading is None:
+            break
+        time.sleep(0.05)
+    with runtime.front(10):
+        pass
+    assert runtime._failed_starts == 0
+    with runtime.hold_for_write() as held:
+        assert held is True

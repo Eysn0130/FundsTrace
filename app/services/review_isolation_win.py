@@ -918,16 +918,20 @@ class Container:
             if self._running is not None:
                 self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
-    def interrupt(self):
+    def interrupt(self, at=None):
         """End the review running now and only that one. Never waits; safe from any thread.
+
+        `at` is when the interruption was decided (time.monotonic), if earlier than this call: a run that
+        began after it is left alone.
 
         Each run creates its own Job and closes it in its own `finally`, so this only terminates the
         Job it finds: it neither latches like `cancel` nor clears `_running`. The next run starts a
         new Job and is served as before.
         """
         with self._guard:
-            self._interrupted_at = time.monotonic()
-            if self._running is not None:
+            at = time.monotonic() if at is None else at
+            self._interrupted_at = at if self._interrupted_at is None else max(self._interrupted_at, at)
+            if self._running is not None and (self._run_started is None or at >= self._run_started):
                 self.interrupt_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
     def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None,
