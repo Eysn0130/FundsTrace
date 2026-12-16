@@ -685,9 +685,12 @@ async function viewportMatrix(name, target, inspect, controls, reachableControls
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor,
         mobile: false, screenWidth: width, screenHeight: height }, target.sessionId);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`, target);
+      // The viewport, and no page overflow with the Agent as the product shows it (floating open), then folded.
+      const fits=`innerWidth === ${width} && innerHeight === ${height}
+        && devicePixelRatio === ${deviceScaleFactor}&&document.documentElement.scrollWidth<=innerWidth+1`;
+      assert.equal(await evaluate(fits, target), true);
       await settleAgent(target);
-      assert.equal(await evaluate(`innerWidth === ${width} && innerHeight === ${height}
-        && devicePixelRatio === ${deviceScaleFactor}&&document.documentElement.scrollWidth<=innerWidth+1`, target), true);
+      assert.equal(await evaluate(fits, target), true);
       if(frame)assert.equal(await evaluate(`(() => {
         const frame=document.querySelector('#casesFrame'),r=frame.getBoundingClientRect(),slot=frame.parentElement.getBoundingClientRect();
         return r.left>=slot.left-1&&r.right<=slot.right+1&&r.top>=slot.top-1&&r.bottom<=slot.bottom+1
@@ -1521,6 +1524,8 @@ async function restorePresentationPreferences(snapshot) {
       await clickElement(`document.querySelector('#agentPreviewReopen')`);
       await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&document.getElementById('appShell').hasAttribute('data-agent-overlay')
         &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
+      assert.equal(await evaluate(`document.getElementById('agentPreviewDock').getBoundingClientRect().right<=innerWidth+1
+        &&document.documentElement.scrollWidth<=innerWidth+1`),true,'AGENT_OVERLAY_OUTSIDE_WINDOW');
       agentFoldedByCheck=false;
     } finally { await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId); }
   });
