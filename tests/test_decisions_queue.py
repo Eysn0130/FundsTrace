@@ -628,3 +628,85 @@ def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
     assert run(queue, item, front=True) == [True]
     assert len(question.asked) == 2
     assert not question.adopted
+
+
+class Conversing(Runtime):
+    """A runtime whose review model the foreground conversation may take."""
+
+    def __init__(self):
+        super().__init__()
+        self.blocked, self.preempted = False, False
+
+    def background_blocked(self):
+        return self.blocked
+
+    def take_preempted(self):
+        found, self.preempted = self.preempted, False
+        return found
+
+
+def test_the_queue_waits_while_the_conversation_has_the_model(make_queue, make_case):
+    runtime = Conversing()
+    runtime.blocked = True
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    assert queue.submit(domain.item())
+    assert not queue.wait_idle(0.5) and domain.asked == [] and runtime.leases == []
+    runtime.blocked = False
+    assert queue.wait_idle(10) and domain.adopted
+
+
+@pytest.mark.parametrize("ending", ["raises", "review_interrupted", "investigation_timeout"])
+def test_an_item_that_gave_way_to_the_conversation_is_asked_again_and_keeps_no_receipt(make_queue, make_case, ending):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    answer, attempts = domain.answer, []
+
+    def interrupted(provider, evidence):
+        attempts.append(provider)
+        if len(attempts) > 1:
+            return answer(provider, evidence)
+        # The conversation takes the model during the first attempt.
+        runtime.preempted, runtime.blocked = True, True
+        assert receipt(domain) is None
+        if ending == "raises":
+            raise ProviderError("model transport or response failed")
+        decision = answer(provider, evidence)
+        return Decision(decision.gate, decision.first, decision.counts, decision.material_sha256, decision.payload,
+                        review=None, review_gate=gates.Gate(False, None, ending))
+
+    domain.answer = interrupted
+    assert queue.submit(domain.item())
+    # Nothing is recorded for the interrupted attempt, and the item waits for the conversation to end.
+    assert not queue.wait_idle(0.6)
+    assert len(attempts) == 1 and receipt(domain) is None and domain.adopted == []
+    runtime.blocked = False
+    assert queue.wait_idle(10)
+    assert len(attempts) == 2 and domain.adopted and receipt(domain)["outcome"] == "adopted"
+
+
+def test_an_answer_is_not_thrown_away_because_the_conversation_came_late(make_queue, make_case):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case(), first=(("C5", 0.9), ("C3", 0.8)))
+    domain.during_answer = lambda: setattr(runtime, "preempted", True)
+    run(queue, domain.item())
+    # The two first answers disagreed on their own: that is the item's result, not an interruption.
+    assert len(domain.asked) == 1 and receipt(domain)["reason"] == "first_disagree"
+
+
+def test_switching_cases_forgets_an_item_waiting_to_be_asked_again(make_queue, make_case):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+
+    def interrupted(provider, evidence):
+        domain.asked.append(provider)
+        runtime.preempted = True
+        queue.drop_case(domain.case_id)
+        raise ProviderError("model transport or response failed")
+
+    domain.answer = interrupted
+    run(queue, domain.item())
+    assert len(domain.asked) == 1 and domain.adopted == []

@@ -6,7 +6,14 @@ loopback port it talks to belongs to the process it started, and hands callers
 an `OfficialReviewProvider` bound to those processes. The background never hands
 out an endpoint: the first answers use the provider's native requests, and a
 review goes only through the review host. The foreground agent reaches Qwen only
-through app.services.agent_model, and yields to the background (front()).
+through app.services.agent_model (front()).
+
+Three kinds of work share Qwen, highest first: the foreground conversation, the
+background 2+1, and batch work. A conversation cuts a review turn or a batch
+request in flight; the interrupted 2+1 item keeps no receipt and is asked again.
+With less than SPLIT_BYTES of physical memory the first-answer models and the
+review model are never loaded together. A large database write may take all of
+the models' memory while none is in use (hold_for_write()).
 """
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -49,6 +56,13 @@ CONTEXT = 8192
 # Qwen also serves the foreground Harness. Its tool definitions alone can
 # exceed 8192. The separate review profile and gate retain their 8192 cap.
 AGENT_CONTEXT = 32768
+# Who may use Qwen, highest first: the foreground conversation, the background 2+1, batch work.
+KINDS = ("chat", "batch")
+# After a conversation's request ends, the background waits this long before it takes Qwen again.
+CHAT_GRACE_SECONDS = 20
+# Below this much physical memory the two first-answer models and the review model are never
+# loaded together: starting one group stops the other.
+SPLIT_BYTES = 24 * 1024 ** 3
 
 
 def _server_parameters(context):
@@ -85,7 +99,7 @@ class Unavailable(ProviderError):
 
 
 class FrontBusy(Exception):
-    """The background review needs Qwen now; the foreground may retry shortly."""
+    """A higher kind of work has the model, or a large write holds the memory; retry shortly."""
 
 
 class FrontLoading(Exception):
@@ -152,6 +166,14 @@ def _status(reason, review):
         review = reason
     return {"state": "ready" if reason is None else "unavailable", "reason": reason,
             "review": {"state": "ready" if review is None else "unavailable", "reason": review}}
+
+
+def _call(callbacks):
+    for callback in callbacks:
+        try:
+            callback()
+        except Exception:
+            pass
 
 
 def _roles(roles):
@@ -386,6 +408,31 @@ class _Process:
         self.wait()
 
 
+def _total_memory():
+    """Physical memory in bytes, or None where it cannot be read."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                        *((name, ctypes.c_uint64) for name in (
+                            "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+                            "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual"))]
+
+        status = Status()
+        status.dwLength = ctypes.sizeof(status)
+        try:
+            ok = ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status))
+        except (OSError, AttributeError):
+            return None
+        return int(status.ullTotalPhys) if ok else None
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _qwen_workers(cpus, platform):
     """Choose once so the launch and its receipt always describe the same process."""
     baseline = min(4, cpus)
@@ -410,7 +457,7 @@ class ModelRuntime:
     """
 
     def __init__(self, config, *, review_host=None, owner_check=None, launcher=(),
-                 exclude_from_error_reporting=None):
+                 exclude_from_error_reporting=None, total_memory=None):
         self._server = Path(config["server"])
         self._low_memory = config["lowMemory"]
         self._weights = {role: dict(config["weights"][role]) for role in ROLES}
@@ -430,12 +477,23 @@ class ModelRuntime:
         self._closed = False
         self._failed_starts = 0
         self.last_start_failure = None
-        # The foreground agent shares the background's Qwen process. The background has priority:
-        # while a lease needs Qwen the foreground is refused, and its requests in flight are cut.
+        # The foreground conversation, the background 2+1 and batch work share one Qwen process. The
+        # conversation comes first: it cuts a review turn or a batch request in flight, and the
+        # interrupted 2+1 item is asked again once the conversation has been quiet for a while.
+        # A review that takes Qwen cuts batch work only.
         self._front_active = 0
+        self._front = dict.fromkeys(KINDS, 0)
         self._front_loading = None
         self._background_qwen = False
-        self._front_yield = []
+        self._front_yield = {kind: [] for kind in KINDS}
+        self._chat_until = 0.0
+        self._provider = None
+        self._preempted = None
+        self._was_preempted = False
+        # A large database write may hold the models' memory (hold_for_write).
+        self._holds = 0
+        total = _total_memory() if total_memory is None else total_memory
+        self._split = total is not None and total < SPLIT_BYTES
         exclude = exclude_from_error_reporting or _exclude_from_error_reporting
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
@@ -507,25 +565,40 @@ class ModelRuntime:
             if self._closed:
                 raise Unavailable("runtime_failed")
         try:
-            with self._state:
-                if self._idle is not None:
-                    self._idle.cancel()
-                    self._idle = None
-            token = object()
-            self._lease = token
+            # A write that holds the memory finishes first; no model starts under it.
+            while True:
+                with self._state:
+                    if self._closed:
+                        raise Unavailable("runtime_failed")
+                    if not self._holds:
+                        if self._idle is not None:
+                            self._idle.cancel()
+                            self._idle = None
+                        token = object()
+                        # A mark the last item left unread is not about this one: a conversation that came
+                        # after its last model call must not turn this item's own timeout into "gave way".
+                        self._lease, self._preempted, self._was_preempted = token, None, False
+                        break
+                sleep(0.2)
             try:
                 if RECHECK in roles:
-                    self._claim_qwen()
+                    self._claim_qwen(token)
                 for role in roles:
                     self._ensure(role)
                 endpoints = _Endpoints(self, token)
                 _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
                 endpoints.provider = ref(provider)
+                with self._state:
+                    self._provider = ref(provider)
+                    if self._preempted is token:
+                        # The conversation arrived while the models were loading.
+                        raise ProviderError("model lease ended")
                 yield provider
             finally:
                 with self._state:
                     self._lease = None
+                    self._provider = None
                     self._background_qwen = False
                     self._arm_idle()
         finally:
@@ -545,27 +618,45 @@ class ModelRuntime:
         # The lease check and the claim are one step: a late provider thread cannot leave the claim
         # set after its lease ended.
         with self._state:
-            if lease is not None and lease is not self._lease:
+            if lease is not None and (lease is not self._lease or self._preempted is lease):
                 raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
+            if self._front["chat"]:
+                # A conversation is using Qwen: this item yields and is asked again later.
+                self._preempted, self._was_preempted = self._lease, True
+                raise ProviderError("model lease ended")
             self._background_qwen = True
-            cut = list(self._front_yield)
-        for callback in cut:
-            try:
-                callback()
-            except Exception:
-                pass
+            cut = list(self._front_yield["batch"])
+        _call(cut)
 
     def _endpoint(self, role, lease, deadline):
+        # A lease that gave way to the conversation says so, whatever its clock reads by now.
+        if lease is not self._lease or self._preempted is lease:
+            raise ProviderError("model lease ended")
         # An expired review has no claim on the foreground's Qwen, even if warm.
         if monotonic() >= deadline:
             raise ProviderError("model deadline reached")
         if role == RECHECK:
             self._claim_qwen(lease)
-        elif lease is not self._lease:
+        elif lease is not self._lease or self._preempted is lease:
             raise ProviderError("model lease ended")
         return ("127.0.0.1", self._ensure(role, deadline))
+
+    def _other_group(self, role):
+        """With little memory, the group this role does not belong to must be gone before it loads.
+
+        A lease reaches its review after both first answers are in, so they are no longer needed.
+        A first-answer model never displaces Qwen under a conversation: the item yields instead.
+        """
+        if not self._split:
+            return ()
+        with self._state:
+            if role != RECHECK and self._front["chat"]:
+                if self._lease is not None:
+                    self._preempted, self._was_preempted = self._lease, True
+                raise ProviderError("model lease ended")
+            return tuple(other for other in self._processes if (other == RECHECK) != (role == RECHECK))
 
     def _ensure(self, role, deadline=None):
         # A foreground cold start can still own the launcher when a review
@@ -579,6 +670,10 @@ class ModelRuntime:
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
+                if role != RECHECK and self._lease is not None and self._preempted is self._lease:
+                    # The lease gave way while it waited for the launcher: it must not stop the model
+                    # the conversation has just loaded to start one nobody will use.
+                    raise ProviderError("model lease ended")
                 process = self._processes.get(role)
             if process is not None and process.alive():
                 return process.port
@@ -586,6 +681,8 @@ class ModelRuntime:
                 self._stop(role)
             if reason := self._reason():
                 raise Unavailable(reason)
+            for other in self._other_group(role):
+                self._stop(other)
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
             try:
@@ -676,15 +773,21 @@ class ModelRuntime:
         if not self._lease_lock.acquire(blocking=False):
             return
         try:
-            with self._state:
-                # Taken in the same step as the foreground check, so no foreground request gets a port
-                # that is about to be stopped.
-                if self._front_active or self._front_loading is not None:
-                    return
-                processes = list(self._processes.values())
-                self._processes.clear()
-            for process in processes:
-                process.stop()
+            # The launcher too: a model that is starting never overlaps the ones being stopped.
+            if not self._start_lock.acquire(blocking=False):
+                return
+            try:
+                with self._state:
+                    # Taken in the same step as the foreground check, so no foreground request gets a port
+                    # that is about to be stopped.
+                    if self._front_active or self._front_loading is not None:
+                        return
+                    processes = list(self._processes.values())
+                    self._processes.clear()
+                for process in processes:
+                    process.stop()
+            finally:
+                self._start_lock.release()
         finally:
             self._lease_lock.release()
 
@@ -694,21 +797,56 @@ class ModelRuntime:
         """Why the foreground agent cannot use Qwen, or None. Never starts a process."""
         return self._reason()
 
-    def on_front_yield(self, callback):
-        """`callback()` runs (on the background's thread) when a lease takes Qwen: it cuts the foreground's requests."""
+    def on_front_yield(self, callback, kind="chat"):
+        """`callback()` runs when requests of this kind must give Qwen up: it cuts those in flight.
+
+        Batch requests yield to a conversation and to a review that takes Qwen. Nothing takes Qwen
+        from a conversation; its callbacks run only when a large write takes the memory.
+        """
+        if kind not in KINDS:
+            raise ValueError("Unregistered kind of foreground work")
         with self._state:
-            self._front_yield.append(callback)
+            self._front_yield[kind].append(callback)
+
+    def background_blocked(self):
+        """Whether the 2+1 queue should wait: a conversation is using Qwen or has only just ended, or a
+        write holds the memory. Never starts a process."""
+        with self._state:
+            return bool(self._holds or self._front["chat"] or monotonic() < self._chat_until)
+
+    def take_preempted(self):
+        """Whether a lease gave way to a conversation since the last call. The queue asks such an item again."""
+        with self._state:
+            found, self._was_preempted = self._was_preempted, False
+            return found
 
     @contextmanager
-    def front(self, wait):
-        """Qwen's loopback port for one foreground request. Loads Qwen if needed and waits up to `wait`
-        seconds; a slower load continues in the background (FrontLoading). Refused while a lease needs
-        Qwen (FrontBusy). The request counts as use for the idle unload."""
+    def front(self, wait, kind="chat"):
+        """Qwen's loopback port for one request of the conversation ("chat") or of batch work ("batch").
+
+        Loads Qwen if needed and waits up to `wait` seconds; a slower load continues in the background
+        (FrontLoading). A conversation takes Qwen from a review turn in flight and from batch work.
+        Batch work is refused (FrontBusy) while a lease is held or a conversation is active or has only
+        just ended. Either is refused while a write holds the memory. The request counts as use for the
+        idle unload."""
+        if kind not in KINDS:
+            raise ValueError("Unregistered kind of foreground work")
         if reason := self._reason():
             raise Unavailable(reason)
+        cut, provider = [], None
         with self._state:
-            if self._background_qwen:
+            if self._holds:
                 raise FrontBusy()
+            if kind == "batch":
+                if self._lease is not None or self._front["chat"] or monotonic() < self._chat_until:
+                    raise FrontBusy()
+            else:
+                if self._lease is not None and self._preempted is not self._lease and (self._background_qwen or self._split):
+                    # The conversation comes first. With little memory even the first answers give way.
+                    self._preempted, self._was_preempted = self._lease, True
+                    self._background_qwen = False
+                    provider = self._provider() if self._provider is not None else None
+                cut = list(self._front_yield["batch"])
             process = self._processes.get(RECHECK)
             ready = process is not None and process.alive() and process.build is not None
             loading = self._front_loading
@@ -716,11 +854,15 @@ class ModelRuntime:
                 loading = self._front_loading = Event()
                 Thread(target=self._front_load, args=(loading,), daemon=True, name="agent-model-load").start()
             self._front_active += 1
+            self._front[kind] += 1
         try:
+            _call(cut)
+            if provider is not None:
+                provider.preempt()
             if not ready and not loading.wait(wait):
                 raise FrontLoading()
             with self._state:
-                if self._background_qwen:
+                if self._holds or kind == "batch" and (self._background_qwen or self._front["chat"]):
                     raise FrontBusy()
                 process = self._processes.get(RECHECK)
                 port = process.port if process is not None and process.alive() and process.build else None
@@ -732,11 +874,57 @@ class ModelRuntime:
         finally:
             with self._state:
                 self._front_active -= 1
+                self._front[kind] -= 1
+                if kind == "chat":
+                    self._chat_until = monotonic() + CHAT_GRACE_SECONDS
                 if self._lease is None:
                     self._arm_idle()
 
+    @contextmanager
+    def hold_for_write(self):
+        """Give the models' memory to a large database write. Yields whether it is held.
+
+        Held only when nothing uses a model now: no lease, no request of a conversation or of batch
+        work, no load in progress. Then every model process stops at once, and until the block ends no
+        lease starts a model (it waits) and foreground requests are refused (FrontBusy). Otherwise
+        nothing is interrupted and nothing is held: the writer waits or writes in smaller parts.
+        """
+        # Never waits: for a lease, for a request, or for anything that may itself be waiting on the
+        # database the writer holds. Stopping the processes is bounded by STOP_SECONDS each.
+        held = False
+        with self._state:
+            if self._holds and not self._closed:
+                # Another write already holds the memory; a lease waiting for it changes nothing.
+                self._holds += 1
+                held = True
+        if not held and self._lease_lock.acquire(blocking=False):
+            try:
+                with self._state:
+                    if not self._closed and not self._front_active and self._front_loading is None:
+                        if self._idle is not None:
+                            self._idle.cancel()
+                            self._idle = None
+                        processes = list(self._processes.values())
+                        self._processes.clear()
+                        self._holds += 1
+                        held = True
+                if held:
+                    for process in processes:
+                        process.stop()
+            finally:
+                self._lease_lock.release()
+        try:
+            yield held
+        finally:
+            if held:
+                with self._state:
+                    self._holds -= 1
+                    if not self._holds and self._lease is None:
+                        self._arm_idle()
+
     def _front_load(self, done):
         try:
+            # With little memory, _ensure first stops the first-answer models a preempted lease left.
             self._ensure(RECHECK)
         except Exception:
             pass
@@ -779,6 +967,17 @@ class _AbsentRuntime:
     def facts(self):
         return {}
 
+    def background_blocked(self):
+        return False
+
+    def take_preempted(self):
+        return False
+
+    @contextmanager
+    def hold_for_write(self):
+        # No model holds memory here.
+        yield True
+
     def close(self):
         pass
 
@@ -812,6 +1011,16 @@ class StubRuntime:
 
     def facts(self):
         return {"parameters_sha256": _PARAMETERS_SHA256, "build": BUILD, "backend": "stub"}
+
+    def background_blocked(self):
+        return False
+
+    def take_preempted(self):
+        return False
+
+    @contextmanager
+    def hold_for_write(self):
+        yield True
 
     def close(self):
         self._closed = True

@@ -215,6 +215,8 @@ def main():
         from app.services import model_runtime
 
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(bootstrap["modelRuntime"])
+        # A long write short of memory first asks the local models to make way.
+        db.set_memory_relief(getattr(runtime, "hold_for_write", None))
     if sys.platform == "darwin" and not bootstrap["synthetic"] and "modelTrial" not in bootstrap:
         from app.services import ordinary_book_review
         ordinary_book_review.active = ordinary_book_review.BookReview(directory, _read_private_review_file)
