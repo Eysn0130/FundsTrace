@@ -69,7 +69,7 @@ def read_bootstrap(stream):
     return value
 
 
-_MODEL_ROLES = ("d1-2b", "d3-nano", "qwen35-4b")
+_MODEL_ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
 
 
 def _valid_model_runtime(value):

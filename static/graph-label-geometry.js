@@ -20,9 +20,16 @@
     const prototype = Object.getPrototypeOf(value);
     return prototype === null || Object.prototype.hasOwnProperty.call(prototype, 'constructor') && prototype.constructor?.name === 'Object';
   };
-  const copy = value => Array.isArray(value) ? value.map(copy)
-    : plainObject(value)
-      ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, copy(entry)])) : value;
+  function copy(value) {
+    if (Array.isArray(value)) return value.map(copy);
+    if (!plainObject(value)) return value;
+    const result = {};
+    for (const key of Object.keys(value)) {
+      if (key === '__proto__') Object.defineProperty(result, key, { value:copy(value[key]), enumerable:true, writable:true, configurable:true });
+      else result[key] = copy(value[key]);
+    }
+    return result;
+  }
   const equal = (a, b) => {
     if (Object.is(a, b)) return true;
     if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => equal(value, b[i]));
@@ -32,8 +39,13 @@
   };
   const attrs = (shape, values) => {
     if (!shape?.attr) return;
-    const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => !equal(shape.attr(key), value)));
-    if (Object.keys(changed).length) shape.attr(changed);
+    let changed;
+    for (const key of Object.keys(values)) {
+      if (equal(shape.attr(key), values[key])) continue;
+      changed ||= {};
+      changed[key] = values[key];
+    }
+    if (changed) shape.attr(changed);
   };
   const matrixOf = shape => typeof shape?.getMatrix === 'function' ? shape.getMatrix() : shape?.attr?.('matrix');
   const resetMatrix = shape => {
@@ -43,6 +55,7 @@
   };
   let fontGeneration = 0;
   const textFonts = new WeakMap();
+  const textHits = new WeakMap();
   let textMeasurements = new WeakMap();
   const maxTextMeasurements = 4096, maxTextCharacters = 262144, maxCachedTextLength = 8192;
   const metricProperties = ['font', 'fontKerning', 'fontStretch', 'fontVariantCaps', 'letterSpacing',
@@ -61,13 +74,23 @@
 
   function clearTextMeasurements() { textMeasurements = new WeakMap(); }
 
+  // For a uniform large scene, sample the shaping inputs once per layout,
+  // not once per account. A caller must still match the exact string.
+  function layoutFont(context, style) {
+    if (!context?.measureText || !finite(style.fontSize) || !finite(style.lineHeight)) return null;
+    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize}px ${style.fontFamily}`;
+    return { context, measure:context.measureText, generation:textMeasurements,
+      key:JSON.stringify([fontGeneration, fonts?.status, style.fontSize, style.lineHeight,
+        metricProperties.map(name => [typeof context[name], context[name]])]) };
+  }
+
   // Only Canvas text metrics are shared. G6 body/glyph/canvas envelopes remain
   // live reads: zoom, shadows, photographs and external shape writes own them.
-  function measureText(context, value, style) {
+  function measureText(context, value, style, cacheable = true) {
     const text = String(value ?? ''), lines = text.split('\n');
     if (context) context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize}px ${style.fontFamily}`;
     let cache = null, key = null;
-    if (typeof context?.measureText === 'function' && finite(style.fontSize) && finite(style.lineHeight)
+    if (cacheable && typeof context?.measureText === 'function' && finite(style.fontSize) && finite(style.lineHeight)
       && text.length <= maxCachedTextLength) {
       const version = fontGeneration + ':' + fonts?.status;
       cache = textMeasurements.get(context);
@@ -207,6 +230,49 @@
       ? { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY } : null;
   }
 
+  function hitTextLine(x, y) {
+    const hit = textHits.get(this);
+    if (!hit.original.call(this, x, y)) return false;
+    const lines = this.get('textArr');
+    if (!lines?.length) return true;
+    const {font, fontSize, lineHeight, textAlign, x:anchor} = this.attr();
+    const box = boxOf(this);
+    if (!box) return false;
+    const [localX, localY] = this.invertFromMatrix?.([x,y,1]) || [x,y];
+    const height = Number(fontSize), step = lineHeight || height * 1.14;
+    // G6 draws each baseline one lineHeight apart. Divide the full bbox
+    // between adjacent rows midway through their vertical spacing.
+    const row = Math.max(0, Math.min(lines.length-1, Math.floor((localY-box.minY+(step-height)/2)/step)));
+    if (!lines[row]?.trim()) return false;
+    const version = fontGeneration + ':' + fonts?.status;
+    if (hit.lines !== lines || hit.font !== font || hit.align !== textAlign || hit.version !== version) {
+      Object.assign(hit, {lines, font, align:textAlign, version, widths:new Map()});
+    }
+    let bounds = hit.widths.get(row);
+    if (!bounds) {
+      const context = hit.context;
+      context.save();
+      try {
+        context.font = font;
+        context.textAlign = textAlign;
+        const metrics = context.measureText(lines[row]);
+        bounds = finite(metrics.actualBoundingBoxLeft) && finite(metrics.actualBoundingBoxRight)
+          ? [-metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight] : [-metrics.width/2, metrics.width/2];
+      } finally { context.restore(); }
+      hit.widths.set(row,bounds);
+    }
+    return localX >= anchor+bounds[0] && localX <= anchor+bounds[1];
+  }
+
+  function useTextLineHit(text, context) {
+    if (typeof text?.isHit !== 'function' || text.isHit === hitTextLine || !text.get('textArr') || !context?.measureText) return;
+    // The pinned G6 Canvas's native traversal calls the same isHit method
+    // as our spatial index, so an empty part of a multiline bbox can fall
+    // through to the actual path below it.
+    textHits.set(text,{ original:text.isHit, context });
+    text.isHit = hitTextLine;
+  }
+
   function nodeBodyBounds(item, measuredBody) {
     const shape = item?.getKeyShape?.(), matrix = shape?.getTotalMatrix?.();
     if (!matrix || matrix.length !== 9 || !Array.from(matrix).every(finite)) return shape?.getCanvasBBox?.() || null;
@@ -296,7 +362,21 @@
       && saved.isVisible === current.isVisible && saved.capture === current.capture && equal(saved.bbox, current.bbox)
       && saved.clipType === current.clipType && equal(saved.clipAttrs, current.clipAttrs);
   }
+  function retainedEdgeClip(shape, prior, bounds, gap) {
+    if (prior?.visible !== shape || prior.input.gap !== gap || !equal(prior.result.bbox, bounds)) return null;
+    const saved = prior.visibleState, current = shapeState(shape, false);
+    if (!saved || !current?.clip || current.clip !== saved.clip || current.clipType !== saved.clipType
+      || !equal(current.clipAttrs, saved.clipAttrs) || !equal(current.attrs, saved.attrs)
+      || !equal(current.matrix, saved.matrix)) return null;
+    return { type: current.clipType, attrs: current.clipAttrs };
+  }
   function rememberPlacement(state, item, text, config, path, anchor, shown, result) {
+    // During a drag the next path changes again. Snapshot the settled path
+    // on release instead of cloning every shape and its clip on every move.
+    if (config.moving || config.skipSnapshot) {
+      state.placement = null;
+      return result;
+    }
     const visible = children(item).find(shape => named(shape, visibleName)), outline = config.outline || null;
     state.placement = { text, visible, outline, group: item.getContainer?.(), children: children(item).slice(), input: copy({ path, anchor, shown,
       above: !!config.above, gap: finite(config.gap) ? Math.max(0, config.gap) : 4, base: state.base,
@@ -322,8 +402,10 @@
     let state = states.get(item);
     if (!state || state.key !== key) {
       if (state?.outline) clearClip(state.outline);
-      state = { key, base: { opacity: 1, strokeOpacity: 1, fillOpacity: 1, ...copy(key.attr() || {}) }, outline: null };
-      delete state.base.path;
+      // Path commands belong to the live geometry and are copied only
+      // when the visible stroke needs them, never into the style cache.
+      const {path: _path, ...attributes} = key.attr() || {};
+      state = { key, base: {opacity:1, strokeOpacity:1, fillOpacity:1, ...copy(attributes)}, outline:null };
       states.set(item, state);
     }
     if (style && typeof style === 'object') state.base = { ...state.base, ...copy(style) };
@@ -333,7 +415,7 @@
 
   // Theme changes own paint only. Keep the hit path transparent, and retain
   // arrow geometry, clipping, label anchors and the visible-copy arrangement.
-  function paintEdge(item, style) {
+  function paintEdge(item, style, detail = false) {
     if (!style || typeof style !== 'object') return false;
     const state = stateFor(item);
     if (!state) return false;
@@ -352,10 +434,18 @@
       return { ...copy(setting), ...arrowColors(name) };
     };
     Object.assign(state.base, colors);
+    const visiblePath = children(item).find(value => named(value, visibleName));
+    const rendering = visiblePath || state.key;
+    if (detail) {
+      const { lineWidth, strokeOpacity, endArrow } = style;
+      const paint = { lineWidth, strokeOpacity, endArrow: copy(endArrow) };
+      Object.assign(state.base, paint);
+      attrs(rendering, paint);
+    }
     for (const name of ['startArrow', 'endArrow']) {
       if (state.base[name] && typeof state.base[name] === 'object') state.base[name] = recolor(state.base, name);
     }
-    for (const shape of [state.key, ...children(item).filter(value => named(value, visibleName))]) {
+    for (const shape of visiblePath ? [state.key, visiblePath] : [state.key]) {
       const patch = { ...colors };
       for (const name of ['startArrow', 'endArrow']) {
         const setting = shape.attr(name);
@@ -382,9 +472,35 @@
     children(item).filter(shape => named(shape, visibleName)).forEach(shape => shape.remove?.());
   }
 
+  // The pinned Canvas paints the path and its arrow under _applyClip,
+  // but its hit test uses getClip(). Keep the gap a paint-only operation:
+  // the full path still owns the hit below the amount.
+  const inkGap = Symbol('inline label gap');
+  function paintGap(ctx, clip) {
+    if (clip) Object.getPrototypeOf(this)._applyClip.call(this,ctx,clip);
+    clipInline(ctx,this[inkGap]);
+  }
+  function clipInline(ctx,hole) {
+    if (!hole) return;
+    ctx.beginPath();
+    ctx.save();
+    ctx.resetTransform();
+    ctx.rect(0,0,ctx.canvas.width,ctx.canvas.height);
+    ctx.restore();
+    ctx.rect(hole.minX-4,hole.minY-4,hole.maxX-hole.minX+8,hole.maxY-hole.minY+8);
+    ctx.clip('evenodd');
+  }
+  function removeGap(key) {
+    if (key._applyClip!==paintGap) return;
+    delete key._applyClip;
+    delete key[inkGap];
+    key.onCanvasChange('attr');
+  }
+
   function restoreEdge(item, options) {
     const config = options || {}, state = stateFor(item, config.style);
     if (!state) return { mode: 'none', clip: false, visibleShape: null };
+    removeGap(state.key);
     const path = copy(state.key.attr('path'));
     state.placement = null;
     attrs(state.key, { ...copy(state.base), path });
@@ -407,25 +523,95 @@
     ];
   }
 
+  // A single quadratic has exactly one midpoint at t=.5. During node
+  // movement the label keeps its typography, baseline and gap. Translate its
+  // measured box instead of running the generic G6 label layout a second time.
+  function currentInlineArc(model, label) {
+    return label?.bounds && label.text && label.text.get('visible')!==false
+      && label.text.attr('text')===model.label
+      && textFonts.get(label.text)===fontGeneration+':'+fonts?.status;
+  }
+  function moveInlineArc(item, model, previous, held = false) {
+    const state = states.get(item), text = previous?.text;
+    if (state?.outline || !previous?.bounds || !text || !point(previous.anchor)
+      || textFonts.get(text) !== fontGeneration + ':' + fonts?.status
+      || typeof item.getShapeCfg !== 'function' || typeof item.clearCache !== 'function') return false;
+    const list = children(item), visible = list[0], key = item.getKeyShape();
+    const direct = key._applyClip === paintGap;
+    if (direct) {
+      if (list.length !== 2 || visible !== key || list[1] !== text) return false;
+    } else if (state?.key !== key || list.length !== 3 || list[1] !== key || list[2] !== text
+      || !named(visible, visibleName) || key.attr('opacity') !== 0) return false;
+    if (text.get('visible')===false || text.attr('text')!==model.label
+      || (visible.attr('endArrow') && !(held && direct && typeof key.setArrow==='function'))
+      || visible.attr('startArrow')) return false;
+    const clip = visible.getClip?.();
+    if (!direct && !clip?.attr) return false;
+
+    // The simple case needs only the native endpoint intersections. Keep
+    // the full shape resolver for anchors, linkCenter and other adapters.
+    const c = model.controlPoints[0];
+    let a,b;
+    if (direct && model.sourceNode?.getLinkPoint && model.targetNode?.getLinkPoint
+      && model.sourceAnchor==null && model.targetAnchor==null && !item.get('linkCenter')
+      && !item.get('startPoint') && !item.get('endPoint')) {
+      a=model.startPoint=model.sourceNode.getLinkPoint(c);
+      b=model.endPoint=model.targetNode.getLinkPoint(c);
+    } else {
+      ({startPoint:a,endPoint:b}=item.getShapeCfg(model,'move'));
+    }
+    if (!point(a) || !point(b) || !point(c)) return false;
+    const anchor = {x:(a.x + 2*c.x + b.x)/4, y:(a.y + 2*c.y + b.y)/4};
+    const dx = anchor.x-previous.anchor.x, dy = anchor.y-previous.anchor.y;
+    const old = previous.bounds;
+    const box = {minX:old.minX+dx, minY:old.minY+dy, maxX:old.maxX+dx, maxY:old.maxY+dy};
+    const path = [['M',a.x,a.y],['Q',c.x,c.y,b.x,b.y]];
+    key.attr('path',path);
+    if (direct) key[inkGap]=box;
+    else visible.attr('path',path);
+    text.attr({x:text.attr('x')+dx, y:text.attr('y')+dy});
+    // The control hull encloses the full curve. Reuse the clip object, never
+    // reuse a hole in its old position or change the group's painter order.
+    const pad = Math.max(64, (visible.attr('lineWidth') || 1)*4);
+    if (!direct) clip.attr('path',inverseRectangle({
+      minX:Math.min(a.x,b.x,c.x,box.minX)-pad, minY:Math.min(a.y,b.y,c.y,box.minY)-pad,
+      maxX:Math.max(a.x,b.x,c.x,box.maxX)+pad, maxY:Math.max(a.y,b.y,c.y,box.maxY)+pad,
+    },{minX:box.minX-4,minY:box.minY-4,maxX:box.maxX+4,maxY:box.maxY+4}));
+    item.clearCache();
+    if (state) state.placement = null;
+    previous.anchor = anchor;
+    previous.bounds = previous.displayedBounds = box;
+    return true;
+  }
+
+  // The caller supplies the anchor on the real path. The cutout follows its
+  // label in graph coordinates, including when the canvas clips either one.
   function placeEdge(item, options) {
-    const config = options || {}, text = plain(item), state = stateFor(item, config.style);
-    if (!state) return { mode: 'none', clip: false, visibleShape: null };
+    const config = options || {}, text = plain(item), key = item?.getKeyShape?.();
+    if (!key?.attr) return { mode: 'none', clip: false, visibleShape: null };
     refreshFontBounds(text);
-    const key = state.key, path = key.attr('path');
+    const path = key.attr('path');
     syncArrows(key);
     let visible = children(item).find(shape => named(shape, visibleName));
     syncArrows(visible);
     const shown = config.visible !== false && text && text.get?.('visible') !== false
       && (typeof text.isVisible !== 'function' || text.isVisible()) && String(text.attr('text') ?? '') !== '';
     const anchor = point(config.anchor) ? config.anchor : key.getPoint?.(0.5);
-    const previous = priorPlacement(state, item, text, config, path, anchor, shown);
+    // The direct path retains its native style. Only the two-shape fallback
+    // needs an independent copy of the original paint and a placement snapshot.
+    const direct = config.singlePath && !config.above && !visible
+      && !config.outline && !states.get(item)?.outline && config.gap === 4
+      && typeof key._applyClip === 'function' && typeof key.onCanvasChange === 'function'
+      && (!Object.hasOwn(key, '_applyClip') || key._applyClip === paintGap) && !key.getClip?.();
+    const state = direct ? null : stateFor(item, config.style);
+    const previous = state?.placement && priorPlacement(state, item, text, config, path, anchor, shown);
     if (previous) return previous;
     if (!shown || !point(anchor) || !Array.isArray(path) || !path.length) {
       const result = restoreEdge(item, config);
-      return rememberPlacement(state, item, text, config, path, anchor, shown, result);
+      return state ? rememberPlacement(state, item, text, config, path, anchor, shown, result) : result;
     }
     const gap = finite(config.gap) ? Math.max(0, config.gap) : 4;
-    const lineWidth = finite(state.base.lineWidth) ? Math.max(0, state.base.lineWidth) : 1;
+    const lineWidth = finite(state?.base.lineWidth) ? Math.max(0, state.base.lineWidth) : 1;
     resetMatrix(text);
     attrs(text, { x: anchor.x, y: anchor.y, textAlign: 'center', textBaseline: 'middle' });
     let box = boxOf(text);
@@ -444,24 +630,39 @@
     }
     const group = item.getContainer?.();
     if (typeof group?.addShape !== 'function' || typeof key.setClip !== 'function') return restoreEdge(item, config);
-    const pathBox = boxOf(key) || box;
-    const padding = Math.max(64, lineWidth * 4, gap * 4);
-    const outer = {
-      minX: Math.min(pathBox.minX, box.minX) - padding,
-      minY: Math.min(pathBox.minY, box.minY) - padding,
-      maxX: Math.max(pathBox.maxX, box.maxX) + padding,
-      maxY: Math.max(pathBox.maxY, box.maxY) + padding
-    };
-    const hole = { minX: box.minX - gap, minY: box.minY - gap, maxX: box.maxX + gap, maxY: box.maxY + gap };
-    const clip = { type: 'path', attrs: { path: inverseRectangle(outer, hole) } };
+    if (direct) {
+      const old = key[inkGap];
+      key[inkGap] = box;
+      key._applyClip = paintGap;
+      if (old && !equal(old,box)) key.onCanvasChange('attr');
+      if (config.style) attrs(key,config.style);
+      syncArrows(key);
+      return { mode:'inline', anchor, bbox:box, gap, clip:true, visibleShape:null };
+    }
+    removeGap(key);
     const visibleAttrs = { ...copy(state.base), path: copy(path) };
     if (visible) attrs(visible, visibleAttrs);
     else visible = group.addShape('path', { name: visibleName, capture: false, attrs: visibleAttrs });
     syncArrows(visible);
     if (visible.get?.('capture') !== false) visible.set?.('capture', false);
     if (visible.get?.('visible') !== true) visible.show?.();
-    visible.toBack?.();
-    visible.setClip(clip);
+    if (children(item)[0] !== visible) visible.toBack?.();
+    // Fresh bounds can leave the painted path and text gap unchanged.
+    // Retain the live clip and painter order to avoid invalidating the path.
+    let clip = retainedEdgeClip(visible, state.placement, box, gap);
+    if (!clip) {
+      const pathBox = boxOf(key) || box;
+      const padding = Math.max(64, lineWidth * 4, gap * 4);
+      const outer = {
+        minX: Math.min(pathBox.minX, box.minX) - padding,
+        minY: Math.min(pathBox.minY, box.minY) - padding,
+        maxX: Math.max(pathBox.maxX, box.maxX) + padding,
+        maxY: Math.max(pathBox.maxY, box.maxY) + padding
+      };
+      const hole = { minX: box.minX - gap, minY: box.minY - gap, maxX: box.maxX + gap, maxY: box.maxY + gap };
+      clip = { type: 'path', attrs: { path: inverseRectangle(outer, hole) } };
+      visible.setClip(clip);
+    }
     if (key.get?.('capture') !== true) key.set?.('capture', true);
     attrs(key, { opacity: 0, strokeOpacity: 0, fillOpacity: 0, startArrow: false, endArrow: false });
     syncArrows(key);
@@ -476,6 +677,6 @@
       { mode: 'inline', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: true, visibleShape: visibleName });
   }
 
-  return Object.freeze({ isSimpleGraph, compactControlPoint, measureText, clearTextMeasurements,
-    plain, nodeBodyBounds, placeNode, placeEdge, restoreEdge, paintEdge, syncArrows });
+  return Object.freeze({ isSimpleGraph, compactControlPoint, clipInline, measureText, clearTextMeasurements, layoutFont,
+    plain, nodeBodyBounds, placeNode, placeEdge, currentInlineArc, moveInlineArc, restoreEdge, paintEdge, syncArrows, useTextLineHit });
 });

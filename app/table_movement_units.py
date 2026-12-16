@@ -1,11 +1,12 @@
 """Bind documentary unit assignments to the monetary columns in their source region."""
+import datetime
 import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations
+from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -44,6 +45,27 @@ _MONETARY_MODIFIER = re.compile(r"额|币|元|分|角|厘|单位|计|按|以|倍
 MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.01"))}
 
 
+# These expressions identify a declaration, never a conversion factor.
+# Treat the scope as unknown unless the original assignment grammar can
+# attach a stated unit to its own field. A business name such as 万达广场
+# or 百度 inside parentheses is not a scale.
+_SCALE_CAPTION = re.compile(
+    r"(?:金额|金額|餘額|余额|发生额|發生額|单位|單位)[:=]?[(\[]"
+    r"(?:人民币|人民幣|cny|rmb|美元|usd)?(?:[十拾百佰千仟万萬亿億兆]+[元圆圓园]?|[角分厘])"
+    r"(?=[)\],;、]|人民币|人民幣|cny|rmb|美元|usd)"
+    r"|(?:金額|餘額|發生額)?單位[:=為是]?(?:人民幣)?[百佰千仟萬億]+[元圓]")
+_SCALE_EQUATION = re.compile(
+    r"(?:金额|金額|余额|餘額|发生额|發生額|数值|原值)=(?:原始?|实际|表列|展示|导出|显示)?"
+    r"(?:金额|金額|余额|餘額|发生额|發生額|数值|值)的?(?:[×*x÷/]\d|\d+(?:\.\d+)?[%‰])"
+    r"|(?:金额|金額|余额|餘額|发生额|發生額)(?:[×*x÷/]\d+(?:\.\d+)?(?:元|倍)?(?:[,;。]|$)|减半后(?:予以)?列示)")
+_ENGLISH_SCALE = re.compile(
+    r"amounts?in(?:cny|rmb|usd)?(?:thou(?:sands?)?|millions?|billions?|\d[\d,]*(?:k|s|yuan)|"
+    r"(?:k|mn|bn)(?:cny|rmb|usd|$)|[^()]{1,40}\(\d+(?:cny|rmb|usd)percount\))"
+    r"|amounts?\((?:cny|rmb|usd)['’]0{3,}\)"
+    r"|(?:amounts?shownare|amounts?are)\d+(?:\.\d+)?[%‰]of")
+_WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
+
+
 def _statement(text):
     if not isinstance(text, str) or len(text) < 3:
         return None
@@ -52,12 +74,20 @@ def _statement(text):
         return None
     if value in MINOR_UNITS or value in {"cents", "cent"}:
         return "", "", ""
+    if unit_statement_reading.active():
+        if "额" in value or "額" in value or "单位" in value or "單位" in value or "原值" in value:
+            if _SCALE_CAPTION.search(value) or _SCALE_EQUATION.search(value):
+                return "", "", ""
+        if "amount" in value and _ENGLISH_SCALE.search(value.replace("\u200b", "")):
+            return "", "", ""
     if not _CUE.search(value):
         return None
     match = _ASSIGN.fullmatch(value)
     if not match:
         return "", "", ""
     scope, subject, unit = match.group("scope", "subject", "unit")
+    if unit_statement_reading.active() and scope in {"本行", "本笔"} and _WIDER_THAN_ROW.search(value):
+        return "", "", ""  # 本行 may name the issuing bank, not a single physical row.
     # Exemption requires the complete declaration to attach to a different
     # measure/table. A compound or qualified clause cannot clear another one.
     if any(mark in value for mark in ",;。"):
@@ -112,9 +142,191 @@ def unbound_workbook_units(sheets):
     return problems
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
+_AMOUNT_LIKE = re.compile(r"[+\-(]?\s*[¥$]?\s*[0-9][0-9, ]*(?:\.[0-9]+)?\s*\)?(?:元)?")
+_TIME_WHOLE = re.compile(r"(?:19|20)[0-9]{2}(?:[-/.年]?[01]?[0-9][-/.月]?[0-3]?[0-9]日?)"
+                         r"(?:[ t]*[0-2]?[0-9][:时][0-5][0-9](?:[:分][0-5][0-9](?:\.[0-9]+)?秒?)?)?"
+                         r"(?:\s*(?:z|[+-][0-9]{2}:?[0-9]{2}))?"
+                         r"|(?:19|20)[0-9]{12}")
+
+
+def _record_row(row, columns):
+    """Whether a physical row is itself a transaction record: a whole amount or a whole time in its region's columns."""
+    for index in columns:
+        cell = row[index] if index < len(row) else None
+        if isinstance(cell, source._WorkbookValue) and cell.formula:
+            return True  # a formula cell is read by its stored result (cell reading): a value
+        value = source._raw(cell)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float, Decimal, datetime.date)):
+            return True
+        text = unicodedata.normalize("NFKC", str(value)).strip().casefold()
+        if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
+            return True
+    return False
+
+
+_INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")
+_CASH_FEE = re.compile(r"(?:个人|企业)本币本行(?:同城|异地|跨省|省内|省外|本地)取现(?:手续)?费"
+                       r"|本行(?:取款|取现),手续费[0-9]+[.][0-9]{2}元")
+_DISCLAIMER = re.compile(r"([一-鿿]{0,24}账户[一-鿿]{0,24}),余额请以账户余额为主/(.+)")
+_SCALE_TAIL = re.compile(r"缩[小减]|扩大|放大|倍|乘以|除以|[全整]表|全[部体]|所有|各笔|每笔|"
+                         r"(?:金[额額]|[余餘][额額]|发生额|数额|原值|数字|数值).{0,8}(?:均|为|是|按|以|采用|[万萬千百亿角分厘]|减半|[美欧港日英]元)|"
+                         r"单位|单价|單位|币种|幣種|计量|计价|口径|换算|折算|乘以|除以|列示|按[分角厘]|"
+                         r"倍率|[％%‰÷×]|(?:金额|余额|发生额|数额|原值|amount|balance|scale|factor)\s*[:=*+/\-]|"
+                         r"(?:^|[,;。])(?:以|按)?(?:人民币|美元|cny|rmb|usd)?(?:[十百千万亿]*[分角厘元]|[0-9.]+倍)(?:$|[,;。])", re.I)
+
+
+# A parallel reference elsewhere in the column says nothing about the
+# scale of this row. Exclude instructions, ratios and currency assignments
+# before even considering organisation names or transaction references.
+_CURRENCY_CODE = "(?:" + "|".join(sorted(source._ISO_CURRENCIES | {"RMB"})) + ")"
+_REFERENCE_INSTRUCTION = re.compile(
+    # A rate can be expressed as a value per cell, without an operator
+    # or an explicit word for scale. A fee amount alone is not a rate.
+    r"(?:按|以|为|是|当作|采用|代表|表示|相当于|等于|视作|折合|对应|取作|作价)"
+    r"(?:人民币)?(?:[0-9]+(?:[.][0-9]+)?|[零一二两三四五六七八九十百千万亿半]+)[元圆角分厘]|"
+    r"每|计算|折|比率|比例|换算|一(?:单元格|格|栏|列|数|位|点|单位)|"
+    r"(?:数值|记数|账面|计量|原数|交易值|原表|原单|本期).*[0-9]|"
+    r"(?:计|算|折|抵|合|值|兑)[作份为]?(?:人民币)?[0-9零一二两三四五六七八九十百千万亿半.]+[元圆角分厘]|"
+    r"记[账帐]|列[账帐]|记为|记作|实[际際]|显示|导出|填报|收支|交易[额額]|收付[额額]|"
+    r"计入|记入|入[账帐]|计[为作]|均[以按]|(?:按|以|为|是|用|采用)[十百千万亿圆角分厘]|"
+    r"分之|百分|千分|万分|成数|(?:零|一|二|三|四|五|六|七|八|九|[0-9])成|"
+    r"原数|实数|系数|记载|一律|采[用纳]|按[照原]|全额|缩|"
+    rf"(?:^|[按以为是用计记取列额值付收支或:,]){_CURRENCY_CODE}(?![0-9A-Za-z])|"
+    rf"(?<![0-9A-Za-z]){_CURRENCY_CODE}$", re.I)
+
+
+_ORDER_TEXT = re.compile(r"[A-Za-z0-9一-鿿() ,、·—.:;_/#@+*\-]{1,128}")
+_MEASURE = re.compile(
+    r"金额|金額|余额|餘額|发生额|發生額|数额|数值|数字|数目|原值|小数|[数总]额|币别|币值|本位币|本币|币制|"
+    r"乘|除(?![去掉开]工资)|增减|缩放|减半|加倍|上调|下调|移位|进位|折合|系数|折成|取整|取值|汇总|统一|"
+    r"本笔|全单|每行|表内|各行|整份|本表|本文件|本列|此列|此表|表中|计数|表格|"
+    r"(?:按|以|为|是)(?:人民币|美元|[美欧]分|[十百千万亿]*元|[角分厘])|"
+    r"(?i:amount|balance|unit|factor|scale|ratio|percent|currency)")
+
+
+def _reference_description(tail):
+    """A receipt label or bank reference cannot assign a value to a financial field."""
+    words = re.sub(r"\s+", "", tail)
+    if _MEASURE.search(words) or not _ORDER_TEXT.fullmatch(tail):
+        return False
+    # Structured identifiers, organisation names and dated descriptions.
+    # A unit word alone or an unqualified numeric conversion is not a label.
+    if re.fullmatch(r"(?:美元|人民币|[万千百亿]元|[角分厘])", words):
+        return False
+    if re.fullmatch(r"(?:还款|本金)[+](?:利息|手续费)|[0-9]+(?:[.]\d+)?[万千百]元?[一-鿿]{0,6}(?:利息|货款|钱)"
+                    r"|[0-9]+[万千百]元?[一-鿿]{0,3}[0-9]+元[一-鿿]{1,4}[0-9]+元", words):
+        return True
+    if re.fullmatch(r"[一-鿿()、·—-]{2,64}", words):
+        # Branches, organisations, store names and short labels often
+        # contain numerals. Neither a bare unit nor a scale is a name.
+        if re.fullmatch(r"[零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億]+[元圆角分厘]?", words):
+            return False
+        return (not re.search(r"[角厘]|[十百千万亿]元|[美欧日港]元|人民币|(?:按|以|为|是)[十百千万亿分]", words)
+                or words.endswith(("公司", "银行", "支行", "分行", "利息")))
+    return bool(re.search(r"[0-9A-Za-z]", words) and re.search(r"[一-鿿]", words)
+                and not re.match(r"[0-9]+(?:[.][0-9]+)?[分角厘元万亿]", words))
+
+
+def _business_note(value, *, reference_slot=False):
+    """Recognize complete activity labels or an account notice followed by a separate reference."""
+    text = unicodedata.normalize("NFKC", value).strip()
+    inspection = _INSPECTION.fullmatch(text)
+    if inspection:
+        return unit_suspicion.pure(inspection[1])
+    if (_CASH_FEE.fullmatch(text)
+            or re.fullmatch(r"(?:理事|会员)?单位会费[0-9]+(?:[.][0-9]{2})?元", text)
+            or re.fullmatch(r"收费项目:对公人民币转账[和与及、]汇款[(][一-鿿]{1,3}汇[)]"
+                            r"-对公资金划转本行(?:同城|异地)\s+客户编号[0-9]+", text)):
+        return True
+    # 单位 denotes a corporate client in this tariff. 面额 describes
+    # the card, not a scale on either money column of the statement.
+    tariff = re.fullmatch(r"((?:结算|存款)[一-鿿]{1,6})业务手续费[(]单位[)]", text)
+    if tariff:
+        return unit_suspicion.pure(tariff[1]) and not _MEASURE.search(tariff[1])
+    if re.fullmatch(r"[一-鿿]{2}:[一-鿿]{1,5}面额[一-鿿]{1,4}卡费用备注:[一-鿿]{1,8}", text):
+        return (unit_suspicion.pure(text.replace("零钱包", "").replace("钱", ""))
+                and not _MEASURE.search(text) and not _REFERENCE_INSTRUCTION.search(text))
+    notice = _DISCLAIMER.fullmatch(text)
+    if not notice or not unit_suspicion.pure(notice[1]):
+        return False
+    # The notice concerns the account balance. The following business
+    # description can still contain its own independent scale assignment.
+    tail = notice[2].strip()
+    if not tail or _statement(tail) or _note_unit_cue(tail) or _SCALE_TAIL.search(re.sub(r"\s+", "", tail)):
+        return False
+    if re.match(r"[0-9]+(?:[.][0-9]+)?(?:元|倍|分|角|厘)", tail):
+        return False
+    compact = re.sub(r"\s+", "", tail)
+    if reference_slot and re.fullmatch(r"(?:除去|扣除)工资[0-9]+元[一-鿿]?[是为][0-9]+元", compact):
+        return True
+    # A passbook or merchant discount is a transaction label. Only
+    # the complete label qualifies, without an appended instruction.
+    if reference_slot and re.fullmatch(r"存折(?:转账|存款|取款)|商户折扣", compact):
+        return True
+    if _REFERENCE_INSTRUCTION.search(compact):
+        return False
+    # Only an entire list of alphanumeric references can explain a
+    # slash. In particular the numerator need not be a number.
+    if "/" in compact:
+        parts = compact.partition(",")
+        references = parts[2].split("/")
+        if (not parts[1] or "/" in parts[0] or not re.fullmatch(r"[一-鿿]+|[0-9]{6,16}", parts[0])
+                or not all(re.fullmatch(r"[a-zA-Z0-9]+(?:[+][0-9]+)?[一-鿿]*", part)
+                           and re.search("[a-zA-Z]", part) for part in references)):
+            return False
+    if re.search(r"[0-9]:[0-9]", compact):
+        return False
+    if "*" in compact and not re.fullmatch(
+            r"[一-鿿]+[0-9]+(?:[.][0-9]+|[万千百]|[一-鿿]+[0-9]+)[*][0-9]+[.][0-9]+", compact):
+        return False
+    if re.search(r"[一-鿿]", tail):
+        # A rate on one exchange and the name of a purchased currency
+        # describe the transaction. Neither can assign a ledger-wide unit.
+        if any(currency in compact for currency in unit_suspicion._CURRENCY_NAMES):
+            if (re.search(r"按|以|用|为|是|[:/]|[额額]|计|账|帐", compact)
+                    or not (re.search(r"[0-9]+[*][0-9]+[.][0-9]+$", compact)
+                            or "买" in compact and re.search(r"[0-9]", compact))):
+                return False
+        if re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9-]*[0-9])?(?:服务单|订单|商户参考|转账|货款)", tail):
+            return True
+        # These are document references, not statements about an amount.
+        # An amount label is only recognized as a dated transaction title
+        # ending at the label itself. No trailing operation can be attached.
+        if reference_slot and re.fullmatch(r"付?(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}日[一-鿿]{1,4}金额", tail):
+            return True
+        if reference_slot and re.fullmatch(r"[一-鿿]余额[0-9]+", tail):
+            return True
+        if re.fullmatch(r"[0-9]{6,16},[一-鿿()]{2,48}(?:银行|公司|分行|支行|中心)", tail):
+            return not _MEASURE.search(tail)
+        return bool(reference_slot and _reference_description(tail))
+    # A slash and a number on their own are ambiguous. Only accept a
+    # reference slot corroborated by a parallel bank notice in this column.
+    if not reference_slot or re.fullmatch(r"10*|[0-9]+[.][0-9]+", tail):
+        return False
+    if re.search(r"(?i)amount|balance|unit|factor|scale|rate|ratio|price|fee|percent|currency|cents?", tail):
+        return False
+    if unit_suspicion._CHAIN.fullmatch(tail):
+        # A repeated gateway reference may contain an all-zero padded ID.
+        # Every parameter still needs a distinct, non-monetary name.
+        keys = [part.partition("=")[0].casefold() for part in tail.split("@")]
+        return (len(set(keys)) == len(keys) >= 3
+                and not any(word in key for key in keys for word in unit_suspicion._CHAIN_KEY_WORDS))
+    if tail.upper() in source._ISO_CURRENCIES or tail.upper() == "RMB":
+        return False
+    return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
+
+
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     if first is None:
         return {}
+    # A verified merged heading such as 收支发生额(分) already binds
+    # its scale to the children inside that physical merge. Never apply it
+    # to the whole worksheet, nor suppress neighbouring unit declarations.
+    bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
+             if proof["version"] == 2 and proof["status"] == "verified"
+             for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
     claims = []
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
@@ -128,20 +340,27 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos == first + 1 or not row or included is not None and pos not in included:
             continue
         for col, cell in enumerate(row, 1):
-            if col in endpoint_notes.get(pos, ()):
+            if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
                 continue
             value = source._raw(cell)
             # The closed transaction-time statement has its own row consumer.
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
+            if (not claim and value.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
+                    and unit_statement_reading.active()):
+                # A printed caption can span cells, including blank parts of
+                # a merged cell. Do not concatenate transaction values.
+                adjacent = next((source._text(cell) for cell in row[col:] if source._text(cell)), "")
+                if adjacent.startswith(("(", "（", "[", "［")) and _statement(value + adjacent):
+                    claim = ("", "", "")
             if not claim and col in note_columns and _note_unit_cue(value):
                 if (separate_effects and complete_event_statement(value)
                         or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
                     continue
                 claim = ("", "", "")
             if claim and not (signed_contract and table_sign_declarations.parse(value)):
-                claims.append((pos, col, claim))
+                claims.append((pos, col, claim, value))
     if not claims:
         return {}
     boundaries = [first + 1]
@@ -150,6 +369,15 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items()
                 if field.endswith("_unit") for item in items}
     scalar_columns = {first + 1: unit_columns(initial)}
+    def record_columns(mapping):
+        return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ()) if "index" in item}
+    record_scopes = {first + 1: record_columns(initial)}
+    # R1 releases only in unmapped columns and in summary or remark columns;
+    # mapped identity, time, money and currency columns read as before.
+    def mapped_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
+                if "index" in item}
+    mapped = {first + 1: mapped_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -158,12 +386,42 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             boundaries.append(pos)
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
+            record_scopes[pos] = record_columns(candidates)
+            mapped[pos] = mapped_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
-    for pos, col, (scope, subject, unit) in claims:
+    release = unit_statement_reading.active()
+    # A repeated bank notice with a separate, named order after the
+    # slash establishes which part is a business reference. Never share
+    # the inference across regions, headings or distinct notice texts.
+    reference_slots = set()
+    if unit_statement_reading.version() >= 2:
+        required = {"交易时间", "交易金额", "交易余额", "交易币种", "收付标志", "交易流水号"}
+        bank_headers = {n for n in boundaries if required <= {source._text(cell) for cell in rows[n - 1]}}
+        for pos, col, _, value in claims:
+            region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
+            if region not in bank_headers or pos <= region or not _record_row(rows[pos - 1], record_scopes[region]):
+                continue
+            notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
+            if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
+                reference_slots.add((region, col, notice[1]))
+    for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
+        # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
+        # record row, an unmapped or summary cell whose cue the former reading
+        # no longer finds once its closed narrative phrases are removed states
+        # no unit. Everything else reads exactly as the former reading.
+        if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
+                and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
+            continue
+        if (unit_statement_reading.version() >= 2 and pos > region and col <= len(rows[region - 1])
+                and source._text(rows[region - 1][col - 1]) in {"备注", "摘要", "摘要说明"}
+                and _record_row(rows[pos - 1], record_scopes[region])):
+            notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
+            if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
+                continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
             if scalar in source._UNIT or scalar in MINOR_UNITS:
@@ -230,7 +488,8 @@ def apply(claims, header, number, row, candidates):
                                             for item in candidates.get(f, ()))]
         if subject in {"金额", "交易金额", "发生额", "交易发生额"}:
             fields = [f for f in _MOVEMENT if candidates.get(f)]
-        if not fields:
+        if not fields or (unit_statement_reading.active()
+                          and sum(len(candidates[field]) for field in fields) != 1):
             return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
         named_currency = source._CURRENCY.get(unit, unit.upper())
         if unit in MINOR_UNITS:

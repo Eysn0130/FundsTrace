@@ -8,11 +8,11 @@ their column order, as the route without the revision always did; each
 source column stays traceable and the preview shows the value the commit
 books. The revision locks the layout, not where fields go.
 
-Ruling (2026-12-04): the summary is also a duplicate and pairing input, so
-no new summary heading is read here. 备注1 and 备注2 stay outside the summary
+Ruling (2026-12-04): the summary is also a duplicate and pairing input.
+Numbered headings 备注1 and 备注2 stay outside the summary
 (their text stays in the original row) until a display-only summary is
 stored apart from the identity one (F59). 交易说明 is read as a summary by the
-table structure reading merged from main (READING_SYNONYMS).
+table structure reading, and 摘要描述 from structure reading v5 onward.
 """
 import io
 import json
@@ -76,6 +76,23 @@ def _split(first, second):
         ["SYN-OWN-01", "2031-06-04", None, "46.12", "SYN-P2", "合成用途乙", "合成附注乙", "241.19", "SYN-PEER-02", "虚构乙户"]]
 
 
+def test_literal_summary_description_is_traceable_without_taking_qualified_columns(client):
+    rows = _split("摘要描述", "摘要描述编号")
+    rows[0].extend(["摘要描述（元）", "摘要描述1", "冲正摘要描述"])
+    for row in rows[1:]:
+        row.extend(["1234", "合成排除项", "冲正"])
+    cid = _case(client, "Synthetic statement description")
+    view, job = _import(client, cid, rows, with_revision=True)
+    assert view["mapping"].get("summary") == "摘要描述"
+    assert _summaries(client, cid) == {"SYN-P1": "合成用途甲", "SYN-P2": "合成用途乙"}
+    [document] = job["result"]["table_summary"]["documents"]
+    review = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/review",
+                        params={"member_path": document["member_path"]}).raise_for_status().json()
+    assert len(review["items"]) == 2
+    for row in review["items"]:
+        assert [cell["column"] for cell in row["original"] if "summary" in cell["fields"]] == [6]
+
+
 @pytest.mark.parametrize("with_revision", [True, False])
 @pytest.mark.parametrize("rows,expected", [
     (DEBIT_CREDIT, {"2031-06-03 08:14:30": "虚构收入；演示", "2031-06-04 14:55:13": "虚构支出；演示"}),
@@ -86,14 +103,17 @@ def _split(first, second):
     # 交易说明 is a summary heading of the table structure reading (main,
     # READING_SYNONYMS), so it joins 备注 like any summary column.
     (_split("交易说明", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-], ids=["debit-credit", "summary-remark", "purpose-postscript", "remark1-remark2", "description-remark"])
+    (_split("摘要", "摘要描述"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
+], ids=["debit-credit", "summary-remark", "purpose-postscript", "remark1-remark2", "description-remark",
+        "summary-description"])
 def test_summary_columns_are_joined_in_preview_and_either_commit(client, rows, expected, with_revision):
     cid = _case(client, f"Synthetic summary columns {rows[0][5]} {with_revision}")
     view, job = _import(client, cid, rows, with_revision=with_revision)
     assert sorted(row["summary"] for row in view["preview"]) == sorted(expected.values())
     assert _summaries(client, cid) == expected
     # Each source column of a joined summary stays traceable on the record.
-    columns = [index + 1 for index, heading in enumerate(rows[0]) if heading in {"摘要", "备注", "用途", "附言", "交易说明"}]
+    columns = [index + 1 for index, heading in enumerate(rows[0])
+               if heading in {"摘要", "备注", "用途", "附言", "交易说明", "摘要描述"}]
     if with_revision and len(columns) > 1:
         [document] = job["result"]["table_summary"]["documents"]
         records = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/records",
@@ -113,6 +133,20 @@ def test_a_blank_or_repeated_summary_cell_adds_nothing(client):
     view, _ = _import(client, cid, rows, with_revision=True)
     assert _summaries(client, cid) == {"SYN-P1": "合成用途甲", "SYN-P2": "合成用途乙"}
     assert sorted(row["summary"] for row in view["preview"]) == ["合成用途乙", "合成用途甲"]
+
+
+def test_new_summary_heading_preserves_the_source_when_another_column_is_blank_or_repeats(client):
+    rows = _split("摘要", "摘要描述")
+    rows[1][5] = "   "
+    rows[2][6] = "合成用途乙"
+    cid = _case(client, "Synthetic description source cells")
+    view, job = _import(client, cid, rows, with_revision=True)
+    assert _summaries(client, cid) == {"SYN-P1": "合成附注甲", "SYN-P2": "合成用途乙"}
+    [document] = job["result"]["table_summary"]["documents"]
+    review = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/review",
+                        params={"member_path": document["member_path"]}).raise_for_status().json()
+    assert [json.loads(row["details"]["source_text_bindings"])["fields"]["summary"] for row in review["items"]] == [
+        [[6, "retained"], [7, "rule"]], [[6, "rule"], [7, "corroborating"]]]
 
 
 def test_a_ready_saved_before_the_summary_join_asks_for_a_new_preview(client):

@@ -56,3 +56,22 @@ def test_imported_refund_signed_amount_and_gaps_keep_graph_money_exact(client, m
     assert all(record["disposition"] == "unresolved" for record in records[3:])
     assert records[3]["flow_id"] == ledger[0]["id"]
     assert all(record["flow_id"] is None for record in records[4:])
+
+
+def test_graph_summary_lines_keep_a_stable_order_across_reads(client, make_case):
+    cid = make_case("Synthetic graph summary lines")
+    summaries = ["Zulu", "Bravo", "Alpha", "Bravo", "中文摘要", "002", "001", "alpha"]
+    source = table_bytes(["date", "account", "counterparty account", "direction", "amount", "currency", "memo"], [
+        [f"2026-01-{i:02} 10:00:00", "SYN-A", "SYN-B", "out", "0.01", "CNY", memo]
+        for i, memo in enumerate(summaries, 1)
+    ])
+    job = complete(client, cid, preview(client, cid, source))
+    assert job["result"]["ok"] == len(summaries)
+    rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    ids = [int(row["id"]) for row in rows]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    for _ in range(2):
+        edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+        assert edge["summaries"] == ["001", "002", "Alpha", "Bravo", "Zulu", "alpha", "中文摘要"]
+        assert edge["ids"] == sorted(ids)
+        assert edge["amount_totals"] == [{"currency": "CNY", "amount": "0.08"}]

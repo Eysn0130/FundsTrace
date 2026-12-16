@@ -20,13 +20,14 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
+from .models import DecisionReasonClasses
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
                      ImportReadyVerdict, ImportReadyVerifyRequest)
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -364,8 +365,8 @@ def _ask_columns(request, value):
     if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
         from app.services.decisions import import_queue
 
-        value["column_questions"] = import_queue.questions(request.app, value["case_id"], value["import_id"], value)
-        import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
+        count, ready = import_queue.schedule(request.app, value["case_id"], value["import_id"], value)
+        value["column_questions" if ready else "column_review_positions"] = count
     return value
 
 
@@ -589,20 +590,19 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
     from app.services.decisions import import_queue
 
     response.headers["Cache-Control"] = "no-store"
-    return {"revision": revision, "decisions": import_queue.staged(case_id, import_id, revision),
-            "pending": import_queue.pending(case_id, import_id, revision),
-            "questions": import_queue.cells(request.app, case_id, import_id, revision)}
+    return import_queue.poll(request.app, case_id, import_id, revision)
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
              operation_id="v1_apply_column_use")
-async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest, request: Request):
-    """Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them."""
+async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest | ColumnMappingReview, request: Request):
+    """Preview a manual correction or apply confirmed late suggestions on a retained source."""
     from app.services import import_column_apply
 
+    choices = body.column_decisions if isinstance(body, ColumnApplyRequest) else None
     with imports._naming_redo_preview():
         result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
-                                                body.column_decisions)
+                                                choices, body.preview_only, body.ready_revision)
     if not result["committed"]:
         _ask_columns(request, result["preview"])
     return result
@@ -646,15 +646,43 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     """Background 2+1 decisions of one case: whether models can answer, what is
     still being decided and the analysis revision to reload the graph on."""
     from app import analysis_snapshot, db
-    from app.services.decisions import queue
+    from app.services.decisions import queue, registry
 
     response.headers["Cache-Control"] = "no-store"
-    with db._lock:
-        revision = analysis_snapshot.revision(cases.require_case(case_id))
+    # Read live work first. A completion during the poll may need one more
+    # poll, but an old receipt cannot make a just-finished answer disappear.
+    state = queue.for_app(request.app).state(case_id)
+    asking = {(item["domain"], item["position"]) for item in state["pending"]}
+
+    def committed(cid):
+        revision = analysis_snapshot.revision(cid)
+        ended = [item for item in registry.ended(cid, ("pair", "trace"))
+                 if (item["domain"], item["position"]) not in asking]
+        return revision, ended
+
+    with db.read_snapshot() as private:
+        cid = cases.require_case(case_id)
+        initialize = private and not db.q_raw("select 1 from analysis_state where case_id=?", [cid])
+        if not initialize:
+            revision, ended = committed(cid)
+    if initialize:
+        # An empty or legacy case needs its first revision. Exit read
+        # admission before waiting for the writer and recheck the case.
+        with db.transaction():
+            revision, ended = committed(cases.require_case(case_id))
     runtime = getattr(request.app.state, "model_runtime", None)
     models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
     return {"analysis_revision": revision, "models": {"state": models["state"], "reason": models["reason"]},
-            **queue.for_app(request.app).state(case_id)}
+            **state, "ended": ended}
+
+
+@router.get("/decisions/reason-classes", response_model=DecisionReasonClasses,
+            operation_id="v1_decision_reason_classes")
+def decision_reason_classes():
+    """The class of every program reason code, for the yellow dots and red cells to count by."""
+    from app.services.decisions import registry
+
+    return {"classes": registry.classes()}
 
 
 @router.get("/model-trial/status", response_model=ModelTrialStatus, operation_id="v1_model_trial_status")

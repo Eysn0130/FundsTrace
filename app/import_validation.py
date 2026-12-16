@@ -257,35 +257,36 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
     return manifest
 
 
-def verify_table_write(case_id, source_id, profile, manifest, money_only=None):
+def verify_table_write(case_id, source_id, profile, manifest, reading_links=None):
     """Read every new source link, including reused flows, before committing.
 
     Ordinary tables historically deduplicate thirteen facts, excluding self
     metadata. Preserve that rule for duplicates; inserted rows and all bank
     envelope links must also preserve the supplied self metadata. A duplicate
     link of any carrier may name its flow under the other date/clock separator.
-    A row an earlier structure reading registered as the same money
-    (``money_only``: position -> money facts) is a duplicate whose money facts
-    must agree (F75).
+    An F75 link to a registered physical row must preserve the complete
+    adopted facts, including the owner and the selected flow.
     """
-    from .importer import money_facts
-    money_only = money_only or {}
+    reading_links = reading_links or {}
+    # Import transactions build the right side of the join. Keep only this
+    # source's narrow links there, including any with a missing target.
     cursor = db.con().execute(f"""
-        select s.source_row,s.disposition,{','.join('f.' + name for name in _STORED_FIELDS)}
-        from flow_sources s left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-        where s.case_id=? and s.source_id=?
-        """, [case_id, source_id])
+        select s.source_row,s.disposition,s.flow_id,{','.join('f.' + name for name in _STORED_FIELDS)}
+        from (select * from flows where case_id=?) f
+        right join (select case_id,source_row,disposition,flow_id from flow_sources
+                    where case_id=? and source_id=?) s on f.case_id=s.case_id and f.id=s.flow_id
+        """, [case_id, case_id, source_id])
     while batch := cursor.fetchmany(1024):
-        for position, disposition, *values in batch:
+        for position, disposition, flow_id, *values in batch:
             expected = manifest.pop(position, None)
             if expected is None or disposition not in {"imported", "duplicate"}:
                 raise IntegrityError("unexpected source link")
             stored = dict(zip(_STORED_FIELDS, values))
-            if position in money_only:
-                if disposition != "duplicate" or money_facts(stored) != money_only[position]:
-                    raise IntegrityError("stored facts disagree")
-                continue
             actual = _facts(stored)
+            if position in reading_links:
+                if disposition != "duplicate" or flow_id != reading_links[position] or actual != expected:
+                    raise IntegrityError("registered posting support changed")
+                continue
             if actual[0] != expected[0] and disposition == "duplicate" and actual[2] == expected[2]:
                 # A duplicate linking a flow whose transaction number is
                 # blank or another placeholder (F77): one fact otherwise.

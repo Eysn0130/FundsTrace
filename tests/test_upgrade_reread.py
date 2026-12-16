@@ -18,6 +18,7 @@ from pathlib import Path
 import threading
 import time
 
+import duckdb
 import pytest
 
 from app import table_amount_sign, table_import
@@ -35,7 +36,7 @@ BLOCKED = "升级后这个案件又有新的导入或认定，不能一键退回
 UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退回"
 
 
-def load(client, cid, text, name="statement.csv", mapping=None):
+def load(client, cid, text, name="statement.csv", mapping=None, *, mark_accounts=None):
     base = f"/api/v1/cases/{cid}"
     blob = text.encode() if isinstance(text, str) else text
     ready = client.post(base + "/imports/preview", files={"file": (name, blob)}).raise_for_status().json()
@@ -43,6 +44,8 @@ def load(client, cid, text, name="statement.csv", mapping=None):
         ready = client.post(base + f"/imports/{ready['import_id']}/preview", json={
             "mode": ready["mode"], "mapping": mapping(ready["mapping"])}).raise_for_status().json()
     submission = {"mode": ready["mode"], "mapping": ready["mapping"]}
+    if mark_accounts is not None:
+        submission["mark_accounts"] = mark_accounts
     if ready.get("layout_review"):
         submission["ready_revision"] = ready["layout_review"]["revision"]
     client.post(base + f"/imports/{ready['import_id']}/commit", json=submission).raise_for_status()
@@ -139,8 +142,11 @@ def old_case(client, database, make_case):
     return cid
 
 
+@pytest.mark.parametrize("partitioned", [False, True])
 def test_an_upgrade_rereads_the_case_and_the_previous_revision_is_inspectable_and_restorable(
-        client, database, old_case, monkeypatch):
+        client, database, old_case, monkeypatch, partitioned):
+    if partitioned:
+        monkeypatch.setattr(upgrade_reread, "_DIFF_ROWS", 1)
     cid = old_case
     before = facts(database, cid)
     references = tracked(database, cid)
@@ -200,6 +206,10 @@ def test_a_case_written_after_the_reread_cannot_be_reverted(client, database, ol
 
 
 def test_a_reread_that_changes_nothing_leaves_no_revision(client, database, make_case, monkeypatch):
+    def unnecessary_pairing():
+        pytest.fail("an unchanged reading cannot need a migration map")
+
+    monkeypatch.setattr(upgrade_reread, "_pair_flows", unnecessary_pairing)
     cid = make_case("Synthetic case without negative rows")
     load(client, cid, HEADER + "2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n")
     before = facts(database, cid)
@@ -764,8 +774,8 @@ def test_rows_the_write_holds_that_the_preview_did_not_leave_the_case_unwritten(
     before = facts(database, cid)
     real = import_posting_overlap.held_rows
 
-    def holds_at_write(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
-        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded)
+    def holds_at_write(case, plan, rows, session, snapshot, *, commit=False, excluded=(), **options):
+        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded, **options)
         if not commit:
             return found
         request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
@@ -1562,8 +1572,8 @@ def test_a_review_while_an_original_was_unreadable_waits_for_the_user_when_it_is
     cid, _, put_back = two_originals(client, database, make_case, "Synthetic case held while one original is away")
     real = import_posting_overlap.held_rows
 
-    def holds(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
-        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded)
+    def holds(case, plan, rows, session, snapshot, *, commit=False, excluded=(), **options):
+        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded, **options)
         return found | {1} if commit and excluded else found
 
     monkeypatch.setattr(import_posting_overlap, "held_rows", holds)
@@ -1914,3 +1924,332 @@ def test_generation_6_leaves_an_original_mapped_otherwise_for_review(client, dat
     assert facts(database, cid) == before
     [waiting] = status(client, cid)["needs_review"]
     assert waiting["reason"] == "reread_needs_review"
+
+
+def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receipts(client, database, make_case, monkeypatch):
+    """Synthetic earlier readers in one case. I1, I7 and R1 have independent source labels.
+    The currency rule must also re-read generation 8, even though its source labels are current."""
+    from app import identity_complement, same_ledger_repeat, unit_statement_reading
+    from test_cross_source_support import cold_reopen, funds
+    from test_default_currency import _aligned_block, _encode
+    from test_identity_complement import HEAD, R2_ROWS, lines
+    from test_note_unit_statement_form import astra_table
+    from test_same_ledger_repeat import TWICE
+    from test_table_currency_region_lifecycle import receipt
+
+    cid = make_case("Synthetic generations 6 through 8")
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    originals = {}
+    for generation, name, payload in [
+            (6, "SYN-I1.csv", lines(HEAD, *R2_ROWS)),
+            (7, "SYN-I7.csv", TWICE),
+            (7, "SYN-R1.csv", astra_table("可用余额以银行系统记录为准", "备注")),
+            (8, "SYN-FX.csv", _encode(_aligned_block(), ".csv"))]:
+        with monkeypatch.context() as old:
+            old.setattr(upgrade_reread, "REREAD_GENERATION", generation)
+            old.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
+            old.setattr(table_import, "_account_currency_row", lambda *args: False)
+            gates = dict(imports._READING_GATES)
+            if generation < 8:
+                old.setattr(unit_statement_reading, "version", lambda: 0)
+                gates.pop(unit_statement_reading.RECEIPT_KEY)
+            if generation < 7:
+                gates.pop(same_ledger_repeat.RECEIPT_KEY)
+            old.setattr(imports, "_READING_GATES", gates)
+            source = load(client, cid, payload, name)
+            originals[name] = source, receipt(client, cid, source)
+    assert originals["SYN-I1.csv"][1]["readings"]["identity_complement"] == identity_complement.POLICY
+    assert originals["SYN-I7.csv"][1]["readings"]["same_ledger_repeat"] == same_ledger_repeat.POLICY
+    assert originals["SYN-FX.csv"][1]["readings"]["unit_statement"] == unit_statement_reading.POLICY
+    assert {name for name, (_, result) in originals.items() if "unit_statement" in result["readings"]} == {"SYN-FX.csv"}
+    assert funds(client, cid) == (7, [{"currency": "CNY", "amount": "1273.08"}])
+    cold_reopen(database)
+    candidates = upgrade_reread._eligible(cid)
+    assert {entry["import_id"] for entry in candidates} == {source for source, _ in originals.values()}
+    requests = [json.loads(entry["request_json"]) for entry in candidates]
+    assert {request[imports.GENERATION_KEY] for request in requests} == {6, 7, 8}
+    for request in requests:
+        generation = request[imports.GENERATION_KEY]
+        assert request[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == 6
+        assert ("same_ledger_repeat" in request[imports.READINGS_KEY]) is (generation >= 7)
+        assert ("unit_statement" in request[imports.READINGS_KEY]) is (generation >= 8)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["generation"] == upgrade_reread.REREAD_GENERATION, current
+    [held] = current["needs_review"]
+    assert (held["source_id"], held["reason"]) == (originals["SYN-FX.csv"][0], "reread_needs_review")
+    assert (current["summary"]["added"], current["summary"]["by_currency"][0]["added_amount"]) == (2, "5.00")
+    cold_reopen(database)
+    assert funds(client, cid) == (9, [{"currency": "CNY", "amount": "1278.08"}])
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    active = database.q_raw("""select s.filename,s.parser_version,s.readings_json from import_sources s
+        join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
+    assert {entry["filename"] for entry in active} == originals.keys()
+    assert all(not upgrade_reread.read_otherwise(json.loads(row["readings_json"]), row["parser_version"]) for row in active)
+    labels = {row["filename"]: json.loads(row["readings_json"]) for row in active}
+    assert labels["SYN-I1.csv"]["identity_complement"] == identity_complement.POLICY
+    assert labels["SYN-I7.csv"]["same_ledger_repeat"] == same_ledger_repeat.POLICY
+    assert all(item["unit_statement"] == unit_statement_reading.POLICY for item in labels.values())
+    for source, result in originals.values():
+        assert receipt(client, cid, source) == result
+    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    assert reverted.status_code == 200 and reverted.json()["state"] == "reverted", reverted.text
+    assert funds(client, cid) == (7, [{"currency": "CNY", "amount": "1273.08"}])
+    for source, result in originals.values():
+        assert receipt(client, cid, source) == result
+    restored = database.q_raw("""select s.source_id,s.readings_json from import_sources s
+        join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
+    assert {item["source_id"]: json.loads(item["readings_json"]) for item in restored} == {
+        source: result["readings"] for source, result in originals.values()}
+
+
+@pytest.mark.parametrize("failure", [MemoryError, duckdb.OutOfMemoryException])
+@pytest.mark.parametrize("nested", [False, True], ids=["follow", "nested-import"])
+def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
+        client, database, old_case, monkeypatch, failure, nested):
+    cid = old_case
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    database.x("set threads=3")
+    # Trigger the intended first failure independently of the host's current load.
+    monkeypatch.setattr(database, "_engine_memory", int(16 * 1024**3 * .8))
+    monkeypatch.setattr(database.write_resources, "available_bytes", lambda: 8 * 1024**3)
+    monkeypatch.setattr(database.write_resources, "idle_cpus", lambda: 8)
+    prepare = upgrade_reread._prepare
+    owner, operation = (imports, "_bind_table_plan") if nested else (upgrade_reread, "_follow")
+    original = getattr(owner, operation)
+    prepared, threads = [], []
+
+    def observe_prepare(*args):
+        result = prepare(*args)
+        prepared.append(result[1] is not None)
+        return result
+
+    def limited(*args, **kwargs):
+        if not nested or kwargs.get("commit"):
+            threads.append(database.q_raw("select current_setting('threads') n")[0]["n"])
+            if threads[-1] > 1:
+                raise failure("synthetic memory pressure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(upgrade_reread, "_prepare", observe_prepare)
+    monkeypatch.setattr(owner, operation, limited)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    failed = status(client, cid)
+    assert failed["state"] == "failed" and "内存不足" in failed["message"]
+    assert failed["summary"] is None and facts(database, cid) == before
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
+    upgrade_reread.wait_idle(30)
+    assert status(client, cid)["state"] == "current"
+    assert prepared == [True, False] and threads == [3, 1]
+    assert database.q_raw("select current_setting('threads') n") == [{"n": 3}]
+    assert counted(client, cid) == (3, "150.00")
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert facts(database, cid) == before
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
+        client, database, make_case, monkeypatch, marked):
+    from app import event_resolution
+
+    cid = make_case("SYN replacement projections")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    if marked:
+        client.post("/api/main-accounts", json={"case_id": cid, "account": "000101"}).raise_for_status()
+    before = facts(database, cid)
+    assert counted(client, cid) == (4, "260.00")
+    upgrade(monkeypatch)
+    rebuild = event_resolution.rebuild
+    sizes = []
+
+    def record(case_id, *args, **kwargs):
+        sizes.append(database.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"])
+        return rebuild(case_id, *args, **kwargs)
+
+    monkeypatch.setattr(event_resolution, "rebuild", record)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert sizes == ([1, 0, 1, 2] if marked else [0, 1, 2])
+    assert counted(client, cid) == (6, "300.00")
+    assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid]) == [{"n": 6}]
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+    assert counted(client, cid) == (4, "260.00")
+
+
+@pytest.mark.parametrize("serial", [False, True])
+def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
+        client, database, make_case, monkeypatch, serial):
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: serial)
+    cid = make_case("SYN partial replacement")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, other_carrier(HEADER + ROWS), "SYN-carrier.csv", mark_accounts=[])
+    left_for_review(database, cid, "SYN-carrier.csv")
+    before = facts(database, cid)
+    called = []
+    original = imports._withdraw_batch
+
+    def withdraw(case_id, batch_id, **options):
+        called.append(options.get("defer_projection", False))
+        return original(case_id, batch_id, **options)
+
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert called == [True, True]
+    owned = attribution(database, cid)
+    assert all(len(row["importing"]) == 1 for row in owned)
+    assert sorted(row["importing"][0] for row in owned if row["links"] == 2) == [
+        "SYN-carrier.csv:2", "SYN-carrier.csv:4"]
+    assert counted(client, cid) == (6, "300.00")
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+
+
+def test_saved_settlement_pair_keeps_the_intermediate_recheck(database, make_case, monkeypatch):
+    from app.services import trial_pair_decision
+
+    cid = make_case("SYN prior settlement")
+    database.x("insert into resolved_events(case_id,event_id,evidence_json) values (?,?,?)",
+               [cid, "SYN-old", json.dumps({"policy": trial_pair_decision.POLICY})])
+    calls = []
+
+    def withdraw(case_id, batch_id, *, defer_projection=False):
+        calls.append((case_id, batch_id, defer_projection))
+
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    with database.transaction():
+        upgrade_reread._withdraw_originals(cid, [11, 12])
+    assert calls == [(cid, 11, False), (cid, 12, False)]
+
+
+@pytest.mark.parametrize("fail_final", [False, True])
+def test_serial_replacement_projects_final_events_inside_transaction(
+        client, database, make_case, monkeypatch, fail_final):
+    from app import event_resolution, evidence_resolution
+
+    cid = make_case("SYN atomic final projection")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    before = facts(database, cid)
+    old_count = counted(client, cid)
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    rebuild, resolve = event_resolution.rebuild, evidence_resolution.rebuild
+    projections, identities = [], []
+
+    def remember(case_id):
+        assert case_id == cid
+        count = database.q_raw("select count(*) n from batches where case_id=?", [cid])[0]["n"]
+        summary = resolve(case_id)
+        identities.append((count, summary))
+        return summary
+
+    def project(case_id, **kwargs):
+        projections.append((case_id, kwargs, database.q_raw(
+            "select count(*) n from batches where case_id=?", [cid])[0]["n"]))
+        result = rebuild(case_id, **kwargs)
+        if fail_final:
+            raise RuntimeError("SYN final projection rejected")
+        return result
+
+    monkeypatch.setattr(evidence_resolution, "rebuild", remember)
+    monkeypatch.setattr(event_resolution, "rebuild", project)
+    upgrade_reread.run_pending()
+    assert projections == [(cid, {"force_full": True}, 2)]
+    # The transient empty case has neither a reader nor a receipt.
+    # Each replacement must still resolve the state of its own batch.
+    assert [n for n, _ in identities] == [1, 2]
+    if fail_final:
+        assert status(client, cid)["state"] == "failed"
+        assert facts(database, cid) == before
+        assert counted(client, cid) == old_count
+        return
+    assert status(client, cid)["state"] == "current"
+    assert counted(client, cid) == (6, "300.00")
+    sessions = json.loads(upgrade_reread._row(cid)["summary_json"])["sessions"]
+    for session, (_, expected) in zip(sessions, identities, strict=True):
+        receipt = database.q_raw("select result_json from import_sessions where import_id=?", [session])[0]
+        assert json.loads(receipt["result_json"])["resolution"] == expected
+    monkeypatch.setattr(event_resolution, "rebuild", rebuild)
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert facts(database, cid) == before
+
+
+def test_serial_replacement_keeps_unreplaced_reciprocal_bank_evidence(
+        client, database, make_case, monkeypatch):
+    from app import bank_posting_pairs, evidence_resolution
+    from test_native31_projection import numeric_bank_entries, scoped_pair
+
+    cid = make_case("SYN retained reciprocal postings")
+    load(client, cid, scoped_pair(numeric_bank_entries()), "SYN-role.zip", mark_accounts=[])
+    left_for_review(database, cid, "SYN-role.zip")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    old = facts(database, cid)
+    assert counted(client, cid) == (7, "299.41")
+    pair, = bank_posting_pairs.source_role_pairs(cid)
+    assert pair["own_accounts"] == {"SYN-A", "SYN-B"}
+    proof, = database.q_raw("select evidence_json from resolved_events where case_id=?", [cid])
+    assert {s["difference"] for s in json.loads(proof["evidence_json"])["sides"]} == {"-37.41", "37.41"}
+
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    with database._lock:
+        database._con.close()
+        database._con = None
+    assert counted(client, cid) == (9, "339.41")
+    assert bank_posting_pairs.source_role_pairs(cid) == [pair]
+    assert database.q_raw("select evidence_json from resolved_events where case_id=?", [cid]) == [proof]
+    sessions = json.loads(upgrade_reread._row(cid)["summary_json"])["sessions"]
+    assert len(sessions) == 2
+    receipt, = database.q_raw("select result_json from import_sessions where import_id=?", [sessions[-1]])
+    assert json.loads(receipt["result_json"])["resolution"] == evidence_resolution.summary(cid)
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert counted(client, cid) == (7, "299.41")
+    assert facts(database, cid) == old
+    assert database.q_raw("select evidence_json from resolved_events where case_id=?", [cid]) == [proof]
+
+
+def test_failed_serial_append_creates_no_mapping_in_the_retained_revision(
+        client, database, make_case, monkeypatch):
+    from app import event_resolution
+
+    cid = make_case("SYN retained snapshot")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    missing = []
+    for i in (1, 2):
+        token = load(client, cid, LATER.replace("000505", f"00060{i}"), f"SYN-later-{i}.csv", mark_accounts=[])
+        original = imports._path(token, ".csv")
+        away = original.with_name(original.name + ".moved")
+        original.rename(away)
+        missing.append((original, away))
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    assert start(monkeypatch)["reread"] == 1
+    revision = upgrade_reread._row(cid)
+    folder = Path(revision["snapshot_dir"])
+    mappings = set(folder.glob("mapping-*.parquet"))
+    assert folder / revision["mapping_file"] in mappings
+    for original, away in missing:
+        away.rename(original)
+    before = facts(database, cid)
+    rebuild = event_resolution.rebuild
+    reached = []
+
+    def fail_on_last(case_id, **kwargs):
+        if database.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"] == 3:
+            reached.append(case_id)
+            raise RuntimeError("SYN failed appended projection")
+        return rebuild(case_id, **kwargs)
+
+    monkeypatch.setattr(event_resolution, "rebuild", fail_on_last)
+    start(monkeypatch)
+    assert reached == [cid]
+    assert facts(database, cid) == before
+    assert set(folder.glob("mapping-*.parquet")) == mappings
+    assert upgrade_reread._row(cid)["mapping_file"] == revision["mapping_file"]

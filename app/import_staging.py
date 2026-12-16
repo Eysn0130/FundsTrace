@@ -200,6 +200,8 @@ def json_default(value):
 # engine/cache beside the application's DuckDB connection.
 PLAN_CHUNK = 128
 PLAN_CHUNK_BYTES = 2 * 1024 * 1024
+# Only a small set of case-dependent edits may keep SQLite before-images in memory.
+PREVIEW_EDIT_LIMIT = 8192
 
 
 def _wire(value):
@@ -413,6 +415,7 @@ class PlanStore:
         self._ends = {}
         self._namespace = 0
         self._working_store = None
+        self._preview_left = None
         self._member_details = {}
         self._member_details_sizes = {}
         self._details_version = 0
@@ -468,6 +471,54 @@ class PlanStore:
             _limit_pages(self._con, limit)
             scratch.plan_limit_changed = True
 
+    @contextmanager
+    def preview_holds(self, plan, stats, hold_key):
+        """Discard only the preview's posting holds, after its response has detached.
+
+        Prior history changes stay in the file and fail the original seal. The
+        rollback journal is memory-only. Avoid spilling modified pages: even
+        SQLite's unused page bytes are part of the file digest.
+        """
+        self.flush()
+        self._con.commit()
+        if self._con.execute("pragma journal_mode=memory").fetchone()[0] != "memory":
+            yield
+            return
+        self._con.execute("pragma cache_spill=off")
+        self._preview_left = PREVIEW_EDIT_LIMIT, MEMORY_PAYLOAD_BYTES
+        before, counts, original_stats = plan.copy(), self._counts.copy(), stats.copy()
+        yield
+        self.flush()
+        if self._preview_left is not None and plan.get(hold_key):
+            self._con.rollback()
+            # No decoded case-bound record or live alias may supply a cached read.
+            self._live = weakref.WeakValueDictionary()
+            self._cache.clear()
+            self._sizes.clear()
+            self._read_bytes = 0
+            self._counts = counts
+            plan.clear()
+            plan.update(before)
+            stats.clear()
+            stats.update(original_stats)
+        self._finish_preview()
+
+    def _finish_preview(self):
+        if self._preview_left is not None:
+            self._preview_left = None
+            self._con.commit()
+            self._con.execute("pragma cache_spill=on")
+            self._con.execute("pragma journal_mode=off")
+
+    def _preview_edit(self, count, size):
+        if self._preview_left is not None:
+            remaining, budget = self._preview_left
+            if count > remaining or size > budget:
+                # Keep the normal bound preview; the changed plan cannot pass the seal.
+                self._finish_preview()
+            else:
+                self._preview_left = remaining - count, budget - size
+
     def set_member_details(self, values):
         """Present member-constant notes without rewriting every source record.
 
@@ -513,7 +564,7 @@ class PlanStore:
         owner = weakref.ref(self)
         def ensure():
             store = owner()
-            if store is None:
+            if store is None or store._live.get(identity) is not result_ref():
                 raise ValueError("staged import plan is closed")
             store._check()
         def changed():
@@ -594,6 +645,7 @@ class PlanStore:
     def flush(self):
         self._check()
         if self._bindings:
+            self._finish_preview()
             self._prepare_write()
             self._con.executemany("update items set binding=? where kind=? and position=?",
                 ((value, kind, position) for (kind, position), value in self._bindings.items()))
@@ -611,6 +663,8 @@ class PlanStore:
             values.append((payload, item.get("member_path", ""), item.get("disposition", ""),
                            item.get("record_no", item.get("_source_row", position)),
                            item._staged_details_version, kind, position))
+        if self._preview_left is not None:
+            self._preview_edit(len(values), max(self._dirty_bytes, sum(len(row[0]) for row in values)))
         self._con.executemany("update items set payload=?,member=?,disposition=?,number=?,details_version=?,binding=null where kind=? and position=?", values)
         self.write_batches += 1
         for item in self._dirty.values():
@@ -653,6 +707,7 @@ class PlanStore:
 class StagedSequence(Sequence):
     def __init__(self, store, kind):
         self.store, self.kind = store, kind
+        self._last_record = -1
 
     def __len__(self):
         self.store._check()
@@ -681,6 +736,7 @@ class StagedSequence(Sequence):
             raise IndexError(index)
         store = self.store
         if self.kind == "records":
+            previous, self._last_record = self._last_record, index
             identity = self.kind, index + 1
             if identity in store._dirty:
                 return store._dirty[identity]
@@ -688,11 +744,17 @@ class StagedSequence(Sequence):
                 return store._cache[identity]
             store.flush()
             store.read_queries += 1
-            start = index // PLAN_CHUNK * PLAN_CHUNK + 1
+            # Collision partners can alternate between distant members.
+            # Prefetch a page for local scans, just the requested row on a jump.
+            if abs(index - previous) > PLAN_CHUNK:
+                start, stop = index + 1, index + 2
+            else:
+                start = index // PLAN_CHUNK * PLAN_CHUNK + 1
+                stop = start + PLAN_CHUNK
             result = None
             for position, payload, version, binding in store._con.execute(
                     "select position,payload,details_version,binding from items where kind=? and position>=? and position<? order by position",
-                    (self.kind, start, start + PLAN_CHUNK)):
+                    (self.kind, start, stop)):
                 item = store._track(self.kind, position, payload, version, binding)
                 if position == index + 1:
                     result = item
@@ -794,6 +856,7 @@ class StagedSequence(Sequence):
 
     def extend(self, values):
         store = self.store
+        store._finish_preview()
         store.flush()
         position = store._ends.get(self.kind, 0)
         pending, size = [], 0
@@ -826,6 +889,7 @@ class StagedSequence(Sequence):
 
     def clear(self):
         store = self.store
+        store._finish_preview()
         store.flush()
         store._con.execute("delete from items where kind=?", (self.kind,))
         store._counts[self.kind] = 0
@@ -836,6 +900,14 @@ class StagedSequence(Sequence):
     def remove_numbers(self, numbers):
         store = self.store
         store.flush()
+        if store._preview_left is not None:
+            if self.kind != "rows" or not isinstance(numbers, set) or len(numbers) > store._preview_left[0]:
+                store._finish_preview()
+            else:
+                count, size = store._con.execute("""select count(*),coalesce(sum(length(payload)),0)
+                    from items where kind='rows' and number in (select value from json_each(?))""",
+                    (json.dumps(list(numbers)),)).fetchone()
+                store._preview_edit(count, size)
         store._con.executemany("delete from items where kind=? and number=?", ((self.kind, number) for number in numbers))
         store._counts[self.kind] = store._con.execute("select count(*) from items where kind=?", (self.kind,)).fetchone()[0]
         store._cache.clear()
@@ -844,6 +916,7 @@ class StagedSequence(Sequence):
 
     def remove_positions(self, positions):
         store = self.store
+        store._finish_preview()
         store.flush()
         store._con.executemany("delete from items where kind=? and position=?", ((self.kind, position) for position in positions))
         store._counts[self.kind] = store._con.execute("select count(*) from items where kind=?", (self.kind,)).fetchone()[0]

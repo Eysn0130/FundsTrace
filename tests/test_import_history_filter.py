@@ -265,3 +265,66 @@ def test_later_failed_envelope_rolls_back_all_business_rows(client, database, ma
     job = complete(client, cid, view)
     assert calls == [1, 1] and job['stage'] == 'error'
     assert snapshot() == before
+
+
+@pytest.mark.parametrize('materialized', [False, True])
+def test_directory_writer_indexes_only_same_member_bytes(client, database, make_case, monkeypatch, materialized):
+    from app import evidence_resolution
+    from test_folder_evidence import accepted as directory, archive, table, transaction
+
+    cid = make_case('Synthetic bounded occurrence history')
+    first = table('transaction', [transaction()])
+    second = table('transaction', [transaction(**{'交易流水号': 'SYN-OTHER', '交易金额': '87.65'})])
+    original, indexed = importer.commit_rows, []
+    key = evidence_resolution.occurrence_key
+
+    def write(filename, mode, rows, *args, **options):
+        assert options['provenance']['parser_version'] in evidence_resolution.OCCURRENCE_PROFILES
+        observed = []
+        indexed.append(observed)
+
+        def occurrence(digest, position):
+            observed.append(digest)
+            return key(digest, position)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(evidence_resolution, 'occurrence_key', occurrence)
+            return original(filename, mode, list(rows) if materialized else rows, *args, **options)
+
+    monkeypatch.setattr(importer, 'commit_rows', write)
+    _, base = directory(client, cid, [('a.csv', first)], scope_bank=None)
+    _, added = directory(client, cid, [('b.csv', second)], scope_bank=None)
+    # A wrapper path is not part of the occurrence key.
+    view, repeat = directory(client, cid, [('outer.zip', archive([('a.csv', first)]))], scope_bank=None)
+    assert (base['ok'], added['ok'], repeat['ok'], repeat['rows_dup']) == (1, 1, 0, 1)
+    links = database.q_raw('select source_id,flow_id from flow_sources where case_id=?', [cid])
+    ids = {row['source_id']: row['flow_id'] for row in links}
+    assert len(links) == 3 and ids[view['import_id']] == ids[base['source_id']] != ids[added['source_id']]
+    assert indexed == [[], [], [hashlib.sha256(first).hexdigest()]]
+
+
+def test_disjoint_bytes_skip_physical_history_but_still_compare_payments(client, database, make_case, monkeypatch):
+    from app.services import imports
+
+    cid = make_case('Synthetic distinct originals')
+    other = make_case('Synthetic unrelated case')
+    original = data('one')
+    changed = original.replace(b'\r\n', b'\n')
+    assert changed != original
+    for case, payload in [(cid, original), (other, changed)]:
+        assert complete(client, case, preview(client, case, payload))['result']['ok'] == 1
+
+    calls = []
+    check = imports._bind_stored_cancellation_history
+
+    def observe(*args, **kwargs):
+        calls.append(args[0])
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(imports, '_bind_stored_cancellation_history', observe)
+    for expected in ([], [cid, cid]):
+        job = complete(client, cid, preview(client, cid, changed))
+        assert job['stage'] == 'done', job
+        assert (job['result']['ok'], job['result']['rows_dup']) == (0, 1)
+        assert calls == expected
+    assert database.q_raw('select count(*) n from flows where case_id=?', [cid]) == [{'n': 1}]

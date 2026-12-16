@@ -178,3 +178,52 @@ def test_a_model_failure_reaches_the_caller():
 
     with pytest.raises(ProviderError):
         import_columns.answer(models, import_columns.material("self_account", _columns()))
+
+
+def test_column_question_keeps_original_values_positions_and_the_single_target():
+    columns = [
+        Column(1, "交易金额", ("10.0500", "", None), "amount"),
+        Column(2, " 原\n列 ", (" 00001 ", None, ""), None),
+        Column(3, " 原\n列 ", ("0" * 60, "  ", "17"), None),
+    ]
+
+    def ask(number, rows=(8, 10, 13)):
+        return import_columns.column_material(number, columns, ("direction", "counter_account"),
+                                              header_row=7, sample_rows=rows)
+
+    packet = ask(2)
+    assert '已定 R7C1表头="交易金额" 样值 R8C1="10.0500" R10C1="" R13C1=null' in packet.text
+    assert '待判 R7C2表头=" 原\\n列 " 样值 R8C2=" 00001 " R10C2=null R13C2=""' in packet.text
+    assert 'R8C3="' + "0" * 60 + '" R10C3="  "' in packet.text
+    assert packet.column == 2 and packet.open_columns == {2, 3}
+    assert set(packet.options) == {"direction", "counter_account", "NEW", "NONE"}
+    assert ask(1) == "column_already_decided"
+    assert ask(3).sha256 != packet.sha256 != ask(2, (8, 9, 13)).sha256
+    with pytest.raises(ValueError):
+        ask(2, (8, 9))
+    with pytest.raises(ValueError):
+        ask(2, (7, 9, 11))
+    provider = Models({"d1-2b": Choice("counter_account", 0.81), "d3-nano": Choice("counter_account", 0.98)})
+    decision = import_columns.answer(provider, packet)
+    assert decision.payload == {"field": "counter_account", "column": 2}
+    assert [call[0] for call in provider.calls] == ["d1-2b", "d3-nano"]
+    assert all(call[1:] == (packet.text, packet.question, packet.options) for call in provider.calls)
+    assert decision.first["d1-2b"].confidence == 0.81 and decision.first["d3-nano"].confidence == 0.98
+
+
+def test_a_wide_source_can_drop_context_but_never_a_target_or_part_of_a_value():
+    columns = [Column(n, f"原列{n}", ("合成" * 70, f"原文{n}", None), None) for n in range(1, 56)]
+
+    def ask(n):
+        return import_columns.column_material(n, columns, ("direction",), header_row=4, sample_rows=[5, 6, 7])
+
+    for n in (1, 35, 55):
+        asked = ask(n)
+        assert 1 <= asked.counts["columns_sent"] < asked.counts["columns_total"] == 55
+        assert asked.counts["columns_omitted"] == 55 - asked.counts["columns_sent"]
+        assert f'待判 R4C{n}表头="原列{n}" 样值 R5C{n}="' + "合成" * 70 + '"' in asked.text
+        assert f'R6C{n}="原文{n}"' in asked.text
+        assert len(asked.text + asked.question) + sum(len(k + v) for k, v in asked.options.items()) <= 6700
+    columns[-1] = Column(55, "过长", ("单" * 7000, "", None), None)
+    assert ask(55) == OVER_BUDGET
+    assert "过长" not in ask(54).text

@@ -14,24 +14,24 @@ from ... import db
 
 
 DOMAINS = ("import", "pair", "trace")
-OUTCOMES = ("adopted", "undecided", "over_budget", "failed", "not_enabled", "stale")
+OUTCOMES = ("adopted", "suggested", "undecided", "over_budget", "failed", "not_enabled", "stale")
 # An outcome the queue does not send again for the same binding even when the
 # user asks; a failed or disabled attempt is retried on the user's next trigger.
-SETTLED = frozenset({"adopted", "undecided", "over_budget"})
+SETTLED = frozenset({"adopted", "suggested", "undecided", "over_budget"})
 # Reasons the base records; a domain adds its own with register_reasons.
 _REASONS = {
     "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
-    "model_not_enabled", "model_error", "decision_error", "runtime_failed", "review_isolation_unavailable",
+    "model_not_enabled", "model_error", "model_timeout", "model_interrupted", "decision_error", "runtime_failed",
+    "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
-    "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured",
+    "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
 }
 # A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
 # settle it, or it has no unique answer) and unfinished (models unavailable, out of
 # time or budget, or not yet investigated to the end). Every reason is unfinished
-# unless its domain registers it otherwise: while the review's investigation is not
-# on the product path, two first answers that disagree or abstain were not
-# investigated to the end.
+# unless its domain registers it otherwise. Disagreement or
+# abstention alone never proves that no original can settle the question.
 CLASSES = ("improvable", "undecidable", "unfinished")
 _CLASS: dict[str, str] = dict.fromkeys(_REASONS, "unfinished")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -68,8 +68,9 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt needs a registered domain and a coded position")
     if type(binding_sha256) is not str or not _DIGEST.fullmatch(binding_sha256):
         raise ValueError("model attempt binding must be a digest")
-    if outcome not in OUTCOMES or (outcome == "adopted") != (reason is None):
-        raise ValueError("model attempt needs an outcome, with a reason unless adopted")
+    if (outcome not in OUTCOMES or (outcome in ("adopted", "suggested")) != (reason is None)
+            or outcome == "suggested" and domain != "import"):
+        raise ValueError("model attempt needs a reason unless adopted or staged for confirmation")
     if reason is not None and reason not in _REASONS:
         raise ValueError("model attempt reason must be a registered code")
     if gate_passed is not None and type(gate_passed) is not bool:
@@ -114,8 +115,69 @@ def terminal(case_id, domain, position, binding_sha256):
     if not rows:
         return None
     [row] = rows
+    # Older card attempts classified an unfinished review as a settled answer.
+    # Interpret just those failures on lookup, without rewriting the old receipt.
+    if row["outcome"] == "undecided" and row["reason"] in {"investigation_timeout", "investigation_unserved"}:
+        row["outcome"] = "failed"
     row["counts"] = json.loads(row.pop("counts_json"))
     return row
+
+
+# Where a same-pair group or a trace step is asked (the same-pair and trace
+# lines' locator v0): a group by its member key, a step by its canvas, anchor
+# record and direction. A key changes with its members or canvas; a client
+# matches the keys the graph gives now and ignores any other.
+def pair_position(group_key):
+    return f"group:{group_key}"
+
+
+def trace_position(canvas_id, anchor_id, direction):
+    if direction not in ("target", "source"):
+        raise ValueError("a trace step goes to a target or comes from a source")
+    return f"step:{int(canvas_id)}:{int(anchor_id)}:{direction}"
+
+
+# The program's own pending codes of the same-pair and trace rules, by class
+# (same-pair and trace lines, v0 of 2026-12-11): until their 2+1 answers, a
+# group or step the review could still settle is unfinished; a missing rule or
+# tool is improvable; evidence that contradicts itself or money already mixed
+# is undecidable.
+_PAIR_TRACE = {
+    "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable"},
+    "undecidable": {"event_conflict", "window_empty", "original_refuted"},
+    "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
+                   "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",
+                   "names_another", "text_points_elsewhere", "joint_payment", "reversal",
+                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
+                   "destination_withdrawn", "judgment_record_gone"},
+}
+
+
+def _loaded():
+    # The domains register their reasons when loaded.
+    from . import import_queue, investigate  # noqa: F401
+
+
+def classes():
+    """Every reason the domains register, with its class."""
+    _loaded()
+    return dict(sorted(_CLASS.items()))
+
+
+def ended(case_id, domains):
+    """The latest ending without an adopted answer of each position of these domains,
+    with its reason and class; positions since asked again are not ended."""
+    _loaded()
+    domains = list(domains)
+    rows = db.q_raw(f"""select domain, position, outcome, reason from model_attempts
+                        where case_id=? and domain in ({",".join("?" * len(domains))})
+                        order by recorded_at, rowid""", [int(case_id), *domains])
+    latest_rows = {(row["domain"], row["position"]): row for row in rows}
+    # A stale question was not answered at all: it is asked again, not ended. A
+    # stored reason this program no longer knows (renamed since) counts as unfinished.
+    return [{"domain": domain, "position": position, "reason": row["reason"],
+             "reason_class": _CLASS.get(row["reason"], "unfinished")}
+            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "suggested", "stale")]
 
 
 def latest(case_id, domain, positions):
@@ -142,3 +204,7 @@ def delete_case(con, case_id):
     """Inside the case deletion transaction."""
     con.execute("delete from model_attempts where case_id=?", [int(case_id)])
     con.execute("delete from import_column_decisions where case_id=?", [int(case_id)])
+
+
+for _kind, _codes in _PAIR_TRACE.items():
+    register_reasons(_codes, kind=_kind)

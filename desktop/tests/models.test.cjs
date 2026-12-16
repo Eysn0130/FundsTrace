@@ -113,12 +113,13 @@ test('the shipped manifest lists ModelScope first, then hf-mirror and Hugging Fa
   assert.deepEqual(models.loadManifest().files.map(file => [file.id, file.name, file.bytes, file.sha256]), [
     ['d1-2b', 'd1-2B-Q4_K_M.gguf', 1099629888, 'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b'],
     ['d3-nano', 'vllm-d3-nano-Q8_0.gguf', 2552358496, 'a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9'],
-    ['qwen35-4b', 'Qwen3.5-4B-Q4_K_M.gguf', 3032091584, '217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'],
+    ['qwen35-9b', 'Qwen3.5-9B-Q4_K_M.gguf', 5680522464, '03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8'],
   ]);
   for (const file of raw.files) {
     // A new source is added only after its own measurement.
     assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror', 'huggingface']);
-    assert.deepEqual(file.sources.map(source => source.check), ['E0 v3', 'E0 v3', 'Range 2026-12-02']);
+    const checks = file.id === 'qwen35-9b' ? Array(3).fill('Range 2026-12-15') : ['E0 v3', 'E0 v3', 'Range 2026-12-02'];
+    assert.deepEqual(file.sources.map(source => source.check), checks);
     assert.deepEqual(file.sources.map(source => new URL(source.url).host), ['modelscope.cn', 'hf-mirror.com', 'huggingface.co']);
     assert.equal(new URL(file.sources[2].url).pathname, new URL(file.sources[1].url).pathname, 'Hugging Face uses the hf-mirror revision');
     for (const source of file.sources) {

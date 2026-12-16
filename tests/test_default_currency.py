@@ -838,7 +838,7 @@ def test_a_preview_saved_under_interpretation_4_asks_for_a_new_preview(client, d
     with database.transaction():
         [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         persisted = json.loads(saved["request_json"])
-        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 6
+        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 7
         persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] = 4
         database.x("update import_sessions set request_json=? where import_id=?",
                    [json.dumps(persisted), view["import_id"]])
@@ -962,3 +962,80 @@ def test_a_horizontal_account_block_reads_the_value_under_its_currency_heading(c
         assert [(row["reason_code"], row["details"].get("currency_basis")) for row in rows] == [
             ("transaction_valid", basis)]
         assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("block_head,block_row", [
+    # 开户日期 falls in the table's time column and 余额 in its amount column.
+    (["开户日期", "账号", "户名", "币种", "余额"], ["2020-01-01", "SYN-BOOK-2", "SYN 户", "美元", "1000.00"]),
+    (["开户日期", "账号", "户名", "账户币种", "余额"], ["2020-01-01 09:00:00", "SYN-BOOK-2", "SYN 户", "USD", "1000.00"]),
+])
+def test_an_account_block_aligned_with_time_and_amount_columns_withholds_cny(client, make_case, suffix,
+                                                                              block_head, block_row):
+    # The block row reads a time and money in the ledger's columns, but the
+    # parser does not accept it as a transaction: its currency still applies.
+    cid = make_case("Synthetic aligned account block")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    rows = [LEDGER_HEAD.split(","), first, [], block_head, block_row, LEDGER_HEAD.split(","), second]
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
+
+
+def _aligned_block(currency="USD", currency_column=False):
+    headings = LEDGER_HEAD.split(",")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    if currency_column:
+        headings.append("交易币种")
+        first.append("CNY")
+        second.append("CNY")
+    return [headings, first, [], ["开户日期", "账号", "户名", "账户币种", "余额"],
+            ["2020-01-01 09:00:00", "SYN-BOOK-2", "SYN 户", currency, "1000.00"], headings, second]
+
+
+@pytest.mark.parametrize("currency,explicit,expected", [
+    ("人民币", False, 2), ("USD", True, 2), ("HKD", False, 0), ("港幣", False, 0),
+    ("840", False, 0), ("未载明", False, 0),
+])
+def test_an_aligned_block_only_withholds_an_unproved_default(client, make_case, currency, explicit, expected):
+    cid = make_case("Synthetic CNY and foreign controls")
+    source = register(client, cid, ("SYN-L.csv", _encode(_aligned_block(currency, explicit), ".csv")))
+    assert [source["rows"][n]["reason_code"] for n in (2, 7)] == [
+        "transaction_valid" if expected else "invalid_currency"] * 2
+    assert funds(client, cid) == ((2, [{"currency": "CNY", "amount": "3.08"}]) if expected else (0, []))
+
+
+def test_a_foreign_summary_on_a_held_transaction_does_not_withhold_other_rows(client, make_case):
+    cid = make_case("Synthetic held remark")
+    rows = [[*LEDGER_HEAD.split(","), "摘要"],
+            [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "货款"],
+            ["2026-01-03 10:00:00", "SYN-BOOK", "SYN-C", "不明", "2.05", "", "USD"]]
+    source = register(client, cid, ("SYN-L.csv", _encode(rows, ".csv")))
+    assert source["rows"][3]["disposition"] == "unresolved"
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
+
+
+def test_a_ready_under_currency_6_cannot_commit_an_aligned_foreign_block(client, database, make_case, monkeypatch):
+    from app import table_import
+    from app.services import imports
+    from test_feedback_import_api import complete
+    cid = make_case("Synthetic currency 6 aligned block")
+    with monkeypatch.context() as former:
+        former.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
+        former.setattr(table_import, "_account_currency_row", lambda *args: False)
+        ready = _upload(client, cid, _encode(_aligned_block(), ".csv"))
+    assert ready["stats"]["ok"] == 2
+    base = f"/api/v1/cases/{cid}/imports/{ready['import_id']}"
+    body = {"mode": ready["mode"], "mapping": ready["mapping"], "mark_accounts": []}
+    if evidence := ready.get("ready_evidence") or ready.get("layout_review"):
+        body["ready_revision"] = evidence["revision"]
+    blocked = client.post(base + "/commit", json=body)
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "preview_changed"
+    assert funds(client, cid)[0] == 0
+    current = client.post(base + "/preview", json={"mode": ready["mode"], "mapping": ready["mapping"]})
+    assert current.status_code == 200, current.text
+    job = complete(client, cid, current.json())
+    assert job["stage"] == "done" and job["result"]["ok"] == 0, job
+    assert funds(client, cid)[0] == 0

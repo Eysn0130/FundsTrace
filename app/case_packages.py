@@ -153,6 +153,14 @@ def _require_export_budget(within_limit, detail):
 def export_package(case_id):
     # The lock spans every table and photo read, so writers cannot split the snapshot.
     with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.transaction() as con:
+        def relation(query, *, params):
+            # An execute() result (e.g. the previous Parquet row count)
+            # must be exhausted before switching to DuckDB 2's relation API.
+            # Keep the same transaction and its snapshot across all tables.
+            if hasattr(con, "complete"):
+                con.complete()
+            return con.sql(query, params=params)
+
         case_name = require_case(case_id)["name"]
         has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
         buf = io.BytesIO()
@@ -162,6 +170,14 @@ def export_package(case_id):
                   and parser_version in ({cancellation_supported}) limit 1""", [case_id, *cancellation_profiles]).fetchone())
         has_table_records = bool(con.execute("""select 1 from import_sources where case_id=?
                   and row_kind='table_record' limit 1""", [case_id]).fetchone())
+        revised_records = []
+        if has_table_records:
+            from .services import legacy_posting_support
+            from .services.cases import ServiceError
+            try:
+                revised_records = legacy_posting_support.export_records(case_id)
+            except (ServiceError, ValueError, KeyError, TypeError) as exc:
+                raise HTTPException(409, "早期重复导入的来源与流水不一致，无法核实原件，请核对后再导出。") from exc
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
@@ -280,10 +296,10 @@ def export_package(case_id):
                 path = Path(tmp) / f"{table}.parquet"
                 if table in TRACE_PKG_COLS:
                     columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
-                    con.sql("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
+                    relation("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
                             params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path))
                 elif table == "mirror_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
+                    relation("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[decisions, case_id, decisions]).write_parquet(str(path))
@@ -294,12 +310,12 @@ def export_package(case_id):
                     # with that record's current sources.
                     from app import mirror_pairs
                     members = mirror_pairs.decision_members(case_id, decisions)
-                    con.sql("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
+                    relation("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
                             unnest(?::varchar[]) side, unnest(?::varchar[]) source_id, unnest(?::bigint[]) source_row,
                             unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""",
                             params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path))
                 elif table == "same_side_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, policy, created_at_utc,
+                    relation("""select decision_id, seq, verdict, actor, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
                             coalesce(scope, 'pair') as scope
                         from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
@@ -307,17 +323,23 @@ def export_package(case_id):
                 elif table == "same_side_decision_members":
                     # The flow each side named is kept for the record only, and
                     # only while it is a flow of this case.
-                    con.sql("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
+                    relation("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
                             m.source_row, case when f.id is null then 0 else m.flow_id end flow_id
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, same_side]).write_parquet(str(path))
+                elif table == "import_records" and revised_records:
+                    relation(f"""select {cols.replace('details_json', 'coalesce(p.corrected,r.details_json) as details_json')}
+                        from import_records r left join (select unnest(?::varchar[]) sid,
+                             unnest(?::bigint[]) n, unnest(?::varchar[]) corrected) p
+                          on p.sid=r.source_id and p.n=r.record_no where r.case_id=?""",
+                        params=[*map(list, zip(*revised_records)), case_id]).write_parquet(str(path))
                 elif table in ("source_number_cells", "source_number_unnamed_cells"):
-                    con.sql(f"select {cols} from source_number_cells where case_id = ? and "
+                    relation(f"select {cols} from source_number_cells where case_id = ? and "
                             + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),
                             params=[case_id]).write_parquet(str(path))
                 else:
-                    con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
+                    relation(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
                 rows += _parquet_row_count(con, path)
                 _require_export_budget(rows <= MAX_PACKAGE_ROWS, "Parquet 总行数超出处理范围")
                 write_member(path, path.name)
@@ -1087,6 +1109,26 @@ def _table_journals(check, paths):
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    standalone_auxiliary, standalone_roles = {}, {}
+    if table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE in source_profiles.values():
+        for source_id, filename, digest, mode, mapping, sheet in check.execute(
+                "select source_id,filename,sha256,mode,mapping_json,sheet from import_sources where parser_version=?",
+                [table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE]).fetchall():
+            if mode != "B" or sheet or json.loads(mapping) or Path(filename).suffix.lower() not in ("", ".csv"):
+                _invalid("独立辅助资料不能声明资金映射或其他载体")
+            standalone_auxiliary[source_id] = digest
+    if table_import.SHORT_TAB_PREFIX_PROFILE in source_profiles.values():
+        # Row 1 is the sole header. The final physical record is row_count+1;
+        # neither it nor the two empty metadata columns can supply a number.
+        for number_table in {"source_number_cells", "source_number_unnamed_cells"} & paths.keys():
+            if check.execute(f"""select c.source_id from {number_table} c
+                    join import_sources s on s.source_id=c.source_id
+                    join import_members m on m.source_id=c.source_id and m.member_path=c.member_path
+                    where s.parser_version=? group by c.source_id
+                    having bool_or(c.header_row<>1 or c.source_row>m.row_count or c.column_index>c.header_width-2)
+                        or min(c.header_width)<>max(c.header_width) limit 1""",
+                    [table_import.SHORT_TAB_PREFIX_PROFILE]).fetchone():
+                _invalid("末行缺格 TAB 的编号原格超出已核表区")
     # The cell reading version each table source records (readings layer):
     # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
     cell_readings = {}
@@ -1176,6 +1218,11 @@ def _table_journals(check, paths):
             if role == "table":
                 tiered_members[source_id, path] = _TieredJournal(
                     digest, allow_groups=source_profiles[source_id] == table_tiered_headers.GROUPED_PROFILE)
+        if source_id in standalone_auxiliary and (
+                path != "table.csv" or role != "auxiliary" or digest != standalone_auxiliary[source_id]
+                or size != source_size or not 0 < size <= table_import.MAX_BYTES
+                or encoding not in ("utf-8-sig", "gb18030", "utf-16") or not 1 <= count < table_import.MAX_RECORDS):
+            _invalid("独立辅助资料成员与登记原件不符")
         if source_id in csv_tail_geometry and (
                 path != "table.csv" or role != "table" or digest != csv_tail_geometry[source_id]
                 or encoding not in ("utf-8-sig", "gb18030", "utf-16")
@@ -1347,6 +1394,16 @@ def _table_journals(check, paths):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            if source_profiles[source_id] == table_import.SHORT_TAB_PREFIX_PROFILE:
+                # One header, then every physical record. No other member,
+                # substitution of the final record or financial link for it.
+                last = number == row_count
+                if (len(by_source[source_id]) != 1 or source_row != number + 1 or not isinstance(details, dict)
+                        or details.get("sheet") != "" or details.get("source_row") != str(source_row)
+                        or last != (reason == table_import.CSV_TAIL_INCOMPLETE_REASON)
+                        or last and (details.get("validation_issues") != reason or source_ledger.FIELD in details
+                                     or "source_field_evidence" in details or "source_time_evidence" in details)):
+                    _invalid("末行缺格 TAB 的原行位置或待核范围不符")
             if pdf_observed:
                 reference = source_id, path
                 rows_seen = pdf_observations.setdefault(reference, [])
@@ -1367,6 +1424,14 @@ def _table_journals(check, paths):
                 rows_seen.append((reason, {field: value for field, value in details.items() if field not in family_fields}))
                 continue
             detail_fields = table_import.DETAILS_FIELDS
+            if source_id in standalone_auxiliary:
+                reported = details.get("source_role") if isinstance(details, dict) else None
+                if (not isinstance(reported, str) or reported not in table_import.STANDALONE_SOURCE_ROLES
+                        or standalone_roles.setdefault(source_id, reported) != reported
+                        or source_row != number + 1 or flow_id is not None or linked_disposition is not None
+                        or (disposition, reason) not in {("auxiliary", "auxiliary_table"),
+                                                       ("unresolved", "column_count_mismatch")}):
+                    _invalid("独立辅助资料的来源角色、原行或处置不一致")
             if source_profiles[source_id] == table_import.CSV_PAIRED_MARKER_HEADER_PROFILE:
                 from . import reported_headers
 
@@ -2263,9 +2328,7 @@ def _validate_package(content, directory):
         _invalid(f"ZIP 或元数据损坏（{type(exc).__name__}）")
 
     try:
-        with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB",
-                                   "temp_directory": str(directory / "validation-spill"),
-                                   "max_temp_directory_size": "2GiB"}) as check:
+        with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB", "temp_directory": ""}) as check:
             rows = sum(_parquet_row_count(check, path) for path in paths.values())
             if rows > MAX_PACKAGE_ROWS:
                 _invalid("Parquet 总行数超出处理范围")
@@ -2285,7 +2348,23 @@ def _validate_package(content, directory):
                         if check.execute(f"select 1 from read_parquet(?) where {field} is null or not regexp_full_match(cast({field} as varchar),'[0-9]+') limit 1", [str(path)]).fetchone():
                             _invalid(f"{table} 整数字段无效")
                 casts = ",".join(f"cast(\"{c}\" as {_TYPES.get(c, 'varchar')}) as \"{c}\"" for c in cols)
-                check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
+                if table == "flows" and meta["format"] != 7:
+                    for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
+                        casts += f",cast(null as {_TYPES.get(field, 'varchar')}) as {field}"
+                if table == "canvases":
+                    # Snapshots are rewritten after validation. Other members are immutable.
+                    check.execute(f"create table canvases as select {casts} from read_parquet(?)", [str(path)])
+                else:
+                    # Stream the typed member into the private canonical file once. Validate
+                    # and restore exactly those bytes, without retaining all journals in RAM.
+                    normalized = directory / f"validated-{table}.parquet"
+                    if hasattr(check, "complete"):
+                        check.complete()
+                    member = check.sql(f"select {casts} from read_parquet(?)", params=[str(path)])
+                    # A default row group of wide journal strings can exceed the whole budget.
+                    member.write_parquet(str(normalized), row_group_size=2048)
+                    check.read_parquet(str(normalized)).create_view(table)
+                    paths[table] = normalized
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
                     from .importer import valid_readings
                     for (value,) in check.execute(
@@ -2297,9 +2376,6 @@ def _validate_package(content, directory):
                         if not valid_readings(readings):
                             _invalid("来源读法版本无效")
                 if table == "flows":
-                    if meta["format"] != 7:
-                        for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
-                            check.execute(f"alter table flows add column {field} {_TYPES.get(field, 'varchar')}")
                     from . import import_validation
                     for row in _query_package_rows(check, "select * from flows where trade_time_utc is not null or trade_time_original is not null or trade_time_offset is not null"):
                         try:
@@ -2523,6 +2599,12 @@ def _validate_package(content, directory):
                                                         and (parser_version not in table_import.STANDALONE_XLS_PROFILES or suffix == ".xls")
                                                         and (suffix in (".xlsx", ".xls")) == bool(sheet))
                                                     or suffixless_text))
+                        if parser_version == table_import.SHORT_TAB_PREFIX_PROFILE:
+                            source_format_valid = (source_format_valid and mode == "B" and sheet == ""
+                                                   and (suffix in (".csv", ".tsv", ".txt") or suffixless_text)
+                                                   and isinstance(mapping, dict)
+                                                   and {"amount", "currency", "direction", "self_account", "counter_account"}
+                                                   <= mapping.keys())
                         if parser_version == table_import.CSV_TAIL_SOURCE_PROFILE:
                             source_format_valid = (source_format_valid and mode == "B" and not mapping and not sheet
                                                    and (suffix == ".csv" or suffixless_text))
@@ -2644,11 +2726,12 @@ def _validate_package(content, directory):
                     referenced.add(name)
             if referenced != set(photos):
                 _invalid("照片文件与账号照片记录不一致")
-            # Import only the checked values; no later parse can bypass validation.
-            for table in paths:
-                path = directory / f"validated-{table}.parquet"
-                check.table(table).write_parquet(str(path))
-                paths[table] = path
+            if "canvases" in paths:
+                path = directory / "validated-canvases.parquet"
+                check.table("canvases").write_parquet(str(path))
+                paths["canvases"] = path
+    except duckdb.OutOfMemoryException:
+        _invalid("校验内存不足，未写入案件")
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
     return meta["name"].strip(), paths, photos, material_groups

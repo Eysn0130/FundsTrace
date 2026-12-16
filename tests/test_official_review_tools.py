@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Event, Thread
 
 import pytest
 
@@ -106,6 +107,7 @@ def test_tools_ride_beside_the_source_pages_in_one_listing():
     receipt = provider.official_review_receipt
     assert receipt["witness"]["page"] == "P17" and [call["target"] for call in receipt["tool_calls"]] == [{"target": "G1"}]
     assert receipt["tool_count"] == 2
+    assert provider.last_review_tool_progress == (1, 1)
 
 
 @pytest.mark.parametrize("name,target", [(GROUP, "G9"), ("other_tool", "G1")])
@@ -115,6 +117,38 @@ def test_a_tool_or_target_the_review_did_not_lend_closes_it(name, target):
 
     assert (answer, ran) == (None, [])
     assert provider.last_review_stage == ("review_unavailable" if name == GROUP else "native_stream_rejected")
+    assert provider.last_review_tool_progress == (0, 0)
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_failed_followup_counts_only_completed_work_and_next_review_starts_clean(monkeypatch, sent):
+    from app.services import official_review_gateway as gateway
+
+    class FailedFollowup(gateway.HTTPConnection):
+        def request(self, method, path, body, headers):
+            self.followup = json.loads(body)["messages"][-1]["role"] == "tool"
+            if self.followup and not sent:
+                raise OSError("synthetic failure before sending")
+            return super().request(method, path, body, headers)
+
+        def getresponse(self):
+            response = super().getresponse()
+            if self.followup:
+                response.close()
+                raise TimeoutError
+            return response
+
+    monkeypatch.setattr(gateway, "HTTPConnection", FailedFollowup)
+    tool, ran = _tool()
+    replies = [calls(GROUP, "G1")] + [gate.says(gate.ANSWER)] * (1 + int(sent))
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, gate.Host(gate.Session.review), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,))
+        assert ran == ["G1"] and len(seen) == 1 + int(sent)
+        assert provider.official_review_receipt is None and provider.last_review_tool_progress == (1, int(sent))
+        assert provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,)) == gate.ANSWER
+        assert provider.official_review_receipt["tool_count"] == 0 and provider.last_review_tool_progress == (0, 0)
 
 
 def test_the_last_call_the_budget_allows_withdraws_the_tools_and_constrains_the_answer():
@@ -174,6 +208,7 @@ def test_a_tool_result_too_large_for_the_model_is_refused_not_cut():
     answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
 
     assert (answer, provider.last_review_stage) == (None, "witness_over_budget")
+    assert provider.last_review_tool_progress == (1, 0)
 
 
 def test_two_tools_keep_their_order_and_each_its_own_targets():
@@ -352,3 +387,178 @@ def test_a_summary_may_use_tuples_and_the_result_a_list_pair():
     assert answer == gate.ANSWER
     assert provider.official_review_receipt["tool_calls"][0]["summary"] == {"cited": [["table.csv", 2, 3]],
                                                                             "numbers": [1, 2]}
+
+
+def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
+    # The pinned host requests 256 as always. Only the local gate authorizes
+    # thinking; neither the host nor the next model turn gets that stream.
+    tool, ran = _tool()
+    private = "SYN-private-thinking"
+    thought = gate._stream(gate._chunk({"reasoning_content": private}))
+    received = []
+
+    def host_script(session):
+        send = session.send
+
+        def observe(path, *args, **kwargs):
+            status, body = send(path, *args, **kwargs)
+            if path == "/v1/chat/completions":
+                received.append(body)
+            return status, body
+
+        session.send = observe
+        return session.review()
+
+    replies = [thought + calls(GROUP, "G1"), thought + calls(GROUP, "G2", "call_2"),
+               thought + gate.says(gate.ANSWER)]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(host_script, context_window=8192), wire.CHAT)
+        result = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
+                                             tools=(tool,), thinking=True, tool_budget=2)
+    assert result == gate.ANSWER and ran == ["G1", "G2"]
+    assert len(seen) == len(received) == 3
+    assert all(private.encode() not in data for data in received + seen.raw)
+    receipt = provider.official_review_receipt
+    assert private not in repr(receipt)
+    assert receipt["tool_count"] == 2 and receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {
+        "enable_thinking": True}
+    assert all(turn["chat_template_kwargs"] == {"enable_thinking": True} for turn in seen)
+    assert "tools" not in seen[-1]
+    budgets = [turn["max_tokens"] for turn in seen]
+    assert budgets == [turn["max_tokens"] for turn in receipt["native_turns"]]
+    assert 8192 > budgets[0] > budgets[1] > budgets[2] > 256
+    for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
+        assert sent["reasoning_budget_tokens"] == sent["max_tokens"] - 256
+        assert recorded["reasoning_budget_tokens"] == sent["reasoning_budget_tokens"]
+        assert "reasoning_budget_tokens" in recorded["added_fields"]
+
+
+@pytest.mark.parametrize("reasoning", [True, {"content": "not text"}, ["bad"]])
+def test_malformed_reasoning_never_becomes_an_answer(reasoning):
+    bad = gate._stream(gate._chunk({"reasoning_content": reasoning})) + gate.says(gate.ANSWER)
+    answer, provider, _ = _review([bad], (), window=8192, thinking=True)
+    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert provider.official_review_receipt is None
+
+
+def agent_review(runtime, replies, prompt, offers, read, fresh, binding, **kwargs):
+    """Play one product investigation through the real loopback MCP gateway."""
+    assert kwargs["tools"] and kwargs["thinking"] is False
+    assert binding and not offers and read is None
+    fresh()
+    host = gate.Host(lambda session: session.review(prompt=prompt), prompt=prompt, context_window=8192)
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host, wire.CHAT)
+        answer = provider.review_counterparty(prompt, offers, read, fresh, binding, **kwargs)
+        runtime.official_review_receipt = provider.official_review_receipt
+        runtime.turns = seen
+        return answer
+
+
+def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
+    active = True
+
+    def check():
+        if not active:
+            raise models.ProviderError("review source revoked")
+
+    def revoke(_arguments):
+        nonlocal active
+        active = False
+        return "SYN-after-revocation", {"rows": 3}
+
+    tool, _ = _tool(run=revoke)
+    replies = [calls(GROUP, "G1"), gate.says(gate.ANSWER)]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(gate.PROMPT, {}, None, check, None, tools=(tool,), thinking=True)
+    assert len(seen) == len(seen.tokenized) == 1
+    assert "SYN-after-revocation" not in repr(seen.tokenized)
+    assert provider.official_review_receipt is None
+
+
+def test_interrupted_host_does_not_wait_for_or_forward_an_unfinished_tool():
+    started, release, finished = Event(), Event(), Event()
+    statuses, clients = [], []
+
+    def slow_tool(_arguments):
+        started.set()
+        release.wait(4)
+        finished.set()
+        return "SYN-late-evidence", {"rows": 3}
+
+    def stop_during_tool(session):
+        _, _, call = session.ask([gate.USER], session.connect())
+        client = Thread(target=lambda: statuses.append(session.call_tool(call)[0]), daemon=True)
+        clients.append(client)
+        client.start()
+        assert started.wait(2)
+        raise host.ReviewEnded("review_interrupted")
+
+    tool, _ = _tool(run=slow_tool)
+    with gate._model([calls(GROUP, "G1")]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(stop_during_tool, context_window=8192), wire.CHAT)
+        try:
+            with pytest.raises(host.ReviewEnded):
+                provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,))
+            assert not finished.is_set()
+        finally:
+            release.set()
+            for client in clients:
+                client.join(5)
+        assert statuses == [409] and len(seen.tokenized) == len(seen) == 1
+        assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
+        assert provider.last_review_tool_progress == (0, 0)
+
+
+def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypatch):
+    from app.services import official_review_gateway as gateway
+
+    # This clock value exposes rounding when a full allowance is added
+    # to the short deadline before subtracting the original allowance.
+    start = 707.998920273
+    monkeypatch.setattr(models, "monotonic", lambda: start)
+    provider = OfficialReviewProvider({}, gate.Host(None), wire.CHAT)
+    monkeypatch.setattr(provider, "_review", lambda *args, **kwargs: provider.deadline)
+    call = lambda thinking: provider.review_counterparty(gate.PROMPT, {}, None, None, None, thinking=thinking)
+    short = call(False)
+    assert short == start + models._SECONDS
+    monkeypatch.setattr(gateway, "monotonic", lambda: short - 1)
+    assert call(True) == start + wire.THINKING_SECONDS
+    assert call(True) == start + wire.THINKING_SECONDS
+    provider.deadline = short - 0.5
+    assert call(True) == short - 0.5
+    provider.deadline = short
+    monkeypatch.setattr(gateway, "monotonic", lambda: short)
+    assert call(True) == short
+
+
+def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thinking_wire():
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        initial = provider.deadline
+        provider.begin_decision()
+        deadline = provider.deadline
+        assert deadline == initial + (wire.THINKING_SECONDS - models._SECONDS)
+        provider.begin_decision()
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
+                                              tools=(tool,), thinking=False, tool_budget=1)
+        assert answer == gate.ANSWER and ran == ["G1"] and provider.deadline == deadline
+    receipt = provider.official_review_receipt
+    assert receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert len(seen) == 2
+    for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
+        assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
+        assert "reasoning_budget_tokens" not in sent and "reasoning_budget_tokens" not in recorded
+        assert 8192 > sent["max_tokens"] == recorded["max_tokens"] > 256
+    assert seen[1]["max_tokens"] < seen[0]["max_tokens"]
+    expired = OfficialReviewProvider({}, gate.Host(gate.Session.review), wire.CHAT)
+    expired.deadline = 0
+    expired.begin_decision()
+    assert expired.deadline == 0 and not expired.decision

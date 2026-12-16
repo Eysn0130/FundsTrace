@@ -41,6 +41,7 @@
       try {
         const state = options.getState?.() || {};
         return { loading: !!state.loading, busy: !!state.busy, hasNodes: !!state.hasNodes,
+          minZoom: finite(state.minZoom) && state.minZoom > 0 ? state.minZoom : minimumZoom,
           zoom: finite(state.zoom) && state.zoom > 0 ? state.zoom : null, status: state.status || 'empty' };
       } catch (_) {
         return { loading: true, busy: true, hasNodes: false, zoom: null, status: 'empty' };
@@ -171,7 +172,9 @@
       syncing = true;
       try {
         const previousExpanded = expanded, previousLayout = layout;
-        layout = measureLayout();
+        // A geometry gesture only changes the busy state. ResizeObserver,
+        // workspace resize and explicit navigation still measure the live host.
+        if (!settings.controlsOnly || !snapshot) layout = measureLayout();
         const layoutChanged = previousLayout.key !== layout.key;
         const focusInPanel = panel?.contains(doc?.activeElement), focusInMap = popover?.contains(doc?.activeElement);
         expanded = preferredExpanded && layout.canExpand;
@@ -186,7 +189,7 @@
         const state = read(), working = state.loading || state.busy;
         const available = !working && state.hasNodes && layout.panelVisible;
         const hasCurrentZoom = state.hasNodes && !state.loading && state.zoom !== null;
-        const percent = hasCurrentZoom ? `${Math.round(state.zoom * 100)}%` : '—';
+        const percent = hasCurrentZoom ? `${state.zoom < .02 ? Number((state.zoom * 100).toFixed(2)) : Math.round(state.zoom * 100)}%` : '—';
         const hint = working ? '正在更新画布…' : !state.hasNodes ? '当前范围暂无节点'
           : state.status === 'outside' ? '视窗已移出图形' : '拖动视窗定位 · 方向键平移';
         renderExpanded();
@@ -195,7 +198,7 @@
           value.setAttribute('aria-label', label);
           value.setAttribute('title', label);
         }
-        disabled(zoomOut, !available || state.zoom === null || state.zoom <= minimumZoom);
+        disabled(zoomOut, !available || state.zoom === null || state.zoom <= state.minZoom);
         disabled(zoomIn, !available || state.zoom === null || state.zoom >= maximumZoom);
         disabled(value, !available || state.zoom === null);
         disabled(fit, !available);
@@ -249,7 +252,7 @@
       if (!state?.available) return false;
       if (kind === 'zoom') {
         if (state.zoom === null || direction === 'in' && state.zoom >= maximumZoom
-          || direction === 'out' && state.zoom <= minimumZoom) return false;
+          || direction === 'out' && state.zoom <= state.minZoom) return false;
         const result = options.onZoom?.(direction);
         sync();
         return result;

@@ -1,0 +1,62 @@
+"""Unit statements inside record rows (R1; unit-statement-reading-v2).
+
+A transaction's ordinary remark can be released only when both narrative
+readings rule out a scale. An explicit conversion, a caption, or a reference
+to multiple rows requires a supported unit, column and scope.
+
+A prepared session records the version of this reading in its readings
+(services.imports._READING_GATES under ``RECEIPT_KEY``; ``SESSION_KEY`` is
+the stand-alone key the gate also accepts). A ready session prepared before
+it whose rows it now reads otherwise is asked for a new preview
+(``REPREVIEW``), and every committed table source read by it records it under
+``RECEIPT_KEY`` (importer.SOURCE_READINGS, through table_import.source_readings).
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+LEGACY_POLICY = "unit-statement-reading-v1"
+POLICY = "unit-statement-reading-v2"
+SESSION_KEY = "_unit_statement_reading"
+RECEIPT_KEY = "unit_statement"
+VERSION = 2
+REPREVIEW = "unit_statement_repreview"
+REPREVIEW_MESSAGE = "表内备注等格子里计量说明的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
+LABEL = "表内计量说明的读法"
+# Set on a parsed plan: whether the parse read by this reading (its receipt).
+PLAN_FLAG = "_unit_statement_read"
+
+_VERSION = ContextVar("unit_statement_reading_version", default=VERSION)
+
+
+def saved(value):
+    """Only a registered session version can select a newer reading."""
+    return value if type(value) is int and value in (1, VERSION) else 0
+
+
+def version():
+    return _VERSION.get()
+
+
+def readings_of(plan):
+    """The receipt of a parsed plan read by this reading."""
+    recorded = plan.get(PLAN_FLAG)
+    if not recorded:
+        return {}
+    return {RECEIPT_KEY: POLICY if recorded == VERSION else LEGACY_POLICY}
+
+
+@contextmanager
+def reading(enabled):
+    """Apply this reading to the parse run inside the block (off: the former reading); None keeps the current one."""
+    if enabled is None:
+        yield
+        return
+    token = _VERSION.set(VERSION if enabled is True else saved(enabled))
+    try:
+        yield
+    finally:
+        _VERSION.reset(token)
+
+
+def active():
+    return bool(version())

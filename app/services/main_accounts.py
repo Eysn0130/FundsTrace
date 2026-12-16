@@ -113,16 +113,19 @@ def _endpoint_columns(batch_id, case_id, sides):
 
 
 _CASE_ACCOUNTS_SQL = """
-    with account_rows as (
+    with ledger as materialized (
+        select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name
+        from effective_visible_flows where case_id=?
+    ), account_rows as (
         select trim(payer_account) as account, trim(coalesce(payer_name, '')) as name
-        from effective_visible_flows where case_id=? and payer_account is not null
+        from ledger where payer_account is not null
         union all
         select trim(payee_account), trim(coalesce(payee_name, ''))
-        from effective_visible_flows where case_id=? and payee_account is not null
+        from ledger where payee_account is not null
         union all
         select trim(f.self_account), trim(coalesce(f.self_name, ''))
-        from effective_visible_flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        where f.case_id=? and coalesce(f.self_account,'')<>''
+        from ledger f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        where coalesce(f.self_account,'')<>''
     ), accounts as (
         select account, max(name) as name from account_rows where account<>'' group by account
     )
@@ -176,7 +179,7 @@ def main_account_candidates(case_id: int, q: str = "", exact: bool = False, page
             where """ + criterion + """
         )
     """
-    params = [case_id, case_id, case_id, case_id, *search_params]
+    params = [case_id, case_id, *search_params]
     total = db.q(matching + "select count(*) total from matching", params)[0]["total"]
     items = db.q(matching + "select * from matching order by account limit ? offset ?",
                  [*params, page_size, (page - 1) * page_size])
@@ -221,7 +224,7 @@ def mark_main_account(case_id: int, account: str, name: str = ""):
     if not acct:
         raise ServiceError(400, "invalid_account", "账号不能为空")
     existing_account = db.q(_CASE_ACCOUNTS_SQL + "select name from accounts where account=?",
-                            [case_id, case_id, case_id, acct])
+                            [case_id, acct])
     existing_mark = db.q("select name from effective_main_accounts where case_id=? and account=?", [case_id, acct])
     if not existing_account and not existing_mark:
         raise ServiceError(404, "account_not_found", "账号不存在或不属于当前案件")

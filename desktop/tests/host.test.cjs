@@ -351,9 +351,9 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = os.totalmem(), updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {}, runtimeUnpack, recovery = false } = {}) {
   const app = new EventEmitter();
-  const state = { windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
+  const state = { startupTimes: [], windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
   const nativeTheme = new EventEmitter(); nativeTheme.shouldUseDarkColors = false;
   const screen = new EventEmitter();
@@ -488,7 +488,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     clearTimer(timer) { if (timer) timer.cleared = true; },
     Menu: { buildFromTemplate: template => ({ template, popup: options => state.menuPopups.push({ template, options }) }),
       setApplicationMenu: menu => { state.applicationMenu = menu; state.applicationMenus.push(menu); } },
-    dialog: { showErrorBox: (_title, message) => state.errors.push(message), showMessageBox: async () => ({ response: restartResponse }) } };
+    dialog: { showErrorBox: (_title, message) => state.errors.push(message), showMessageBox: async () => ({ response: await restartResponse }) } };
   state.ipcHandlers = new Map();
   electron.ipcMain.handle = (name, handler) => { state.ipcHandlers.set(name, handler); if (name === 'funds-trace:updates') state.updateRequest = handler; };
   const policy = { ...require('../host-policy.cjs'), launchConfig: input => input };
@@ -497,6 +497,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
   const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
   vm.runInNewContext(source, { require: name => {
     if (name === 'electron') return electron;
+    if (name === 'node:os') return { ...os, totalmem: () => totalMemory };
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
@@ -515,7 +516,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     }
     if (name === './startup.cjs') {
       const startup = require('../startup.cjs');
-      return { createStartup: (win, options) => startup.createStartup(win, options, electron),
+      return { agentStartup: startup.agentStartup, createStartup: (win, options) => startup.createStartup(win, options, electron),
         waitForWorkbench: (win, url, dependencies = {}) => startup.waitForWorkbench(win, url, { ...electron, ...dependencies }) };
     }
     if (name === './preferences.cjs') return { ...require('../preferences.cjs'), preferenceStore: () => ({
@@ -530,14 +531,54 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     } };
     if (name === './runtime-unpack.cjs' && runtimeUnpack) return { runtimeUnpack };
     return require(name);
-  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
+  }, clearInterval, setInterval, setImmediate, clearTimeout, __dirname: path.resolve(__dirname, '..'),
+    // The VM has no installed adapter. Complete the two-second failure
+    // notice in the next turn so updater and model checks see the reveal.
+    setTimeout: (callback, delay, ...args) => app.isPackaged && delay === 2000
+      ? setImmediate(callback, ...args) : setTimeout(callback, delay, ...args),
+    console: { ...console, info: (tag, value) => { if (tag === '[startup]') state.startupTimes.push(JSON.parse(value)); } },
+    process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : []), ...(recovery ? ['--no-agent'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
 
+test('only the first window on the 16 GB tier receives optional startup work, with numeric timing only', async () => {
+  for (const gb of [8, 13, 14, 16]) {
+    const harness = mainHarness({ totalMemory: gb * 1024 ** 3 });
+    await harness.flush();
+    harness.ready.resolve({ origin, token: 'synthetic-never-log' });
+    await harness.flush();
+    const [primary] = harness.state.windows;
+    const opts = win => win.businessView.options.webPreferences.additionalArguments;
+    assert.equal(opts(primary).includes('--fundstrace-startup-prewarm'), gb >= 14);
+    assert.ok(!opts(primary).includes('--fundstrace-agent-preview'), 'no change to the Agent opt-in');
+    primary.businessView.popup({ url: origin + '/analysis?case_id=1' });
+    await harness.flush();
+    const secondary = harness.state.windows[1];
+    assert.ok(!opts(secondary).includes('--fundstrace-startup-prewarm'));
+    assert.deepEqual(harness.state.startupTimes, ['backend-ready', 'workbench-ready', 'entered']
+      .map(phase => ({phase, sinceLaunchMs:1234})));
+    secondary.close(); primary.close(); await harness.flush();
+  }
+});
+
+test('the normal installed entry starts the Agent without a command-line opt-in', async () => {
+  const calls = [];
+  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+    runtimeUnpack: () => ({
+      start: role => calls.push(role),
+      state: () => ({ harness: { state: 'preparing', done: 0, total: 1 } }),
+      close: () => calls.push('close'),
+    }) });
+  await harness.flush();
+  assert.deepEqual(calls, ['harness']);
+  harness.app.quit(); await harness.flush();
+  assert.deepEqual(calls, ['harness', 'close']);
+});
+
 test('the Harness unpacking: older trees are cleared with the panel off, and quitting stops it before anything else', async () => {
   const calls = [];
-  // An installed build (the updater stub makes the harness packaged), Agent panel off by default.
-  const harness = mainHarness({ updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
+  // An installed build started with the explicit recovery flag.
+  const harness = mainHarness({ recovery: true, updater: Object.assign(new EventEmitter(), { checkForUpdates: async () => null }),
     stopBackend: async () => { calls.push('backend-stop'); return true; },
     runtimeUnpack: options => { calls.push('created'); assert.equal(typeof options.localAppData, 'string');
       return { clean: async () => { calls.push('clean'); }, close: () => { calls.push('close'); },
@@ -1321,4 +1362,35 @@ test('outside Windows the model directory stays under the FundsTrace user data f
   h.ready.resolve({ origin, token: 'SYNTHETIC-MAIN-ONLY' }); await h.flush();
   assert.equal(h.state.modelOptions.directory, path.join(os.tmpdir(), 'FundsTrace synthetic user', 'models'));
   h.app.quit(); await h.flush();
+});
+
+test('revoking the cached release while confirmation is open never authorizes exit or installation', async () => {
+  const dialog = deferred(), updater = new EventEmitter(), installed = [];
+  const file = { url: 'https://download.analytix.top/releases/fundstrace/windows/0.1.8/FundsTrace-0.1.8-windows-x64-unsigned.exe',
+    sha512: Buffer.alloc(64, 1).toString('base64'), size: 160000000 };
+  updater.checkForUpdates = async () => ({ updateInfo: { product: 'com.eysn.fundstrace', version: '0.1.8', files: [file] } });
+  updater.downloadUpdate = async () => ['main-owned-cache-file'];
+  updater.quitAndInstall = () => installed.push(true);
+  const harness = mainHarness({ updater, restartResponse: dialog.promise });
+  await harness.flush();
+  harness.ready.resolve({ origin: 'http://127.0.0.1:55123', token: 'synthetic-only-token' });
+  await harness.flush();
+  const sender = harness.state.windows[0].businessView.webContents;
+  const action = name => harness.state.updateRequest({ sender, senderFrame: sender.mainFrame }, name);
+  assert.equal((await action('download')).phase, 'ready');
+  const attempt = action('install');
+  await harness.flush();
+  assert.equal((await action('state')).phase, 'confirming');
+  updater.emit('error', new Error('synthetic update failure'));
+  dialog.resolve(1);
+  assert.equal((await attempt).phase, 'error');
+  await harness.flush();
+  assert.equal(harness.state.backendStops, 0);
+  assert.equal(harness.state.quitCount, 0);
+  assert.deepEqual(installed, []);
+  harness.app.quit();
+  await harness.flush();
+  assert.equal(harness.state.backendStops, 1);
+  assert.equal(harness.state.quitCount, 1);
+  assert.deepEqual(installed, []);
 });

@@ -288,7 +288,8 @@ def _input_rows(case_id):
             rows.close()
 
 
-def _inputs(case_id):
+def _inputs(case_id, *, role_pairs_only=False):
+    from . import table_import
     from .table_cancellation_links import ordinary_csv_member
     # Do not carry the full source-details payload through link joins/sorting.
     # Select the original source/member scope before extracting its contracts.
@@ -310,7 +311,10 @@ def _inputs(case_id):
                 labels[value] = value
         return value
 
-    references, unlocated, direct_members = set(), set(), set()
+    # Role resolution consumes only proved pairs. Reuse the reference index
+    # to record whether both directions are possible before reading live IDs.
+    references = {} if role_pairs_only else set()
+    unlocated, direct_members = set(), set()
     with _input_rows(case_id) as raw:
         for fetched in raw:
             contract = validate(fetched["pair_evidence"]) if fetched["pair_evidence"] is not None else None
@@ -328,7 +332,15 @@ def _inputs(case_id):
             bank = (contract["source_counterparty_bank"] if authority else shared_label(_identifier(
                 evidence["row"]["payee_bank" if evidence["direction"] == "out" else "payer_bank"])) if evidence else "")
             if authority and reference:
-                references.add(reference)
+                if not role_pairs_only:
+                    references.add(reference)
+                elif (fetched["parser_version"] in table_import.NATIVE31_PROFILES and bank.isascii() and bank.isdigit()
+                      and fetched["flow_id"] is not None and evidence and evidence["kind"] == "financial"):
+                    # Financial snapshots have exactly the two validated directions.
+                    # Share these tags even for a million distinct one-way references.
+                    direction = directions[evidence["direction"]]
+                    if references.setdefault(reference, direction) != direction:
+                        references[reference] = "both"
             if fetched["disposition"] == "unresolved" and evidence is None:
                 unlocated.add((fetched["source_id"], fetched["member_path"]))
             if evidence is not None:
@@ -368,6 +380,18 @@ def _inputs(case_id):
             rows.append(row)
             del fetched
     del member_metadata, shared_label, labels
+    if role_pairs_only:
+        # Every record above has been validated. A role proof can only use
+        # books of rows sharing a possible two-sided reference. Keep *all*
+        # their entries (including other references as balance witnesses),
+        # every competitor and the full member-level uncertainty flags.
+        references = {ref for ref, direction in references.items() if direction == "both"}
+        if not references:
+            return [], {}, unlocated
+        scopes = {source_ledger._scope(row) for row in rows
+                  if row["_candidate"][1] in references and row["evidence"] is not None}
+        rows = [row for row in rows if row["_candidate"][1] in references
+                or row["evidence"] is not None and source_ledger._scope(row) in scopes]
     # Preserve source order without sorting the wide evidence inside DuckDB.
     rows.sort(key=lambda row: (row["source_id"], row["member_path"], row["source_row"]))
     if not references:
@@ -417,6 +441,8 @@ def _inputs(case_id):
                 else:
                     positions.add(row["source_row"])
         row["authority"] = authority
+        # Keep the entire reference, including other banks, missing links
+        # and legacy competitors. Every balance book above stays complete.
         if reference not in references:
             continue
         row.update(reference=reference, bank=bank)
@@ -480,11 +506,89 @@ def _has_opposite_candidate(rows):
     return False
 
 
-def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=False):
-    """Retain observations; unproved corresponding pairs withhold certain funds."""
-    candidates, books, unlocated = _inputs(case_id)
-    if not candidates:
-        return [], [], []
+# A cheap reading for pages with many typed accounts. This is never evidence
+# on its own: _page_corrections checks it against the full view in the same
+# write transaction. Both use the very same flows row for money and time.
+_TYPED_FLOWS = """(select f.case_id,f.id,coalesce(p.entity_id,f.payer_account) payer_account,
+        coalesce(q.entity_id,f.payee_account) payee_account,coalesce(s.entity_id,f.self_account) self_account,
+        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f
+    left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
+    left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
+    left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self')"""
+_CHECK_PAGES = 32
+
+
+def _page_corrections(case_id, ids, start):
+    """Check exact groups of IDs, retaining at most one page of exceptions."""
+    pages = [ids[i:i + 4096] for i in range(start, min(len(ids), start + _CHECK_PAGES * 4096), 4096)]
+    requested = " union all ".join("select unnest(?::bigint[])" for _ in pages)
+    bounds = [case_id, pages[0][0], pages[-1][-1]]
+    # Each endpoint is unique by case, flow and role. The full view may
+    # exclude a flow or read any of its three accounts differently (including
+    # an empty string or NULL). Keep those differences per ID, never per name.
+    with db.raw_rows(f"""select b.id,e.id is null as missing,e.payer_account,e.payee_account,e.self_account
+        from (select id,payer_account,payee_account,self_account from effective_flows
+            where case_id=? and id between ?::bigint and ?::bigint) e
+        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS}
+            where case_id=? and id between ?::bigint and ?::bigint and id in ({requested})) b on b.id=e.id
+        where e.id is null or e.payer_account is distinct from b.payer_account
+            or e.payee_account is distinct from b.payee_account or e.self_account is distinct from b.self_account
+        order by b.id limit 4096""", [*bounds, *bounds, *pages]) as raw:
+        changes = {row["id"]: None if row.pop("missing") else row for row in raw}
+    # A full result proves only the prefix through its last ID. Recheck
+    # any partial page together with the next window, keeping page boundaries.
+    last = max(changes) if len(changes) == 4096 else pages[-1][-1]
+    if len(changes) == 4096 and last == pages[0][-1]:
+        # Every ID on page one needs a correction. Read this window directly
+        # from the full view instead of probing it again after each page.
+        return start + sum(map(len, pages)), None
+    return start + sum(len(page) for page in pages if page[-1] <= last), changes
+
+
+@contextmanager
+def _effective_pages(case_id, ids):
+    """Do not rebuild the full cancellation and account views for every page."""
+    if len(ids) <= 4096 or not getattr(db._transaction_state, "depth", 0):
+        yield "effective_flows"
+        return
+    # DuckDB keeps dropped table blocks until the outer commit. Budget the
+    # measured retained blocks too: identity, events and a reread can each
+    # need a different projection. Allow 256 bytes per selected row and
+    # at most one eighth of the engine limit for the retained projection.
+    con = db.con()
+    retained = con.execute("""select coalesce(sum(memory_usage_bytes),0)
+        from duckdb_memory() where tag='IN_MEMORY_TABLE'""").fetchone()[0]
+    limit = db.memory_bytes(db._limit_text(con))
+    if retained + len(ids) * 256 > limit // 8:
+        # No more temporary tables. Keep the original single-page path if
+        # even the transient check would consume much of the remaining budget.
+        if _CHECK_PAGES * 4096 * 256 > (limit - retained) // 8:
+            yield "effective_flows"
+        else:
+            with db.transaction():
+                yield _TYPED_FLOWS
+        return
+    # Only the caller's write transaction may create a temporary projection.
+    # Each reading has its own lifetime: a later identity pass in the very same
+    # transaction can change the accounts. On failure the nested transaction
+    # marks the outer one rollback-only, including the temporary table.
+    with db.transaction() as con:
+        # The bounds may span unrelated rows. Keep both native parameter
+        # batches and the materialized result limited to the requested IDs.
+        con.execute("create temp table bank_effective_ids (id bigint)")
+        for start in range(0, len(ids), 4096):
+            con.execute("insert into temp.bank_effective_ids select unnest(?::bigint[])", [ids[start:start + 4096]])
+        con.execute("""create temp table bank_effective_rows as
+            select case_id,id,payer_account,payee_account,self_account,
+                   currency,amount,trade_time,trade_time_utc from effective_flows
+            where case_id=? and id between ?::bigint and ?::bigint
+              and id in (select id from temp.bank_effective_ids)""", [case_id, ids[0], ids[-1]])
+        con.execute("drop table temp.bank_effective_ids")
+        yield "temp.bank_effective_rows"
+        con.execute("drop table temp.bank_effective_rows")
+
+
+def _projection_inputs(case_id, candidates, books):
     ids = sorted({int(row["flow_id"]) for row in candidates if row["flow_id"] is not None})
     source_rows = {}
     for group in books.values():
@@ -517,14 +621,23 @@ def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=
                         row, source.get("balance") if record is not None else None)
     del source_rows, book_ids
     effective = {}
-    with db.read_lock():
+    with db.read_lock(), _effective_pages(case_id, ids) as relation:
+        checked, changes = 0, {}
         for start in range(0, len(ids), 4096):
+            if relation == _TYPED_FLOWS and start >= checked:
+                checked, changes = _page_corrections(case_id, ids, start)
             page = ids[start:start + 4096]
-            with db.raw_rows("""select id,payer_account,payee_account,self_account,
-                currency,amount,trade_time,trade_time_utc from effective_flows
+            source_relation = "effective_flows" if changes is None else relation
+            with db.raw_rows(f"""select id,payer_account,payee_account,self_account,
+                currency,amount,trade_time,trade_time_utc from {source_relation}
                 where case_id=? and id in (select unnest(?::bigint[]))
                   and id between ?::bigint and ?::bigint""", [case_id, page, page[0], page[-1]]) as raw:
                 for row in raw:
+                    if changes and row["id"] in changes:
+                        correction = changes[row["id"]]
+                        if correction is None:
+                            continue
+                        row.update(correction)
                     key = str(row["id"])
                     current = current_rows.get(key)
                     # Consumers only read these maps. Extra raw fields are harmless;
@@ -541,6 +654,122 @@ def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=
                                 same = False
                     effective[key] = current if same else row
     del ids
+    return effective, current_rows
+
+
+def balance_correspondences(case_id, pairs):
+    """Check independent balance movements for isolated reused-number pairs.
+
+    The event projection remains unknown. Only a two-row pending bank group
+    can qualify, and neither the bank label nor the reused number proves it.
+    """
+    if not pairs:
+        return set()
+    pending = {}
+    for item in db.q_raw("""select flow_id,pending_group from event_members
+            where case_id=? and pending_group is not null and status='unknown'
+              and reason='bank_pair_reference_reused'
+            qualify count(*) over (partition by pending_group)=2""", [case_id]):
+        pending[item["flow_id"]] = item["pending_group"]
+    wanted = [(a, b) for a, b in pairs if a in pending and pending[a] == pending.get(b)]
+    if not wanted:
+        return set()
+    candidates, books, unlocated = _inputs(case_id)
+    effective, current = _projection_inputs(case_id, candidates, books)
+    lookup = defaultdict(list)
+    independent = set()
+    for row in candidates:
+        if row["flow_id"] in pending:
+            row["effective"] = str(row["flow_id"]) in effective
+            # The same posting may have several active copies. A copy with
+            # no voucher cannot erase one recorded on another copy.
+            if row["authority"] and row["contract"]["independent_references"]:
+                independent.add(row["flow_id"])
+            elif _eligible_posting(row):
+                lookup[row["flow_id"]].append(row)
+    proposed = set()
+    for a, b in wanted:
+        if a in independent or b in independent:
+            continue
+        for left in lookup[a]:
+            for right in lookup[b]:
+                if (left["source_id"] != right["source_id"] or left["member_path"] != right["member_path"]
+                        or left["evidence"]["header_scope"] != right["evidence"]["header_scope"]):
+                    continue
+                witnesses = []
+                proof, _ = _prove([left, right], books, unlocated, effective, current, witnesses=witnesses)
+                if proof:
+                    proposed.add(tuple(witnesses))
+    if not proposed:
+        return set()
+    ledgers = {(effective[str(key)]["self_account"], effective[str(key)]["currency"])
+               for pair in proposed for _, key in pair}
+    return _active_movements(case_id, proposed, ledgers)
+
+
+def _active_movements(case_id, proposed, ledgers):
+    """Verify the two adjacent postings on each ledger, including third-book evidence.
+
+    The bank contract supplies a preceding balance and the posting itself.
+    Other books can expose an omitted movement even when these balances agree.
+    """
+    from . import balance_chain
+    from .mirror_pairs import _clamped, _movement_counts, _SECOND, _unresolved_movements, TOLERANCE
+
+    ids = {key for pair in proposed for side in pair for key in side}
+    timelines, intervals, undated, withheld, reach = balance_chain._movement_index(
+        case_id, ledgers | {(own, "") for own, _ in ledgers})
+    spans, selected = defaultdict(list), {}
+    for (own, unit), (_, rows) in timelines.items():
+        account = balance_chain.account_key(own)
+        for row in rows:
+            low, high = reach(row)
+            zoned = row["trade_time_utc"] is not None
+            if zoned:
+                low, high = row["trade_time_utc"], _clamped(row["trade_time_utc"], high - low)
+            spans[account, unit, zoned].append((low, high))
+            if row["id"] in ids and row["id"] not in withheld:
+                selected[row["id"]] = row, (low, high)
+    active = _movement_counts(spans)
+    pending = _unresolved_movements(case_id)
+    evidence = balance_chain.ledger_evidence(case_id, ids)
+
+    def witnessed(previous, target, reserved):
+        if previous not in selected or target not in selected:
+            return False
+        before, (low, latest) = selected[previous]
+        current, (first, high) = selected[target]
+        own, unit = current["self_account"], current["currency"]
+        zoned = current["trade_time_utc"] is not None
+        if (latest >= first or high - first > _SECOND or (before["trade_time_utc"] is not None) != zoned
+                or (before["self_account"], before["currency"]) != (own, unit)):
+            return False
+        start, end = min(low, _clamped(first, -TOLERANCE)), _clamped(high, TOLERANCE)
+        if ((own, unit) in undated or (own, "") in undated or (current["raw_self_account"], unit) in undated
+                or active(own, unit, zoned, low, high) != 2
+                or pending(current["raw_self_account"], unit, zoned, start, end)
+                or balance_chain._closed({previous: before, target: current}, evidence) != [before, current]):
+            return False
+        # The shared coverage check works on this ledger's local clock.
+        # The identified pair cannot be spent again on another movement.
+        offset = current["trade_time"] - first
+        return not balance_chain._missing_movements(
+            (own, unit), _clamped(start, offset), _clamped(end, offset), [before, current], intervals, reserved)
+
+    supported = set()
+    for pair in proposed:
+        reserved = tuple(target for _, target in pair)
+        if all(witnessed(*side, reserved) for side in pair):
+            supported.update(reserved)
+    return supported
+
+
+def project(case_id, *, excluded_ids=(), source_roles=False, single_proof_bytes=False):
+    """Retain observations; unproved corresponding pairs withhold certain funds."""
+    candidates, books, unlocated = _inputs(case_id)
+    if not candidates:
+        return [], [], []
+    effective, current_rows = _projection_inputs(case_id, candidates, books)
     excluded_ids = set(map(str, excluded_ids))
     events, memberships = _pair_projection(candidates, books, unlocated, effective, current_rows,
                                            excluded_ids, source_roles=source_roles)
@@ -668,7 +897,13 @@ def source_role_pairs(case_id):
         limit 1""", [case_id, sorted(table_import.NATIVE31_PROFILES), case_id])
     if not present:
         return []
-    events, _, _ = project(case_id, source_roles=True)
+    # The general project() also returns one-sided memberships and observations.
+    candidates, books, unlocated = _inputs(case_id, role_pairs_only=True)
+    if not candidates:
+        return []
+    effective, current_rows = _projection_inputs(case_id, candidates, books)
+    events = _pair_projection(candidates, books, unlocated, effective, current_rows, set(), source_roles=True)[0]
+    del candidates, books, unlocated, effective, current_rows
     result = []
     for event in events:
         proof = json.loads(event["evidence_json"])
@@ -688,7 +923,7 @@ def _matches_source(source, current):
         and all(current[key] == (datetime.fromisoformat(source[key]) if source[key] else None) for key in ("trade_time", "trade_time_utc")))
 
 
-def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True):
+def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True, witnesses=None):
     a, b = pair
     ea, eb = a["evidence"], b["evidence"]
     ra, rb = ea["row"], eb["row"]
@@ -725,6 +960,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         witness = next(item for item in books[source_ledger._scope(row)] if item["source_row"] == change["previous_source_row"])
         if not _matches_source(witness["evidence"]["row"], current_rows.get(str(witness["flow_id"]))):
             return None, "bank_pair_current_balance_witness_changed"
+        if witnesses is not None:
+            witnesses.append((witness["flow_id"], row["flow_id"]))
         sides.append({"source_row": row["source_row"], "own_account": evidence["row"]["self_account"],
             "source_direction": evidence["source_direction"], "amount": format(signed, ".2f"),
             "before": change["before"], "after": change["after"], "difference": change["difference"],

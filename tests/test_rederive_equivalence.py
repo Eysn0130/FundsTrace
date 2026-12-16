@@ -13,6 +13,8 @@ from contextlib import contextmanager
 import pytest
 
 from app.services import tracing
+from test_automatic_table_import import preview
+from test_folder_evidence import complete
 from test_proven_destinations import A, B, C, D, E, NAMES, dated_statement, imported, mixed_statement, trace
 
 
@@ -125,14 +127,23 @@ def test_narrow_re_decision_equals_the_full_one(client, database, make_case, see
         assert response.status_code == 200, response.text
     both(judge_first)
 
+    def add_changes(cid):
+        # A full re-decision revisits every traced step, including the 205-row
+        # window. Bound the asynchronous job separately from small ZIP imports.
+        view = preview(client, cid, content, f"x{number}.csv")
+        assert view["automatic"] is True, view
+        job = complete(client, cid, view, timeout=60)
+        assert job["stage"] == "done", job
+        return job["result"]["batch_id"]
+
     for number, rows in enumerate(batches):
         content = mixed_statement(A, *unique(rows))
-        added = both(lambda cid: imported(client, cid, content, f"x{number}.csv")["result"]["batch_id"])
+        added = both(add_changes)
         for cid, batch in zip(cases.values(), added):
             with narrow(cid == cases["narrow"]):
                 assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
         assert state(client, database, cases["full"]) == state(client, database, cases["narrow"])
-        both(lambda cid: imported(client, cid, content, f"x{number}.csv")["result"]["batch_id"])
+        both(add_changes)
     for cid, batch in zip(cases.values(), dated_batches):
         with narrow(cid == cases["narrow"]):
             assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200

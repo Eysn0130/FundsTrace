@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 import duckdb
 
+from . import write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -19,6 +20,21 @@ _transaction_state = threading.local()
 _read_state = threading.local()
 _read_ready = None
 _read_admission = threading.RLock()
+
+
+def _connect(path):
+    # This must be set at open, before DuckDB creates a 2.0-only file.
+    # Readers sharing the same instance must use an identical configuration.
+    # Disable overflow before WAL recovery as well as before normal writes.
+    connection = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    try:
+        # Local to each connection. Native query progress must never share
+        # stdout with the startup protocol or a recovery process's JSON.
+        connection.execute("set enable_progress_bar_print=false")
+        return connection
+    except Exception:
+        connection.close()
+        raise
 
 
 def in_read_snapshot():
@@ -62,7 +78,7 @@ def read_snapshot():
     with _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
-        reader = duckdb.connect(str(ready[1]))
+        reader = _connect(ready[1])
         try:
             if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
                 raise RuntimeError("Database binding changed while opening a read snapshot")
@@ -93,8 +109,144 @@ class TransactionRollbackError(RuntimeError):
     """A nested failure prevented the enclosing transaction from committing."""
 
 
+_MEMORY_UNITS = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
+                 'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
+# The engine's default buffer budget as first read in this process (bytes), None until then.
+_engine_memory = None
+# (Exact temporary limit, memory-based thread cap), owned by the outer writer under _lock.
+_active_headroom = None
+# The budget this module set, in exact bytes, and the text the engine shows for it;
+# the text of a raise a failed reset left in force (``memory_headroom``).
+_memory_limit = _memory_text = _headroom_text = None
+# Retain the original ceilings even when the machine is idle.
+HEADROOM_SHARE = decimal.Decimal(1) / 4
+HEADROOM_CAP = 4 * 1024**3
+
+
+def memory_bytes(text):
+    """Bytes of a DuckDB memory setting as the engine prints it ("1.0 GiB")."""
+    amount, unit = text.split()
+    return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
+
+
+def _write_growth():
+    # Leave at least half of what is available, and at least 1 GiB, for
+    # Python, the local models and other applications. Unknown means no loan.
+    available = write_resources.available_bytes() or 0
+    return max(0, min(available // 2, available - 1024**3))
+
+
+def headroom_bytes(current, *, used=0, growth=None):
+    """The buffer budget a long write runs under: never below ``current`` (bytes).
+
+    A budget set below the interactive 1 GiB (by an operator, say) is kept: it is not raised.
+    """
+    if not _engine_memory or current < 1024**3:
+        return current
+    physical = decimal.Decimal(_engine_memory) / decimal.Decimal("0.8")
+    # The engine prints its default truncated ("12.7 GiB" on 16 GiB): the share is
+    # rounded to 256 MiB, capping a 16 GiB machine at 4 GiB and an 8 GiB one at 2 GiB.
+    step = 256 * 1024**2
+    share = int((physical * HEADROOM_SHARE / step).to_integral_value(rounding=decimal.ROUND_HALF_UP)) * step
+    # The unfilled part of the resting limit is still available to the OS.
+    # Only add buffers actually in use to the permitted growth, rounding down.
+    if growth is None:
+        growth = _write_growth()
+    reachable = (min(current, used) + growth) // step * step
+    return max(current, min(share, HEADROOM_CAP, reachable))
+
+
+def _limit_text(c):
+    return c.execute("select current_setting('memory_limit')").fetchone()[0]
+
+
+def _set_memory_limit(c, limit):
+    """Set the buffer budget to exactly ``limit`` bytes and remember it.
+
+    The engine prints its budget with one truncated decimal ("1.4 GiB" for
+    1500 MiB): read back and set again, a budget would fall a step each time.
+    This module keeps the exact bytes and the text the engine shows for them;
+    a budget showing other text was changed elsewhere and is read as shown.
+    """
+    global _memory_limit, _memory_text
+    c.execute(f"set memory_limit='{int(limit)}B'")
+    _memory_limit, _memory_text = int(limit), _limit_text(c)
+
+
+def _current_limit(c):
+    """The budget in force, in exact bytes when this module set it."""
+    text = _limit_text(c)
+    if _memory_limit is not None and text in (_memory_text, _headroom_text):
+        # Ours: the resting budget, or a raise a failed reset left behind,
+        # which the resting budget is still meant to replace.
+        return _memory_limit
+    return memory_bytes(text)
+
+
 @contextmanager
-def import_transaction():
+def memory_headroom(reason: str):
+    """Raise DuckDB's buffer budget for one long write and put back the value it had before.
+
+    An upgrade re-read keeps a whole case's new and withdrawn rows in one
+    transaction; under the interactive 1 GiB budget its queries run at the
+    limit (review of the RR investigation, 2026-12-11). The budget is global
+    to the instance, so it is set and reset as ``import_transaction`` sets its
+    optimizer policy: under the write lock and read admission, outside any SQL
+    transaction (inside one this raises; also after a transaction a query
+    aborted). Only ``memory_limit`` changes, to exact bytes (``_set_memory_limit``).
+    Nested, the inner context changes nothing and does not hold the read
+    admission while it runs. A failed reset (the engine refuses to lower a
+    budget it cannot free) is recorded with ``reason`` and never changes the
+    write's outcome: the budget is high for the time being, and the next
+    re-read or revert, or a restart, puts back the one from before.
+    """
+    global _active_headroom, _headroom_text
+    _require_writable()
+    with _lock:
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("memory headroom is set outside a transaction")
+        if _active_headroom is not None:
+            yield _active_headroom[0]
+            return
+        c = con()
+        with _read_admission:
+            text = _limit_text(c)
+            previous = _current_limit(c)
+            growth = _write_growth()
+            used = 0
+            if growth and previous >= 1024**3:
+                used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+            target = headroom_bytes(previous, used=used, growth=growth)
+            # Allow one worker per spare 512 MiB, bounded by both actual
+            # physical headroom and the unoccupied part of the DuckDB budget.
+            workers = max(1, min(growth, target - used) // (512 * 1024**2))
+            if target != previous:
+                c.execute(f"set memory_limit='{int(target)}B'")
+            elif _memory_text is not None and text == _headroom_text:
+                # A previous reset failed and current pressure permits no
+                # increase. Restore before this write uses the old high limit.
+                _set_memory_limit(c, previous)
+                _headroom_text = None
+        _active_headroom = target, workers
+        try:
+            yield target
+        finally:
+            _active_headroom = None
+            if target != previous:
+                raised_text = None
+                try:
+                    with _read_admission:
+                        raised_text = _limit_text(c)
+                        _set_memory_limit(c, previous)
+                        _headroom_text = None
+                except Exception as error:  # noqa: BLE001 - the write's outcome stands
+                    _headroom_text = raised_text
+                    from . import diagnostics
+                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+
+
+@contextmanager
+def import_transaction(*, single_thread=False):
     """Keep import joins in their declared order while new rows lack statistics.
 
     The outer operation owns the connection through commit/rollback and restores
@@ -109,21 +261,32 @@ def import_transaction():
                 yield c
             return
         c = con()
-        # DuckDB's optimizer set is global to the instance. Mutate it only
-        # between complete private-reader lifetimes, not during optimization.
+        workers = 1 if single_thread else 4
+        if _active_headroom is not None and workers > 1:
+            workers = min(workers, _active_headroom[1])
+            if workers > 1:
+                workers = min(workers, write_resources.idle_cpus())
+        # Both settings are global to the instance. Mutate them only between
+        # complete private-reader lifetimes, not during optimization.
         with _read_admission:
-            previous = c.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+            previous, threads = c.execute(
+                "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             disabled = [value for value in previous.split(",") if value]
             for name in ("join_order", "build_side_probe_side"):
                 if name not in disabled:
                     disabled.append(name)
             c.execute("set disabled_optimizers=?", [",".join(disabled)])
         try:
+            if threads > workers:
+                with _read_admission:
+                    c.execute("set threads=?", [workers])
             with transaction() as c:
                 yield c
         finally:
             with _read_admission:
                 c.execute("set disabled_optimizers=?", [previous])
+                if threads > workers:
+                    c.execute("set threads=?", [threads])
 
 
 @contextmanager
@@ -319,6 +482,11 @@ create table if not exists trace_requests (
 alter table trace_requests add column if not exists origin varchar default 'user';
 -- Why an automatic step that drew no longer does (its decision changed), shown in its review.
 alter table trace_requests add column if not exists withdrawn varchar;
+-- A local, independently verified destination or conditional range. The
+-- case package has neither this runtime's decisions nor its original bytes.
+alter table trace_requests add column if not exists route_receipt_json varchar;
+-- In-flight canvas lease only. Replacing the request or leaving the canvas revokes it.
+alter table trace_requests add column if not exists review_nonce varchar;
 
 -- The user's judgment on an undecided traced step: the record chosen in the
 -- review opened at the anchor, both bound to their original rows (or their
@@ -839,26 +1007,38 @@ def _migrate_source_operations(c):
             c.execute("delete from flow_sources where case_id=? and source_id=?", [case_id, source_id])
 
 
+def _interactive_gib(engine_bytes):
+    """Use a second GiB only when the engine's starting budget is at least six."""
+    if engine_bytes < 1024**3:
+        return None
+    return 2 if engine_bytes >= 6 * 1024**3 else 1
+
+
 def con():
-    global _con, _ckpt_started, _read_ready
+    global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
     with _lock:
         if _con is None:
-            candidate = duckdb.connect(str(DB_PATH))
+            candidate = _connect(DB_PATH)
             try:
                 # Bound per-thread analytical buffers on interactive desktops.
                 # Set the shared instance once, before publishing any reader;
                 # preserve lower engine settings instead of raising them.
                 if int(candidate.execute("select current_setting('threads')").fetchone()[0]) > 4:
                     candidate.execute("set threads=4")
-                memory, unit = candidate.execute("select current_setting('memory_limit')").fetchone()[0].split()
-                units = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
-                         'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
+                engine = memory_bytes(candidate.execute("select current_setting('memory_limit')").fetchone()[0])
+                if _engine_memory is None:
+                    # The engine's own default (80% of physical memory), read
+                    # before this process lowers it, bounds the temporary
+                    # write budget independently of live availability.
+                    _engine_memory = engine
                 # The engine formats this value by truncating; equality must
                 # also set the cap. Leave room for Python and native vectors,
                 # which are outside DuckDB's buffer-manager budget.
-                if decimal.Decimal(memory) * units[unit] >= 1024**3:
-                    candidate.execute("set memory_limit='1GiB'")
+                limit = _interactive_gib(engine)
+                if limit is not None:
+                    _set_memory_limit(candidate, limit * 1024**3)
+                _headroom_text = None
                 candidate.execute("begin transaction")
                 for stmt in SCHEMA.strip().split(";"):
                     if stmt.strip():
@@ -920,32 +1100,46 @@ def con():
                       select * from table_same_path_cancelled_links
                       union select * from a02_shared_links
                     ), table_cancelled_flows as materialized (
+                      -- A posting with no cancelled link cannot lose all its
+                      -- support. For the remaining IDs still count every link.
                       select fs.case_id,fs.flow_id from flow_sources fs
+                      semi join table_cancelled_links k on k.case_id=fs.case_id and k.flow_id=fs.flow_id
                       left join table_cancelled_links c on c.case_id=fs.case_id and c.source_id=fs.source_id
                         and c.source_row=fs.source_row and c.flow_id=fs.flow_id
                       group by fs.case_id,fs.flow_id having count(*)=count(c.flow_id)
-                    )
-                    select f.* from flows f where not exists (
-                      select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
-                        and (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')
-                    ) and not exists (
-                      select 1 from flow_sources fs
-                      join import_records r on r.case_id=fs.case_id
-                        and r.source_id=fs.source_id and r.record_no=fs.source_row
-                      join import_records c on c.case_id=r.case_id and c.record_key=r.record_key
+                    ), feedback_proofs as materialized (
+                      -- Start from the cancellation proofs, never hash every
+                      -- record key against every link during a small reread.
+                      select c.case_id,c.record_key,
+                             p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12') any_currency,
+                             json_extract_string(try_cast(c.details_json as json),'$.canonical_currency') currency
+                      from import_records c
                       join import_sources p on p.case_id=c.case_id and p.source_id=c.source_id
-                      where fs.case_id=f.case_id and fs.flow_id=f.id
-                        and p.row_kind='archive_record'
+                      where p.row_kind='archive_record'
                         and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12')
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12') or
-                          json_extract_string(try_cast(c.details_json as json),'$.canonical_currency')=f.currency)
-                    ) and not exists (
-                      select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
-                    )""")
+                    ), feedback_records as materialized (
+                      select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
+                      from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
+                    ), feedback_links as materialized (
+                      select fs.case_id,fs.flow_id,r.any_currency,r.currency
+                      from flow_sources fs join feedback_records r on r.case_id=fs.case_id
+                        and r.source_id=fs.source_id and r.record_no=fs.source_row
+                    ), feedback_cancelled_flows as materialized (
+                      select f.case_id,f.id from flows f join feedback_links p
+                        on p.case_id=f.case_id and p.flow_id=f.id and (p.any_currency or p.currency=f.currency)
+                    ), nonfinancial as materialized (
+                      select l.case_id,l.flow_id from source_ledger_index l join flows f
+                        on l.case_id=f.case_id and l.flow_id=f.id
+                      where f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')=''
+                    )
+                    select f.* from flows f
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
+                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id""")
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -953,7 +1147,12 @@ def con():
                 # loop: the side named for the own account is kept, else the payer.
                 payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
                                     " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+                # The three endpoint lookups share the same card map.
+                # Resolve card-to-account competition once per statement;
+                # retaining three copies of the underlying million-row
+                # joins can exhaust the import transaction's memory.
                 effective_projection = f"""
+                    with aliases as materialized (select * from card_account_aliases)
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
@@ -997,11 +1196,11 @@ def con():
                       and qp.raw=f.payee_account
                     left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
                       and sp.raw=f.self_account
-                    left join card_account_aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
                       and pa.card=coalesce(pp.account,ps.account,f.payer_account)
-                    left join card_account_aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
                       and qa.card=coalesce(qp.account,qs.account,f.payee_account)
-                    left join card_account_aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
                       and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)

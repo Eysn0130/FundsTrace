@@ -9,9 +9,9 @@ const esbuild = require('esbuild');
 // The same pinned Harness release the desktop host runs (0.2.3-alpha.4).
 const commit = 'da0d9842537f4ce472691d53ad9467eaa5a0b0a8';
 const upstream = 'https://github.com/deepseek-ai/deepseek-harness.git';
-const output = path.resolve(__dirname, '../../../docs/prototypes/agent-workbench/dsh');
+const source = path.resolve(__dirname, '../../../docs/prototypes/agent-workbench/dsh');
 
-async function build(temp) {
+function previewSources(temp) {
   // Build from committed bytes, even when a developer's upstream checkout is dirty.
   let repo = process.argv[2];
   if (!repo) {
@@ -20,46 +20,39 @@ async function build(temp) {
     execFileSync('git', ['-C', repo, 'fetch', '--quiet', '--depth=1', upstream, commit], { stdio: 'inherit' });
   }
   const archive = path.join(temp, 'packages.tar');
-  execFileSync('git', ['-C', repo, 'archive', '--output', archive, commit, 'packages', ':(glob)tsconfig*.json']);
+  execFileSync('git', ['-C', repo, 'archive', '--output', archive, commit,
+    'packages/client/ui-input-trigger/src', 'packages/client/ui-primitives/src']);
   execFileSync('tar', ['-xf', archive, '-C', temp]);
-  const packages = path.join(temp, 'packages');
-  const roots = new Map();
-  for (const group of fs.readdirSync(packages, { withFileTypes: true })) {
-    if (!group.isDirectory()) continue;
-    for (const name of fs.readdirSync(path.join(packages, group.name))) {
-      const dir = path.join(packages, group.name, name);
-      const manifest = path.join(dir, 'package.json');
-      if (fs.existsSync(manifest)) roots.set(JSON.parse(fs.readFileSync(manifest, 'utf8')).name, dir);
+}
+
+async function build(temp, stage, output) {
+  const client = path.join(temp, 'packages', 'client');
+  if (stage) {
+    // afterPack has verified this exact tree. Use only the menu sources, resolving build dependencies
+    // from this script's lockfile just like the standalone preview.
+    for (const name of ['ui-input-trigger', 'ui-primitives']) {
+      await fs.promises.cp(path.join(stage, 'node_modules', '@deepseek-ai', 'dsh-client-' + name, 'src'),
+        path.join(client, name, 'src'), { recursive: true });
     }
-  }
+  } else previewSources(temp);
   for (const name of ['command-menu.tsx', 'command-rows.json']) {
-    fs.copyFileSync(path.join(output, name), path.join(temp, name));
+    fs.copyFileSync(path.join(source, name), path.join(temp, name));
   }
   const aliases = {
     name: 'pinned-harness-source',
     setup(builder) {
-      builder.onResolve({ filter: /^src\// }, args => ({ path: path.join(packages, 'client', args.path.slice(4)) }));
+      builder.onResolve({ filter: /^src\// }, args => ({ path: path.join(client, args.path.slice(4)) }));
       // The upstream menu uses four primitives. Keep its independent bundle small.
-      if (builder.initialOptions.globalName) {
-        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'menu', namespace: 'primitives' }));
-        builder.onLoad({ filter: /.*/, namespace: 'primitives' }, () => ({
-          resolveDir: path.join(packages, 'client/ui-primitives/src'),
-          contents: [
-            "export {useAnchoredMaxHeight} from './useAnchoredMaxHeight.ts'",
-            "export {MenuSurface} from './MenuSurface.tsx'",
-            "export {IconChevronRightOutlineRegular} from './icons/index.tsx'",
-            "export {ReferenceIconRegular} from './ReferenceIcon.tsx'",
-          ].join('\n'),
-        }));
-      }
-      builder.onResolve({ filter: /^@deepseek-ai\// }, args => {
-        const [scope, name, ...parts] = args.path.split('/');
-        const dir = roots.get(scope + '/' + name);
-        if (!dir) return;
-        const subpath = parts.join('/');
-        const entries = { '': 'src/index.ts', client: 'src/client/index.ts', notice: 'src/notice.ts' };
-        return { path: path.join(dir, entries[subpath] ?? subpath) };
-      });
+      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives\/client$/ }, () => ({ path: 'menu', namespace: 'primitives' }));
+      builder.onLoad({ filter: /.*/, namespace: 'primitives' }, () => ({
+        resolveDir: path.join(client, 'ui-primitives/src/client'),
+        contents: [
+          "export {useAnchoredMaxHeight} from './useAnchoredMaxHeight.ts'",
+          "export {MenuSurface} from './MenuSurface.tsx'",
+          "export {IconChevronRightOutlineRegular} from './icons/index.tsx'",
+          "export {ReferenceIconRegular} from './ReferenceIcon.tsx'",
+        ].join('\n'),
+      }));
     },
   };
   const shared = {
@@ -71,9 +64,24 @@ async function build(temp) {
   const built = path.join(temp, 'built');
   await esbuild.build({ ...shared, entryPoints: ['command-menu.tsx'], outfile: path.join(built, 'command-menu.js'), globalName: 'HarnessCommandMenu', minify: true, legalComments: 'inline' });
   for (const name of ['command-menu.js', 'command-menu.css']) {
-    fs.copyFileSync(path.join(built, name), path.join(output, name));
+    const bytes = fs.readFileSync(path.join(built, name));
+    const target = path.join(output, name);
+    fs.writeFileSync(target, bytes);
+    if (!bytes.length || !fs.readFileSync(target).equals(bytes)) throw Error('Invalid Agent menu asset: ' + name);
   }
 }
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'fundstrace-preview-build-'));
-build(temp).catch(error => { console.error(error.message); process.exitCode = 1; })
-  .finally(() => fs.rmSync(temp, { recursive: true, force: true }));
+
+async function buildCommandMenu(stage, output) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'fundstrace-menu-'));
+  try { await build(temp, stage, output); }
+  finally { await fs.promises.rm(temp, { recursive: true, force: true }); }
+}
+module.exports = { buildCommandMenu };
+if (require.main === module) {
+  const packaged = process.argv[2] === '--checked-stage';
+  if (packaged && process.argv.length !== 5) throw new Error('Expected a verified stage and a menu destination');
+  const stage = packaged ? path.resolve(process.argv[3]) : null;
+  const output = packaged ? path.resolve(process.argv[4]) : source;
+  buildCommandMenu(stage, output).catch(error => { console.error(error.message); process.exitCode = 1; })
+    .finally(() => esbuild.stop());
+}

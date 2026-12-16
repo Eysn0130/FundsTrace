@@ -13,13 +13,11 @@ A pays B 20.00 at 08:00:09 (A's ledger). B's ledger is varied. Expected values a
   change the 120-second rule folded A's payment with the receipt and the reversal stood apart: 2, 40.00,
   no dot).
 - lookalike: B's receipt at 08:00:39 says 撤销预约原交易流水号：SYN-A1. 撤销 of a 预约 (an appointment) is
-  no transaction's reversal for S0, which marks nothing, so it is an ordinary record and the 120-second
-  rule folds it with A's payment: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
+  no transaction's reversal for S0. With local serials only the two records wait, 40.00. With a
+  common clearing reference the rule folds them: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
   reversal: 2, 40.00, a dot; after the merge that recognition was already unreachable, now it is gone).
 
-Carriers: each ledger uploaded alone, both in one ZIP, both in one directory; either ledger first. The
-directory entry does not meet two ledgers until F78 lands (tests/test_mirror_directory_carrier.py): the
-scenes that need the ledgers to meet are strict xfail there.
+Carriers: each ledger alone, both in one ZIP or both in a directory, in either import order.
 """
 import json
 
@@ -37,6 +35,16 @@ def _book(name, *rows):
     return name, (HEAD + "".join(row + "\n" for row in rows)).encode()
 
 
+def _clearing(book, *references):
+    """Add only the transfers' independent orders. A competing reversal has no order."""
+    name, blob = book
+    header, *rows = blob.decode().splitlines()
+    lines = [header + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"]
+    for row, order in zip(rows, references, strict=True):
+        lines.append(row + (f",SYN-BANK,SYN-CLEAR,SYN-PAY,{order}" if order else ",,,,"))
+    return name, ("\n".join(lines) + "\n").encode()
+
+
 A = _book("a.csv", A_ROW)
 B_PAYS = "2041-03-02 08:00:05,SYN-B-0002,合成乙,SYN-A-0001,合成甲,借,20.00,80.00,SYN-B0,转账,"
 SCENES = {
@@ -44,13 +52,12 @@ SCENES = {
                                      "SYN-B1,转账冲正,冲正原交易流水号：SYN-B0"), (1, "20.00", 0)),
     "unproven": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
                                         "SYN-B1,转账冲正,"), (3, "60.00", 1)),
-    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,",
+    "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,",
                       "2041-03-02 08:00:49,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,140.00,SYN-B2,转账冲正,"),
                 (3, "60.00", 1)),
-    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账,"
+    "lookalike": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,"
                                  "撤销预约原交易流水号：SYN-A1"), (1, "20.00", 0)),
 }
-F78 = pytest.mark.xfail(strict=True, reason="F78: directory entities are scoped per source; the ledgers never meet")
 
 
 def _carry(client, cid, carrier, first, second):
@@ -70,15 +77,37 @@ def _state(client, cid):
     return stats["funds"]["count"]["upper"], total["amount"], len(graph["mirror_pending"])
 
 
+@pytest.mark.parametrize("scene", ["named", "unproven", "lookalike"])
+def test_summary_description_keeps_proven_and_unproven_reversals_apart(client, make_case, scene):
+    (name, raw), expected = SCENES[scene]
+    text = raw.decode().replace(",摘要\n", ",摘要描述\n")
+    text = text.replace(",转账冲正,冲正", ",转账,冲正").replace(",转账冲正,\n", ",转账,转账冲正\n")
+    book = (name, text.encode())
+    own = A
+    if scene == "lookalike":
+        own = _clearing(A, "SYN-ORDER-907")
+        book = _clearing(book, "SYN-ORDER-907")
+    cid = make_case(f"Synthetic description reversal {scene}")
+    _carry(client, cid, "single", own, book)
+    assert _state(client, cid) == expected
+
+
 @pytest.mark.parametrize("b_first", [False, True])
-@pytest.mark.parametrize("carrier,scene", [
-    pytest.param(carrier, scene, marks=F78) if carrier == "directory" and scene != "named" else (carrier, scene)
-    for carrier in ("single", "zip", "directory") for scene in SCENES])
+@pytest.mark.parametrize("carrier", ["single", "zip", "directory"])
+@pytest.mark.parametrize("scene", SCENES)
 def test_the_rules_read_only_s0s_marks_in_every_carrier_and_order(client, make_case, carrier, scene, b_first):
     book, expected = SCENES[scene]
     cid = make_case(f"Synthetic reversal marks {scene} {carrier} {b_first}")
     _carry(client, cid, carrier, *((book, A) if b_first else (A, book)))
-    assert _state(client, cid) == expected
+    assert _state(client, cid) == ((2, "40.00", 1) if scene == "lookalike" else expected)
+    if scene in {"lookalike", "compete"}:
+        # In both controls an ordinary receipt now has sufficient proof.
+        # Only the additional unproved reversal prevents it from folding.
+        a = _clearing(A, "SYN-ORDER-907")
+        b = _clearing(book, "SYN-ORDER-907", *([""] if scene == "compete" else []))
+        scoped = make_case(f"Synthetic clearing reversal marks {scene} {carrier} {b_first}")
+        _carry(client, scoped, carrier, *((b, a) if b_first else (a, b)))
+        assert _state(client, scoped) == expected
 
 
 def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case):
@@ -89,11 +118,15 @@ def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case
     from B at 08:00:03. Neither of B's records is a candidate: 4 records, 80.00, no dot. Before this change
     only the marked receipt left and B's payment folded with A's receipt by the 120-second rule: 3, 60.00."""
     from app import db, mirror_pairs
-    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-A0,转账,", A_ROW)
-    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-B1,转账,")
+    a = _book("a.csv", "2041-03-02 08:00:03,SYN-A-0001,合成甲,SYN-B-0002,合成乙,贷,20.00,80.00,SYN-B0,转账,", A_ROW)
+    b = _book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,SYN-A1,转账,")
     cid = make_case("Synthetic proven pair kept as flows")
     register(client, cid, a)
-    upload = register(client, cid, b)
+    register(client, cid, b)
+    assert _state(client, cid) == (4, "80.00", 2)
+    cid = make_case("Synthetic two independent clearing orders")
+    register(client, cid, _clearing(a, "SYN-ORDER-124", "SYN-ORDER-907"))
+    upload = register(client, cid, _clearing(b, "SYN-ORDER-124", "SYN-ORDER-907"))
     assert _state(client, cid) == (2, "40.00", 0)
     reversal = upload["rows"][3]
     assert (upload["rows"][2]["source_row"], reversal["source_row"]) == (2, 3)

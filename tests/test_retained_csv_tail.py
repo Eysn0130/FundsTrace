@@ -260,6 +260,8 @@ def test_optional_metadata_terminal_suffix_can_post_without_padding(client, data
         database._con = None
     original = client.get(job+"/review",params={"member_path":"table.csv","view":"all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in item["original"]] for item in original] == cells[1:]
+    # A proved optional metadata omission (v107) keeps the financial roles.
+    assert original[-1]["original"][3]["fields"] == ["amount"]
     active = client.get(root+"/flows",params={"granularity":"observations"}).raise_for_status().json()["items"]
     assert {(row["trade_no"],row["amount"],row["raw_payer_account"],row["raw_payee_account"]) for row in active} == {
         ("000-01","1.00","0000021","0000010"),("000-02","2.25","0000010","0000022"),
@@ -477,6 +479,10 @@ def test_short_counterparty_suffix_keeps_complete_rows_and_separate_units(
     result = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in row["original"]] for row in result] == values
     assert len(result[-1]["original"]) == 9 and not result[-1]["flow_id"]
+    assert all(cell["header"] == f"原始第{cell['column']}列" and not cell["fields"]
+               for cell in result[-1]["original"])
+    assert result[0]["original"][7]["fields"] == ["amount"]
+    assert result[0]["original"][8]["fields"] == ["balance"]
     assert all(row["flow_id"] for row in result[:3])
     assert "历史默认币种" in result[0]["details"]["currency_basis"]
     flows = client.get(base + "/flows").raise_for_status().json()["items"]
@@ -568,3 +574,38 @@ def test_truncated_remarks_keep_both_original_balance_columns_readable(client, m
     assert note == describe()
     source = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()
     assert [[cell["value"] for cell in item["original"]] for item in source["items"]] == [list(row) for row in rows]
+
+
+def test_a_short_row_preserves_cells_but_cannot_borrow_the_amount_or_balance_role(
+        client, database, make_case, monkeypatch):
+    enable_trial(client, monkeypatch)
+    case = make_case("SYN shifted financial columns")
+    # The last two cells can be amount/balance or balance/reference.
+    # A missing separator does not tell us where the omission occurred.
+    raw = ("交易时间\t本方账号\t对方账号\t借贷标志\t交易金额\t余额\t原交易键\n"
+           "2026-03-07 11:00:00\t0010001\t0010002\t借\t10\t90\t\n"
+           "2026-03-07 12:00:00\t0010001\t0010002\t贷\t110\t005").encode()
+    view = preview(client, case, raw)
+    assert view["table_summary"]["profile"] == "funds-trace-table-v108"
+    source = view["import_id"]
+    base = f"/api/v1/cases/{case}"
+    job = f"{base}/imports/{source}"
+    client.post(job + "/commit", json={"mode": view["mode"], "mapping": view["mapping"],
+                "ready_revision": view["layout_review"]["revision"]}).raise_for_status()
+    assert poll(client, case, source)["result"]["ok"] == 1
+    with database._lock:
+        database._con.close()
+        database._con = None
+    full, short = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}
+                             ).raise_for_status().json()["items"]
+    assert full["flow_id"] and full["original"][4]["fields"] == ["amount"]
+    assert full["original"][5]["fields"] == ["balance"]
+    assert short["source_row"] == 3 and not short["flow_id"]
+    assert short["reason_code"] == "csv_tail_incomplete_record"
+    assert [(c["column"], c["value"]) for c in short["original"]] == list(enumerate(
+        ["2026-03-07 12:00:00", "0010001", "0010002", "贷", "110", "005"], 1))
+    assert all(c["header"] == f"原始第{c['column']}列" and c["fields"] == []
+               and c["present"] and c["header_row"] == 1 for c in short["original"])
+    assert client.get(f"{base}/sources/{source}/file").content == raw
+    [flow] = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert (flow["amount"], flow["balance"]) == ("10.00", "90.00")

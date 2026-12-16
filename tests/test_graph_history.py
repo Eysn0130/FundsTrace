@@ -151,7 +151,10 @@ def test_bulk_tracking_returns_complete_canvas_set_for_compensation(client, data
     anchor = insert_flow(database, case_id, flow_row, trade_no="SYN-ANCHOR")
     next_flow = insert_flow(database, case_id, flow_row, trade_no="SYN-NEXT", payer_account="SYN-B",
                             payee_account="SYN-E", self_account="SYN-B", trade_time="2026-01-01 10:05:00")
-    excluded = insert_flow(database, case_id, flow_row, trade_no="SYN-OTHER-CANVAS")
+    # Another canvas's record of another relation: an equal second payment to SYN-B on its day, in a ledger
+    # not SYN-B's, would leave the step unproven (second external review of 2026-12-10, item 1).
+    excluded = insert_flow(database, case_id, flow_row, trade_no="SYN-OTHER-CANVAS", payer_account="SYN-F",
+                           payee_account="SYN-G")
     other_canvas = create_canvas(client, case_id, "Other canvas")
     for target_canvas, ids in [(canvas_id, [unrelated]), (other_canvas, [excluded])]:
         assert client.post("/api/track", json={"case_id": case_id, "canvas_id": target_canvas, "flow_ids": ids}).status_code == 200

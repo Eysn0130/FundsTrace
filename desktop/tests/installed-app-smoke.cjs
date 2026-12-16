@@ -486,6 +486,23 @@ function businessOrigin(value) {
       && !url.username && !url.password && url.pathname === '/' ? url.origin : null;
   } catch { return null; }
 }
+function observeStartupEvents(stream) {
+  // Never forward child output. Accept only Main's fixed startup milestones
+  // and whole elapsed milliseconds, including lines split across pipe reads.
+  const times = {};
+  let partial = '';
+  stream.setEncoding('utf8');
+  stream.on('data', chunk => {
+    const lines = (partial + chunk).split('\n');
+    partial = lines.pop().slice(0, 256);
+    for (const line of lines) {
+      const match = /^\[startup\] \{"phase":"(workbench-ready|session-bound|input-ready|entered)","sinceLaunchMs":(\d{1,7})\}\r?$/.exec(line);
+      if (match) times[match[1]] ??= Number(match[2]);
+    }
+  });
+  return times;
+}
+
 function boot(executable, installRoot, env, debug) {
   const args = debug ? ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'] : [];
   if (updateFixture) args.push('--no-proxy-server', '--host-resolver-rules=MAP analytix.top 127.0.0.1, MAP download.analytix.top 127.0.0.1');
@@ -497,7 +514,7 @@ function boot(executable, installRoot, env, debug) {
     child.once('exit', (code, signal) => { instance.done = true; resolve({ code, signal }); });
     child.once('error', () => { instance.failed = true; instance.done = true; resolve({ code: null, signal: null }); });
   });
-  child.stdout.resume();
+  instance.startupEvents = observeStartupEvents(child.stdout);
   let partial = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => {
@@ -666,6 +683,26 @@ async function viewportMatrix(name, target, inspect, controls, reachableControls
     });
   }
 }
+async function revealSidebarForResize() {
+  // Returning from the case list can leave the graph in focus mode.
+  // Its sidebar edge receives the click while the separator is inert.
+  if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`)) {
+    await clickElement(`document.querySelector('#btnSidebarToggle')`);
+  }
+  const handle = await until(() => evaluate(`(() => {
+    const node = document.querySelector('#workspaceSidebarResize'), rect = node.getBoundingClientRect();
+    const sidebar = document.querySelector('#left');
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 4;
+    const current = Number(node.getAttribute('aria-valuenow'));
+    if (sidebar.inert || rect.width <= 0 || rect.height <= 0 || !current ||
+        node.getAttribute('aria-orientation') !== 'vertical' ||
+        Math.abs(sidebar.getBoundingClientRect().width - current) > 1 ||
+        [sidebar,node.parentElement].some(el => el.getAnimations().some(a => a.playState === 'running'))) return null;
+    return {x,y,hit:document.elementFromPoint(x,y)===node,current,maximum:Number(node.getAttribute('aria-valuemax'))};
+  })()`), 5000);
+  assert.equal(handle.hit, true, 'PRESENTATION_SEPARATOR_REACHABLE');
+  return handle;
+}
 async function portClosed(port) {
   return new Promise(resolve => {
     const socket = net.connect({ host: '127.0.0.1', port });
@@ -674,6 +711,35 @@ async function portClosed(port) {
     socket.once('error', error => finish(error.code === 'ECONNREFUSED'));
     socket.setTimeout(1000, () => finish(false));
   });
+}
+// The workbench origin can be Main's gateway. Bind the directly spawned
+// backend independently, before the caption or updater can end this launch.
+async function observeInstalledBackend(installRoot, instance, origin) {
+  const pid = instance.child.pid, port = Number(new URL(origin).port);
+  assert.ok(!instance.done && Number.isSafeInteger(pid) && pid > 0);
+  const executable = path.win32.join(installRoot, 'resources', 'backend', 'funds-trace-backend.exe')
+    .replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+  const filter = `ParentProcessId=${pid} AND ExecutablePath='${executable}'`;
+  async function count(signal) {
+    // Pass WQL as data, never PowerShell source. No command lines, headers
+    // or process identifiers are returned to the report.
+    const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      '@(Get-CimInstance Win32_Process -Filter $env:FUNDS_TRACE_CI_BACKEND_FILTER -Property ProcessId -ErrorAction Stop).Count'],
+    { env:{...process.env, FUNDS_TRACE_CI_BACKEND_FILTER:filter}, signal, windowsHide:true, maxBuffer:4096 });
+    assert.match(stdout.trim(), /^(?:0|[1-9]\d*)$/);
+    return Number(stdout.trim());
+  }
+  assert.equal(await count(AbortSignal.timeout(15000)), 1);
+  assert.ok(!instance.done);
+  return async () => {
+    assert.ok(instance.done);
+    const signal = AbortSignal.timeout(15000);
+    return until(async () => {
+      const [remaining, closed] = await Promise.all([count(signal), portClosed(port)]);
+      signal.throwIfAborted();
+      return remaining === 0 && closed;
+    }, 15000);
+  };
 }
 async function assertStartupData(userRoot, freshStartup) {
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'), SENTINEL);
@@ -769,6 +835,46 @@ async function restorePresentationPreferences(snapshot) {
     }), 10000);
     return instance;
   });
+  // Synthetic installation only. Keep the event category and an allowlisted
+  // source location, never a URL, exception text, stack, payload or case data.
+  function reportPageFault(message) {
+    const detail = message.params?.exceptionDetails;
+    const frame = (detail?.stackTrace || message.params?.stackTrace)?.callFrames?.[0];
+    const line = frame?.lineNumber ?? detail?.lineNumber;
+    const script = /\/(live|dock|outputs|app|graph-routing|graph-scene)\.js(?:[?#]|$)/.exec(frame?.url || detail?.url || '')?.[1];
+    // The installer wrapper discards child stderr. Retain the projection
+    // in the same JSON artifact as the failed check.
+    const faults = report.rendererFaults ??= [];
+    if (faults.length >= 5) return;
+    const coordinate = n => Number.isSafeInteger(n) && n >= 0 && n < 100000 ? n + 1 : 0;
+    const fault = {kind:message.method, script:script || 'other', line:coordinate(line)};
+    if (!script && fault.line && frame) {
+      const source = url => {
+        if (!url) return 'dynamic';
+        if (url.startsWith('node:electron/')) return 'electron';
+        if (url.startsWith('file:')) return 'local';
+        if (url.startsWith('blob:')) return 'blob';
+        if (url.includes('/__agent/ui/')) return 'agent-ui';
+        if (url.includes('/__agent/')) return 'agent';
+        if (url.includes('/workspace/')) return 'workspace';
+        if (url.includes('/static/')) return 'static';
+        return 'other';
+      };
+      // Only the test's own step name, never frame URLs, messages or arguments.
+      fault.step = stage;
+      fault.locations = (detail?.stackTrace || message.params.stackTrace).callFrames.slice(0,3)
+        .map(item => [source(item.url), coordinate(item.lineNumber), coordinate(item.columnNumber)]);
+      // The upstream client bundles several error paths on a single line.
+      const site = new Map([
+        ['Sidebar Session opening failed:', 'sidebar-open'],
+        ['Sidebar layout persistence failed:', 'sidebar-save'],
+        ['Sidebar tab close failed:', 'sidebar-close'],
+        ['Window close failed', 'window-close'],
+      ]).get(message.params.args?.[0]?.value);
+      if (site) fault.site = site;
+    }
+    faults.push(fault);
+  }
   let errorCount = 0, instrumentationFailed = false;
   const sessions = new Map();
   let startupInspectionHeld = !priorClientOnly;
@@ -787,10 +893,12 @@ async function restorePresentationPreferences(snapshot) {
       assert.ok(!primary.done); return primary.debugUrl;
     }, 30000);
     cdp = await connect(debugUrl);
+    let startupFrames;
     cdp.onEvent(message => {
+      startupFrames?.(message);
       if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
         || message.method === 'Target.targetCrashed'
-        || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') errorCount += 1;
+        || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') { errorCount += 1; reportPageFault(message); }
       if (message.method === 'Debugger.paused') {
         const item = [...sessions.values()].find(value => value.sessionId === message.sessionId);
         void (async () => {
@@ -809,7 +917,7 @@ async function restorePresentationPreferences(snapshot) {
               debuggerSessions.delete(item.sessionId);
             }
           }
-        })().catch(() => { if (startupInspectionHeld) instrumentationFailed = true; });
+        })().catch(() => { if (startupInspectionHeld) report.instrumentationFailed = instrumentationFailed = true; });
         return;
       }
       if (message.method !== 'Target.attachedToTarget') return;
@@ -834,7 +942,7 @@ async function restorePresentationPreferences(snapshot) {
           }
         }
         item.ready = true;
-      })().catch(() => { instrumentationFailed = true; });
+      })().catch(() => { report.instrumentationFailed = instrumentationFailed = true; });
     });
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     if (config.startupClose) {
@@ -854,6 +962,8 @@ async function restorePresentationPreferences(snapshot) {
         // backend. Keep that real business page paused before any resume.
         return { ...item, origin };
       }, 30000));
+      stage = 'installedStartupCloseBackendReleased';
+      const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
       report.startupClose = { businessRendererPausedBeforeScript:true, backendOriginObserved:true,
         keptPausedForNativeClose:false };
       await check('installedStartupCloseNativeCaption', async () => {
@@ -868,7 +978,7 @@ async function restorePresentationPreferences(snapshot) {
       await check('installedStartupCloseCleanExit', async () => {
         assert.deepEqual(await bounded(primary.exited,30000),{code:0,signal:null});
       });
-      await check('installedStartupCloseBackendReleased', () => until(() => portClosed(Number(new URL(page.origin).port)),15000));
+      await check('installedStartupCloseBackendReleased', waitForBackendRelease);
       await check('installedStartupCloseNoPageExceptions', async () => {
         assert.ok(!instrumentationFailed); assert.equal(errorCount,0);
       });
@@ -909,12 +1019,25 @@ async function restorePresentationPreferences(snapshot) {
       report.startup.motionPreference = { environmentReducedMotion, tested:'no-preference', emulatedForInspection:true };
       const probe = await createInstalledStartupProbe({ cdp, target:startup, evaluate, until,
         screenshotPrefix:config.screenshot ? `${config.screenshot.slice(0, -4)}.startup` : undefined });
+      startupFrames = probe.receive;
       report.startup.nativeWindows = await nativeStartupBounds(config, primary, startup);
       report.startup.waiting = await probe.observeWaitingAndLayout();
       await releaseStartupInspection();
+      // The normal packaged entry also waits for the conversation input.
+      // Keep the animation deadline independent of the Agent initialization
+      // and require actual readiness, not the unavailable-panel fallback.
+      report.startup.agent = primary.startupEvents;
+      await until(() => {
+        assert.ok(!primary.done && !instrumentationFailed, 'STARTUP_AGENT_PROCESS_LOST');
+        const times = primary.startupEvents;
+        assert.ok(times.entered == null || times['input-ready'] != null, 'STARTUP_AGENT_NOT_READY');
+        return times['input-ready'] != null;
+      }, 120000);
+      assert.ok(primary.startupEvents['session-bound'] <= primary.startupEvents['input-ready'],
+        'STARTUP_AGENT_SESSION_NOT_BOUND');
       report.startup.completion = await probe.observeCompletion({ timeoutMs:15000 });
       assert.ok(!instrumentationFailed);
-    })(), 45000).finally(releaseStartupInspection));
+    })(), 45000 + 120000).finally(releaseStartupInspection));
     stage = 'installedWindowReady';
     page = await until(async () => {
       assert.ok(!primary.done && !instrumentationFailed);
@@ -964,6 +1087,8 @@ async function restorePresentationPreferences(snapshot) {
       })()`), true);
     });
     await check('noPageExceptions', async () => { assert.ok(!instrumentationFailed); assert.equal(errorCount, 0); });
+    stage = 'backendReleasedAfterClose';
+    const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
     await check('normalClose', async () => {
       const close = report.nativeClose = await nativeStartupWindow(config.installRoot, primary.child.pid, { action:'CaptionClose' });
       assert.equal(close.status, 'passed');
@@ -971,7 +1096,7 @@ async function restorePresentationPreferences(snapshot) {
       assert.deepEqual(await bounded(primary.exited, 30000), { code:0, signal:null });
       assert.equal(errorCount, 0);
     });
-    await check('backendReleasedAfterClose', () => until(() => portClosed(Number(new URL(page.origin).port)), 15000));
+    await check('backendReleasedAfterClose', waitForBackendRelease);
     await check('clientCreatedDefaultData', async () => {
       const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
       assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
@@ -1027,6 +1152,7 @@ async function restorePresentationPreferences(snapshot) {
   await check('authenticatedWorkspaceLoaded', async () => {
     // The renderer's own normal fetch exercises Main's exact-origin request policy.
     // Return booleans only; never ask CDP for network headers or Main state.
+    assert.equal(await evaluate("fetch('/__desktop/agent-model').then(response => response.status === 403)"), true);
     assert.equal(await evaluate(`(async () => {
       const response = await fetch('/api/v1/cases'); if (!response.ok) return false;
       const value = await response.json(), allowed = new Set(${JSON.stringify([SEED_CASE, CREATED_CASE, ...COMPATIBILITY_CASES])});
@@ -1110,7 +1236,8 @@ async function restorePresentationPreferences(snapshot) {
     }
   });
   await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check,
-    createdCase: CREATED_CASE, seedCase: SEED_CASE,
+    // test-windows-installer.ps1 seeds all four fields before the long journey.
+    createdCase: CREATED_CASE, seedCase: SEED_CASE, seededLabels: true,
     captureGraph: config.screenshot ? () => check('installedGraphScreenshot', async () => {
       const result = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true,
         captureBeyondViewport: false }, page.sessionId);
@@ -1300,13 +1427,7 @@ async function restorePresentationPreferences(snapshot) {
     assert.deepEqual(resized.interaction, {source:'SendInput-native-resize-edge',userResizeObserved:true});
     assertNativeWindowBounds(resized, {...size,minWidth:minimum.width,minHeight:minimum.height});
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    const handle = await evaluate(`(() => {
-      const node = document.querySelector('#workspaceSidebarResize'), rect = node.getBoundingClientRect();
-      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 4;
-      return {x,y,hit:document.elementFromPoint(x,y)===node,
-        current:Number(node.getAttribute('aria-valuenow')),maximum:Number(node.getAttribute('aria-valuemax'))};
-    })()`);
-    assert.equal(handle.hit, true, 'PRESENTATION_SEPARATOR_REACHABLE');
+    const handle = await revealSidebarForResize();
     const right = handle.current + 20 <= handle.maximum;
     const delta = right ? 20 : -20, sidebarWidth = handle.current + delta;
     report.presentationMemory = { scope:'installed-EXE-native-window-edge-and-sidebar-pointer-drag; same-isolated-Windows-user',
@@ -1354,6 +1475,8 @@ async function restorePresentationPreferences(snapshot) {
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
   });
+  stage = 'backendReleasedAfterClose';
+  const waitForBackendRelease = await observeInstalledBackend(config.installRoot, primary, page.origin);
   if (updateFixture) report.updateCycle = await runInstalledUpdateJourney({
     fixture: updateFixture, primary, evaluate, clickElement, cdp, page, check, screenshot: config.screenshot,
   });
@@ -1379,7 +1502,7 @@ async function restorePresentationPreferences(snapshot) {
     assert.deepEqual(await bounded(primary.exited, 30000), { code: 0, signal: null });
     assert.equal(errorCount, 0);
   });
-  await check('backendReleasedAfterClose', () => until(() => portClosed(Number(new URL(page.origin).port)), 15000));
+  await check('backendReleasedAfterClose', waitForBackendRelease);
   if (rememberedPresentation) {
     await check('installedPresentationRestoredAfterRelaunch', async () => {
       cdp.close();
@@ -1389,7 +1512,7 @@ async function restorePresentationPreferences(snapshot) {
       cdp.onEvent(message => {
         if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
           || message.method === 'Target.targetCrashed'
-          || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') errorCount += 1;
+          || message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error') { errorCount += 1; reportPageFault(message); }
       });
       const targets = await until(async () => {
         assert.ok(!restarted.done);
@@ -1425,6 +1548,7 @@ async function restorePresentationPreferences(snapshot) {
       assertNativeWindowBounds(restored, {...expected.bounds,minWidth:expected.minimum.width,minHeight:expected.minimum.height});
       for (const key of ['x','y']) assert.ok(Math.abs(restored.electronWindow[key] / restored.scaleFactor - expected.bounds[key]) <= 2,
         'PRESENTATION_NATIVE_POSITION_RESTORED');
+      await revealSidebarForResize();
       await until(() => evaluate(`window.FundsDesktopPreferences.getItem('fund_sidebar_width') === '${expected.sidebarWidth}'
         && Math.abs(document.querySelector('#left').getBoundingClientRect().width - ${expected.sidebarWidth}) <= 1`), 5000);
       const persisted=await until(async () => {
@@ -1436,10 +1560,11 @@ async function restorePresentationPreferences(snapshot) {
         nativeRestore:restored.interaction,persistedNormalBoundsUnchanged:true,
         sidebarWidth:await evaluate(`document.querySelector('#left').getBoundingClientRect().width`),
         caption:await probe.checkBody(page,restored),sameUserRestart:true };
+      const waitForRestartedBackendRelease = await observeInstalledBackend(config.installRoot, restarted, page.origin);
       await evaluate('window.close()', titlebarPage).catch(() => {});
       assert.deepEqual(await bounded(restarted.exited, 30000), {code:0,signal:null});
       assert.equal(errorCount, 0);
-      await until(() => portClosed(Number(new URL(page.origin).port)), 15000);
+      await waitForRestartedBackendRelease();
     });
   }
   report.status = 'passed';
@@ -1480,7 +1605,8 @@ async function restorePresentationPreferences(snapshot) {
     } catch {}
     const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     const cache = path.join(local, 'fundstrace-updater');
-    report.updateFixtureDiagnostics = { ...updateFixture.requests, lastPhase: updateFixture.lastPhase || 'not-started', errorCode,
+    report.updateFixtureDiagnostics = { ...updateFixture.requests, waitingFor: updateFixture.waitingFor || 'initial',
+      lastPhase: updateFixture.lastPhase || 'not-started', errorCode,
       cacheUnderOwnProfile: within(os.homedir(), cache),
       cacheDirectoryPresent: await fs.stat(cache).then(value => value.isDirectory(), () => false),
       cachePendingPresent: await fs.stat(path.join(cache, 'pending')).then(value => value.isDirectory(), () => false),

@@ -242,11 +242,12 @@ function harness() {
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
   // Load the production controller and its lexical lifecycle state together.
   // A duplicated flag or empty cancellation shim would conceal canvas blockers.
-  vm.runInContext(section('let annotationShapes = [];', 'function applyPendingGraphRecent('), context);
+  vm.runInContext(section('const annotationShapes = new Map();', 'function applyPendingGraphRecent('), context);
   vm.runInContext(section('function activateCanvas(id)', 'function graphMetric('), context);
   vm.runInContext(section('function edgeKey(', 'function graphEdgeType('), context);
+  vm.runInContext(section('function applyGraphEdgeDetail(', 'let graphLabelMeasure = null;'), context);
   vm.runInContext(section('let _selItem = null;', '/* ---------------- 交易上下文'), context);
-  vm.runInContext(section('async function loadCanvas(id', 'let graphRequestSequence = 0;'), context);
+  vm.runInContext(section('async function loadOpeningGraph(', 'let graphRequestSequence = 0;'), context);
   vm.runInContext(section("  $('#btnCloseDrawer').onclick = () => {", '  // 上下文弹窗'), context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), context);
   vm.runInContext(section('async function caseRequest(', 'let managedCaseListRequest = 0;'), context);

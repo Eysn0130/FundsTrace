@@ -191,8 +191,12 @@ def test_unsupported_snapshot_closes_reader_before_unfenced_locked_fallback(data
     class Reader:
         def __init__(self, connection):
             self.connection, self.closed = connection, False
+            self.statements = []
 
         def execute(self, sql, *args):
+            self.statements.append(sql)
+            if sql == "set enable_progress_bar_print=false":
+                return self.connection.execute(sql, *args)
             assert sql == "begin transaction read only"
             raise duckdb.ParserException("synthetic unsupported READ ONLY")
 
@@ -212,6 +216,7 @@ def test_unsupported_snapshot_closes_reader_before_unfenced_locked_fallback(data
         assert database._lock._is_owned() and opened[0].closed
         assert database.q_raw("select 7 n") == [{"n": 7}]
     assert len(opened) == 1 and opened[0].closed
+    assert opened[0].statements == ["set enable_progress_bar_print=false", "begin transaction read only"]
 
 
 def test_missing_case_generation_releases_reader_admission_before_initialization(database, make_case, monkeypatch):

@@ -1,4 +1,5 @@
 """Local transport for approved original-source reviews in the official host."""
+from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -10,7 +11,7 @@ import secrets
 from time import monotonic
 from threading import Lock, Thread, Timer
 
-from . import desktop_model_trial as models, official_review_wire as wire
+from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
 from .cases import ServiceError
 
 
@@ -70,7 +71,7 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None, tools=()):
+                 answer_schema=None, tools=(), thinking=False):
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
@@ -82,15 +83,30 @@ class _ReviewExchange:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
             raise ValueError("Invalid review answer schema")
+        if thinking and provider.protocol != wire.CHAT:
+            raise ValueError("Thinking is registered only for local chat reviews")
+        self.thinking = thinking
+        self.thinking_budget = None
+        self.answer_budget = None
         self.provider = provider
         self.prompt = prompt
         self.pages = tuple(offers)
         self.read = read
         self.before_request = before_request
+        self.check_delivery = None
         self.binding = binding
         self.tool_budget = tool_budget
         # The direct path's answer schema. It constrains only a request that offers no tool.
         self.answer_schema = answer_schema
+        # Only the product's blind, single-column direction question
+        # was checked with this decoding setting. The host cannot
+        # supply the schema or inherit the setting on a tool follow-up.
+        self.direction_choice = (
+            provider.decision and provider.protocol == wire.CHAT and not thinking
+            and not self.pages and not self.tools and provider.answer_format == "json_schema"
+            and answer_schema == {"type": "object", "properties": {
+                "choice": {"type": "string", "enum": ["direction", "NEW", "NONE"]}},
+                "required": ["choice"], "additionalProperties": False})
         self.answer_constrained = False
         self.path = wire.PATHS[provider.protocol]
         self.requests = []
@@ -102,6 +118,10 @@ class _ReviewExchange:
         self.read_attempted = False
         self.tool_receipt = None
         self.rounds = []
+        # Only lent tools, never page reads. A returned result and a
+        # verified follow-up sent to the model need no terminal proposal.
+        self.tools_executed = 0
+        self.tools_forwarded = 0
         self.mcp_methods = {}
         self.mcp_versions = []
         self.mcp_settled = None
@@ -112,6 +132,8 @@ class _ReviewExchange:
         self.tool_failure = None
         # Set once the host has returned: a request handler still running reads nothing more.
         self.closed = False
+        self._socket_guard = Lock()
+        self._socket = None
 
     def approved_request(self, payload, protocol, prompt, pages, call, witness):
         """The body this review expects in place of `payload`, or None when they differ."""
@@ -123,6 +145,55 @@ class _ReviewExchange:
         if self.terminal_failure is None:
             self.terminal_failure = stage
         raise ValueError(message)
+
+    def _check_active(self):
+        if self.closed:
+            raise ValueError("Review is closed")
+        self.before_request()
+        if self.check_delivery is not None:
+            # The container's live policy applies to both model requests after
+            # connect() and results about to go back to the Harness.
+            self.check_delivery()
+        if self.closed:
+            raise ValueError("Review is closed")
+
+    @contextmanager
+    def _sending(self, sock):
+        # Each request carries this exchange's own grant through connect().
+        # A late handler cannot publish its socket into the next review.
+        self._check_active()
+        with self._socket_guard:
+            if self.closed:
+                raise ValueError("Review is closed")
+            self._socket = sock
+        try:
+            yield self._sent
+        finally:
+            with self._socket_guard:
+                self._socket = None
+
+    def _sent(self):
+        # Called after the complete approved request was written, even if
+        # the model never replies. Count only the newly returned result.
+        if self.tool_receipt is not None and "target" in self.tool_receipt:
+            with self._socket_guard:
+                if not self.closed:
+                    self.tools_forwarded += 1
+
+    def close(self):
+        with self._socket_guard:
+            self.closed = True
+            abandoned = self._socket
+        if abandoned is not None:
+            models._shutdown(abandoned)
+
+    def _fit_witness(self, text):
+        # A source read can outlive the grant, and tokenization can too.
+        # Neither a late page nor a late product tool result may leave the gate.
+        self._check_active()
+        self.witness = text
+        self.measure(self.estimate())
+        self._check_active()
 
     def accept(self, path, raw, versions=()):
         """`versions` holds every MCP-Protocol-Version header line of the request."""
@@ -168,18 +239,25 @@ class _ReviewExchange:
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
-                                                  self.answer_schema if constrain else None)
-        self.before_request()
-        if self.closed:
-            raise ValueError("Review is closed")
+                                                  self.answer_schema if constrain else None,
+                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
+                                                  direction_choice=self.direction_choice)
+        self._check_active()
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
         if withdrawn:
             self.requests[-1]["tools_withdrawn"] = True
         self.answer_constrained = self.answer_constrained or constrain
-        body = self.provider._forward(self.path, forwarded)
+        if self.answer_budget is not None:
+            self.requests[-1]["max_tokens"] = self.answer_budget
+        if self.thinking:
+            self.requests[-1]["max_tokens"] = self.thinking_budget
+            self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
+        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, sending=self._sending)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:
+            if self.thinking:
+                body = wire.without_reasoning(body)
             result = wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             self.terminal_failure = exc.stage
@@ -187,6 +265,7 @@ class _ReviewExchange:
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             self.terminal_failure = "native_stream_rejected"
             raise
+        self._check_active()
         if isinstance(result, wire.WitnessCall):
             if result.target is not None:
                 # A product tool: lent to this review, and a target it was lent for.
@@ -311,9 +390,7 @@ class _ReviewExchange:
         if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
             raise ValueError("No matching native witness call")
         self.read_attempted = True
-        self.before_request()
-        if self.closed:
-            raise ValueError("Review is closed")
+        self._check_active()
         answer = self.read(self.call.page)
         scope = answer["范围"]
         if (answer["列页"] != self.call.page or self.binding is None
@@ -323,11 +400,11 @@ class _ReviewExchange:
         evidence = {"page": self.call.page, "source_sha256": scope["sha256"],
                     "revision_sha256": _digest(scope["revision"].encode()), "header_cells": columns,
                     "original_cells": rows}
-        self.witness = models._json(evidence)
-        data = self.witness.encode()
+        text = models._json(evidence)
+        data = text.encode()
         if len(data) > 64 * 1024:
             raise ValueError("Witness page exceeds its output allowance")
-        self.fit()
+        self._fit_witness(text)
         self.tool_receipt = {"tool": self.call.name, "page": self.call.page,
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "headers": len(columns),
@@ -344,9 +421,7 @@ class _ReviewExchange:
         if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
             raise ValueError("No matching native tool call")
         self.read_attempted = True
-        self.before_request()
-        if self.closed:
-            raise ValueError("Review is closed")
+        self._check_active()
         started = monotonic()
         try:
             outcome = tool.run(dict(self.call.target))
@@ -356,6 +431,9 @@ class _ReviewExchange:
             self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             self._refuse("tool_failed", "Review tool failed")
         seconds = round(monotonic() - started, 3)
+        with self._socket_guard:
+            if not self.closed:
+                self.tools_executed += 1
         if type(outcome) not in (tuple, list) or len(outcome) != 2:
             self._run_shape_failure()
         text, summary = outcome
@@ -374,8 +452,7 @@ class _ReviewExchange:
             self._run_shape_failure()
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
-        self.witness = text
-        self.fit()
+        self._fit_witness(text)
         self.tool_receipt = {"tool": tool.name, "target": dict(self.call.target),
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
@@ -384,8 +461,8 @@ class _ReviewExchange:
                              "sequence": len(self.rounds) + 1}
         return text
 
-    def fit(self):
-        """Refuse a prompt or a page the review cannot carry, before the host or the model meets it.
+    def estimate(self):
+        """Check the host's character budget locally and return the text the tokenizer must count.
 
         A host that declares a context window gives two limits. Its model client
         estimates the conversation from character counts (the prompt, the tool
@@ -397,7 +474,9 @@ class _ReviewExchange:
         """
         window = getattr(self.provider.host, "context_window", None)
         if window is None:
-            return
+            if not self.thinking and not self.provider.decision:
+                return
+            window = models._CONTEXT
         stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         texts = [self.prompt]
         rounds = [done[:2] for done in self.rounds] + ([] if self.call is None else [(self.call, self.witness)])
@@ -413,10 +492,21 @@ class _ReviewExchange:
             self._refuse(stage, "Review text exceeds the conversation allowance of its host")
         # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
         counted = texts + offered if self.tools else texts
+        return "\n".join(counted)
+
+    def measure(self, text):
+        if text is None:
+            return
+        stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
-            "content": "\n".join(counted), "add_special": False, "parse_special": False}).get("tokens")
+            "content": text, "add_special": False, "parse_special": False},
+            sending=self._sending).get("tokens")
         if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
             self._refuse(stage, "Review text exceeds the model's context")
+        if self.thinking:
+            self.thinking_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
+        elif self.provider.decision and self.provider.protocol == wire.CHAT:
+            self.answer_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
 
     def receipt(self, result):
         self.before_request()
@@ -470,7 +560,12 @@ class _ReviewExchange:
         else:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": deepcopy(wire.FIXED_FIELDS),
+        fields = deepcopy(wire.FIXED_FIELDS)
+        if self.direction_choice:
+            fields["repeat_penalty"] = wire.DIRECTION_REPEAT_PENALTY
+        if self.thinking:
+            fields["chat_template_kwargs"] = {"enable_thinking": True}
+        return {"serialization": wire.SERIALIZATION, "fixed_fields": fields,
                 "answer_format": answer}
 
 
@@ -488,18 +583,32 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # Whether a review without tools carries the direct path's answer
         # constraint. The receipt names the choice. Support for the field on the
         # model server's chat and responses routes is pending a run with the real model.
+        self._initial_deadline = self.deadline
+        self.decision = False
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
         self.first_transport = {}
         self.official_review_receipt = None
+        self.last_review_tool_progress = (0, 0)
         self.last_review_stage = None
+        self.last_review_deadline_reached = None
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
         self.last_tool_failure = None
-        self._forwarding = None
 
-    def _request(self, tag, route, payload):
-        result = super()._request(tag, route, payload)
+    def begin_decision(self):
+        """One absolute deadline for both first answers and every review turn.
+
+        A wide table may already need more than the short trial allowance
+        before either reviewer is called. Never renew a shortened or expired
+        lease and never reset the deadline when switching models.
+        """
+        if not self.decision and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+            self.deadline += wire.THINKING_SECONDS - models._SECONDS
+            self.decision = True
+
+    def _request(self, tag, route, payload, **options):
+        result = super()._request(tag, route, payload, **options)
         if route == "/v1/systemone":
             raw = models._json(payload).encode()
             proof = {"request_sha256": _digest(raw), "request_bytes": len(raw)}
@@ -521,7 +630,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=()):
+                            tools=(), thinking=False):
         """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
         review, by default the number of registered pages and lent tools plus one.
 
@@ -529,25 +638,44 @@ class OfficialReviewProvider(models._LoopbackProvider):
         tool, and the turn after a review with lent `tools` used its whole budget.
         `tools` are `official_review_wire.ReviewTool`s (or objects with the same four attributes):
         read-only evidence tools of the domain, each with an input schema closed for this question,
-        run in this process (never in the review container). Without them the review is the same
-        as before, byte for byte.
+        run in this process (never in the review container). For the three decision queues
+        `thinking` reserves the remaining local context, with reasoning stripped at the gate.
+        Other requests retain the registered short-answer contract.
         """
+        # The lease starts before the first judges. Thinking can use a larger
+        # total once, never reset it on a new turn or revive an expired grant.
+        if thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+            self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema, tools=tools)
+                            answer_schema=answer_schema, tools=tools, thinking=thinking)
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=()):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
+                thinking=False):
         self.official_review_receipt = None
+        self.last_review_tool_progress = (0, 0)
         self.last_review_stage = "review_unavailable"
+        self.last_review_deadline_reached = None
         self.last_tool_failure = None
         if fresh is None:
             # Only a review that binds no changeable source has nothing to check again.
             if offers or read is not None or binding is not None or tools:
                 raise ValueError("A review of a bound source needs its freshness check")
             fresh = _unbound
-        session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
-                                     answer_schema=answer_schema, tools=tools)
+        # Bind cancellation to this review's host. Both tokenizer and generation
+        # recheck this grant after connecting and before writing the request.
+        check_cancelled = getattr(self.host, "check_cancelled", None)
+
+        def check_grant():
+            fresh()
+            if check_cancelled is not None:
+                check_cancelled()
+            # A case lock or a source digest check can outlast the lease.
+            self._remaining()
+
+        session = self.exchange_type(self, prompt, offers, read, check_grant, binding, tool_budget,
+                                     answer_schema=answer_schema, tools=tools, thinking=thinking)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
@@ -587,7 +715,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                             status, data = 400, _VERSION_REJECTED
                             session.failed = True
                         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
-                                HTTPException, ServiceError, models.ProviderError):
+                                HTTPException, ServiceError, models.ProviderError, isolation.Unavailable):
                             session.failed = True
                 try:
                     self.send_response(status)
@@ -609,31 +737,54 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 if (available := getattr(self.host, "available", None)) is not None and (reason := available()):
                     ended = reason
                     raise models.ProviderError("official review unavailable")
-                fresh()
+                check_grant()
                 try:
-                    session.fit()
+                    content = session.estimate()
                 except ValueError:
                     raise models.ProviderError("official review unavailable") from None
+
+                def check_prompt(check_delivery=None):
+                    session.check_delivery = check_delivery
+                    try:
+                        session.measure(content)
+                    except ValueError:
+                        raise models.ProviderError("official review unavailable") from None
+
+                # /tokenize receives the whole prompt. On Windows even this first
+                # request must wait for the relay and the local dump policy check.
+                options = {}
+                if getattr(self.host, "defer_tokenization", False):
+                    options["check_prompt"] = check_prompt
+                else:
+                    check_prompt()
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
-                                       client_key=secret, page_choices=session.pages, before_request=fresh,
-                                       deadline=self.deadline)
-            except models.ProviderError as exc:
+                                       client_key=secret, page_choices=session.pages, before_request=check_grant,
+                                       deadline=self.deadline, **options)
+                # A well-formed final answer may still arrive too late. Check
+                # when the host returns, before our own HTTP teardown adds time.
+                if monotonic() >= self.deadline:
+                    if session.terminal_failure is None:
+                        ended = "review_interrupted"
+                    raise models.ProviderError("model deadline reached")
+            except (models.ProviderError, InterruptedError) as exc:
                 # The host names why a review did not run to its end, unless the gate
-                # already recorded the first failure.
+                # already recorded the first failure. Cleanup can itself cross the deadline.
+                expired = monotonic() >= self.deadline
                 if session.terminal_failure is None and ended is None:
                     ended = getattr(exc, "stage", None)
+                    if ended is None and (expired or isinstance(exc, InterruptedError)):
+                        ended = "review_interrupted"
+                self.last_review_deadline_reached = expired
                 raise
             finally:
                 # The host is gone: nothing more is read, and a model turn still in flight has no reader.
-                session.closed = True
-                if (abandoned := self._forwarding) is not None:
-                    models._shutdown(abandoned)
+                session.close()
+                self.last_review_tool_progress = (session.tools_executed, session.tools_forwarded)
                 server.shutdown()
                 thread.join()
-                # A handler forwarding that abandoned turn holds the guard until the turn's own
-                # deadline: on Windows a shutdown does not wake its receive. The session is
-                # closed, so the review's stage is set without waiting for that handler.
-                held = guard.acquire(timeout=1) if abandoned is not None else guard.acquire()
+                # A handler may still be reading a tool or waiting on the model.
+                # Neither may keep the queue's lease after its host has ended.
+                held = guard.acquire(timeout=1)
                 try:
                     if ended is not None:
                         self.last_review_stage = ended
@@ -644,11 +795,16 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     if held:
                         guard.release()
         if not held:
-            # The host ended while a model turn was still on its way: the review is unfinished.
+            # The host ended with a request still in flight: the review is unfinished.
             raise models.ProviderError("official review unavailable")
         with guard:
             try:
                 self.official_review_receipt = session.receipt(result)
+            except models.ProviderError:
+                if session.terminal_failure is None and monotonic() >= self.deadline:
+                    self.last_review_stage = "review_interrupted"
+                    self.last_review_deadline_reached = True
+                raise
             except wire.TerminalFailure as exc:
                 self.last_review_stage = exc.stage
                 raise models.ProviderError("official review unavailable") from None
@@ -657,6 +813,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 # just before the host would have ended it: the review was interrupted.
                 if session.terminal_failure is None and monotonic() >= self.deadline:
                     self.last_review_stage = "review_interrupted"
+                    self.last_review_deadline_reached = True
                 raise models.ProviderError("official review unavailable") from None
         self.last_review_stage = "terminal_matched"
         return session.answer
@@ -664,29 +821,32 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _native_headers(self):
         return {"Content-Type": "application/json"}
 
-    def _forward(self, path, raw):
+    def _forward(self, path, raw, *, sending, thinking=False):
+        # The SSE envelope repeats the model and chunk metadata for each
+        # token. Keep the old limit for short replies and a bounded allowance
+        # for the longer private stream.
+        limit = models._CONTEXT * 512 if thinking else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
-            self._forwarding = forwarding = conn.sock
             timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
             timer.daemon = True
             timer.start()
             try:
-                conn.request("POST", path, raw, self._native_headers())
-                with conn.getresponse() as response:
-                    body = response.read(models._MAX_BYTES + 1)
-                    if (len(body) > models._MAX_BYTES or response.status != 200
-                            or "text/event-stream" not in response.getheader("Content-Type", "")):
-                        raise models.ProviderError("official review response rejected")
-                    return body
+                headers = self._native_headers()
+                with sending(conn.sock) as sent:
+                    conn.request("POST", path, raw, headers)
+                    sent()
+                    with conn.getresponse() as response:
+                        body = response.read(limit + 1)
+                        if (len(body) > limit or response.status != 200
+                                or "text/event-stream" not in response.getheader("Content-Type", "")):
+                            raise models.ProviderError("official review response rejected")
+                        return body
             finally:
                 timer.cancel()
         finally:
-            # Only this turn's socket: a later review may already have its own.
-            if self._forwarding is locals().get("forwarding"):
-                self._forwarding = None
             conn.close()

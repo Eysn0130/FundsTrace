@@ -356,3 +356,23 @@ def test_false_to_the_last_look_and_a_passed_step_keep_the_answer_narrowed(tools
     assert done.steps[-1]["narrowed"] == ["C2", "none"]
     with pytest.raises(ValueError):
         _run(Host(), tools, fixed("declarations"), enough=lambda *_: None, narrow="none")
+
+
+@pytest.mark.parametrize("error,reason", [(TimeoutError(), "investigation_timeout"),
+                                          (InterruptedError(), "investigation_interrupted")])
+def test_an_interrupted_evidence_tool_cannot_proceed_to_an_answer(tools, monkeypatch, error, reason):
+    def interrupted(_binding):
+        raise error
+    monkeypatch.setattr(evidence_import, "_read", interrupted)
+    host = Host({"tool": "declarations", "target": {}}, {"answer": "C5"})
+    reply = _run(host, tools, fixed("declarations"))
+    assert reply.answer is None and reply.reason == reason
+    assert len(host.asked) == 1
+
+
+def test_gateway_interruption_only_reports_timeout_when_the_deadline_has_expired(tools):
+    host = Host(ProviderError("host"), ProviderError("host"))
+    host.last_review_stage = "review_interrupted"
+    assert _run(host, tools, fixed("declarations")).reason == "investigation_interrupted"
+    host.deadline = 0
+    assert _run(host, tools, fixed("declarations")).reason == "investigation_timeout"

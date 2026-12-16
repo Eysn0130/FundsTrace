@@ -6,18 +6,18 @@ import pytest
 
 from app import db, mirror_pairs
 from test_cross_source_support import register, withdraw
-from test_ledger_mirror_pairs import ledger, listing, stats
+from test_ledger_mirror_pairs import HEAD, ledger, listing, stats
 from test_mirror_pending_groups import decide, name_pairs, refused_whole_same
 
 A, B = "SYN-A-0001", "SYN-B-0002"
 
 
-def out(name, *rows):
-    return ledger(name, [f"{stamp},{A},{B},借,{amount},{balance}" for stamp, amount, balance in rows])
+def out(name, *rows, numbered=False):
+    return ledger(name, [f"{stamp},{A},{B},借,{amount},{balance}" for stamp, amount, balance in rows], numbered=numbered)
 
 
-def into(name, *rows):
-    return ledger(name, [f"{stamp},{B},{A},贷,{amount},{balance}" for stamp, amount, balance in rows])
+def into(name, *rows, numbered=False):
+    return ledger(name, [f"{stamp},{B},{A},贷,{amount},{balance}" for stamp, amount, balance in rows], numbered=numbered)
 
 
 def canvas(client, cid):
@@ -77,10 +77,29 @@ def test_a_same_verdict_still_counts_once_after_later_imports(client, make_case)
     assert canvas(client, cid) == (3, "103.00", 0)
 
 
-def judged_pair(client, make_case, name, verdict, payer_row, payee_row):
+def _verdict_entry(name, own, posting, *, numbered, scoped):
+    """Preserve the local-number excerpts and contrast an independently identified transfer.
+
+    In the declared format each bank identifies its own ledger across files. The mixed
+    counterparty column resolves against that ledger but cannot attest an economic event.
+    """
+    stamp, amount, balance = posting
+    peer, side = (B, "借") if own == A else (A, "贷")
+    head = HEAD
+    row = f"{stamp},{own},{peer},{side},{amount},{balance}"
+    if numbered:
+        head += ",交易流水号"
+        row += ",SYN-TRANSFER-0001"
+    if scoped:
+        head = head.replace("对方账号", "交易对手账卡号") + ",本方开户银行,对手开户银行,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"
+        row += f",Bank-{own},Bank-{peer}" + (",SYN-ISSUER,SYN-CLEAR,SYN-PAY,SYN-ORDER-24" if numbered else ",,,,")
+    return name, f"{head}\n{row}\n".encode()
+
+
+def judged_pair(client, make_case, name, verdict, payer_row, payee_row, *, numbered_payer=False, scoped=False):
     cid = make_case(name)
-    register(client, cid, out("payer.csv", payer_row))
-    register(client, cid, into("payee.csv", payee_row))
+    register(client, cid, _verdict_entry("payer.csv", A, payer_row, numbered=numbered_payer, scoped=scoped))
+    register(client, cid, _verdict_entry("payee.csv", B, payee_row, numbered=False, scoped=scoped))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
@@ -163,36 +182,63 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
     assert case_counted(client, cid) == (6, "307.00", 0)
 
 
-def test_a_rule_may_pair_a_judged_separate_record_with_another_record(client, make_case):
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "clearing"])
+def test_a_rule_may_pair_a_judged_separate_record_with_another_record(client, make_case, scoped):
     cid = judged_pair(client, make_case, "Synthetic separate verdict and a 120-second partner", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"),
+                      numbered_payer=True, scoped=scoped)
     assert canvas(client, cid) == (2, "200.00", 0)
     # A second incoming record 30 seconds after the outgoing one, not tracked.
-    # The verdict only keeps 10:00:00 and 5 days later apart; the 120-second rule
-    # pairs 10:00:00 with 10:00:30 as for any unjudged record.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
+    # The verdict only keeps 10:00:00 and 5 days later apart. An independent
+    # reference can still pair 10:00:00 with 10:00:30.
+    extra = register(client, cid, _verdict_entry("payee-more.csv", B, ("2026-01-02 10:00:30", "100.00", "700.00"),
+                                                 numbered=True, scoped=scoped))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-07 10:10:00": None}
-    assert case_counted(client, cid) == (2, "200.00", 1)
+    if scoped:
+        assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-07 10:10:00": None}
+        assert case_counted(client, cid) == (2, "200.00", 1)
+    else:
+        assert roles == {"2026-01-02 10:00:00": None, "2026-01-02 10:00:30": None, "2026-01-07 10:10:00": None}
+        assert case_counted(client, cid) == (3, "300.00", 0)
     # The canvas holds the two judged records only: two transfers, nothing to ask.
     assert canvas(client, cid) == (2, "200.00", 0)
+    assert withdraw(client, cid, extra) == 200
+    assert case_counted(client, cid) == (2, "200.00", 0)
+    assert canvas(client, cid) == (2, "200.00", 0)
+    assert decisions(cid) == [("separate", "user")]
 
 
-def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make_case):
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "clearing"])
+def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make_case, scoped):
     cid = judged_pair(client, make_case, "Synthetic same verdict and a closer record", "same",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"), scoped=scoped)
     assert canvas(client, cid) == (1, "100.00", 0)
     # 30 seconds after the outgoing record, not tracked. The judged pair stays
     # locked; the new record finds no unjudged partner and counts on its own.
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
+    receipt = register(client, cid, _verdict_entry("payee-more.csv", B, ("2026-01-02 10:00:30", "100.00", "700.00"),
+                                                   numbered=True, scoped=scoped))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-07 10:10:00": "folded", "2026-01-02 10:00:30": None}
     assert canvas(client, cid) == (1, "100.00", 0)       # the judged transfer, counted once
     assert case_counted(client, cid) == (2, "200.00", 1)  # plus the new record
     assert decisions(cid) == [("same", "user")]
-    # A new outgoing record pairs with the unjudged incoming one by rule.
-    register(client, cid, out("payer-more.csv", ("2026-01-02 10:00:40", "100.00", "800.00")))
-    assert case_counted(client, cid) == (2, "200.00", 2)
+    # The new outgoing record can pair with only the unjudged receipt.
+    payment = register(client, cid, _verdict_entry("payer-more.csv", A, ("2026-01-02 10:00:40", "100.00", "800.00"),
+                                                   numbered=True, scoped=scoped))
+    rows = {item["trade_time"]: item for item in listing(client, cid)["items"]}
+    assert rows["2026-01-02 10:00:00"]["mirror_peer_id"] == rows["2026-01-07 10:10:00"]["id"]
+    if scoped:
+        assert rows["2026-01-02 10:00:40"]["mirror_peer_id"] == rows["2026-01-02 10:00:30"]["id"]
+        assert case_counted(client, cid) == (2, "200.00", 2)
+    else:
+        assert rows["2026-01-02 10:00:40"]["mirror_role"] is rows["2026-01-02 10:00:30"]["mirror_role"] is None
+        assert case_counted(client, cid) == (3, "300.00", 1)
+    assert canvas(client, cid) == (1, "100.00", 0)
+    assert withdraw(client, cid, payment) == 200
+    assert case_counted(client, cid) == (2, "200.00", 1)
+    assert withdraw(client, cid, receipt) == 200
+    assert case_counted(client, cid) == (1, "100.00", 1)
+    assert decisions(cid) == [("same", "user")]
     assert canvas(client, cid) == (1, "100.00", 0)
 
 

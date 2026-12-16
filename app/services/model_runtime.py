@@ -22,11 +22,12 @@ import sys
 from threading import Event, Lock, Thread, Timer
 from time import monotonic, sleep
 from types import MappingProxyType, SimpleNamespace
+from weakref import ref
 
 from .desktop_model_trial import ProviderError
 
 
-ROLES = ("d1-2b", "d3-nano", "qwen35-4b")
+ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
 FIRST = ROLES[:2]
 RECHECK = ROLES[2]
 REASONS = frozenset({"runtime_absent", "models_missing", "insufficient_memory", "runtime_failed",
@@ -45,12 +46,22 @@ CONTEXT = 8192
 # switch, CPU only. A first-answer model evaluates a whole prompt in one batch,
 # so its batch is the full context; a smaller batch rejects wide tables on
 # /v1/systemone.
-PARAMETERS = MappingProxyType({
+# Qwen also serves the foreground Harness. Its tool definitions alone can
+# exceed 8192. The separate review profile and gate retain their 8192 cap.
+AGENT_CONTEXT = 32768
+
+
+def _server_parameters(context):
     # --device none: with --op-offload on by default, a usable GPU would still
     # take host operations even with no layers on it. CPU only.
-    "common": ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
-               "--no-cache-prompt", "--ctx-size", str(CONTEXT), "--gpu-layers", "0", "--device", "none",
-               "--log-disable"),
+    return ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
+            "--no-cache-prompt", "--ctx-size", str(context), "--gpu-layers", "0", "--device", "none",
+            "--log-disable")
+
+
+PARAMETERS = MappingProxyType({
+    "common": _server_parameters(CONTEXT),
+    "recheck": _server_parameters(AGENT_CONTEXT),
     "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
     "per_start": ("--model", "--alias", "--port", "--threads"),
 })
@@ -320,13 +331,19 @@ class _Endpoints(Mapping):
 
     def __init__(self, runtime, lease):
         self._runtime, self._lease = runtime, lease
-        # The provider's deadline, once it exists: a load inside the lease counts against it.
+        # Lazy Qwen loading must see the same current deadline as the
+        # gateway. An explicit load cap can only shorten that grant.
+        self.provider = None
         self.deadline = None
 
     def __getitem__(self, role):
         if role not in ROLES:
             raise KeyError(role)
-        return self._runtime._endpoint(role, self._lease, self.deadline)
+        provider = self.provider() if self.provider else None
+        if provider is None:
+            raise Unavailable("runtime_failed")
+        limit = provider.deadline if self.deadline is None else min(provider.deadline, self.deadline)
+        return self._runtime._endpoint(role, self._lease, limit)
 
     def values(self):
         # Would start every model; a caller asks for the role it needs.
@@ -369,6 +386,20 @@ class _Process:
         self.wait()
 
 
+def _qwen_workers(cpus, platform):
+    """Choose once so the launch and its receipt always describe the same process."""
+    baseline = min(4, cpus)
+    if platform != "win32" or cpus < 6:
+        return baseline
+    from .. import write_resources
+
+    # Keep the conservative budget while memory is tight, or on an unknown host.
+    if (write_resources.available_bytes() or 0) < 16 * 1024**3:
+        return baseline
+    idle = min(cpus, write_resources.idle_cpus())
+    return 8 if idle >= 8 else 6 if idle >= 6 else baseline
+
+
 class ModelRuntime:
     """Starts, checks and stops the three local models for one backend process.
 
@@ -386,7 +417,10 @@ class ModelRuntime:
         self._host = review_host if review_host is not None else _review_host(config.get("review"))
         self._owner_check = owner_check if owner_check is not None else _default_owner_check()
         self._launcher = tuple(launcher)
-        self._threads = os.cpu_count() or 1
+        # The two first answers keep their measured batch and worker limits.
+        cpus = os.cpu_count() or 1
+        self._threads = min(4, cpus)
+        self._qwen_threads = _qwen_workers(cpus, sys.platform)
         self._lease_lock = Lock()
         self._start_lock = Lock()
         self._state = Lock()
@@ -451,6 +485,7 @@ class ModelRuntime:
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
         return {"parameters_sha256": _PARAMETERS_SHA256, "threads": self._threads,
+                "qwen_threads": self._qwen_threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
                 "build": BUILD, "server_build": builds, "backend": "cpu", "device": "cpu"}
 
@@ -486,7 +521,7 @@ class ModelRuntime:
                 endpoints = _Endpoints(self, token)
                 _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
-                endpoints.deadline = provider.deadline
+                endpoints.provider = ref(provider)
                 yield provider
             finally:
                 with self._state:
@@ -523,6 +558,9 @@ class ModelRuntime:
                 pass
 
     def _endpoint(self, role, lease, deadline):
+        # An expired review has no claim on the foreground's Qwen, even if warm.
+        if monotonic() >= deadline:
+            raise ProviderError("model deadline reached")
         if role == RECHECK:
             self._claim_qwen(lease)
         elif lease is not self._lease:
@@ -530,7 +568,14 @@ class ModelRuntime:
         return ("127.0.0.1", self._ensure(role, deadline))
 
     def _ensure(self, role, deadline=None):
-        with self._start_lock:
+        # A foreground cold start can still own the launcher when a review
+        # asks for Qwen. Waiting for it spends the review's original grant.
+        wait = -1 if deadline is None else max(0, deadline - monotonic())
+        if not self._start_lock.acquire(timeout=wait):
+            raise ProviderError("model deadline reached")
+        try:
+            if deadline is not None and monotonic() >= deadline:
+                raise ProviderError("model deadline reached")
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
@@ -560,12 +605,16 @@ class ModelRuntime:
             with self._state:
                 self._failed_starts = 0
             return port
+        finally:
+            self._start_lock.release()
 
     def _start(self, role, deadline=None):
         port = _free_port()
         weight = self._weights[role]["path"]
+        settings = PARAMETERS["recheck" if role == RECHECK else "common"]
+        workers = self._qwen_threads if role == RECHECK else self._threads
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
-                   "--port", str(port), "--threads", str(self._threads), *PARAMETERS["common"]]
+                   "--port", str(port), "--threads", str(workers), *settings]
         if role in FIRST:
             command += PARAMETERS["first"]
         directory = self._server.parent

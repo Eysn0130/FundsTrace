@@ -33,6 +33,7 @@
       dataRevision = revision; accountStamp = stamp(value); accountSource = value?.accounts; accountCache = items; return items;
     }
     function recent(value = snapshot) {
+      if (!value?.recent?.length) return [];
       const ids = new Set((value?.recent || []).map(item => String(item)));
       return accounts(value).filter(item => ids.has(item.account));
     }

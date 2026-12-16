@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import OSS from 'ali-oss';
@@ -193,6 +194,8 @@ export async function publish({ client, uploadClient = client, selected, bytes, 
 }
 
 async function main() {
+  if (process.env.GITHUB_ACTIONS === 'true' && !process.env.GITHUB_ENV)
+    throw new Error('Missing installer digest handoff for public readback');
   const report = value => process.send ? process.send(value) : console.log(JSON.stringify(value));
   const stage = createDiagnostics(report);
   const selected = await stage('github.metadata', githubLatest);
@@ -214,7 +217,7 @@ async function main() {
     await verifyFreshUpload({ client, uploadClient, selected, bytes, report,
       run: `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`,
       assertLatest: async () => assertReleaseSnapshot(selected, await githubLatest()) });
-    return;
+    return hash(bytes, 'sha512', 'base64');
   }
   const manifest = await publish({ client, uploadClient, selected, bytes, report,
     assertLatest: async () => assertReleaseSnapshot(selected, await githubLatest()) });
@@ -228,6 +231,10 @@ async function main() {
     }) });
   });
   console.log(`Domestic CDN prewarm submitted: task ${receipt.taskId}. Edge propagation is asynchronous.`);
+  return manifest.sha512;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main().catch(() => { console.error('FundsTrace download publication or CDN prewarm failed; inspect the last successful stage and retry. Verified published files were retained.'); process.exitCode = 1; });
+  main().then(async sha512 => {
+    // Only the digest of the verified GitHub bytes crosses into the credential-free readback step.
+    if (process.env.GITHUB_ENV) await appendFile(process.env.GITHUB_ENV, `FUNDS_TRACE_INSTALLER_SHA512=${sha512}\n`);
+  }).catch(() => { console.error('FundsTrace download publication or CDN prewarm failed; inspect the last successful stage and retry. Verified published files were retained.'); process.exitCode = 1; });

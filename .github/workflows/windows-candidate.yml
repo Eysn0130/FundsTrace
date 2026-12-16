@@ -45,6 +45,14 @@ on:
         description: Archive verified evidence and transfer the original EXE to a draft; identical retries resume
         type: string
         default: ''
+      transfer_sha256:
+        description: Reviewed installer SHA-256 for the draft transfer
+        type: string
+        default: ''
+      transfer_bytes:
+        description: Reviewed installer byte length for the draft transfer
+        type: string
+        default: ''
       draft_tag:
         description: Existing draft tag pointing to the selected candidate commit
         type: string
@@ -68,6 +76,8 @@ jobs:
           IN_APP_UPDATE: ${{ inputs.in_app_update }}
           UPDATE_FIXTURE_PROBE: ${{ inputs.update_fixture_probe }}
           TRANSFER_RUN_ID: ${{ inputs.transfer_run_id }}
+          TRANSFER_SHA256: ${{ inputs.transfer_sha256 }}
+          TRANSFER_BYTES: ${{ inputs.transfer_bytes }}
           DRAFT_TAG: ${{ inputs.draft_tag }}
           TARGET_SHA256: ${{ inputs.published_target_sha256 }}
           TARGET_BYTES: ${{ inputs.published_target_bytes }}
@@ -79,7 +89,7 @@ jobs:
           import os, re
           value = os.environ
           published = bool(value['TARGET_SHA256'] or value['TARGET_BYTES'])
-          transfer = bool(value['TRANSFER_RUN_ID'] or value['DRAFT_TAG'])
+          transfer = any(value.get(key, '') for key in ('TRANSFER_RUN_ID', 'DRAFT_TAG', 'TRANSFER_SHA256', 'TRANSFER_BYTES'))
           probe = value['UPDATE_FIXTURE_PROBE'] != 'none'
           recheck = any(value.get(key, '') for key in ('RECHECK_RUN_ID', 'RECHECK_SHA256', 'RECHECK_BYTES'))
           assert sum((published, transfer, probe, recheck)) <= 1, 'Choose exactly one verification mode'
@@ -96,7 +106,10 @@ jobs:
               assert re.fullmatch(r'[0-9a-f]{64}', value.get('RECHECK_SHA256', '')), 'Require a frozen candidate SHA-256'
               assert re.fullmatch(r'[1-9][0-9]{0,15}', value.get('RECHECK_BYTES', '')) and int(value['RECHECK_BYTES']) <= 2**53 - 1, 'Require a frozen candidate byte count'
           if transfer:
+              assert value.get('GITHUB_REF') == 'refs/heads/main' and value.get('GITHUB_REF_PROTECTED') == 'true', 'Transfer only from protected main'
               assert re.fullmatch(r'[1-9][0-9]*', value['TRANSFER_RUN_ID']) and re.fullmatch(r'v0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)', value['DRAFT_TAG']), 'Require both a candidate run and draft tag'
+              assert re.fullmatch(r'[0-9a-f]{64}', value.get('TRANSFER_SHA256', '')), 'Require the reviewed installer SHA-256'
+              assert re.fullmatch(r'[1-9][0-9]{0,9}', value.get('TRANSFER_BYTES', '')) and int(value['TRANSFER_BYTES']) <= 1024**3, 'Require a supported installer byte count'
   update-fixture-probe:
     needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe != 'none') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
@@ -314,7 +327,7 @@ jobs:
 
   transfer-verified-candidate:
     needs: validate-inputs
-    if: ${{ (inputs.update_fixture_probe == 'none' && inputs.transfer_run_id != '' && inputs.published_target_sha256 == '' && inputs.published_target_bytes == '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && (inputs.update_fixture_probe == 'none' && inputs.transfer_run_id != '' && inputs.published_target_sha256 == '' && inputs.published_target_bytes == '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -335,7 +348,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_RUN: ${{ inputs.transfer_run_id }}
           DRAFT_TAG: ${{ inputs.draft_tag }}
-        run: python scripts/transfer_windows_candidate.py --run-id "$CANDIDATE_RUN" --tag "$DRAFT_TAG"
+          TRANSFER_SHA256: ${{ inputs.transfer_sha256 }}
+          TRANSFER_BYTES: ${{ inputs.transfer_bytes }}
+        run: python scripts/transfer_windows_candidate.py --run-id "$CANDIDATE_RUN" --tag "$DRAFT_TAG" --sha256 "$TRANSFER_SHA256" --bytes "$TRANSFER_BYTES"
 
   published-upgrade:
     needs: validate-inputs

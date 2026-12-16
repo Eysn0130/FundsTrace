@@ -24,6 +24,7 @@ def list_load(database, cid):
                 "funds-trace-table-archive-v11", "funds-trace-bank-feedback-v6",
                 "funds-trace-bank-feedback-v8", "funds-trace-bank-feedback-v12",
                 *[f"funds-trace-table-v{v}" for v in (41, 44, 47, 50, 53, 56, 59, 62, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 87, 94, 95, 96, 97, 98, 99, 100, 101, 102, 104, 105, 106, 107, 108)],
+                "funds-trace-table-short-tab-prefix-v1",
                 # Registered by the signed snapshot (v109–v161) and the uniform-37
                 # workbook family (v186–v188); each is listed explicitly here.
                 *[f"funds-trace-table-v{v}" for v in (109, 110, 111, 113, 160, 161, 186, 187, 188)],
@@ -356,3 +357,26 @@ def test_public_replay_keeps_the_endpoint_index_within_its_memory_budget(client,
     assert database.q_raw("select count(*) n from resolved_endpoints where case_id=?", [cid]) == [{"n": 750}]
     assert references and all(reference() is None for reference in references)
     assert owners and all(owner._closed for owner in owners)
+
+
+def test_short_tab_replay_never_promotes_the_unaligned_last_row(client, database, make_case):
+    from test_api_v1 import poll
+    from test_short_tab_prefix import encoded, split_clock
+
+    cid = make_case("SYN replay of the complete prefix")
+    view = preview(client, cid, encoded(split_clock()), "SYN-ledger.tsv")
+    assert view["table_summary"]["profile"] == "funds-trace-table-short-tab-prefix-v1"
+    revision = (view.get("ready_evidence") or view["layout_review"])["revision"]
+    job = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    client.post(job + "/commit", json={"mode": view["mode"], "mapping": view["mapping"],
+                                        "ready_revision": revision, "mark_accounts": []}).raise_for_status()
+    assert poll(client, cid, view["import_id"])["result"]["ok"] == 3
+    # These ordinary own-book records supply no typed identity declaration.
+    # Check their actual source links separately from the identity replay.
+    assert list(e._load(cid)) == list_load(database, cid) == []
+    journal = database.q_raw("""select r.source_row,r.disposition,fs.flow_id is not null as linked
+        from import_records r left join flow_sources fs
+          on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        where r.case_id=? and r.source_id=? order by r.source_row""", [cid, view["import_id"]])
+    assert [(row["source_row"], row["disposition"], row["linked"]) for row in journal] == [
+        (2, "imported", True), (3, "imported", True), (4, "imported", True), (5, "unresolved", False)]

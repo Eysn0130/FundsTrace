@@ -390,12 +390,31 @@ window.__ModuleLoader__.load({
           if (open) return operation(open.session);
           return ctx.sessions.using(id, {source}, async reference => operation((await reference.ready).session));
         }
+        // The sidebar retains the main Session independently. Changing selection
+        // while that reference is opening rejects its ready promise on release.
+        let selection = 0;
+        async function openConversation(id, valid = () => true) {
+          if (disposed || !valid()) return false;
+          const intent = ++selection;
+          const selected = () => uiSession?.adapter.current.getSnapshot().key;
+          const previous = selected();
+          if (previous && previous !== id) {
+            // A binding alone exists before open completes. using awaits the
+            // shared opening and releases its own reference on every exit.
+            await ctx.sessions.using(previous, {source}, () => {});
+            if (disposed || intent !== selection || !valid() || selected() !== previous) return false;
+          }
+          current = id;
+          ctx.uiWorkspace.openSession(id);
+          emit();
+          return true;
+        }
         // The case's private home is one Harness Workspace; FundsTrace assigns its Sessions to canvases.
         async function workspace() {
           for (let i = 0; i < 200; i++) {
-            const items = ctx.workspaces.list.getSnapshot().items || [];
+            const {items = [], phase} = ctx.workspaces.list.getSnapshot();
             const root = items.find(item => /[\\/]workspace$/.test(item.path));
-            if (root) return root.workspaceId;
+            if (root && phase === 'ready' && ctx.sessions.list.getSnapshot().phase === 'ready') return root.workspaceId;
             await wait(50);
           }
           throw Error('工作区尚未就绪');
@@ -708,10 +727,11 @@ window.__ModuleLoader__.load({
             };
           },
           workspace,
-          open(id) { current = id; ctx.uiWorkspace.openSession(id); emit(); },
+          open: openConversation,
+          create(workspaceId) { return ctx.sessions.create({workspaceId}); },
           async start(workspaceId) {
             const id = await ctx.uiWorkspace.connectWorkspace(workspaceId);
-            this.open(id);
+            await this.open(id);
             return id;
           },
           async send(id, text, mode = 'queue') {

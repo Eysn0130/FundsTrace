@@ -1,0 +1,765 @@
+"""One pending destination on the user's canvas, independent of the visible neighbour count.
+
+The question covers the whole rule window. A vote can propose a set of
+outflows or a conditional range. The product rereads the bound originals
+and computes all feasible shares before publishing, never using FIFO or
+a counterparty-column receipt as a destination.
+"""
+from hashlib import sha256
+import json
+from typing import NamedTuple
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
+from ... import event_resolution, source_ledger, table_financial, table_import, table_time_formats, transaction_time
+from ...table_mapping import ACCOUNT_CARD_FIELDS
+from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
+from ..cases import ServiceError
+from . import card_queue, evidence_trace, import_queue, registry
+
+
+POLICY = "trace-balance-route-v1"
+_REVIEW_VERSION = "trace-window-evidence-v3"
+_SESSION = uuid4().hex
+_QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
+             "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
+             "只能给出条件区间，选区间。不得按金额相似、先入先出或对手列猜测。")
+_PENDING = {"no_exact_amount", "several_exact_amounts", "reverse_ambiguous"}
+
+
+class _Window(NamedTuple):
+    rows: list
+    material: dict | None
+    digest: str
+    verdicts: dict
+    cited: tuple
+
+
+def _tickets(case_id, canvas_id, anchor_ids, revision):
+    """The anchor's tracking timestamp retires an in-flight ticket even after removal and undo."""
+    rows = db.q_raw("""select p.anchor_id,p.reason,p.candidate_ids,p.recorded_at,r.requested_at,t.tracked_at,f.batch_id,r.review_nonce
+        from trace_pending p join trace_requests r using(case_id,canvas_id,anchor_id,direction)
+        join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
+        join effective_flows f on f.case_id=p.case_id and f.id=p.anchor_id
+        where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
+          and r.origin='user' and p.reason in (select unnest(?::varchar[]))
+          and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
+          and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
+          and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
+                           and direction='target')""", [case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+    found = {}
+    for row in rows:
+        key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]
+        found[row["anchor_id"]] = {**row, "ticket": sha256(card_queue._json(key).encode()).hexdigest()}
+    return found
+
+
+def issue(case_id, canvas_id, detail):
+    """Freeze the trigger in the bulk transaction. No model job exists before the first graph read."""
+    ids = [item["anchor_id"] for item in detail if item.get("reason") == "pending"]
+    if not ids:
+        return []
+    db.x("""update trace_requests set review_nonce=? where case_id=? and canvas_id=? and direction='target'
+            and anchor_id in (select unnest(?::bigint[]))""", [uuid4().hex, case_id, canvas_id, ids])
+    current = _tickets(case_id, canvas_id, ids, analysis_snapshot.revision(case_id))
+    return [{"anchor_id": str(key), "ticket": current[key]["ticket"]} for key in ids if key in current]
+
+
+def revoke(case_id, canvas_id, tickets):
+    """Revoke exactly these requests. A stale tab cannot cancel a later visit."""
+    current = _tickets(case_id, canvas_id, [t.anchor_id for t in tickets], analysis_snapshot.revision(case_id))
+    ids = [t.anchor_id for t in tickets if (current.get(t.anchor_id) or {}).get("ticket") == t.ticket]
+    if ids:
+        db.x("""update trace_requests set review_nonce=null where case_id=? and canvas_id=? and direction='target'
+                and anchor_id in (select unnest(?::bigint[]))""", [case_id, canvas_id, ids])
+
+
+def _originals(case_id, revision, rows):
+    """A repeated full book can corroborate a window, never fill a gap in another one."""
+    ids = [row["id"] for row in rows]
+    books, facts = {}, {}
+    for loc in trace_review._locators(case_id, ids, include_ledger=True, every_source=True):
+        if not loc["suffix"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
+            return
+        book = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), {})
+        key = loc["flow_id"]
+        fact = (loc["parser_version"], loc["ledger_evidence"])
+        if key in book or facts.setdefault(key, fact) != fact:
+            return
+        book[key] = loc
+    if not books or any(len(book) != len(ids) for book in books.values()):
+        return
+    if len(books) == 1:
+        return _book(case_id, revision, rows, next(iter(books.values())))
+    # Only registrations already linked to these exact observations.
+    # Withdrawing the first registration can leave several original
+    # copies whose historical disposition is still "duplicate". The
+    # locator order is stable. Every copy must pass the same checks.
+    copies = list(books.values())
+    imported = [book for book in copies if any(loc["disposition"] == "imported" for loc in book.values())]
+    if len(imported) > 1 or (imported and any(loc["disposition"] != "imported" for loc in imported[0].values())):
+        return
+    primary = imported[0] if imported else copies[0]
+    base = _book(case_id, revision, rows, primary)
+    if not base:
+        return
+    digests = [base.digest]
+    for book in copies:
+        if book is primary:
+            continue
+        other = _book(case_id, revision, rows, book)
+        if not other or any(
+                (base.verdicts[key]["evidence_status"], base.verdicts[key]["reason"])
+                != (other.verdicts[key]["evidence_status"], other.verdicts[key]["reason"]) for key in ids):
+            return
+        digests.append(other.digest)
+    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest())
+
+
+def _split_amount_matches(header, line, columns, ledger, amount):
+    """Corroborate the frozen posting using both physical amount cells and its independent marker."""
+    if (len(line) != len(header) or not ledger["source_currency"]
+            or ledger["reported_status"] not in {"unknown", "source_reported_success"}):
+        return False
+    movement = "income_amt" if ledger["direction"] == "in" else "expense_amt"
+    for field in ("direction", "income_amt", "expense_amt"):
+        if len(columns.get(field, ())) != 1:
+            return False
+        [column] = columns[field]
+        index = column["index"]
+        cell = line[index]
+        if (not header[index]["present"] or header[index]["kind"] != "text"
+                or not cell["present"] or cell["kind"] not in {"text", "number"}
+                or cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [field]):
+            return False
+        if field == "direction":
+            if table_import._text(cell["value"]) != ledger["source_direction"]:
+                return False
+            continue
+        if field != movement and cell["value"] == "":
+            continue
+        value, error = table_import._money(cell["value"], column)
+        if error or value != (amount if field == movement else 0):
+            return False
+    return True
+
+
+def _confirmed_money(case_id, first, last, header, region, columns):
+    """Restore only confirmed financial positions. Re-derive their roles and scales from this physical header."""
+    member, scope = first["member_path"], int(first["header_scope"])
+    profile = first["parser_version"]
+    sessions = db.q_raw("""select request_json, json_extract_string(result_json,'$.model_mapping') used_columns
+        from import_sessions where case_id=? and import_id=? and sha256=? and stage='done'""",
+        [case_id, first["source_id"], first["sha256"]])
+    if not sessions or not sessions[0]["used_columns"]:
+        return
+    request = json.loads(sessions[0]["request_json"] or "{}")
+    if (import_column_decision.receipt(request) != json.loads(sessions[0]["used_columns"])
+            or any(e.get("basis") == "manual_override" and e["field"] in ACCOUNT_CARD_FIELDS
+                   for e in region)):
+        return
+    names = [cell["value"] for cell in header]
+    digest = import_queue._header_digest(dict(enumerate(names, 1)))
+    labels = table_import._columns(names, profile)
+    financial = {*table_financial.MONEY_FIELDS, "currency"}
+    chosen = {}
+    for item in import_column_decision.frozen(request):
+        field, number = item["field"], item["column"]
+        if (item["member_path"], item["header_row"]) != (member, scope) or field not in financial:
+            continue
+        decision = item.get("decision") or {}
+        origin = decision.get("scope") or {}
+        if (field in chosen or item["basis"] != import_column_decision.CONFIRMED
+                or not item["model_suggested"] or item["decided_by"] != import_column_decision.DECIDED_BY
+                or origin.get("source_sha256") != first["sha256"] or origin.get("member_path") != member
+                or origin.get("header_row") != scope or type(origin.get("region_last_row")) is not int
+                or origin["region_last_row"] < last or decision.get("header_sha256") != digest
+                or decision.get("field") != field or decision.get("column") != number
+                or type(number) is not int or not 1 <= number <= len(header)
+                or item.get("heading_sha256") != import_queue._heading_digest(names[number - 1])):
+            return
+        chosen[field] = (number, item["basis"])
+    try:
+        table_import._inject_model_columns(columns, names, labels, chosen, profile, query_owner=False)
+    except table_import.ModelColumnError:
+        return
+    # Another physical heading can compete even when the user selected
+    # only one and both columns happen to contain the very same values.
+    fields = {"currency", "balance"} | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
+    if financial.intersection(columns) != fields or any(table_import._unbound_currency_columns(names, columns)):
+        return
+    for index, name in enumerate(names):
+        for field in financial.intersection(table_import._model_confirm_headings(name, profile)):
+            if field not in fields or not columns[field] or columns[field][0]["index"] != index:
+                return
+    fields.update(field + "_unit" for field in table_financial.MONEY_FIELDS if columns.get(field + "_unit"))
+    for field in fields:
+        registered = [e for e in region if e["field"] == field]
+        if len(registered) != 1 or len(columns.get(field, ())) != 1:
+            return
+        [proof], [column] = registered, columns[field]
+        index = column["index"]
+        if (not header[index]["present"] or header[index]["kind"] != "text"
+                or proof.get("candidate_count") != "1" or proof.get("column_index") != str(index + 1)
+                or proof.get("column") != labels[index] or proof.get("unit") != column["unit"]
+                or proof.get("unit_factor") != str(column["factor"])
+                or proof.get("basis") != table_import._mapping_basis(column)):
+            return
+    if balance_chain.eligible_heading(names[columns["balance"][0]["index"]]):
+        return fields
+
+
+def _own_only_layout(first, header, region, columns):
+    """Admit only fully identified own-ledger columns, with no possible second endpoint."""
+    required = {"trade_time", "self_account", "direction", "currency", "balance"}
+    required.update({"amount"} if "amount" in columns else {"income_amt", "expense_amt"})
+    if (not required <= columns.keys() <= required | {"self_name", "summary", "trade_no", "transaction_type"}
+            or len(columns) != len(header) or any(len(items) != 1 for items in columns.values())
+            or len({items[0]["index"] for items in columns.values()}) != len(header)
+            or any(not cell["present"] or cell["kind"] != "text" for cell in header)):
+        return False
+    names = [cell["value"] for cell in header]
+    expected = table_import._region_evidence(names, columns, table_import._columns(names, first["parser_version"]),
+                                             first["member_path"], first["header_scope"])
+    return (balance_chain.eligible_heading(names[columns["balance"][0]["index"]])
+            and region == [{key: str(value) for key, value in item.items()} for item in expected])
+
+
+def _own_only_posting(row, locator, ledger, line, columns):
+    """Check the physical account, time, marker and currency before the usual exact money checks."""
+    peer = "payer" if ledger["direction"] == "in" else "payee"
+    if (any(row.get(peer + "_" + key) or ledger["row"][peer + "_" + key] or row.get("source_counter_" + key)
+            for key in ("account", "name", "bank"))
+            or row.get(peer + "_card") or not ledger["source_currency"]
+            or ledger["reported_status"] not in {"unknown", "source_reported_success"}
+            or len(line) != len(columns) or locator["time_evidence_limited"]
+            or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
+        return False
+    values = {}
+    for field, [column] in columns.items():
+        cell = line[column["index"]]
+        if (not cell["present"] or cell["kind"] not in {"text", "number"} or cell["fields"] != [field]
+                or cell.get("header_row") != ledger["header_scope"]
+                or column.get("unit_currency") and column["unit_currency"] != ledger["source_currency"]):
+            return False
+        values[field] = table_import._text(cell["value"])
+    times = json.loads(locator["time_evidence"])["values"]
+    if len(times) != 1:
+        return False
+    [stamp] = times
+    clock_index = columns["trade_time"][0]["index"]
+    return (stamp["role"] == "transaction" and stamp["column_index"] == clock_index + 1
+            and stamp["column"] == line[clock_index]["header"] and stamp["raw"] == values["trade_time"]
+            and stamp["basis"] in {"source_wall_clock", "explicit_offset"}
+            and table_import._time(stamp["wall_clock"]) == row["trade_time"]
+            and transaction_time.clock({"trade_time_utc": stamp["utc"]}) == row["trade_time_utc"]
+            and values["self_account"] == row["raw_self_account"] and values["direction"] == ledger["source_direction"]
+            and table_import._source_currency(values["currency"]) == ledger["source_currency"])
+
+
+def _book(case_id, revision, rows, locators):
+    """Read every posting from the same physical area and verify its registered cells."""
+    ids = [row["id"] for row in rows]
+    first = locators[ids[0]]
+    source = first["source_id"]
+    cells = {}
+    entries = [(row, locators[row["id"]]) for row in rows]
+    try:
+        import_report._scope(case_id, source, first["member_path"], revision)
+        # In a two-ended book the relevant counterparty is opposite
+        # the same raw book account on each row, including the credit.
+        document, evidence = trace_review._original_layout(case_id, first)
+        region = [e for e in evidence if e.get("header_row") == first["header_scope"]]
+        counter = trace_review._counterparty_region(first, region)
+        two_ended = not counter and trace_review._two_ended_region(first, region)
+        own_only = not counter and not two_ended
+        if own_only and any(not loc["header_scope"] or trace_review._physical_header(loc, document) != loc["header_scope"]
+                            or row["raw_self_account"] != rows[0]["raw_self_account"] for row, loc in entries):
+            return
+        own = rows[0]["raw_self_account"] if two_ended else None
+        shared = {row["id"]: own for row in rows if own and row["raw_self_account"] == own
+                  and row["raw_payer_account"] != row["raw_payee_account"]
+                  and own == row["raw_payee_account" if row["id"] == ids[0] else "raw_payer_account"]}
+        verdicts = trace_review._member_verdicts(case_id, source, entries, revision,
+                                                dict.fromkeys(ids, ids[0]), shared, original_cells=cells)
+    except ServiceError as exc:
+        if exc.status in (404, 409):
+            return
+        raise
+    header = cells.get(int(first["header_scope"]))
+    if not header:
+        return
+    columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
+    if own_only and not _own_only_layout(first, header, region, columns):
+        return
+    confirmed = None
+    if any(e["field"] in table_financial.MONEY_FIELDS and e.get("basis") == "manual_override"
+           and not columns.get(e["field"]) for e in region):
+        last = max(loc["source_row"] for _, loc in entries)
+        confirmed = _confirmed_money(case_id, first, last, header, region, columns)
+        if not confirmed:
+            return
+    split = not columns.get("amount")
+    money_fields = [("balance", table_import._balance_money)]
+    if not split:
+        money_fields.append(("amount", table_import._money))
+    material = []
+    for row, loc in entries:
+        try:
+            raw = source_ledger.validate(loc["ledger_evidence"])
+        except ValueError:
+            return
+        observed = raw["row"]
+        if (raw["kind"] != "financial" or raw["direction"] != ("in" if row["id"] == ids[0] else "out")
+                or observed["currency"] != row["currency"] or transaction_time.basis(observed) != transaction_time.basis(row)
+                or transaction_time.clock(observed) != transaction_time.clock(row)
+                or any(observed[key] != row["raw_" + key] for key in ("self_account", "payer_account", "payee_account"))
+                or any(observed[key] != str(row[key]) for key in ("amount", "balance"))
+                or not cells.get(loc["source_row"])):
+            return
+        line = cells[loc["source_row"]]
+        if own_only and not _own_only_posting(row, loc, raw, line, columns):
+            return
+        # Respect the units of the original heading, including cents. A
+        # matching calculated balance may not stand in for the physical cells.
+        current = columns
+        if confirmed:
+            if (len(line) != len(header) or not raw["source_currency"]
+                    or raw["reported_status"] not in {"unknown", "source_reported_success"}):
+                return
+            for field in confirmed:
+                cell = line[columns[field][0]["index"]]
+                if (not cell["present"] or cell["kind"] not in {"text", "number"}
+                        or cell.get("header_row") != raw["header_scope"] or cell["fields"] != [field]):
+                    return
+            values = [cell["value"] for cell in line]
+            current, issues = table_import._financial_candidates(values, columns)
+            if (issues or table_import._written_currency(values, current) != raw["source_currency"]
+                    or any(c.get("unit_currency") and c["unit_currency"] != raw["source_currency"]
+                           for field in table_financial.MONEY_FIELDS for c in current.get(field, ()))):
+                return
+        if split and not _split_amount_matches(header, line, current, raw, row["amount"]):
+            return
+        if two_ended:
+            # Neither a different section's heading nor a saved manual
+            # assignment can stand in for the physical endpoints here.
+            if row["id"] not in shared:
+                return
+            citation = verdicts[row["id"]].get("citation")
+            peer = "payer_account" if row["id"] == ids[0] else "payee_account"
+            if not citation or (citation["header_row"], citation["column"]) != (two_ended[0], two_ended[1][peer]):
+                return
+            for field in ("payer_account", "payee_account", "self_account"):
+                if len(columns.get(field, ())) != 1:
+                    return
+                index = columns[field][0]["index"]
+                if (field in two_ended[1] and index + 1 != two_ended[1][field]
+                        or index >= len(line) or not line[index]["present"]
+                        or line[index]["kind"] not in {"text", "number"}
+                        or table_import._text(line[index]["value"]) != row["raw_" + field]):
+                    return
+        for field, read_money in money_fields:
+            if len(current.get(field, ())) != 1:
+                return
+            [column] = current[field]
+            if column["index"] >= len(line):
+                return
+            cell = line[column["index"]]
+            if not cell["present"] or cell["kind"] not in {"text", "number"}:
+                return
+            value, error = read_money(cell["value"], column)
+            if error or value is None or (value.copy_abs() if field == "amount" else value) != row[field]:
+                return
+            if own_only and field == "amount" and format(value, ".2f") != raw["signed_amount"]:
+                return
+        # Display labels de-duplicate headings and invent labels for blank cells.
+        # Keep the physical header and distinguish absent cells from explicit blanks.
+        material.append({"原行": loc["source_row"], "列号、表头、原值": [
+            [i + 1, header[i]["value"] if i < len(header) and header[i]["present"] else None,
+             line[i]["value"] if i < len(line) and line[i]["present"] else None]
+            for i in range(max(len(line), len(header)))]})
+    packet = {"成员": first["member_path"], "表头行": first["header_scope"],
+              "本笔入账": material[0], "全部候选出账": material[1:]}
+    digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
+                                    ids, packet]).encode()).hexdigest()
+    # Split columns and statements without a counterparty extend the rule
+    # proof only. Neither grants a new model question about these cells.
+    return _Window(rows, None if split or own_only else packet, digest, verdicts,
+                   tuple((source, loc["record_no"]) for _, loc in entries))
+
+
+def _read(case_id, anchor_id, revision):
+    anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, anchor_id])
+    if not anchor or not anchor[0]["payee_account"] or anchor[0]["self_account"] != anchor[0]["payee_account"]:
+        return
+    [anchor] = anchor
+    decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
+    if (decision["status"] != "pending" or decision["rule"] not in _PENDING
+            or not decision["candidates"] or decision.get("_currency_break")):
+        return
+    ids = [int(row["id"]) for row in decision["candidates"]]
+    found = {row["id"]: row for row in db.q_raw("""select * from effective_visible_flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    if len(found) != len(ids):
+        return
+    rows = [anchor, *(found[key] for key in ids)]
+    if any(row["balance"] is None or row["balance"] < 0 or row["self_account"] != anchor["self_account"]
+           or row["currency"] != anchor["currency"] for row in rows):
+        return
+    # The amount rule may already have deferred before checking the other
+    # books. A competing posting even after the last listed debit could be
+    # another destination in this window. Never silently omit such a book.
+    account = anchor["self_account"]
+    start = transaction_time.clock(anchor)
+    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", start, limit=1)
+    end = None
+    if boundary:
+        end = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
+                                             ledger_navigation._minutes(case_id, boundary))[1]
+    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor_id, *ids]):
+        return
+    return _originals(case_id, revision, rows)
+
+
+def _outside_window(case_id, account, rows):
+    """Exclude only unposted records with one explicit, distant transaction day.
+
+    Bound the prior balance through the next credit, not just the named
+    debits. Keep two adjacent days on either side for unknown time zones
+    and day-only precision. No assertion about the unresolved party is needed.
+    """
+    if any(row.get("trade_time_utc") is not None or not row["trade_time"] for row in rows):
+        return False
+    anchor = rows[0]
+    low = high = None
+    # Keep the exact same prior effective ledger and next-credit semantics
+    # as closed_rows and _read. Zero-value display records are not boundaries.
+    [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
+        where case_id=? and self_account=? and currency=? and trade_time < ?""",
+        [case_id, account, anchor["currency"], anchor["trade_time"]])
+    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
+                                                  transaction_time.clock(anchor), limit=1)
+    if prior["stamp"] and boundary:
+        low = prior["stamp"].date()
+        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
+                                               ledger_navigation._minutes(case_id, boundary))[1].date()
+    from datetime import timedelta
+    from ... import mirror_pairs
+    from . import pending_clock
+    if low is not None and high is not None:
+        low = mirror_pairs._shift(low, timedelta(days=-2))
+        high = mirror_pairs._shift(high, timedelta(days=2))
+    return pending_clock.outside_window(case_id, low, high, trace=True)
+
+
+def _proof(case_id, rows, verdicts, *, share_only=False):
+    proof, _ = _assess(case_id, rows, verdicts, share_only=share_only)
+    return proof
+
+
+def _closed_blocks(case_id, rows):
+    """Two printed blocks of the same ledger can meet in time, not on the page.
+
+    Require independent physical neighbours on both sides of the join. The
+    credit starts at zero, and the only debit precedes the next credit. No
+    posting is dropped or reordered to make a balance fit.
+    """
+    if len(rows) != 2 or rows[0]["balance"] != rows[0]["amount"]:
+        return False
+    credit, debit = rows
+    account, currency = credit["self_account"], credit["currency"]
+    start, end = credit["trade_time"], debit["trade_time"]
+    if start >= end or any(row.get("trade_time_utc") is not None for row in rows):
+        return False
+    span = balance_chain._span_rows(case_id, account, currency, start, end)
+    if not span or len(span) != 4:
+        return False
+    ordered = db.q_raw("""select * from effective_visible_flows
+        where case_id=? and id in (select unnest(?::bigint[])) order by trade_time""", [case_id, list(span)])
+    if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
+        return False
+    # A credit ending at zero came from a negative balance. Neither an
+    # overdraft nor a default currency is evidence for a bookend.
+    if (ordered[0]["balance"] != 0 or ordered[0]["payer_account"] != account
+            or ordered[-1]["payee_account"] != account
+            or any(row["trade_time_utc"] is not None or row["raw_self_account"] != credit["raw_self_account"]
+                   or not row["payer_account"] or not row["payee_account"]
+                   or row["payer_account"] == row["payee_account"] for row in ordered)):
+        return False
+    dated, minutes = ledger_navigation._dated(case_id, ordered), ledger_navigation._minutes(case_id, ordered)
+    clocks = [ledger_navigation._clock_span(row, dated, minutes) for row in ordered]
+    if any(left[1] >= right[0] for left, right in zip(clocks, clocks[1:])):
+        return False
+    if principal_ledger.source_currency_gaps(case_id, account, span, start=clocks[0][0], end=clocks[-1][1]):
+        return False
+    evidence = balance_chain.ledger_evidence(case_id, span)
+    if any(evidence.get(str(key), {}).get("chain_break", True) for key in span):
+        return False
+    for pair in (ordered[:2], ordered[2:]):
+        if balance_chain._closed({r["id"]: r for r in pair}, evidence) != pair:
+            return False
+    # The ranks of independent balance segments start again at one.
+    # Compare only declared posting numbers within their own source scope.
+    declared = event_resolution._explicit_metadata(case_id, list(span))
+    previous = {}
+    for row in ordered:
+        note = declared.get(str(row["id"]))
+        if not note or note.get("undeclared"):
+            continue
+        if note.get("conflict"):
+            return False
+        if note["posting_order"]:
+            number = int(note["posting_order"])
+            for scope in note["order_scopes"]:
+                if scope in previous and previous[scope] >= number:
+                    return False
+                previous[scope] = number
+    # All four must be present in each supporting table area. Never splice
+    # partially overlapping extracts or two sub-accounts sharing an alias.
+    books = {}
+    for loc in trace_review._locators(case_id, span, include_ledger=True, every_source=True):
+        if not loc["header_scope"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
+            return False
+        positions = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), set())
+        if loc["flow_id"] in positions:
+            return False
+        positions.add(loc["flow_id"])
+    if not books or any(positions != span.keys() for positions in books.values()):
+        return False
+    # W5 checks both neighbours, the actual movements, and competing books,
+    # including missing times and statements about balance semantics.
+    return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
+
+
+def _assess(case_id, rows, verdicts, *, share_only=False):
+    """Check all competing books, original positions, posting order and individual extrema."""
+    # The identity of an external party is indispensable for a destination.
+    # For a read-only bound within this one verified book only, the debit or
+    # credit can be positioned by its original row despite a blank peer ID.
+    # Never accept an inconsistent original or publish this as a route.
+    for row in rows:
+        verdict = verdicts[row["id"]]
+        if verdict["evidence_status"] != "supported" and not (
+                share_only and verdict["evidence_status"] == "insufficient"
+                and verdict["reason"] == "counterparty_role_unproven" and verdict.get("record")):
+            return None, "并非每笔收支的交易对端都已通过原件核对"
+    anchor, *outgoing = rows
+    account = anchor["self_account"]
+    interval = trace_group_evidence.prepare(case_id, account, rows, strict_source_clock=True)
+    # Whole-case principal still reports incomplete coverage. Only this
+    # bounded, original-backed route can exclude a distant journal gap.
+    if interval["reasons"] == ["unresolved_source_records"] and _outside_window(case_id, account, rows):
+        interval.update(status="ready", reasons=[],
+                        competition=ledger_navigation.group_competition(case_id, account, rows))
+    # _originals verified each source-ledger sign independently of the
+    # counterparty column. Use only those directions for a read-only bound.
+    directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
+                  if share_only else None)
+    group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
+                                          proved_directions=directions)
+    ids = [str(row["id"]) for row in rows]
+    joint = group["conditional_group_share"]
+    if not joint or not group["checks"]["order"] or group.get("_range_record_ids") != ids:
+        missing = [label for key, label in (("ledger_roles", "收付方向"), ("currency_amount", "币种和金额"),
+                                           ("order", "记账先后"), ("own_balance", "本方余额衔接"),
+                                           ("interval_records", "区间内其他收支"))
+                   if not group["checks"][key]]
+        return None, "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
+    # As for the ordinary proof, include the preceding balance. A chain
+    # which starts anew at the credit may conceal a gap just before it.
+    times = [row["trade_time"] for row in rows]
+    if None in times:
+        return None, "部分原行缺少记账时刻"
+    closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
+    if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
+        if share_only or not _closed_blocks(case_id, rows):
+            return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+    entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
+                "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
+               for index, row in enumerate(rows)]
+    result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
+    if result["status"] != "ok":
+        return None, "按账面余额未能核出每笔出账的可行份额"
+    forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
+    unnamed = forced and (not anchor.get("payer_account")
+                          or any(not row.get("payee_account") for row in outgoing)
+                          or any(verdicts[row["id"]]["evidence_status"] != "supported" for row in rows))
+    if forced and share_only != unnamed:
+        return None, "逐笔归属所需的交易对端身份与核对范围不符"
+    ranges = [{"flow_id": t["id"], "lower": principal_ledger.money(t["min"]), "upper": principal_ledger.money(t["max"]),
+               "source_row": verdicts[int(t["id"])]["record"][3]} for t in result["targets"]]
+    certain = joint["min"] if principal_ledger.units(joint["min"]) else None
+    grade = ledger_navigation.BALANCE_PROVEN if forced else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
+    sentence = (group["judgment"] if forced else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
+                else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
+    if unnamed:
+        grade = "balance_range"
+        sentence = "账面可算出本笔在各项支出中的金额，仍须核对原单上的对方身份。"
+    return {"result": "destination" if forced and not unnamed else "range", "row_ids": ids[1:],
+            "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
+                      "score_basis": "已核实程度", "sentence": sentence,
+                      "basis": "balance_certain" if forced else "balance_range",
+                      "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
+                      "currency": group["currency"], "allocations": ranges}}, None
+
+
+def rule_result(case_id, window):
+    """A unique destination needs the named ends. A bound alone never draws a row."""
+    checked = _proof(case_id, window.rows, window.verdicts)
+    if checked:
+        return checked
+    return _proof(case_id, window.rows, window.verdicts, share_only=True)
+
+
+def direct_destination(case_id, canvas_id, anchor, decision):
+    """Run the same original-backed proof before committing a user trace, even without models."""
+    if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
+        return
+    revision = analysis_snapshot.revision(case_id)
+    window = _read(case_id, int(anchor["id"]), revision)
+    if not window:
+        return
+    result = rule_result(case_id, window)
+    if not result or result["result"] != "destination":
+        return
+    if tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id):
+        return
+    return {**result, "policy": POLICY, "analysis_revision": revision, "actor": "rule",
+            "pending_reason": decision["rule"], "source_sha256": window.digest}
+
+
+def conditional_range(case_id, anchor_id, reason):
+    """The ledger can bound each share without determining a destination.
+
+    This is a read-only calculation. It confers no authority to attach any
+    outflow to the graph, and it does not need a model vote.
+    """
+    if reason not in _PENDING:
+        return
+    window = _read(case_id, anchor_id, analysis_snapshot.revision(case_id))
+    if window:
+        checked = _proof(case_id, window.rows, window.verdicts, share_only=True)
+        if checked and checked["result"] == "range":
+            return checked
+
+
+def revalidate(case_id, anchor_id, revision, receipt):
+    """An unrelated import can change the case revision without revisiting this ledger."""
+    window = _read(case_id, anchor_id, revision)
+    if window and window.digest == receipt["source_sha256"]:
+        checked = _proof(case_id, window.rows, window.verdicts)
+        if checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]:
+            return {**receipt, **checked, "analysis_revision": revision}
+
+
+def _review_material(material, options):
+    """Only share a physical header inside this one verified book and header scope."""
+    _, over_budget = card_queue._offer(card_queue._json(material), options)
+    if not over_budget:
+        return material
+    rows = [material["本笔入账"], *material["全部候选出账"]]
+    widest = max((row["列号、表头、原值"] for row in rows), key=len)
+    headings = [[n, name] for n, name, _ in widest]
+    packed = []
+    for row in rows:
+        cells = row["列号、表头、原值"]
+        if any(n != i + 1 or headings[i] != [n, name] for i, (n, name, _) in enumerate(cells)):
+            return material
+        packed.append({"原行": row["原行"], "按列号顺序的原值": [value for _, _, value in cells]})
+    return {**material, "列号、表头": headings, "本笔入账": packed[0], "全部候选出账": packed[1:]}
+
+
+def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False, expected=None):
+    """Only tracing or opening a pending step starts a job. Polls are passive."""
+    with db._lock:
+        if card:
+            step = next((item for item in card["review"]["trace_steps"] if item["direction"] == "target"), None)
+            if not step:
+                return
+            if step.get("route_result"):
+                if step.get("route_actor") == "rule":
+                    return
+                return {"domain": "trace", "position": registry.trace_position(canvas_id, anchor_id, "target"),
+                        "state": "verified", "result": step["route_result"]}
+            if step["status"] != "pending":
+                return
+        revision = analysis_snapshot.revision(case_id)
+        ticket = _tickets(case_id, canvas_id, [anchor_id], revision).get(anchor_id)
+        if not ticket or expected is not None and (not ticket["review_nonce"] or ticket["ticket"] != expected):
+            return
+        if receipt := tracing.route_receipt(case_id, canvas_id, anchor_id):
+            return {"domain": "trace", "position": registry.trace_position(canvas_id, anchor_id, "target"),
+                    "state": "verified", "result": receipt["result"]}
+        token = card["review"]["token"] if card else None
+        owner = trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id) if token else object()
+        window = _read(case_id, anchor_id, revision)
+        if not window or window.material is None or rule_result(case_id, window):
+            return
+        from . import pending_clock
+        if pending_clock.over_budget(case_id):
+            position = registry.trace_position(canvas_id, anchor_id, "target")
+            if not check_only:
+                binding = sha256(f"{_REVIEW_VERSION}:{window.digest}:{ticket['tracked_at']}:limit".encode()).hexdigest()
+                registry.record(case_id, "trace", position, binding_sha256=binding,
+                                reason="input_over_budget", outcome="over_budget")
+            return {"domain": "trace", "position": position, "state": "unresolved"}
+        material, digest = window.material, window.digest
+        positions = [entry["原行"] for entry in material["全部候选出账"]]
+        options = {f"R{index}": f"仅原第{number}行的出账全部来自本笔" for index, number in enumerate(positions, 1)}
+        cited = "、".join(map(str, positions))
+        if len(positions) > 1:
+            options["ALL"] = f"原第{cited}行的全部出账均来自本笔"
+        options["RANGE"] = f"原第{cited}行只能给出条件区间，不认定唯一去向"
+    scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id)}
+
+    def active():
+        with db._lock:
+            try:
+                if token:
+                    trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id)
+                return (analysis_snapshot.revision(case_id) == revision
+                        and _tickets(case_id, canvas_id, [anchor_id], revision).get(anchor_id) == ticket)
+            except HTTPException:
+                return False
+
+    def reread():
+        with db._lock:
+            if not active():
+                return
+            current = _read(case_id, anchor_id, revision)
+            if (current and current.material is not None and current.digest == digest
+                    and not any(v["reason"] in {"original_unavailable", "original_unreadable"}
+                                for v in current.verdicts.values())):
+                result, failure = _assess(case_id, current.rows, current.verdicts)
+                return result, current, failure
+
+    def check(code, *, publish=False):
+        # The queue holds the write transaction across this last reread,
+        # publication and the attempt receipt. Tool and first reads never write.
+        checked = reread()
+        if not checked or checked[0] is None:
+            return "insufficient"
+        result, current, _ = checked
+        expected = "RANGE" if result["result"] == "range" else "ALL" if len(current.rows) > 2 else "R1"
+        if expected != code:
+            return "refuted"
+        if publish:
+            receipt = {**result, "policy": POLICY, "analysis_revision": revision,
+                       "pending_reason": ticket["reason"], "source_sha256": digest}
+            if not tracing.publish_route(case_id, canvas_id, anchor_id, receipt, current.verdicts):
+                return "insufficient"
+        return "supported"
+
+    tools = {**evidence_trace.TOOLS, "route_bounds": evidence_trace.route_bounds(reread)}
+    # A fresh tracking operation cannot inherit an earlier operation's
+    # terminal outcome after the user has removed and re-added the anchor.
+    # Renew pending questions without invalidating already published route receipts.
+    binding = sha256(f"{_REVIEW_VERSION}:{digest}:{ticket['tracked_at']}".encode()).hexdigest()
+    return card_queue._schedule(
+        app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
+        _review_material(material, options), _QUESTION, options, tools,
+        {name: tool.target_schema for name, tool in tools.items()}, scope,
+        check, lambda code: check(code, publish=True) == "supported",
+        check_only=check_only, review_owner=owner, validate=active)

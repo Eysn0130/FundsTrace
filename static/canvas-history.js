@@ -1,8 +1,8 @@
-/* In-memory display history. The caller supplies case-bound display snapshots only. */
+/* In-memory history for case-bound display snapshots and geometry changes. */
 (function (global) {
   'use strict';
 
-  function create({ capture, restore, onChange, maxEntries = 40, maxBytes = 8 * 1024 * 1024 }) {
+  function create({ capture, restore, restoreDelta, snapshotDelta, onChange, packSnapshots = false, maxEntries = 40, maxBytes = 8 * 1024 * 1024 }) {
     if (typeof capture !== 'function' || typeof restore !== 'function') {
       throw new TypeError('Canvas history requires capture and restore functions.');
     }
@@ -61,10 +61,14 @@
 
     function recordJSON(label, before, after) {
       if (before === after) return false;
+      return append(label, { before, after }, before.length + after.length);
+    }
+
+    function append(label, entry, length) {
       label = String(label || '');
       // Retain strings, never caller-owned objects. UTF-16 storage is a conservative
-      // byte estimate for the serialized snapshots and label (metadata is bounded by maxEntries).
-      const size = 2 * (before.length + after.length + label.length);
+      // byte estimate for the serialized data and label (metadata is bounded by maxEntries).
+      const size = (entry.packed?.byteLength ?? 2 * length) + 2 * label.length;
       if (maxEntries === 0 || size > maxBytes) {
         // Keeping an older undo after skipping this change would cross an untracked edit.
         clear(); limitReached = true;
@@ -72,7 +76,7 @@
         return false;
       }
       while (entries.length > cursor) bytes -= entries.pop().size;
-      entries.push({ label, before, after, size });
+      entries.push({ label, ...entry, size });
       cursor += 1; bytes += size;
       limitReached = false; message = '';
       while (entries.length > maxEntries || bytes > maxBytes) {
@@ -85,6 +89,14 @@
     function record(label, before, after) {
       if (pending > 0) return false;
       const recorded = recordJSON(label, serialize(before), serialize(after));
+      if (recorded || limitReached) changed();
+      return recorded;
+    }
+
+    function recordDelta(label, change) {
+      if (pending > 0 || typeof restoreDelta !== 'function') return false;
+      const delta = serialize(change);
+      const recorded = append(label, { delta }, delta.length);
       if (recorded || limitReached) changed();
       return recorded;
     }
@@ -108,10 +120,46 @@
 
     function run(label, action) {
       return enqueue(async token => {
-        const before = serialize(capture());
+        // Only adapters supplying detached captures may opt into comparing
+        // snapshots before serialization. Other callers can mutate in place.
+        const incremental = typeof snapshotDelta==='function' && typeof restoreDelta==='function';
+        const start = incremental ? capture() : serialize(capture());
         await action();
         if (token !== generation) return false;
-        recordJSON(label, before, serialize(capture()));
+        const end = capture();
+        if (incremental) {
+          const delta = snapshotDelta(start,end);
+          if (delta) {
+            const text = serialize(delta);
+            if (2*(text.length+String(label || '').length)<=maxBytes) {
+              return append(label,{delta:text},text.length);
+            }
+          }
+        }
+        const before = incremental ? serialize(start) : start;
+        const after = serialize(end);
+        // A large membership change may exceed the whole budget as UTF-16.
+        // Keep both exact snapshots, accounting for the retained bytes.
+        if (packSnapshots && before !== after && (before.length + after.length) * 2 > maxBytes
+          && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function') {
+          let packed;
+          try {
+            // The two snapshots can share megabytes of exact coordinates,
+            // well beyond gzip's matching window. JSON.stringify escapes
+            // newlines, so the first two newlines delimit the three fields.
+            let shared = 0;
+            const limit = Math.min(before.length, after.length);
+            while (shared < limit && before.charCodeAt(shared) === after.charCodeAt(shared)) shared++;
+            // Blob encodes each part as UTF-8. Never split a surrogate pair.
+            if (shared && (before.charCodeAt(shared-1) & 0xfc00) === 0xd800) shared--;
+            const stream = new Blob([before, '\n', String(shared), '\n', after.slice(shared)])
+              .stream().pipeThrough(new CompressionStream('gzip'));
+            packed = await new Response(stream).arrayBuffer();
+          } catch (_) { /* Use the existing over-limit path on encoder failure. */ }
+          if (token !== generation) return false;
+          if (packed) return append(label, { packed }, 0);
+        }
+        recordJSON(label, before, after);
         return true;
       });
     }
@@ -125,14 +173,25 @@
         const expected = direction < 0 ? entry.after : entry.before;
         // restore rejects or returns false on a stale binding/state. Stack movement
         // happens only after success; parsed arguments cannot mutate stored history.
-        const restored = await restore(JSON.parse(target), JSON.parse(expected));
+        let restored;
+        if (entry.packed) {
+          const stream = new Blob([entry.packed]).stream().pipeThrough(new DecompressionStream('gzip'));
+          const text = await new Response(stream).text();
+          if (token !== generation) return false;
+          const [original, shared, suffix] = text.split('\n');
+          const before = JSON.parse(original);
+          const after = JSON.parse(original.slice(0, Number(shared)) + suffix);
+          restored = direction < 0 ? await restore(before, after) : await restore(after, before);
+        } else restored = entry.delta === undefined
+          ? await restore(JSON.parse(target), JSON.parse(expected))
+          : await restoreDelta(JSON.parse(entry.delta), direction);
         if (token !== generation || restored === false) return false;
         cursor += direction;
         return true;
       });
     }
 
-    return Object.freeze({ reset, invalidate, run, record, undo: () => travel(-1), redo: () => travel(1), status });
+    return Object.freeze({ reset, invalidate, run, record, recordDelta, undo: () => travel(-1), redo: () => travel(1), status });
   }
 
   const api = Object.freeze({ create });

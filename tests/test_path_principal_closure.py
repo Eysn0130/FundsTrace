@@ -119,6 +119,8 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
         for row in rows:
             for field in ("参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"):
                 row.pop(field)
+        for row in rows[2:4]:
+            row["交易流水号"] = "SYN-BC-SHARED"
     _keys, observed = seed(client, cid, rows, ["SYN-BC", "SYN-EXIT"])
     payer = next(row for row in observed if row["trade_no"] == "SYN-SOURCE-SYN-X")
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [payer["id"]]}).status_code == 200
@@ -129,9 +131,12 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
         assert candidate["model_scope"]["boundary"] == "first_exit"
         assert last["max"] == "10.00"
     else:
-        # Without event evidence the two own-ledger BC observations fold into
-        # one path step (ticket P0-1); it still may not invent the source's
-        # opposite own entry.
+        # A local serial cannot prove the two postings one transfer. Linking
+        # BC by hand still may not invent the opposite own entry of the source.
+        assert len(value["paths"]) == 2
+        from test_mirror_pending_groups import confirm_local_pair
+        confirm_local_pair(client, cid, [r["id"] for r in observed if r["trade_no"] == "SYN-BC-SHARED"])
+        value = paths(client, cid)
         assert len(value["paths"]) == 1
         for path in value["paths"]:
             result = path["principal"]

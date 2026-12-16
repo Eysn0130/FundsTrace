@@ -66,9 +66,20 @@
     if ($('#fTracked')?.checked) values.push('仅已上图');
     return values.join(' · ') || '全部流水';
   }
-  function updateMembership() {
+  const membershipLookups = new WeakMap();
+  function membershipLookup(ids) {
+    if (!Object.isFrozen(ids)) return new Set(ids.map(id));
+    let values = membershipLookups.get(ids);
+    if (!values) {
+      values = new Set(ids.map(id));
+      membershipLookups.set(ids, values);
+    }
+    return values;
+  }
+  function updateMembership(status = member()) {
     if (!mounted) return;
-    const status = member(), desired = new Set(status.desiredIds.map(id)), pending = new Set(status.pendingIds.map(id)), confirmed = new Set(status.confirmedIds.map(id));
+    const desired = membershipLookup(status.desiredIds), pending = new Set(status.pendingIds.map(id));
+    const confirmed = membershipLookup(status.confirmedIds);
     for (const tr of $$('#flowTbody tr[data-id]')) {
       const key = id(tr.dataset.id), box = tr.querySelector('.flow-ck'), line = tr.querySelector('.membership-status');
       const ids = flowObservationIds(tr).map(id), included = ids.some(value => desired.has(value)), waiting = ids.some(value => pending.has(value));

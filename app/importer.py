@@ -798,18 +798,23 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-# "table_structure": table_structure_reading.POLICY (v1, or v2 since F75). "cell_reading": the cell
+# "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
+# v4 for holder names, v5 for summary descriptions). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
 # of a table source (review of 8fd8bad, L3). "amount_sign": the amount-sign
 # reading (table_amount_sign, S0). All are written through
 # table_import.source_readings.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
+                                            "table-structure-reading-v3", "table-structure-reading-v4",
+                                            "table-structure-reading-v5"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
-                                                  "posting-identity-v7+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v7+unmapped-source-reference-v5",
+                                                  "posting-identity-v8+unmapped-source-reference-v5",
+                                                  "posting-identity-v9+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -821,9 +826,15 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "balance_meaning": frozenset({"balance-meaning-v3"}),
                    # long_number_reading.POLICY (F12).
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # unit_statement_reading.POLICY (R1): unit cues inside record rows.
+                   "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2"}),
+                   # same_ledger_repeat.POLICY (I7): recorded where a row of one own
+                   # ledger at one moment was written as a repeat the balance proves.
+                   "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",
+                                                    "same-ledger-repeat-v3"}),
                    # identity_complement.POLICY (I1): same-class own identity columns,
                    # recorded where a header had a column the reading reads otherwise.
-                   "identity_complement": frozenset({"identity-column-complement-v1"}),
+                   "identity_complement": frozenset({"identity-column-complement-v1", "identity-column-complement-v2"}),
                    # The ordinary profile a table was decoded under before it was
                    # selected into a family that keeps its own reading (F74).
                    "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
@@ -959,15 +970,7 @@ def _flow_insert_values(row):
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
 
-def money_facts(row):
-    """A flow's money facts: time (with its clock basis), amount, currency and both accounts."""
-    utc = row.get("trade_time_utc")
-    return (utc is not None, _tkey(utc if utc is not None else row.get("trade_time")),
-            decimal.Decimal(str(row.get("amount") or 0)).quantize(_CENT), row.get("currency") or "CNY",
-            row.get("payer_account") or "", row.get("payee_account") or "")
-
-
-def _verify_posting_links(con, case_id, rows, posting_links, money_only=frozenset()):
+def _verify_posting_links(con, case_id, rows, posting_links):
     """Recheck, inside the write transaction, every link to an existing flow.
 
     A preview may name an observation that another carrier already supports.
@@ -994,13 +997,6 @@ def _verify_posting_links(con, case_id, rows, posting_links, money_only=frozense
         if fid is None:
             continue
         prior = stored.get(int(fid))
-        if row.get("_source_row") in money_only:
-            # A row an earlier structure reading registered as this money,
-            # read now with other text or balance (F75): its money must agree.
-            if prior is None or not prior["supported"] or money_facts(row) != money_facts(prior):
-                from .services.cases import ServiceError
-                raise ServiceError(409, "posting_link_stale", "另一来源支撑的原观察已变化或已撤回，请重新预览后确认")
-            continue
         if (prior is None or not prior["supported"]
                 or _posting_key(row, default_currency="CNY") != _posting_key(prior)
                 or any((row.get(field) or "") != (prior.get(field) or "") for field in ("self_account", "self_name"))):
@@ -1008,9 +1004,52 @@ def _verify_posting_links(con, case_id, rows, posting_links, money_only=frozense
             raise ServiceError(409, "posting_link_stale", "另一来源支撑的原观察已变化或已撤回，请重新预览后确认")
 
 
+def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
+    """Fetch physical candidates, leaving scope and complete facts to the writer."""
+    from . import evidence_resolution, table_import
+    profiles = evidence_resolution.OCCURRENCE_PROFILES
+    parameters = {"cid": case_id}
+    member_filter = trial_fields = ""
+    if trial_archive:
+        # A trial leaf is keyed by profile and family across carriers. Its
+        # competition is not bounded by the digest of the uploaded member.
+        profiles = profiles | table_import.TRIAL_TABLE_PROFILES
+        trial_fields = f""",s.parser_version,json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}'),
+            json_extract_string(r.details_json,'$.evidence_family'),exists(select 1 from import_source_operations op
+                where op.case_id=s.case_id and op.source_id=s.source_id and op.active)"""
+    elif digests is not None:
+        # A direct commit_rows caller may lack a member manifest (None).
+        if not digests:
+            return
+        member_filter = "and m.sha256 in (select unnest($digests::varchar[]))"
+        parameters["digests"] = digests
+    parameters["profiles"] = sorted(profiles)
+    # Build on the selected member keys, then on their narrow links, never
+    # the full case's financial rows. record_no owns the link; source_row
+    # is its physical position in the member.
+    cursor = con.execute(f"""
+        with wanted as materialized (
+            select m.case_id,m.source_id,m.member_path,m.sha256,i.parser_version
+            from import_members m join import_sources i using(case_id,source_id)
+            where m.case_id=$cid and i.parser_version in (select unnest($profiles::varchar[])) {member_filter}
+        ), linked as materialized (
+            select f.case_id,s.sha256,r.source_row,f.flow_id,json_extract_string(r.details_json,'$.occurrence_scope') as scope
+                   {trial_fields}
+            from flow_sources f join (import_records r join wanted s using(case_id,source_id,member_path))
+              on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+            where r.case_id=$cid and r.disposition in ('imported','duplicate')
+        )
+        select l.* exclude(case_id),{','.join('v.' + name for name in fields)}
+        from flows v join linked l on v.case_id=l.case_id and v.id=l.flow_id
+        where v.case_id=$cid order by l.flow_id""", parameters)
+    while batch := cursor.fetchmany(4096):
+        yield from batch
+
+
 def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, provenance=None,
                 standalone_csv_keys=None, *, refresh_source_index=True, trial_occurrence_links=None,
-                verified_reference_rows=(), posting_keys=None, posting_links=None, reading_links=None):
+                verified_reference_rows=(), posting_keys=None, posting_links=None,
+                occurrence_digests=None):
     """去重后分批入库（去重范围为当前案件内），progress_cb(done, total) 汇报进度。
     去重规则：所有导入列完全一致才判为重复——任一列（如余额、摘要、对手）不同均视为不同流水。"""
     from . import pdf_text_import, table_archive, table_import
@@ -1020,10 +1059,6 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     # Keep canonical objects alive until the unchanged requested rebuild.
     posting_keys = posting_keys or {}
     posting_links = posting_links or {}
-    # Rows an earlier structure reading registered as the same money (F75):
-    # written as that flow's duplicates, checked by their money facts only.
-    money_only = frozenset(set(reading_links or ()) - set(posting_links))
-    posting_links = {**(reading_links or {}), **posting_links}
     validated_rows = None
     if (type(rows) is StagedSequence and type(provenance) is dict
             and type(standalone_csv_keys) is dict
@@ -1055,7 +1090,8 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             raise ImportError("证据来源不接受历史CSV替代身份")
         return _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source,
                                        refresh_source_index=refresh_source_index, trial_occurrence_links=trial_occurrence_links,
-                                       posting_keys=posting_keys, posting_links=posting_links, money_only=money_only)
+                                       posting_keys=posting_keys, posting_links=posting_links,
+                                       occurrence_digests=occurrence_digests)
     if standalone_csv_keys is not None:
         if (source is None or source["row_kind"] != table_import.ROW_KIND
                 or source["parser_version"] not in table_archive.SUPPORTED_PROFILES
@@ -1068,7 +1104,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     with db.transaction() as con:
         if not db.q("select id from cases where id = ?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
-        _verify_posting_links(con, case_id, rows, posting_links, money_only)
+        _verify_posting_links(con, case_id, rows, posting_links)
         key_cols = ("trade_no, trade_time, payer_name, payer_account, payer_bank, "
                     "payee_name, payee_account, payee_bank, amount, balance, currency, summary, channel, trade_time_utc, trade_time_original, trade_time_offset")
         pdf_text = source is not None and source["parser_version"] == pdf_text_import.PROFILE
@@ -1080,22 +1116,15 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         compact_insert = False
         if evidence_source:
             fields = [name.strip() for name in key_cols.split(",")] + ["self_account", "self_name"]
-            profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES)
-            cursor = con.execute("select m.sha256,r.source_row,f.flow_id,json_extract_string(r.details_json,'$.occurrence_scope')," + ",".join("v." + name for name in fields) + f"""
-                from import_records r join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-                join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-                join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-                join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                where r.case_id=? and s.parser_version in ({','.join('?' for _ in profiles)})
-                and r.disposition in ('imported','duplicate') order by f.flow_id""", [case_id, *profiles])
-            while candidates := cursor.fetchmany(4096):
-                for digest, position, fid, scope, *values in candidates:
-                    stored = dict(zip(fields, values))
-                    # A time written with T or a space is one reading here, as in
-                    # the duplicate decision (Codex recheck of 99d0198, item 4).
-                    key = (evidence_resolution.occurrence_key(digest, position), scope or "", _posting_key(stored),
-                           stored.get("self_account") or "", stored.get("self_name") or "")
-                    existing.setdefault(key, fid)
+            if source["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE:
+                occurrence_digests = None
+            for digest, position, fid, scope, *values in _occurrence_history(con, case_id, fields, occurrence_digests):
+                stored = dict(zip(fields, values))
+                # A time written with T or a space is one reading here, as in
+                # the duplicate decision (Codex recheck of 99d0198, item 4).
+                key = (evidence_resolution.occurrence_key(digest, position), scope or "", _posting_key(stored),
+                       stored.get("self_account") or "", stored.get("self_name") or "")
+                existing.setdefault(key, fid)
         elif archive:
             # A missing counterparty and equal visible fields cannot prove that
             # two source events are the same. Reuse only this exact member's
@@ -1491,7 +1520,8 @@ class _StagedIdentityIndex:
 
 
 def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source, *, refresh_source_index=True,
-                            trial_occurrence_links=None, posting_keys=None, posting_links=None, money_only=frozenset()):
+                            trial_occurrence_links=None, posting_keys=None, posting_links=None,
+                            occurrence_digests=None):
     """Bounded writer, retaining one source/batch and the caller's transaction."""
     from . import evidence_resolution, analysis_snapshot, table_import
     from .import_staging import PLAN_CHUNK_BYTES, _encode_value
@@ -1508,41 +1538,28 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
     with db.transaction() as con:
         if not db.q("select id from cases where id=?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
-        _verify_posting_links(con, case_id, rows, posting_links, money_only)
+        _verify_posting_links(con, case_id, rows, posting_links)
         known = _StagedIdentityIndex(rows.store)
         trial_archive = source["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE
-        profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES |
-                          (table_import.TRIAL_TABLE_PROFILES if trial_archive else set()))
-        trial_fields = (f"""s.parser_version,json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}'),
-            json_extract_string(r.details_json,'$.evidence_family'),exists(select 1 from import_source_operations op
-                where op.case_id=s.case_id and op.source_id=s.source_id and op.active),""" if trial_archive else "")
-        cursor = con.execute("select m.sha256,r.source_row,f.flow_id,json_extract_string(r.details_json,'$.occurrence_scope'),"
-            + trial_fields + ",".join("v." + name for name in fields) + f"""
-            from import_records r join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-            join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-            join flows v on v.case_id=f.case_id and v.id=f.flow_id
-            where r.case_id=? and s.parser_version in ({','.join('?' for _ in profiles)})
-            and r.disposition in ('imported','duplicate') order by f.flow_id""", [case_id, *profiles])
         ambiguous = None
-        while values := cursor.fetchmany(WRITE_CHUNK):
-            for digest, position, fid, scope, *facts in values:
-                leaf = None
-                if trial_archive:
-                    parent, leaf_profile, family, active, *facts = facts
-                    if active:
-                        leaf = evidence_resolution.trial_leaf_occurrence_key(
-                            leaf_profile if parent == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE else parent, family)
-                    if leaf is None and parent in table_import.TRIAL_TABLE_PROFILES:
-                        continue
-                key = identity(dict(zip(fields, facts)), leaf or evidence_resolution.occurrence_key(digest, position), scope)
-                earlier = known.get(key)
-                if earlier is None:
-                    known.add(key, fid)
-                elif leaf and earlier != fid:
-                    if ambiguous is None:
-                        ambiguous = rows.store.mapping()
-                    ambiguous.add(key)
+        for digest, position, fid, scope, *facts in _occurrence_history(
+                con, case_id, fields, occurrence_digests, trial_archive=trial_archive):
+            leaf = None
+            if trial_archive:
+                parent, leaf_profile, family, active, *facts = facts
+                if active:
+                    leaf = evidence_resolution.trial_leaf_occurrence_key(
+                        leaf_profile if parent == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE else parent, family)
+                if leaf is None and parent in table_import.TRIAL_TABLE_PROFILES:
+                    continue
+            key = identity(dict(zip(fields, facts)), leaf or evidence_resolution.occurrence_key(digest, position), scope)
+            earlier = known.get(key)
+            if earlier is None:
+                known.add(key, fid)
+            elif leaf and earlier != fid:
+                if ambiguous is None:
+                    ambiguous = rows.store.mapping()
+                ambiguous.add(key)
         con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
                      json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],

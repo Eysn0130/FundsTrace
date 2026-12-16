@@ -23,6 +23,22 @@ from . import feedback_import, rar_archive, source_column_use, table_archive, ta
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+MAX_CELL_CHARS = 16384
+
+
+def _physical_heading(column):
+    return f"原始第{column}列"
+
+
+def fits_physical_review(rows):
+    """Check a bounded, source-only table against the original-cell review budget."""
+    size = 0
+    for row in rows:
+        for column, value in enumerate(row, 1):
+            size += len(value.encode("utf-8")) + len(_physical_heading(column).encode("utf-8"))
+            if len(value) > MAX_CELL_CHARS or size > MAX_PAGE_BYTES:
+                return False
+    return True
 
 
 def _csv_records(wrapper, delimiter):
@@ -502,7 +518,11 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                          if profile in table_import.CSV_PHYSICAL_DIRECTION_COLUMN_PROFILES and scope
                          and scope[0] == header_number < number <= scope[1] and len(rows[number]) == len(raw_header)
                          and any(value.strip() for value in rows[number]) else None)
+        # A complete-row-only reader held the short record precisely because
+        # the gap was not proved optional. Keep its cells and table location,
+        # without assigning the header's financial roles by array offset.
         incomplete_place = profile in {table_import.CSV_REPORTED_PLACE_TAIL_PROFILE,
+                                       *table_import.CSV_TAIL_COMPLETE_ROW_PROFILES,
                                        *table_import.CSV_DIRECT_ORIGINAL_PROFILES} and len(rows[number]) != len(raw_header)
         names = table_import._columns(raw_header, profile)
         bank_roles = {}
@@ -516,7 +536,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if source_aligned:
                 header = raw_header[index]
             else:
-                header = names[index] if index < len(names) and not raw_position else f'原始第{index + 1}列'
+                header = names[index] if index < len(names) and not raw_position else _physical_heading(index + 1)
             fields = bank_roles.get(index, []) if raw_position else bindings.get((str(header_number), str(index + 1)), [])
             if profile in {table_import.PREVIOUS_CSV_REPORTED_MARKER_HEADER_PROFILE,
                            table_import.CSV_REPORTED_MARKER_HEADER_PROFILE} and not value.strip():
@@ -524,7 +544,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if index + 1 == raw_direction:
                 header, fields = raw_header[index], ['direction']
             size += len(value.encode('utf-8')) + len(header.encode('utf-8'))
-            if len(value) > 16384 or size > MAX_PAGE_BYTES:
+            if len(value) > MAX_CELL_CHARS or size > MAX_PAGE_BYTES:
                 raise ValueError('原始页内容较大，请另存原件查看')
             position = (number, index + 1)
             cell = {'column': index + 1, 'header': header, 'value': value, 'fields': fields,

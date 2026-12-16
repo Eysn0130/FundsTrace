@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
+from duckdb_plan import measured_plan
+
 from app import table_import, table_archive
 from app.services import imports
 from app.import_coverage import import_coverage
@@ -19,6 +21,12 @@ from test_table_mapping_versions import profile_preview
 
 V3 = "funds-trace-table-archive-v3"
 V4 = "funds-trace-table-archive-v4"
+
+
+def _measured_operators(node):
+    yield node
+    for child in node.get("children", []):
+        yield from _measured_operators(child)
 
 
 def coverage_value(*, unresolved=0, non_monetary=0, cancelled=0, excluded=0):
@@ -423,12 +431,7 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
     plan = json.loads(database.con().execute(
         "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).fetchone()[1])
 
-    def operators(node):
-        yield node
-        for child in node.get("children", []):
-            yield from operators(child)
-
-    nodes = list(operators(plan))
+    nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
     assert windows, "the physical-history priority and conflict windows must actually execute"
     assert max(node["operator_cardinality"] for node in windows) == size + 2
@@ -497,11 +500,6 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
     plan = json.loads(database.con().execute(
         "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).fetchone()[1])
 
-    def operators(node):
-        yield node
-        for child in node.get("children", []):
-            yield from operators(child)
-
     def scans_raw_notes(node):
         # Trace actual build-child scan projections. A materialized producer is
         # a separate pipeline; do not mistake its JSON scan for payload in a
@@ -510,7 +508,7 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
         return (node.get("operator_type") == "TABLE_SCAN" and "details_json" in projections
                 or any(scans_raw_notes(child) for child in node.get("children", [])))
 
-    nodes = list(operators(plan))
+    nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
     assert windows and max(node["operator_cardinality"] for node in windows) == size
     assert any(node.get("operator_type") == "TABLE_SCAN" and scans_raw_notes(node)

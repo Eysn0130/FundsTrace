@@ -1,7 +1,9 @@
 """The foreground agent's loopback model channel (app.services.agent_model). Synthetic stub models only."""
-from http.client import HTTPConnection, HTTPException, IncompleteRead
+from contextlib import ExitStack, nullcontext
+from http.client import HTTPConnection, HTTPException, IncompleteRead, parse_headers
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -47,7 +49,7 @@ def request(channel, method, path, body=None, headers=None, key=True):
 
 
 def chat(stream=False):
-    return {"model": "qwen35-4b", "stream": stream, "messages": [{"role": "user", "content": "合成问题"}]}
+    return {"model": "qwen35-9b", "stream": stream, "messages": [{"role": "user", "content": "合成问题"}]}
 
 
 def test_main_gets_the_channel_only_when_the_models_can_serve(lab):
@@ -64,10 +66,10 @@ def test_main_gets_the_channel_only_when_the_models_can_serve(lab):
 
 def test_only_the_two_openai_routes_answer_and_only_with_the_key(channel, lab):
     described = channel.described
-    assert described["available"] and described["model"] == "qwen35-4b"
+    assert described["available"] and described["model"] == "qwen35-9b"
     assert described["baseUrl"] == f"http://127.0.0.1:{channel.port}/v1" and len(described["apiKey"]) >= 40
     _, models = request(channel, "GET", "/v1/models")
-    assert models.status == 200 and json.loads(models.read())["data"][0]["id"] == "qwen35-4b"
+    assert models.status == 200 and json.loads(models.read())["data"][0]["id"] == "qwen35-9b"
     assert lab.started() == []  # listing the model does not load it
     for method, path in [("PUT", "/v1/chat/completions"), ("DELETE", "/v1/models"), ("GET", "/props"), ("POST", "/completion"), ("GET", "/slots"), ("POST", "/tokenize"),
                          ("GET", "/health"), ("POST", "/v1/completions"), ("GET", "/v1/chat/completions")]:
@@ -92,7 +94,7 @@ def test_a_chat_loads_qwen_on_demand_and_the_key_stays_here(channel, lab):
     _, response = request(channel, "POST", "/v1/chat/completions", chat())
     assert response.status == 200
     assert json.loads(response.read())["choices"][0]["message"]["content"] == "合成回答"
-    assert [entry["argv"][entry["argv"].index("--alias") + 1] for entry in lab.started()] == ["qwen35-4b"]
+    assert [entry["argv"][entry["argv"].index("--alias") + 1] for entry in lab.started()] == ["qwen35-9b"]
     received = json.loads(next(lab.bin.glob("chat-*.json")).read_text())
     assert "authorization" not in received["headers"] and received["body"]["messages"][0]["content"] == "合成问题"
 
@@ -103,6 +105,49 @@ def test_a_stream_passes_through_to_its_end(channel):
     text = response.read().decode()
     assert [line for line in text.splitlines() if line.startswith("data:")][-1] == "data: [DONE]"
     assert "\\u72470" in text and "\\u72472" in text  # the stub escapes its synthetic text
+
+
+@pytest.mark.parametrize("phase", ["before_headers", "chunked", "close_delimited"])
+def test_host_disconnect_cuts_only_its_own_silent_request(channel, monkeypatch, phase):
+    # Hold a model connection silent at a specific point. Observe its socket directly: stopping
+    # the client-side wait alone would still leave the model's only slot occupied.
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        listener.settimeout(5)
+        monkeypatch.setattr(channel.runtime, "front", lambda wait: nullcontext(listener.getsockname()[1]))
+
+        def start(opt_in=True):
+            client = HTTPConnection("127.0.0.1", channel.port, timeout=5)
+            stack.callback(client.close)
+            headers = {"Authorization": f"Bearer {channel.described['apiKey']}", "Connection": "keep-alive"}
+            if opt_in:
+                headers["X-FundsTrace-Cancel-On-Disconnect"] = "1"
+            client.request("POST", "/v1/chat/completions", body=json.dumps(chat(stream=True)), headers=headers)
+            model = stack.enter_context(listener.accept()[0])
+            model.settimeout(5)
+            with model.makefile("rb") as incoming:
+                assert incoming.readline().startswith(b"POST /v1/chat/completions ")
+                forwarded = parse_headers(incoming)
+                assert "X-FundsTrace-Cancel-On-Disconnect" not in forwarded
+                assert json.loads(incoming.read(int(forwarded["Content-Length"]))) == chat(stream=True)
+            return client, model
+
+        active, live = start()
+        other, half = start(opt_in=False)
+        other.sock.shutdown(socket.SHUT_WR)  # an ordinary HTTP client can still read the answer
+        cancelled, silent = start()
+        if phase != "before_headers":
+            framing = (b"Transfer-Encoding: chunked\r\n\r\n3\r\none\r\n" if phase == "chunked"
+                       else b"Connection: close\r\n\r\none")
+            silent.sendall(b"HTTP/1.1 200 OK\r\n" + framing)
+            response = cancelled.getresponse()
+            assert response.read(3) == b"one"
+            response.close()
+        cancelled.close()
+        assert silent.recv(1) == b""
+        for client, model in ((active, live), (other, half)):
+            model.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone")
+            assert client.getresponse().read() == b"done"
 
 
 def _cut_stream(response, started):
@@ -125,7 +170,7 @@ def _wait_for(predicate, seconds=5):
 @pytest.mark.parametrize("framing", ["chunked", "close_delimited"])
 @pytest.mark.parametrize("claim", ["lease_roles", "lazy_lookup"])
 def test_the_background_takes_qwen_first(channel, lab, framing, claim):
-    lab.modes(**{"qwen35-4b": {"stream_chunks": 40, "chunk_seconds": 0.25, "close_delimited": framing != "chunked"}})
+    lab.modes(**{"qwen35-9b": {"stream_chunks": 40, "chunk_seconds": 0.25, "close_delimited": framing != "chunked"}})
     _, response = request(channel, "POST", "/v1/chat/completions", chat(stream=True))
     assert response.status == 200
     first = response.read1(65536)
@@ -134,10 +179,10 @@ def test_the_background_takes_qwen_first(channel, lab, framing, claim):
 
     def background():
         # Either the lease names Qwen, or a first-answer lease looks Qwen up later (the 2+1 recheck).
-        roles = ("qwen35-4b",) if claim == "lease_roles" else ("d1-2b",)
+        roles = ("qwen35-9b",) if claim == "lease_roles" else ("d1-2b",)
         with channel.runtime.lease(roles) as provider:
             if claim == "lazy_lookup":
-                provider.endpoints["qwen35-4b"]
+                provider.endpoints["qwen35-9b"]
             leased.set()
             release.wait(30)
 
@@ -161,7 +206,7 @@ def test_the_background_takes_qwen_first(channel, lab, framing, claim):
 
 
 def test_a_claim_before_the_request_reaches_qwen_still_cuts_it(channel, lab, monkeypatch):
-    lab.modes(**{"qwen35-4b": {"stream_chunks": 40, "chunk_seconds": 0.25}})
+    lab.modes(**{"qwen35-9b": {"stream_chunks": 40, "chunk_seconds": 0.25}})
     request(channel, "POST", "/v1/chat/completions", chat())[1].read()  # Qwen loaded
     connecting, go = threading.Event(), threading.Event()
 
@@ -177,7 +222,7 @@ def test_a_claim_before_the_request_reaches_qwen_still_cuts_it(channel, lab, mon
         response=request(channel, "POST", "/v1/chat/completions", chat(stream=True))[1]))
     client.start()
     assert connecting.wait(10)
-    with channel.runtime.lease(("qwen35-4b",)):
+    with channel.runtime.lease(("qwen35-9b",)):
         go.set()
         client.join(10)
         response = result["response"]
@@ -185,16 +230,16 @@ def test_a_claim_before_the_request_reaches_qwen_still_cuts_it(channel, lab, mon
 
 
 def test_a_cut_before_the_answer_starts_is_a_503_to_retry(channel, lab):
-    lab.modes(**{"qwen35-4b": {"hang": True}})  # a stub reads its modes when it starts
+    lab.modes(**{"qwen35-9b": {"hang": True}})  # a stub reads its modes when it starts
     result = {}
     client = threading.Thread(target=lambda: result.update(
         response=request(channel, "POST", "/v1/chat/completions", chat())[1]))
     client.start()
-    process = lambda: channel.runtime._processes.get("qwen35-4b")
+    process = lambda: channel.runtime._processes.get("qwen35-9b")
     assert _wait_for(lambda: process() is not None and process().build is not None, 10)
     time.sleep(0.5)  # the request waits on the model (a long prompt being read)
     started = time.monotonic()
-    with channel.runtime.lease(("qwen35-4b",)):
+    with channel.runtime.lease(("qwen35-9b",)):
         client.join(10)
     response = result["response"]
     assert response.status == 503 and 0 < int(response.getheader("Retry-After")) <= 10
@@ -203,20 +248,20 @@ def test_a_cut_before_the_answer_starts_is_a_503_to_retry(channel, lab):
 
 def test_foreground_use_keeps_the_models_loaded_until_it_ends(channel, lab, monkeypatch):
     monkeypatch.setattr(mr, "IDLE_SECONDS", 1)
-    lab.modes(**{"qwen35-4b": {"stream_chunks": 12, "chunk_seconds": 0.25}})
+    lab.modes(**{"qwen35-9b": {"stream_chunks": 12, "chunk_seconds": 0.25}})
     request(channel, "POST", "/v1/chat/completions", chat())[1].read()  # arms the idle clock
     _, response = request(channel, "POST", "/v1/chat/completions", chat(stream=True))
     assert response.status == 200
     text = response.read()
     assert b"[DONE]" in text  # the idle clock ran out mid-stream: the request was not cut by an unload
-    assert len(lab.started("qwen35-4b")) == 1
+    assert len(lab.started("qwen35-9b")) == 1
     assert channel.runtime._processes  # still loaded right after the request
     assert _wait_for(lambda: not channel.runtime._processes, 5)  # and unloaded once idle
 
 
 def test_a_slow_cold_start_answers_503_and_keeps_loading(channel, lab, monkeypatch):
     monkeypatch.setattr(agent_model, "LOAD_WAIT_SECONDS", 0.5)
-    lab.modes(**{"qwen35-4b": {"load_seconds": 2}})
+    lab.modes(**{"qwen35-9b": {"load_seconds": 2}})
     started = time.monotonic()
     _, loading = request(channel, "POST", "/v1/chat/completions", chat())
     assert loading.status == 503 and time.monotonic() - started < 5
@@ -229,7 +274,7 @@ def test_a_slow_cold_start_answers_503_and_keeps_loading(channel, lab, monkeypat
         response.read()
         time.sleep(0.3)
     assert response.status == 200
-    assert len(lab.started("qwen35-4b")) == 1  # one load, continued after the first 503
+    assert len(lab.started("qwen35-9b")) == 1  # one load, continued after the first 503
 
 
 def test_closing_the_runtime_refuses_the_channel(channel):

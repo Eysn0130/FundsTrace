@@ -5,9 +5,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
@@ -48,6 +49,9 @@ async function availablePort() {
 // The local model's relay listens on a new loopback port at every data-service start, and upstream takes a provider's
 // address only as written (no environment lookup). Its place in the checked patch is kept as a fixed mark that is not
 // an address, and the current address is put back on reuse; the port changes nothing the composition check looks at.
+// The relay can wait 25 s to load Qwen and 600 s for a silent model. Allow five seconds for
+// delivery on both the adapter's next output and the SDK's first HTTP response.
+const LOCAL_MODEL_TIMEOUT_MS = 630_000;
 const LOCAL_ENTRY='fundstrace-local-model', ORIGIN_MARK='"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
 const loopbackModel=value=>{
   if (typeof value!=='string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/.test(value)) throw Error('Invalid local model address');
@@ -76,7 +80,7 @@ async function compositionKey({manifestSha256,policyDigest,node,args,role,home,e
   const hash=createHash('sha256');
   // The local model entry counts with its address left out (see ORIGIN_MARK): whether it is there and all else of it.
   const keyed=entries.map(entry=>entry.id===LOCAL_ENTRY && entry.config ? {...entry,config:{...entry.config,baseURL:'FT_LOCAL_MODEL_ADDRESS'}} : entry);
-  hash.update(JSON.stringify({version:2,manifestSha256,policyDigest,node,args,role,home,entries:keyed,overlay,fixture,model}));
+  hash.update(JSON.stringify({version:3,manifestSha256,policyDigest,node,args,role,home,entries:keyed,overlay,fixture,model}));
   const walk=async (folder,prefix)=>{
     const items=await readdir(folder,{withFileTypes:true}).catch(error=>{ if(error?.code==='ENOENT') return []; throw error; });
     for (const item of items.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
@@ -125,14 +129,27 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (url.protocol!=='http:' || url.hostname!=='127.0.0.1' || !url.port || url.pathname!=='/v1' || !/^[A-Za-z0-9._-]+$/.test(found.model)
       || typeof found.apiKey!=='string' || !found.apiKey) throw Error('Invalid local model');
     return {model:found.model, key:found.apiKey, entry:{id:'fundstrace-local-model', name:'@deepseek-ai/dsh-llm-pi-ai/provider', config:{
-      // The key travels in the Host's environment only (it changes with every data-service start).
+      // A Host starting with the model reads the relay key from its launch environment.
       provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
       baseURL:url.origin+'/v1',
+      // This client keeps its write side open while reading. Let the relay cancel on disconnect.
+      headers:{'X-FundsTrace-Cancel-On-Disconnect':'1'},
+      streamIdleTimeoutMs:LOCAL_MODEL_TIMEOUT_MS, timeoutMs:LOCAL_MODEL_TIMEOUT_MS,
       models:[{id:found.model, name:'循迹助手', contextWindow:32768}],
       // A background review can hold the model for minutes: upstream retries (429/503 with Retry-After, a cut stream)
       // keep the answer going instead of failing it.
       retryPolicy:{mode:'normal', maxRetries:60, backoff:{maxDelayMs:10000}},
     }}, overlay:'- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+found.model+'\n'};
+  };
+  const savedModel=async file=>{
+    const patch=await readFile(file,'utf8').catch(error=>{
+      if (error?.code!=='ENOENT') throw error;
+      return '';
+    });
+    if (!patch) return false;
+    const fromRuntime=createRequire(path.join(runtimeDir,'package.json'));
+    const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
+    return parseEntryYaml(patch)?.findLast(row=>row.id==='agent-default-model');
   };
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
@@ -162,7 +179,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
+    const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
+    if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
+      config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;
@@ -187,7 +207,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false;
+    let released=false, copiedKeys=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
     try {
@@ -228,6 +248,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
       for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
         await rm(path.join(home,'dsh',name),{force:true});
+        copiedKeys=true;
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
       // The user's agents and skills from settings; ones created inside this case stay (same names follow settings).
@@ -241,9 +262,18 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
     const patch=path.join(home,'workbench.yml');
-    // The composition check runs the CLI twice (upstream's defaults, then merged with the policy). Its result depends
-    // only on these inputs: a repeated start with the same ones reuses the checked policy and skips both runs. The
-    // running Host still reads its policy back (fundstrace-policy-ready) before it is used.
+    const profilePatch=path.join(home,'dsh','profiles','web','cordis.patch.yml');
+    const homePatch=path.join(home,'dsh','cordis.patch.yml');
+    const useLocalDefault=async()=>{
+      const saved=await savedModel(homePatch);
+      // A home-owned choice cannot be updated by the profile editor. Substitute only the retired
+      // local role on this launch, without rewriting the user's higher-priority configuration.
+      if (saved) return local?.model==='qwen35-9b' && !saved.disabled && saved.config?.provider===localProvider && saved.config.model==='qwen35-4b';
+      return !await savedModel(profilePatch);
+    };
+    // The check compares upstream defaults and the final composition. A local 9B case also checks
+    // the user's presets before applying its compaction policy. Reuse skips the CLI checks only:
+    // every running Host still reads its policy back (fundstrace-policy-ready).
     const checkKey=await compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture:Boolean(fixture),
       model:env.FT_HARNESS_TEST_MODEL||env.FT_HARNESS_LOCAL_MODEL||''});
     const checked=path.join(home,'composition-check.json');
@@ -259,11 +289,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await rm(checked,{force:true});
     const base=await run(command,[...args,'--dump-default-config'],options);
     phase=mark('defaultDump',phase);
-    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
+    const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
+      ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
+    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
-    // The local model is the default only until the user picks another in settings (their choice is in the profile).
-    const profilePatch=await readFile(path.join(home,'dsh','profiles','web','cordis.patch.yml'),'utf8').catch(()=>'');
-    const defaultModel=fixture || !/^- id: agent-default-model$/m.test(profilePatch) ? overlay : '';
+    // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
+    const defaultModel=local && !await useLocalDefault() ? '' : overlay;
     const content=yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n';
     await writeFile(patch,content,{mode:0o600});
     args.push('--patch',patch);
@@ -307,9 +338,24 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       mark('hostReady',phase);
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
-      return {timings,port,peer,work,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
-    } catch(error) {try{await stop();}finally{release();}throw error;}
-    } catch(error) { release(); throw error; }
+      // Only Main can ask the backend for its current relay. A late offer goes
+      // directly to this case process, never into the profile or a renderer.
+      const enableLocalModel=waiting ? async () => {
+        if (signal.aborted || !child.connected) return;
+        const ready=await modelRoute();
+        if (ready?.model!=='qwen35-9b') return;
+        const implicit=!await savedModel(homePatch) && !await savedModel(profilePatch);
+        if (!signal.aborted && child.connected) child.send({type:'fundstrace-local-ready',
+          route:ready.entry.config,key:ready.key,implicit},()=>{});
+      } : undefined;
+      return {timings,port,peer,work,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,enableLocalModel,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+    } catch(error) { await stop(); throw error; }
+    } catch(error) {
+      // A cancelled initialization or a rejected policy can fail after
+      // copying the case credentials but before spawning a child.
+      try { if (copiedKeys) await dropKeys(home); } finally { release(); }
+      throw error;
+    }
   };
   // cases: the full list from GET /api/cases (null when it could not be read).
   startHost.purge=async cases=>{

@@ -300,16 +300,35 @@ def test_resolution_write_failure_rolls_back_whole_import_and_retry_is_explicit(
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 1
 
 
+def _confirm_folder_pair(client, cid, rows, observed_total):
+    """Two banks' independent serials leave both rows on one relation until the user decides."""
+    from test_mirror_pair_naming import name_pair
+
+    pending = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    [edge] = pending["edges"]
+    assert len(pending["nodes"]) == 2 and (edge["cnt"], edge["total"]) == (2, observed_total)
+    assert_unresolved_funds(edge["funds"], 2, [("CNY", observed_total)])
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_total"]) == (2, observed_total)
+    assert stats["funds"] == edge["funds"]
+    [group] = pending["mirror_pending"]
+    ids = {row["raw_self_account"]: row["id"] for row in rows}
+    assert set(group["member_ids"]) == set(ids.values())
+    response = name_pair(client, cid, group, ids["SYN-A"], ids["SYN-B"], "same", pending["analysis_revision"])
+    assert response.status_code == 200, response.text
+
+
 def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
-            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T2", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
+            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T1", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", rows[:1])),
                            ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", rows[1:])),
                            ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}])),
                            ("accounts.csv", table("account", [account(bank="Synthetic bank A"), account(number="SYN-B", card="SYN-C2", bank="Synthetic bank B")]))], scope_bank=None)
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
+    _confirm_folder_pair(client, cid, flows, "200.00")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(flows) == 2 and [row["amount"] for row in flows] == ["100.00", "100.00"]
@@ -333,17 +352,18 @@ def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mi
 def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_dedup(client, make_case):
     cid = make_case("Synthetic typed counterparty")
     a = transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B"})
-    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T2"})
+    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T1"})
     members = [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [a])),
                ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", [b])),
                ("accounts.csv", table("account", [account(card="SYN-CA", bank="Synthetic bank A"), account(number="SYN-B", card="SYN-CB", bank="Synthetic bank B")])),
                ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}]))]
     accepted(client, cid, members, scope_bank=None)
-    rows = sorted(client.get(f"/api/v1/cases/{cid}/flows").json()["items"], key=lambda row: row["trade_no"])
+    rows = sorted(client.get(f"/api/v1/cases/{cid}/flows").json()["items"], key=lambda row: row["raw_self_account"])
     assert rows[0]["payer_account"] == rows[1]["payer_account"]
     assert rows[0]["payee_account"] == rows[1]["payee_account"]
     assert rows[0]["raw_payee_account"] == "SYN-CB" and rows[1]["raw_payee_account"] == "SYN-B"
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in rows]}).status_code == 200
+    _confirm_folder_pair(client, cid, rows, "20.50")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     # Shared entity, no event; the two own-ledger records fold (P0-1).
     assert len(graph["nodes"]) == 2 and graph["edges"][0]["cnt"] == 1
@@ -434,14 +454,20 @@ def test_supported_workbook_and_unsupported_attachment_are_retained_with_explici
 def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(client, database, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic mixed policy")
-    first = flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
-    second = flow_row(trade_no="SYN-L2", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
+    first = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
+    second = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
     importer.commit_rows("historical.csv", "A", [first, second], case_id=cid)
     accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-UNRELATED")]))], scope_bank=None)
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    # Historical rows from both own ledgers fold under the case policy (P0-1).
+    # An unrelated account list supplies no proof about a bare local serial.
+    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
+    [pending] = graph["mirror_pending"]
+    from test_mirror_pending_groups import decide
+    decide(client, cid, pending, "same").raise_for_status()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    # The judgment changes the display fold, never the two observations.
     assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, '100.00')
     assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "100.00")], folded=1)
     assert [row["amount"] for row in database.q_raw("select amount from flows where case_id=? order by id", [cid])] == [Decimal("100.00"), Decimal("100.00")]
@@ -827,14 +853,21 @@ def test_new_envelope_expanded_budget_is_versioned_and_checks_nested_bytes(monke
 def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic retained statistical policy")
+    # This historical source lacks retained time cells. A nonzero second
+    # fixes second precision on both sides before and after restoration.
     importer.commit_rows("historical.csv", "A", [
-        flow_row(trade_no="SYN-L1", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
-        flow_row(trade_no="SYN-L2", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
     ], case_id=cid)
     _, auxiliary = accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-OTHER")]))], scope_bank=None)
     assert client.delete(f"/api/batches/{auxiliary['batch_id']}", params={"case_id": cid}).status_code == 200
     source_rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in source_rows]}).status_code == 200
+    before = client.get("/api/graph", params={"case_id": cid}).json()
+    assert (before["edges"][0]["cnt"], before["edges"][0]["total"]) == (2, '200.00')
+    [pending] = before["mirror_pending"]
+    from test_mirror_pending_groups import decide
+    decide(client, cid, pending, "same").raise_for_status()
     before = client.get("/api/graph", params={"case_id": cid}).json()
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
@@ -1062,3 +1095,70 @@ def test_missing_parent_or_child_never_creates_an_empty_entity_or_relationship(c
     after = entities(client, restored.json()["case_id"])["entities"]
     assert sorted((item["kind"], item["account_number"]) for item in after) == expected
     assert all(item["parent_entity_id"] is None for item in after)
+
+
+def test_history_uses_the_linked_member_record_not_another_members_same_physical_row(
+        client, database, make_case):
+    from app.services.cases import ServiceError
+
+    case = make_case("SYN member support")
+    first = table("transaction", [transaction()])
+    second = table("transaction", [transaction(**{"交易流水号": "SYN-other", "交易金额": "87.65"})])
+    names = ["a.csv", "b.csv"]
+    accepted(client, case, list(zip(names, [first, second])), scope_bank=None)
+    rows = database.q_raw("""select r.member_path,r.source_row,r.record_no,r.source_id,m.sha256
+        from import_records r join import_members m using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? order by r.record_no""", [case])
+    assert len(rows) == 2 and rows[0]["source_row"] == rows[1]["source_row"]
+    assert rows[0]["source_id"] == rows[1]["source_id"] and rows[0]["record_no"] != rows[1]["record_no"]
+
+    def recheck(row):
+        evidence_resolution.reject_historical_overlap(case, {
+            "profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "members": [{"member_path": "SYN-new.csv", "sha256": row["sha256"]}],
+            "records": [{"record_no": 1, "member_path": "SYN-new.csv", "source_row": row["source_row"]}],
+            "rows": [{"_source_row": 1, "_occurrence_scope": "unscoped:SYN-change"}],
+        })
+
+    with database.import_transaction(single_thread=True):
+        database.x("delete from flow_sources where case_id=? and source_id=? and source_row=?",
+                   [case, rows[0]["source_id"], rows[0]["record_no"]])
+        recheck(rows[0])
+        with pytest.raises(ServiceError) as conflict:
+            recheck(rows[1])
+        assert conflict.value.code == "evidence_context_overlap"
+
+
+def test_occurrence_history_matches_only_active_member_and_honors_replacement(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN occurrence comparison")
+    docs = [("a.csv", table("transaction", [transaction()])),
+            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second", "交易金额": "87.65"})]))]
+    accepted(client, cid, docs, scope_bank=None)
+    rows = database.q_raw("""select v.*, m.sha256, r.source_id, r.source_row,
+            json_extract_string(r.details_json,'$.occurrence_scope') as scope
+        from import_records r join import_members m using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        join flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where r.case_id=? order by r.record_no""", [cid])
+    assert len(rows) == 2 and rows[0]["source_row"] == rows[1]["source_row"]
+    assert rows[0]["sha256"] != rows[1]["sha256"]
+    source = rows[0]["source_id"]
+    plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "members": [{"sha256": row["sha256"]} for row in rows]}
+    changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
+                "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
+               for i, row in enumerate(rows, 1)]
+    changed[1]["amount"] += Decimal("0.01")
+    held = set()
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    with database.import_transaction(single_thread=True):
+        imports._bind_occurrence_history(cid, plan, changed, {}, [source])
+        assert not held
+        imports._bind_occurrence_history(cid, plan, changed, {})
+        assert held == {2}
+        held.clear()
+        database.x("update import_source_operations set active=false where case_id=? and source_id=?", [cid, source])
+        imports._bind_occurrence_history(cid, plan, changed, {})
+        assert not held

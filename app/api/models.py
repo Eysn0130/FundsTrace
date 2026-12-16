@@ -779,6 +779,8 @@ class ImportPreview(ContractModel):
     # the user's earlier confirmation); left out when 0, as when the models
     # cannot answer now.
     column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
+    # No ready runtime: show pending positions without holding automatic imports.
+    column_review_positions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None
@@ -866,8 +868,8 @@ class ColumnDecisionChoice(ContractModel):
     "auto" enters without it; `rejected_by_user` withdraws such a choice
     instead (it is then only suggested again)."""
     receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
-    confirmed_by_user: bool = False
-    rejected_by_user: bool = False
+    confirmed_by_user: bool = Field(default=False, strict=True)
+    rejected_by_user: bool = Field(default=False, strict=True)
 
 
 class RepreviewRequest(ContractModel):
@@ -924,8 +926,13 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+ImportColumnField = Literal["direction", "self_account", "self_name", "counter_account", "counter_name",
+                            "trade_time", "time_part", "amount", "income_amt", "expense_amt",
+                            "currency", "balance", "trade_no", "summary", "channel"]
+
+
 class ImportModelMapping(ContractModel):
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: ImportColumnField
     member_path: str
     header_row: int
     column: int
@@ -1016,6 +1023,8 @@ class ImportSession(ContractModel):
     upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+    # A pending preview will replace this source on commit, including after reopening.
+    replaces_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RereadFact(ContractModel):
@@ -1558,14 +1567,41 @@ class DecisionPosition(ContractModel):
     position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
 
 
+ReasonClass = Literal["improvable", "undecidable", "unfinished"]
+
+
+class DecisionEnded(ContractModel):
+    """A same-pair group (`group:<group_key>`) or trace step
+    (`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended
+    without an answer: the yellow dot stays, with the program's reason and its class.
+    A key whose members or canvas changed stays listed and simply matches nothing."""
+    domain: Literal["pair", "trace"]
+    position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    reason: str
+    reason_class: ReasonClass
+
+
 class DecisionStatus(ContractModel):
     """Polled while background decisions run. A changed analysis revision means
     the case's graph should be reloaded; `pending` lists the original positions
-    still being decided (queued or running), in order."""
+    still being decided (queued or running), in order; `ended` the same-pair
+    groups and trace steps whose attempt ended without an answer. A client
+    matches positions to the groups and steps the graph gives now and ignores
+    the rest (a key changes with its members or canvas). Import cells are in
+    the import's column decisions (`questions`)."""
     analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
     models: DecisionModels
     busy: bool
     pending: list[DecisionPosition]
+    ended: list[DecisionEnded]
+
+
+class DecisionReasonClasses(ContractModel):
+    """Every program reason code with its class: improvable (a rule, tool or
+    material is missing), undecidable (the original cannot settle it, or has
+    no unique answer), unfinished (models unavailable, out of time or budget,
+    or not investigated to the end). Fixed for one program version."""
+    classes: dict[str, ReasonClass]
 
 
 class ImportTrialColumnCheck(ContractModel):
@@ -1636,7 +1672,7 @@ class ModelTrialResult(ContractModel):
     prepared_preview: ImportPreview | None = None
     explanation: str | None = None
     explanation_calls: int = 0
-    explanation_model: Literal["qwen35-4b"] | None = None
+    explanation_model: Literal["qwen35-9b", "qwen35-4b"] | None = None
     header_role: ImportHeaderRole | None = Field(default=None, exclude_if=lambda role: role is None)
     source_balance_roles: list[ImportSourceBalanceRole] = Field(default_factory=list, exclude_if=lambda roles: not roles)
 
@@ -2041,8 +2077,7 @@ class ColumnUseDecision(ContractModel):
     kind: Literal["column_use_decision"]
     version: Literal[1]
     scope: ColumnUseScope
-    field: Literal["direction", "self_account", "self_card", "self_name", "counter_account", "counter_card",
-                   "counter_name"]
+    field: Literal[ImportColumnField, "self_card", "counter_card"]
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # remembered_confirmation: the column the user confirmed under the same
@@ -2071,6 +2106,16 @@ class ColumnUseDecision(ContractModel):
 class ColumnApplyRequest(ContractModel):
     """Use late 2+1 suggestions of an imported preview: the source is read again with them."""
     column_decisions: Annotated[list[ColumnDecisionChoice], Field(min_length=1, max_length=64)]
+    # A host acquires its write lease against the replacement's ready import ID.
+    preview_only: bool = Field(default=False, strict=True)
+    ready_revision: ReadyEvidenceRevision | None = None
+
+
+class ColumnMappingReview(ContractModel):
+    """Open a replacement for manual review only. No authority to commit or adopt."""
+    manual_review: Literal[True]
+    preview_only: Literal[True]
+    ready_revision: ReadyEvidenceRevision
 
 
 class ColumnApplyResult(ContractModel):
@@ -2100,7 +2145,8 @@ class ColumnQuestionState(ContractModel):
     position: str
     member_path: str
     header_row: int
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: ImportColumnField | Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")]
+    column: Annotated[int, Field(ge=1)] | None = None
     state: Literal["deciding", "decided", "undecided"]
     reason: str | None = None
     reason_class: Literal["improvable", "undecidable", "unfinished"] | None = None
@@ -2111,6 +2157,7 @@ class ColumnUseDecisions(ContractModel):
     decisions: list[ColumnUseDecision]
     # Planned questions of this revision with no answer yet.
     pending: int = 0
+    planned: bool = False
     # Each planned question of this revision (empty after a restart or once the preview moved on).
     questions: list[ColumnQuestionState] = Field(default_factory=list)
 
@@ -2133,7 +2180,7 @@ class ColumnUseAskRequest(ContractModel):
     revision: Annotated[str, Field(min_length=1, max_length=64)]
     member_path: Annotated[str, Field(min_length=1, max_length=1024)]
     header_row: Annotated[int, Field(ge=1)]
-    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+    field: ImportColumnField | Annotated[str, Field(pattern=r"^C[1-9][0-9]*$")]
 
 
 class ColumnUseAsked(ContractModel):

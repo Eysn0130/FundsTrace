@@ -23,7 +23,10 @@ BATCH_STEP_LIMIT = 10
 # The tracing rule's version: a case decided by another one, or whose
 # re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
 # window only).
-TRACE_POLICY = "trace-window-v2"
+# Recheck saved routes and pending steps under the current balance and
+# posting-order proofs, including previously missed balance statements.
+# v9 checks retained clock cells and confirmed amounts before reusing a route.
+TRACE_POLICY = "trace-window-v10"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -71,6 +74,18 @@ def pending_on_canvas(case_id, canvas_id):
         """select p.anchor_id,p.direction,p.reason from trace_pending p
            join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
            where p.case_id=? and p.canvas_id=?""", [case_id, canvas_id])}
+    # An automatic step's inflow is its account's own record; the canvas may show the other ledger's record
+    # of the same transfer (folded with it): the dot goes there (v21).
+    away = db.q("""select p.anchor_id,p.direction,p.reason from trace_pending p where p.case_id=? and p.canvas_id=?
+        and not exists(select 1 from tracked_flows t where t.case_id=p.case_id and t.canvas_id=p.canvas_id
+                       and t.flow_id=p.anchor_id)""", [case_id, canvas_id])
+    if away:
+        tracked = {row["flow_id"] for row in db.q("select flow_id from tracked_flows where case_id=? and canvas_id=?",
+                                                  [case_id, canvas_id])}
+        for row in away:
+            shown = sorted(_fold_mates(case_id, [row["anchor_id"]]) & tracked)
+            if shown:
+                dots.setdefault((shown[0], row["direction"]), row["reason"])
     judged = [row["anchor_id"] for row in db.q("""select distinct j.anchor_id from trace_judgments j
         join tracked_flows t on t.case_id=j.case_id and t.flow_id=j.anchor_id where j.case_id=? and t.canvas_id=?""",
                                                 [case_id, canvas_id])]
@@ -194,14 +209,22 @@ def _judgments(case_id, anchor_ids):
     return result
 
 
-def decide(case_id, account, anchor, direction):
+def decide(case_id, account, anchor, direction, *, canvas_id=None):
     """The step's answer: the user's judgment when there is one, else the rule's.
 
     A sleeping judgment is kept asleep and answers ``JUDGMENT_GONE`` (pending):
     the rule never takes its place silently."""
     judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
     if judgment is None:
-        return ledger_navigation.proven(case_id, account, anchor, direction)
+        decision = ledger_navigation.proven(case_id, account, anchor, direction)
+        if canvas_id is not None and direction == "target" and decision["status"] == "pending":
+            from .decisions import trace_route
+            receipt = route_receipt(case_id, canvas_id, anchor["id"], reread=True)
+            if receipt is None:
+                receipt = trace_route.direct_destination(case_id, canvas_id, anchor, decision)
+            if receipt:
+                return _with_route(decision, receipt)
+        return decision
     if judgment["state"] == "dormant":
         db.x("update trace_judgments set state='dormant' where case_id=? and anchor_id=? and direction=?",
              [case_id, int(anchor["id"]), direction])
@@ -209,6 +232,52 @@ def decide(case_id, account, anchor, direction):
     rows = db.q("""select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
         order by trade_time,id""", [case_id, judgment["chosen"]])
     return {"status": "judged", "rule": "user_judgment", "rows": rows, "candidates": rows}
+
+
+def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
+    """A committed local answer, never inferred from a model attempt or a field verification."""
+    rows = db.q_raw("""select route_receipt_json from trace_requests where case_id=? and canvas_id=?
+        and anchor_id=? and direction='target' and route_receipt_json is not null""", [case_id, canvas_id, anchor_id])
+    if rows:
+        from .. import analysis_snapshot
+        from .decisions import trace_route
+        receipt = json.loads(rows[0]["route_receipt_json"])
+        if receipt["policy"] == trace_route.POLICY:
+            revision = analysis_snapshot.revision(case_id)
+            if reread or receipt["analysis_revision"] != revision:
+                return trace_route.revalidate(case_id, anchor_id, revision, receipt)
+            return receipt
+
+
+def _with_route(decision, receipt):
+    if receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]:
+        return decision
+    if receipt["result"] == "destination":
+        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": decision["candidates"]}
+    return {**decision, "_route": receipt}
+
+
+def publish_route(case_id, canvas_id, anchor_id, receipt, verdicts):
+    """Commit under the queue transaction. A range leaves both the question and its dot intact."""
+    from . import trace_review
+    ids = list(map(int, receipt["row_ids"]))
+    if _fold_mates(case_id, [anchor_id, *ids]) & _removed(case_id, canvas_id):
+        return False
+    if receipt["result"] == "destination":
+        decision = {"status": "proven", "rule": "verified_balance_route", "rows": [{"id": key} for key in ids],
+                    "_route": receipt}
+        requested(case_id, canvas_id, anchor_id, "target", decision)
+        drawn = _draw_auto(case_id, canvas_id, {"id": anchor_id}, decision, set())
+        if not set(ids) <= drawn:
+            return False
+        record(case_id, canvas_id, anchor_id, "target", decision)
+        reconsider(case_id, canvas_id, ids, skip=[anchor_id])
+    else:
+        db.x("""update trace_requests set route_receipt_json=? where case_id=? and canvas_id=?
+                and anchor_id=? and direction='target'""",
+             [json.dumps(receipt, ensure_ascii=False), case_id, canvas_id, anchor_id])
+    trace_review._store_verification(case_id, *(verdicts[key] for key in ids))
+    return True
 
 
 def removed(case_id, canvas_id, flow_ids):
@@ -301,6 +370,8 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     for credit, decision in zip(chunk, decisions):
         requested(case_id, 0, credit["id"], "target", decision, origin="auto")
         added.update(_draw_auto(case_id, 0, credit, decision, removed))
+        if _barred(decision):
+            record(case_id, 0, credit["id"], "target", decision)
     if added:
         reconsider(case_id, 0, added)
     return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
@@ -344,6 +415,11 @@ def mains_changed(case_id, accounts):
 def _removed(case_id, canvas_id):
     return {row["flow_id"] for row in db.q(
         "select flow_id from untracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+
+
+def _barred(decision):
+    """A step another ledger's records keep from being proven (``ledger_navigation.OTHER_LEDGER``)."""
+    return decision["status"] == "pending" and decision.get("note") == ledger_navigation.OTHER_LEDGER
 
 
 def _auto_decision(case_id, decision, mains, removed):
@@ -499,9 +575,11 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     withdrew = origin == "auto" and bool(old) and not drawn and decision["status"] not in ("proven", "judged")
     withdrawn = (decision.get("rule") or decision["status"]) if withdrew else \
         before[0]["withdrawn"] if before and not drawn else None
-    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn)
-            values (?,?,?,?,?,?,?)""",
-         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn])
+    route = decision.get("_route")
+    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn,route_receipt_json)
+            values (?,?,?,?,?,?,?,?)""",
+         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn,
+          json.dumps(route, ensure_ascii=False) if route else None])
     _current(case_id)
     return withdrew
 
@@ -710,7 +788,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
     automatic step says so (``origin``), and one taken off the canvas since
     keeps why (``withdrawn``, Mid 2 of the review of 2a9c0a7)."""
     requests = {row["direction"]: row for row in db.q(
-        "select direction,origin,withdrawn from trace_requests where case_id=? and canvas_id=? and anchor_id=? order by direction",
+        """select t.direction,t.origin,t.withdrawn,p.reason pending_reason,p.candidate_ids from trace_requests t
+           left join trace_pending p using(case_id,canvas_id,anchor_id,direction)
+           where t.case_id=? and t.canvas_id=? and t.anchor_id=? order by t.direction""",
         [case_id, canvas_id, int(anchor_id)])}
     directions = sorted(requests)
     rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
@@ -725,12 +805,36 @@ def traced_steps(case_id, canvas_id, anchor_id):
         if account not in mains:
             continue
         judgment = judgments.get((int(anchor_id), direction))
+        if direction == "target" and not judgment and (receipt := route_receipt(case_id, canvas_id, anchor_id)):
+            forced = receipt["result"] == "destination"
+            found.append({"direction": direction, "status": "proven" if forced else "pending",
+                          "rule": "verified_balance_route" if forced else receipt["pending_reason"],
+                          **({"route_actor": "rule"} if receipt.get("actor") == "rule" else {}),
+                          "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"]})
+            continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
+                    else {"status": "pending", "rule": requests[direction]["pending_reason"]}
+                    if requests[direction]["pending_reason"]
                     else ledger_navigation.proven(case_id, account, rows[0], direction))
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
+        if (direction == "target" and not judgment and decision["status"] == "pending"
+                and requests[direction]["origin"] == "user"):
+            from .decisions import trace_route
+            if bounds := trace_route.conditional_range(case_id, int(anchor_id), decision["rule"]):
+                step.update(conditional_range=True, row_ids=bounds["row_ids"], proof=bounds["proof"])
+        if decision["rule"] == "original_refuted":
+            from . import trace_review
+            candidates = json.loads(requests[direction]["candidate_ids"] or "[]")
+            receipts = trace_review._stored(case_id, candidates)
+            step["row_ids"] = [str(key) for key, receipt in receipts.items()
+                               if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+        if decision["status"] == "proven":
+            # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
+            step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
+            step["proof"] = ledger_navigation.proof(case_id, account, rows[0], decision, direction)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"
             if requests[direction]["withdrawn"]:
@@ -911,7 +1015,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
                                 if account not in mains else
                                 _auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
                                                removed_on(request["canvas_id"]))
-                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"])
+                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"],
+                                                                          canvas_id=request["canvas_id"])
                                 for request, anchor, account in steps],
                       [request["anchor_id"] for request, _, _ in steps])
     withdrawn = 0
@@ -934,10 +1039,59 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
             db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                     select ?,f.id,? from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                       and {counterparty.SQL_DRAWABLE}""", [case_id, canvas_id, case_id, draw])
-        # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn).
+        # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn), unless
+        # another ledger's records bar it; its dot shows when its inflow is on the canvas (v21).
         record(case_id, canvas_id, anchor_id, direction,
-               {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic else decision)
+               {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic and not _barred(decision)
+               else decision)
     return withdrawn
+
+
+def _statement_accounts(case_id, batch_id):
+    """A balance veto can change the order of any posting in its closed segment."""
+    from app import balance_chain
+
+    # A registered description has one auxiliary row. Read just this batch's
+    # descriptions, including an operation just withdrawn. The balance chain
+    # checks the active statements, issuer and period when deciding again.
+    notes = db.q_raw(f"""with descriptions as materialized (
+            select r.details_json from import_records r join import_source_operations o
+              on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and o.batch_id=? and r.disposition='auxiliary'
+              and r.reason_code='auxiliary_table' and r.source_row=1)
+        select json_extract_string(details_json,'$.{balance_chain.STATEMENT_FIELD}') statement_json
+        from descriptions""", [case_id, batch_id])
+    scopes = {(note["account"], note["currency"]) for row in notes if row["statement_json"]
+              and (note := balance_chain.read_statement(row["statement_json"])) and note["meaning"] == "other"}
+    if not scopes:
+        return set()
+    # The statement names a raw account. Trace requests use the corresponding
+    # effective account, including for automatic steps and reverse traces.
+    books = db.q_raw("""select distinct raw_self_account,self_account,currency from effective_flows
+        where case_id=? and self_account<>'' and currency in (select unnest(?::varchar[]))""",
+        [case_id, sorted({currency for _, currency in scopes})])
+    return {row["self_account"] for row in books
+            if (balance_chain.account_key(row["raw_self_account"]), row["currency"]) in scopes}
+
+
+def _journal_changes(case_id, batch_id):
+    """A new journal gap or changed original support can invalidate a route
+    even if the same observations and displayed endpoints survive."""
+    if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return set()
+    accounts = _statement_accounts(case_id, batch_id)
+    if not db.q_raw("""select 1 from import_records r join import_source_operations o
+            on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
+            and (r.disposition in ('unresolved','review','cancelled','duplicate')
+                 or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
+        return accounts
+    return accounts | {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
+            join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+            left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
+                 and p.anchor_id=t.anchor_id and p.direction=t.direction
+            where t.case_id=? and t.direction='target' and t.origin='user'
+              and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
+            [case_id])}
 
 
 def after_import(case_id, batch_id):
@@ -945,6 +1099,8 @@ def after_import(case_id, batch_id):
 
     Returns how many automatically drawn steps it took off the canvas."""
     changed = changed_records(case_id, "batch_id=?", [batch_id])
+    if guard := _journal_changes(case_id, batch_id):
+        changed.append({"accounts": guard, "clock": None, "zoned": False})
     return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
 
@@ -960,8 +1116,11 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     many automatically drawn steps it took off the canvas (Mid 1 of the review
     of 88545dc)."""
     gone = set(map(int, flow_ids))
+    guard = _journal_changes(case_id, batch_id)
     if not gone:
-        return 0
+        return rederive(case_id, guard) if guard else 0
+    if guard and changed is not None:
+        changed = [*changed, {"accounts": guard, "clock": None, "zoned": False}]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):
@@ -978,7 +1137,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, accounts, gone, changed)
+    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:
@@ -995,6 +1154,15 @@ def packaged_pending(case_id):
     is derived again on restore."""
     rows = db.q("select canvas_id,anchor_id,direction,reason,candidate_ids from trace_pending where case_id=? "
                 "order by canvas_id,anchor_id,direction", [case_id])
+    # Packages preserve graph membership but have no retained originals or
+    # local route receipt. Carry the question for those steps again.
+    for item in db.q_raw("""select r.canvas_id,r.anchor_id,r.direction,r.route_receipt_json from trace_requests r
+            where r.case_id=? and r.route_receipt_json is not null and not exists(
+                select 1 from trace_pending p where p.case_id=r.case_id and p.canvas_id=r.canvas_id
+                    and p.anchor_id=r.anchor_id and p.direction=r.direction)""", [case_id]):
+        receipt = json.loads(item.pop("route_receipt_json"))
+        rows.append({**item, "reason": receipt["pending_reason"],
+                     "candidate_ids": json.dumps(list(map(int, receipt["row_ids"])))})
     from .trace_review import flow_identities
     identities = flow_identities(case_id, {flow for row in rows for flow in (row["anchor_id"], *json.loads(row["candidate_ids"]))})
     return [{"canvas_id": row["canvas_id"], "anchor_id": row["anchor_id"], "direction": row["direction"],

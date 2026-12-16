@@ -162,7 +162,7 @@
     }, 90000);
   }
 
-  let previousFile;
+  let previousFile, cancelPrewarm;
   function finishOpening(ready = false) {
     clearTimeout(deadline);
     if (!ready && page.hasAttribute('data-opening-browser')) {
@@ -436,7 +436,7 @@
   }
   function closeActions() { if (actions.matches(':popover-open')) actions.hidePopover(); }
   function editingFile(id) {
-    return caseFrame.contentWindow?.FundsEditingFiles?.().some(path=>workspaceFile(path)?.id===id);
+    return caseFrame.contentDocument?.defaultView?.FundsEditingFiles?.().some(path=>workspaceFile(path)?.id===id);
   }
   function openActions(item, f, x, y) {
     closeActions(); actionsFor = item;
@@ -600,6 +600,7 @@
   }
   async function show() {
     if (!view) return;
+    cancelPrewarm?.();
     const shown = view, d = view.id && meta.diff[view.id];
     const next = TOOL_TABS.has(view.tab) ? toolsFrame : caseFrame;
     if (!page.hasAttribute('data-opening-browser')) presentFrame(next);
@@ -661,6 +662,41 @@
       try { empty = nextFrame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
       if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
+  }
+  // Mount only the current case's empty preview shell, never a Session,
+  // tab, document, URL or terminal. The ordinary open still owns its cover
+  // until the requested tab is actually laid out (data-presented).
+  function prewarm(path) {
+    if (!window.FundsAgentStartup?.prewarm || !caseId || !page.hidden || view || cancelPrewarm
+        || caseFrame.hasAttribute('src') || !/^\/__agent\/[0-9a-f-]{36}\/$/.test(path)) return false;
+    const src = path + '#ft-preview=%7B%7D';
+    return new Promise(resolve => {
+      const listeners = new AbortController();
+      const finish = ready => {
+        if (cancelPrewarm !== cancel) return;
+        cancelPrewarm = null;
+        clearTimeout(timer);
+        listeners.abort();
+        page.classList.remove('op-prewarm');
+        caseFrame.inert = false;
+        if (!ready && caseFrame.getAttribute('src') === src) caseFrame.removeAttribute('src');
+        resolve(ready);
+      };
+      const cancel = cancelPrewarm = () => finish(false);
+      const timer = setTimeout(cancel, 60000);
+      page.classList.add('op-prewarm');
+      caseFrame.inert = true;
+      caseFrame.addEventListener('load', () => {
+        try {
+          const target = caseFrame.contentWindow;
+          if (target.location.href === 'about:blank') return;
+          if (target.location.href !== location.origin + src) { cancel(); return; }
+          if (target.FundsHarnessEmbed) finish(true);
+          else target.addEventListener('fundstrace-embed-ready', () => finish(true), {once:true, signal:listeners.signal});
+        } catch { cancel(); }
+      }, {signal:listeners.signal});
+      caseFrame.src = src;
+    });
   }
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
   let foldedForFull = false;
@@ -839,6 +875,12 @@
     if (refreshing) return refreshing;
     refreshing = (async () => {
       try {
+        // The gateway's file list belongs to the window's bound case Host.
+        // A case switch can retire it while the new Host is still starting.
+        if (window.FundsAgentWorkbench) {
+          const path = await dock().harnessPath();
+          if (!path || want !== caseId || stamp !== generation) return;
+        }
         const response = await fetch('/__agent/outputs/list', {cache: 'no-store'});
         if (!response.ok) throw Error();
         const next = await response.json();
@@ -874,6 +916,7 @@
   function sync() {
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
+    cancelPrewarm?.();
     finishOpening();
     generation++; refreshing = null; dirty = false; caseId = next; files = []; loaded = false; sessions = []; fileSession = null;
     // A new case closes the old case's file area: its upstream tabs belong to that case's Sessions.
@@ -953,9 +996,9 @@
 
   sync(); drawPins();
   async function confirmFileClose() {
-    const preview=caseFrame.contentWindow;
+    const preview=caseFrame.contentDocument?.defaultView;
     if (!preview?.FundsPendingFileVersion?.()) return true;
     return await preview.FundsConfirmFileClose();
   }
-  window.FundsAgentOutputs = Object.freeze({confirmFileClose,openTarget, produced, activity, sync, refresh, locateAnnotation});
+  window.FundsAgentOutputs = Object.freeze({confirmFileClose,openTarget, produced, activity, sync, refresh, locateAnnotation, prewarm});
 })();

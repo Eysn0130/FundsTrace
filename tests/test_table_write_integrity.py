@@ -260,3 +260,56 @@ def test_equivalent_layouts_and_exact_units_persist_the_same_facts(client, datab
     repeated = complete(client, cid, preview(client, cid, payload, f"repeat.{kind}"))
     assert repeated["stage"] == "done" and (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
     assert database.q_raw(f"select {','.join(FIELDS)} from flows where case_id=? order by trade_no", [cid]) == expected
+
+
+def test_readback_builds_only_current_source_links_and_rejects_foreign_targets(
+        client, database, make_case, monkeypatch):
+    import json
+    from app import import_validation
+
+    cid = make_case("Synthetic bounded readback")
+    foreign = make_case("Synthetic foreign target")
+    payload = csv_data([row()])
+    for case in (foreign, cid):
+        assert complete(client, case, preview(client, case, payload))["stage"] == "done"
+    other = database.q_raw("select id from flows where case_id=?", [foreign])[0]["id"]
+    view = preview(client, cid, payload)
+    before = persisted(database)
+    write, verify = database.insert_dataframe, import_validation.verify_table_write
+    plans = []
+
+    def wrong_case(table, frame, columns):
+        if table == "flow_sources":
+            frame = frame.copy(deep=True)
+            frame["flow_id"] = other
+        return write(table, frame, columns)
+
+    def observe(*args):
+        connection = database.con()
+
+        class Inspect:
+            def execute(self, sql, params):
+                plans.append(json.loads(connection.execute("explain (format json) " + sql, params).fetchone()[1]))
+                return connection.execute(sql, params)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(database, "con", Inspect)
+            return verify(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "insert_dataframe", wrong_case)
+        patch.setattr(import_validation, "verify_table_write", observe)
+        job = complete(client, cid, view)
+    assert job["stage"] == "error" and job["error_code"] == "import_integrity_failed"
+    assert persisted(database) == before
+
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("children", []))
+
+    [plan] = plans
+    join = next(node for node in walk(plan) if node["name"] == "HASH_JOIN")
+    build = [node["extra_info"] for node in walk(join["children"][1:]) if "Table" in node["extra_info"]]
+    assert len(build) == 1 and build[0]["Table"].endswith("flow_sources")
+    assert "source_id=" in str(build[0]["Filters"]).replace(" ", "")

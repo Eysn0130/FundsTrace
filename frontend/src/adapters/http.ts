@@ -62,6 +62,13 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   const importColumnEvidence = transport.importColumnEvidence;
   if (importColumnEvidence) client.importColumnEvidence = (importId, body, signal) =>
     run(signal, combined => importColumnEvidence(caseId, importId, body, combined));
+  const { columnDecisions, askColumn, previewLateColumns } = transport;
+  if (columnDecisions) client.columnDecisions = (importId, revision, signal) =>
+    run(signal, combined => columnDecisions(caseId, importId, revision, combined));
+  if (askColumn) client.askColumn = (importId, body, signal) =>
+    run(signal, combined => askColumn(caseId, importId, body, combined));
+  if (previewLateColumns) client.previewLateColumns = (importId, body, signal) =>
+    run(signal, combined => previewLateColumns(caseId, importId, body, combined));
   const { intakeStatus, importIntake, importIntakePage, downloadIntakeMember } = transport;
   if (intakeStatus) client.intakeStatus = signal => run(signal, intakeStatus);
   if (importIntake) client.importIntake = (sourceId, signal) => run(signal, combined => importIntake(caseId, sourceId, combined));

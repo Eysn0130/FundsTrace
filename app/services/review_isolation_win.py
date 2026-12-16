@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
@@ -472,7 +473,7 @@ def _spawn(command, folder, block, stdio, sid):
 class _Process:
     """One contained process with its three pipes. Output is kept up to a fixed size."""
 
-    def __init__(self, command, folder, block, sid, expected, job, payload=b"", prefixes=()):
+    def __init__(self, command, folder, block, sid, expected, job, payload=b"", prefixes=(), *, before_resume=None):
         w = _api()
         self.lines = {}
         self._seen = threading.Condition()
@@ -499,6 +500,10 @@ class _Process:
                     and facts["low_integrity"]):
                 raise Unavailable("container token")
             _check(w.k32.AssignProcessToJobObject(job, info.hProcess))
+            # Spawning and checking the suspended process can outlast the grant.
+            # On refusal the cleanup below kills it before stdin carries any material.
+            if before_resume is not None:
+                before_resume()
             if w.k32.ResumeThread(info.hThread) == 0xFFFFFFFF:
                 raise ctypes.WinError(ctypes.get_last_error())
         except BaseException:
@@ -720,30 +725,28 @@ class _Canaries:
     def __init__(self):
         self.sockets, self.hits = [], 0
         self._count = threading.Lock()
-        first = None
-        for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "127.0.0.2"),
-                                (socket.AF_INET6, "::1")):
-            listener = socket.socket(family, socket.SOCK_STREAM)
-            try:
+        try:
+            first = None
+            for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "127.0.0.2"),
+                                    (socket.AF_INET6, "::1")):
+                listener = socket.socket(family, socket.SOCK_STREAM)
+                self.sockets.append(listener)
                 try:
                     listener.bind((address, first or 0))
                 except OSError:
-                    # The shared port may be taken on this address; any free one will do.
+                    if first is None:
+                        raise
+                    # A shared port is optional. Every address must have a working listener.
                     listener.bind((address, 0))
                 listener.listen(8)
-            except OSError:
-                listener.close()
-                # An address this host does not have cannot be reached from the container either.
-                continue
-            first = first or listener.getsockname()[1]
-            self.sockets.append(listener)
-            threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
-        if not self.sockets:
-            raise Unavailable("canary")
-        try:
+                first = first or listener.getsockname()[1]
+            for listener in self.sockets:
+                threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
             self._control()
-        except BaseException:
+        except BaseException as error:
             self.close()
+            if isinstance(error, (OSError, RuntimeError)):
+                raise Unavailable("canary") from None
             raise
 
     def _control(self):
@@ -773,7 +776,10 @@ class _Canaries:
 
     def close(self):
         for listener in self.sockets:
-            listener.close()
+            try:
+                listener.close()
+            except OSError:
+                pass
 
 
 def _job(processes):
@@ -808,6 +814,31 @@ class Result:
 NODE_NAME = "fundstrace-review-node.exe"
 
 
+def _check_local_dumps():
+    """WER upload exclusions do not prevent local user-mode crash dumps.
+
+    Read only policy presence. Never record a folder or change the machine's
+    dump policy. Settings for other executables do not cover our review host.
+    """
+    import winreg
+
+    path = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            for name in ("DumpFolder", "DumpCount", "DumpType", "CustomDumpFlags"):
+                try:
+                    winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    continue
+                raise Unavailable("local_dumps_configured")
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path + "\\" + NODE_NAME):
+            raise Unavailable("local_dumps_configured")
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Unavailable("local_dumps_unknown") from None
+
+
 def exclude_from_crash_reports(executable):
     """Keep Windows Error Reporting from collecting or sending a crash of the review's Node.
 
@@ -820,6 +851,23 @@ def exclude_from_crash_reports(executable):
     add = wer.WerAddExcludedApplication
     add.restype, add.argtypes = ctypes.c_int32, (LPCWSTR, BOOL)
     return add(NODE_NAME, 0) == 0
+
+
+def _probe_outcome(probe, *, dns=False):
+    """Only an explicit denial or timeout counts as a negative control."""
+    if not isinstance(probe, dict):
+        return "error"
+    outcome, code = probe.get("outcome"), probe.get("code")
+    if code is None and outcome in ("timeout", "resolved" if dns else "connected"):
+        return outcome
+    if outcome == "error":
+        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion.
+        if code in ("EACCES", "EPERM") or (not dns and code == "ECONNREFUSED"):
+            return "refused"
+        if code == "ETIMEDOUT":
+            return "timeout"
+    # A missing code, a local failure (e.g. EMFILE) or an unknown result proves nothing.
+    return "error"
 
 
 class Container:
@@ -838,6 +886,8 @@ class Container:
         This lies outside every review's time. A start after an update replaces the
         files and prepares again, so the access entries are added where they were lost.
         """
+        self._prepared = None
+        _check_local_dumps()
         facts = {}
         started = time.monotonic()
         try:
@@ -864,7 +914,8 @@ class Container:
             if self._running is not None:
                 self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
-    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline):
+    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None,
+            check_prompt=None):
         """Run `harness` (a command line) with `payload` on stdin; its model and tool are behind `gate_port`.
 
         `relay` is the command line of the in-container relay. `folder` is this
@@ -875,7 +926,8 @@ class Container:
         """
         facts = {"isolation": "windows-appcontainer"}
         try:
-            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline)
+            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline,
+                             before_request, check_prompt)
         except Unavailable as stopped:
             raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
@@ -889,7 +941,8 @@ class Container:
         with self._guard:
             return self._cancelled
 
-    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline):
+    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request,
+             check_prompt):
         w = _api()
         started = time.monotonic()
         sid, expected = container_sid(self.name)
@@ -917,9 +970,10 @@ class Container:
             facts["step"] = "relay"
             base = environment(folder, {key: value for key, value in extra.items()
                                         if key != "FUNDS_TRACE_REVIEW_KEY"})
+            targets = [*canaries.targets, canaries.outside]
             side = _Process(relay, folder, _environment_block({
                 **base, "FUNDS_TRACE_REVIEW_PIPE": pipe.name,
-                "FUNDS_TRACE_REVIEW_PROBES": json.dumps([*canaries.targets, canaries.outside])}), sid, expected, job,
+                "FUNDS_TRACE_REVIEW_PROBES": json.dumps(targets)}), sid, expected, job,
                 prefixes=("READY", "CHECK", "ERROR"))
             processes.append(side)
             # Its token was checked: a container token without any capability.
@@ -930,9 +984,11 @@ class Container:
             try:
                 port = json.loads(side.line("READY", limit) or "null")["port"]
                 check = json.loads(side.line("CHECK", limit) or "null")
-                outcomes = [probe["outcome"] for probe in check["probes"]]
-                answer, resolved = check["pipe"], check["dns"]
-                if not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved)):
+                tested = [{"host": probe["host"], "port": probe["port"]} for probe in check["probes"]]
+                outcomes = [_probe_outcome(probe) for probe in check["probes"]]
+                resolved = _probe_outcome(check["dns"], dns=True)
+                status = re.fullmatch(r"(HTTP/1\.[01] 405)(?: [^\r\n]*)?", check["pipe"])
+                if any(type(probe["port"]) is not int for probe in tested):
                     raise TypeError
             except (TypeError, KeyError, ValueError):
                 # A review cancelled or out of time while the relay checked is not an isolation fault.
@@ -942,17 +998,58 @@ class Container:
                     raise Unavailable("deadline") from None
                 raise Unavailable("container_relay") from None
             facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
-                         pipe_check=answer[:16])
-            if (type(port) is not int or not 1 <= port <= 65535 or len(outcomes) != len(canaries.targets) + 1
+                         pipe_check=status[1] if status else "invalid")
+            if (type(port) is not int or not 1 <= port <= 65535 or len(tested) != 4 or tested != targets
                     or resolved not in ("refused", "timeout")
                     or any(outcome not in ("refused", "timeout") for outcome in outcomes)
-                    or facts["canary_hits"] != 0
-                    or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
+                    or facts["canary_hits"] != 0 or not status):
                 raise Unavailable("container_check")
+            # The installation may have been prepared long before this review.
+            _check_local_dumps()
+
+            # The relay's probes and the last policy check spend the same grant
+            # as the Harness. Recheck the source before the task can reach it.
+            def check_time():
+                if self._cancelled_now():
+                    raise Unavailable("cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Unavailable("deadline")
+                return max(1, int(remaining * 1000))
+
+            def check_grant():
+                if before_request is not None:
+                    before_request()
+                return check_time()
+
+            def check_delivery():
+                # A model load, connection or source check may have outlived
+                # the last policy read. Keep the reason with this review only.
+                try:
+                    _check_local_dumps()
+                    check_time()
+                except Unavailable as stopped:
+                    facts["stopped"] = stopped.reason
+                    raise
+
+            remaining_ms = check_grant()
+            if check_prompt is not None:
+                # Loading the model and counting the prompt spend the original
+                # grant. Recheck policy and freshness before starting the Harness.
+                check_prompt(check_delivery)
+                _check_local_dumps()
+                remaining_ms = check_grant()
+            if "FUNDS_TRACE_REVIEW_MS" in base:
+                base["FUNDS_TRACE_REVIEW_MS"] = str(min(remaining_ms, int(base["FUNDS_TRACE_REVIEW_MS"])))
+
+            def before_resume():
+                check_grant()
+                check_delivery()
+
             facts["step"] = "harness"
             main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
                                                                  "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),
-                            sid, expected, job, payload)
+                            sid, expected, job, payload, before_resume=before_resume)
             processes.append(main)
             if self._cancelled_now():
                 raise Unavailable("cancelled")
@@ -981,6 +1078,10 @@ class Container:
                          cancel_terminated=getattr(self, "cancel_terminated", None))
         if facts["canary_hits"] != 0:
             raise Unavailable("container_check")
+        # The gate refuses a later delivery on a request thread. Propagate
+        # its refusal on the owning thread even if the Harness exits normally.
+        if "stopped" in facts:
+            raise Unavailable(facts["stopped"])
         if self._cancelled_now():
             raise Unavailable("cancelled")
         stderr = bytes(main.output["stderr"])

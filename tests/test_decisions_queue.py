@@ -19,7 +19,7 @@ class Runtime:
         return {"state": self.state, "reason": self.reason}
 
     def facts(self):
-        return {"parameters_sha256": "p" * 64, "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-4b": "w3"}}
+        return {"parameters_sha256": "p" * 64, "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}}
 
     @contextmanager
     def lease(self, roles):
@@ -364,6 +364,13 @@ def test_the_runtime_revision_follows_the_static_server_build_not_running_proces
     revision = decision_queue.runtime_revision(Facts(**base, build="b12548"))
     assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
     assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
+    assert decision_queue.runtime_revision(Facts(**base, threads=4)) != decision_queue.runtime_revision(
+        Facts(**base, threads=12))
+    # Older receipts used one count for all roles. An equivalent split is not a new question.
+    assert decision_queue.runtime_revision(Facts(**base, threads=4)) == decision_queue.runtime_revision(
+        Facts(**base, threads=4, qwen_threads=4))
+    assert decision_queue.runtime_revision(Facts(**base, threads=4, qwen_threads=4)) != decision_queue.runtime_revision(
+        Facts(**base, threads=4, qwen_threads=8))
     assert decision_queue.runtime_revision(Facts()) is None
 
 
@@ -545,3 +552,79 @@ def test_a_newer_binding_from_the_background_does_not_jump_the_queue(make_queue,
     release.set()
     assert queue.wait_idle(10)
     assert order == ["c1", "c2", "c1-new"]
+
+
+def test_native_request_cut_off_at_its_deadline_preserves_the_timeout(make_queue, make_case):
+    class Expired(Runtime):
+        @contextmanager
+        def lease(self, roles):
+            self.deadline = 0
+            yield self
+
+    domain = Domain(make_case())
+
+    def transport_error(*_):
+        raise ProviderError("model transport or response failed")
+
+    domain.answer = transport_error
+    queue = make_queue(Expired())
+    run(queue, domain.item())
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "model_timeout")
+    assert not domain.adopted
+
+
+@pytest.mark.parametrize("finish", ["completed", "revoked", "drop_case"])
+def test_in_memory_review_successor_is_bound_to_its_own_authority(make_queue, make_case, finish):
+    case = make_case()
+    engine = make_queue(Runtime())
+    entered, release = threading.Event(), threading.Event()
+    old, superseded, fresh = (Domain(case, "step:0:1:target:row:2") for _ in range(3))
+    old.during_answer = lambda: (entered.set(), release.wait(10))
+
+    def card(domain):
+        item = domain.item()
+        item.domain = "trace"
+        item.review_owner = domain
+        return item
+
+    try:
+        assert engine.submit(card(old), front=True)
+        assert entered.wait(5)
+        assert engine.submit(card(superseded), front=True)
+        assert engine.submit(card(fresh), front=True)
+        # A second read by either of the active tickets cannot replace the successor.
+        assert not engine.submit(card(old), front=True)
+        assert not engine.submit(card(fresh), front=True)
+        if finish == "revoked":
+            old.revision = "expired"
+        if finish == "drop_case":
+            engine.drop_case(case)
+    finally:
+        release.set()
+    assert engine.wait_idle(10)
+    assert not superseded.asked
+    assert bool(old.adopted) is (finish == "completed")
+    assert bool(fresh.asked) is bool(fresh.adopted) is (finish == "revoked")
+    assert len(db.q_raw("select 1 from model_attempts where case_id=?", [case])) == 1
+
+
+@pytest.mark.parametrize("domain,position", [("pair", "group:aa"), ("trace", "step:0:1:target")])
+def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
+        make_case, make_queue, domain, position):
+    runtime = Runtime()
+    facts = {**runtime.facts(), "threads": 4}
+    runtime.facts = lambda: dict(facts)
+    queue = make_queue(runtime)
+    question = Domain(make_case(), position, first=(("C5", .91), ("C5", .69)))
+    item = question.item()
+    item.domain = domain
+    item.review_owner = object()
+    assert run(queue, item, front=True) == [True]
+    assert receipt(question)["reason"] == "confidence_below_gate"
+    facts["qwen_threads"] = 4
+    assert run(queue, item, front=True) == [False]
+    assert len(question.asked) == 1
+    facts["qwen_threads"] = 8
+    assert run(queue, item, front=True) == [True]
+    assert len(question.asked) == 2
+    assert not question.adopted

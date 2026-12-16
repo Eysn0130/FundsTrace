@@ -44,10 +44,13 @@
         });
         fields.currency.replaceChildren(...children); choicesKey = nextKey;
       }
-      fields.currency.value = currencyOption(draft.currency);
+      const selected = currencyOption(draft.currency);
+      if (fields.currency.value !== selected) fields.currency.value = selected;
     }
     function writeDraft() {
-      currencies(); fields.min.value = draft.min; fields.max.value = draft.max;
+      currencies();
+      if (fields.min.value !== draft.min) fields.min.value = draft.min;
+      if (fields.max.value !== draft.max) fields.max.value = draft.max;
     }
     function appliedSummary() {
       if (!applied.active) return '已应用：全部关系';
@@ -153,8 +156,8 @@
       const wasDirty = dirty(), changedApplied = key(applied) !== key(nextApplied);
       binding = latest.binding; snapshot = latest; applied = nextApplied;
       if (!shown || (!wasDirty && changedApplied)) { draft = copy(applied); errors = {}; failure = ''; }
-      currencies();
       if (!shown || (!wasDirty && changedApplied)) writeDraft();
+      else currencies();
       const nextSource = sourceKey(latest), changedSource = !sameSource(previewSource, nextSource);
       previewSource = nextSource;
       if (shown && changedSource) requestPreview();

@@ -8,13 +8,18 @@ from __future__ import annotations
 
 from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
+import errno
 import glob
+import gzip
 import hashlib
 from itertools import islice
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unicodedata
+import zlib
 
 from . import counterparty, db, table_direction_recheck, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
@@ -524,6 +529,78 @@ class _EndpointRows(list):
         self.staging.connection.execute("delete from resolution_endpoints")
         self.count = 0
 
+
+class _EvidenceReplay:
+    """One complete pass of admitted values, before contextualization mutates them."""
+    def __init__(self):
+        from .import_staging import PLAN_CHUNK_BYTES
+        self.max_record = PLAN_CHUNK_BYTES
+        self.stream = None
+        self.encoder = zlib.compressobj(level=1, wbits=31)  # gzip, read incrementally below
+        self.digest = hashlib.sha256()
+        self.count = None
+
+    def close(self):
+        self.encoder = None
+        if self.stream is not None:
+            self.stream.close()
+
+    def _write(self, block):
+        if not block:
+            return
+        try:
+            if self.stream is None:
+                # The optional stream must not fill (and invalidate) the shared
+                # SQLite indexes. Reserve most of the space for the actual rebuild.
+                from .import_staging import MAX_SPOOL_BYTES
+                self.limit = min(MAX_SPOOL_BYTES, shutil.disk_usage(db.DATA_DIR).free) // 8
+                self.stream = tempfile.TemporaryFile(buffering=0, prefix="funds-trace-resolution-", dir=db.DATA_DIR)
+            if self.stream.tell() + len(block) > self.limit:
+                self.close()
+            elif self.stream.write(block) != len(block):
+                raise ValueError("incomplete resolution replay write")
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                raise
+            self.close()
+
+    def append(self, scope, position, flow_id, path, family, value):
+        if self.encoder is None:
+            return
+        encoded = (_json([scope, position, flow_id, path, family, value]) + "\n").encode()
+        if len(encoded) > self.max_record:
+            self.close()
+            return
+        self.digest.update(encoded)
+        self._write(self.encoder.compress(encoded))
+
+    def finish(self, count):
+        if count and self.encoder is not None:
+            self._write(self.encoder.flush())
+        if self.encoder is None:
+            return False
+        self.encoder, self.count = None, count
+        return True
+
+    def __iter__(self):
+        if self.stream is None and self.count == 0:
+            return
+        digest, count = hashlib.sha256(), 0
+        self.stream.seek(0)
+        with gzip.GzipFile(fileobj=self.stream, mode="rb") as reader:
+            while encoded := reader.readline(self.max_record + 1):
+                count += 1
+                if count > self.count or len(encoded) > self.max_record:
+                    raise ValueError("invalid resolution replay")
+                digest.update(encoded)
+                scope, position, flow_id, path, family, value = json.loads(encoded)
+                data = json.loads(value)
+                data["_member_path"], data["_family"] = path, family
+                yield scope, position, flow_id, data
+        if count != self.count or digest.digest() != self.digest.digest():
+            raise ValueError("incomplete resolution replay")
+
+
 class _CaseEvidence:
     """Re-read the same transaction snapshot without retaining decoded rows."""
     def __init__(self, case_id):
@@ -532,6 +609,7 @@ class _CaseEvidence:
         self.staging = None
         self._validated_values = None
         self._range_state = None
+        self._replay = None
 
     @contextmanager
     def _fixed_ranges(self, staging):
@@ -567,6 +645,14 @@ class _CaseEvidence:
         return self._iterate(True)
 
     def _iterate(self, auxiliary_only):
+        replay = None if auxiliary_only else self._replay
+        if replay is not None:
+            if replay.count is not None:
+                yield from replay
+                return
+            # Only exhaustion can publish the snapshot. An abandoned first
+            # iterator leaves later passes on the normal SQL path.
+            self._replay = None
         auxiliary_filter = " and r.disposition='auxiliary'" if auxiliary_only else ""
         query = _EVIDENCE_QUERY + auxiliary_filter + " order by r.source_id,r.record_no"
         namespaces, records, auxiliary = {}, 0, 0
@@ -608,12 +694,16 @@ class _CaseEvidence:
                         if identity in seen:
                             continue
                         seen.add(identity)
+                    if replay is not None:
+                        replay.append(scope, position, flow_id, member_path, data["_family"], value)
                     records += 1
                     auxiliary += data["role"] != "transaction"
                     yield scope, position, flow_id, data
                 del rows
         if not auxiliary_only:
             self.record_count, self.auxiliary_count = records, auxiliary
+            if replay is not None and replay.finish(records):
+                self._replay = replay
 
 
 def _load(case_id):
@@ -623,11 +713,23 @@ def _load(case_id):
 def _compute(evidence, *, collect_endpoints=True, staging=None):
     """Replay all current declarations, so late conflicts revoke earlier links."""
     if isinstance(evidence, _CaseEvidence):
+        if evidence._range_state is not None and evidence.staging is staging:
+            replay = evidence._replay = _EvidenceReplay()
+            try:
+                return _project(evidence, collect_endpoints, staging)
+            finally:
+                evidence._replay = None
+                replay.close()
         evidence.staging = staging
+    return _project(evidence, collect_endpoints, staging)
+
+
+def _project(evidence, collect_endpoints, staging):
     evidence = contextualize(evidence)
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
     explicit_accounts, source_conflicts = set(), 0
+    has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
         if data["role"] == "account":
@@ -635,8 +737,11 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
-            explicit_accounts.update((item["bank"], item["account"]) for item in data["endpoints"].values()
-                                     if item["bank"] and item["account"] and item["identifier_type"] == "account")
+            for item in data["endpoints"].values():
+                if item["bank"] and item["account"] and item["identifier_type"] == "account":
+                    explicit_accounts.add((item["bank"], item["account"]))
+                elif not item["account"] and item["card"] and flow_id is not None and data.get("_source_scope"):
+                    has_scoped_card = True
     for scope, item in declarations:
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         if item["account"] and item["card"] and len(possible) == 1 and not item.get("_source_scope_conflict"):
@@ -670,6 +775,9 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
         for parent in values:
             children_by_parent[bank, parent].add(child)
     entities = {}
+    # A ledger recurs as both self and one side of many observations. Cache
+    # only within this replay: the mutable targets belong to these declarations.
+    @lru_cache(maxsize=128)
     def entity(bank, kind, number):
         if not number:
             raise ValueError("empty typed entity identifier")
@@ -707,9 +815,10 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     endpoint_count = 0
     # Read proven scoped role bindings before weaker duplicate observations.
     # Otherwise weak-card + explicit-account may create an irreversible source
-    # conflict before their retained scoped declaration arrives. Replay twice
-    # instead of keeping a flow-sized Python cache or guessing out of conflicts.
-    for scoped_first in ((True, False) if collect_endpoints else (False,)):
+    # conflict before their retained scoped declaration arrives. Only a missing
+    # account and a unique, equal card target can ever take that priority.
+    can_bind_equal = has_scoped_card and any(targets == {card} for (_, card), targets in scoped_card_targets.items())
+    for scoped_first in ((True, False) if collect_endpoints and can_bind_equal else (False,)):
         for source_id, position, flow_id, data in evidence:
             if flow_id is None or data["role"] != "transaction":
                 continue
@@ -745,7 +854,7 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
                 scoped_equal = False
                 if not number:
                     targets = card_targets.get((bank, card), set())
-                    context = _scoped_relation_context(data, bank)
+                    context = _scoped_relation_context(data, bank) if can_bind_equal else None
                     scoped_targets = scoped_card_targets.get((context, card), set()) if context is not None else set()
                     # Text equality has no identity authority. Only a native,
                     # manifest-bound typed declaration in this exact source scope
@@ -820,11 +929,11 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     del projections
     if collect_endpoints:
         for projection in endpoints:
+            conflicts += projection["state"] == "conflict"
+            unresolved += projection["state"] != "resolved"
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-        conflicts += sum(item["state"] == "conflict" for item in endpoints)
-        unresolved = sum(item["state"] != "resolved" for item in endpoints)
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         target["reliable_cards"] = sorted(target["reliable_cards"])
@@ -1170,9 +1279,9 @@ def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=N
     ids = sorted({row.get(key) for row in rows if row.get(key)})
     if not ids:
         return rows
-    placeholders = ",".join("?" for _ in ids)
     details = {row["entity_id"]: _display_details(row["details_json"]) for row in db.q_raw(
-        f"select entity_id,details_json from resolution_entities where case_id=? and entity_id in ({placeholders})", [case_id, *ids])}
+        "select entity_id,details_json from resolution_entities where case_id=? "
+        "and entity_id in (select unnest(?::varchar[]))", [case_id, ids])}
     for row in rows:
         account = row.get(key) or ""
         item = details.get(account)
@@ -1496,28 +1605,39 @@ def reject_historical_overlap(case_id, plan):
     if not plan or plan["profile"] not in OCCURRENCE_PROFILES or not plan["rows"]:
         return
     digests = sorted({member["sha256"] for member in plan["members"]})
-    placeholders = ",".join("?" for _ in digests)
     from .import_staging import record_map
     store = plan.get("_plan_store")
     previous = store.mapping() if store is not None else {}
     trial_links = plan.get("_trial_occurrence_links", {})
-    cursor = db.con().execute(f"""select distinct m.sha256,r.source_row,s.parser_version from import_members m
-        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        where r.case_id=? and m.sha256 in ({placeholders}) and s.parser_version not in ({','.join('?' for _ in OCCURRENCE_PROFILES)})""", [case_id, *digests, *sorted(OCCURRENCE_PROFILES)])
+    # The import transaction fixes join order. Build only the member and
+    # support keys for these digests, never a hash table of the entire
+    # case's journal JSON. Membership uses record_no, comparison uses the
+    # physical source_row. A withdrawn member without a live link is not
+    # evidence of a conflicting financial occurrence.
+    history = """with wanted as materialized (
+            select m.case_id,m.source_id,m.member_path,m.sha256,s.parser_version
+            from import_members m join import_sources s using(case_id,source_id)
+            where m.case_id=$cid and m.sha256 in (select unnest($digests::varchar[]))
+        ), links as materialized (
+            select source_id,source_row from flow_sources
+            where case_id=$cid and source_id in (select source_id from wanted)
+        ) """
+    linked = """ from import_records r join wanted w using(case_id,source_id,member_path)
+        semi join links f on f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=$cid and w.parser_version """
+    cursor = db.con().execute(history + "select distinct w.sha256,r.source_row,w.parser_version"
+        + linked + "not in (select unnest($profiles::varchar[]))",
+        {"cid": case_id, "digests": digests, "profiles": sorted(OCCURRENCE_PROFILES)})
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile in batch:
             key = digest, position
             previous[key] = previous.get(key, False) or source_profile not in TRIAL_TABLE_PROFILES
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
     records = record_map(plan)
-    cursor = db.con().execute(f"""select distinct m.sha256,r.source_row,s.parser_version,
-        json_extract_string(r.details_json,'$.occurrence_scope') occurrence_scope
-        from import_members m join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        where r.case_id=? and m.sha256 in ({placeholders}) and s.parser_version in ({_PROFILE_SQL})""", [case_id, *digests, *sorted(PROFILES)])
+    cursor = db.con().execute(history + """select distinct w.sha256,r.source_row,w.parser_version,
+            json_extract_string(r.details_json,'$.occurrence_scope') occurrence_scope"""
+        + linked + "in (select unnest($profiles::varchar[]))",
+        {"cid": case_id, "digests": digests, "profiles": sorted(PROFILES)})
     prior_scopes = store.mapping() if store is not None else {}
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile, scope in batch:

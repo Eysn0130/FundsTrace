@@ -13,6 +13,7 @@ import zipfile
 import pytest
 
 from scripts import candidate_recheck as checks
+from test_release_evidence import bind_llama
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
@@ -39,9 +40,13 @@ def origin():
 
 @pytest.fixture
 def artifact(tmp_path):
+    return make_artifact(tmp_path, VERSION)
+
+
+def make_artifact(tmp_path, version):
     base = tmp_path / "source" / "artifact"
     base.mkdir(parents=True)
-    baseline = {"schemaVersion": 1, "targetVersion": VERSION,
+    baseline = {"schemaVersion": 1, "targetVersion": version,
                 "prior": {"version": "0.1.12", "sha256": "b" * 64, "bytes": 123},
                 "priorInstallerUrl": "https://github.com/Eysn0130/FundsTrace/releases/download/v0.1.12/"
                                      "FundsTrace-0.1.12-windows-x64-unsigned.exe"}
@@ -52,17 +57,17 @@ def artifact(tmp_path):
     payload = {"FundsTrace.exe": b"MZ synthetic installed EXE",
                "resources/backend/build-manifest.json": native,
                "locales/zh-CN.pak": b"synthetic locale"}
-    installer_name = f"electron/FundsTrace-{VERSION}-windows-x64-unsigned.exe"
+    installer_name = f"electron/FundsTrace-{version}-windows-x64-unsigned.exe"
     files = {installer_name: installer, "backend/funds-trace-backend/build-manifest.json": native,
              "fresh-standard-user/compatibility.json": json_bytes({"status": "passed", "mode": "fresh",
-                 "targetVersion": VERSION, "currentInstallerSha256": sha(installer),
+                 "targetVersion": version, "currentInstallerSha256": sha(installer),
                  "currentInstallerBytes": len(installer)})}
     file_records = [{"path": checks.PREFIX + installer_name, "bytes": len(installer), "sha256": sha(installer)}]
     file_records += [{"path": checks.PAYLOAD + name, "bytes": len(value), "sha256": sha(value)}
                      for name, value in payload.items()]
     candidate = {"schemaVersion": 1, "candidate": "unsigned-installer", "platform": "win32", "arch": "x64",
                  "checks": {"installerLifecycle": "passed", "freshInstallerLifecycle": "passed"},
-                 "executableVersion": {"fileVersion": VERSION + ".0", "productVersion": VERSION},
+                 "executableVersion": {"fileVersion": version + ".0", "productVersion": version},
                  "upgradeBaseline": baseline, "installerUpgradeFrom": "0.1.12", "files": file_records,
                  "nativeManifestSha256": sha(native),
                  "freshUserCompatibilitySha256": sha(files["fresh-standard-user/compatibility.json"])}
@@ -78,8 +83,8 @@ def artifact(tmp_path):
             "bytes": len(installer), "candidate": candidate}
 
 
-def verify(value):
-    return checks.verify_artifact(value["base"], VERSION, value["sha"], value["bytes"], value["baseline"])
+def verify(value, version=VERSION):
+    return checks.verify_artifact(value["base"], version, value["sha"], value["bytes"], value["baseline"])
 
 
 def unpack(value, tmp_path):
@@ -232,6 +237,57 @@ def test_artifact_native_manifest_must_equal_the_original_candidate_declaration(
     sums.write_text("\n".join(f"{checks.digest(native)}  {name}" if line.endswith("  " + name) else line
                               for line in lines) + "\n")
     with pytest.raises(ValueError, match="Original native manifest differs"):
+        verify(artifact)
+
+
+def rebind_original(base, candidate):
+    """Keep all ordinary artifact checksums valid while testing conflicting declarations."""
+    (base / "windows-candidate.json").write_bytes(json_bytes(candidate))
+    sums = base / "windows-candidate.sha256"
+    entries = {checks.PREFIX + path.relative_to(base).as_posix(): checks.digest(path)
+               for path in base.rglob("*") if path.is_file() and path != sums}
+    entries.update({item["path"]: item["sha256"] for item in candidate["files"]})
+    sums.write_text("".join(f"{value}  {name}\n" for name, value in entries.items()))
+
+
+@pytest.mark.parametrize("field,wrong", [("bytes", 1), ("sha256", "d" * 64)])
+def test_downloaded_native_manifest_must_match_payload_record_before_unpack(artifact, field, wrong):
+    candidate = artifact["candidate"]
+    native = next(entry for entry in candidate["files"]
+                  if entry["path"] == checks.PAYLOAD + "resources/backend/build-manifest.json")
+    native[field] = wrong
+    rebind_original(artifact["base"], candidate)
+    with pytest.raises(ValueError, match="Original native manifest differs"):
+        verify(artifact)
+
+
+@pytest.mark.parametrize("fault", [None, "omitted", "missing", "changed", "undeclared", "runtime"])
+def test_recheck_binds_llama_receipt_to_candidate_and_payload_even_with_recomputed_sums(tmp_path, fault):
+    artifact = make_artifact(tmp_path, "0.2.1")
+    base = artifact["base"]
+    if fault != "omitted":
+        candidate, raw, _ = bind_llama(base)
+        receipt = base / "llama-receipt.json"
+        if fault == "missing":
+            receipt.unlink()
+        elif fault == "changed":
+            receipt.write_bytes(raw + b"\n")
+        elif fault == "undeclared":
+            del candidate["llamaRuntimeReceiptSha256"]
+        elif fault == "runtime":
+            candidate["files"][-1]["bytes"] += 1
+        rebind_original(base, candidate)
+    if fault is None:
+        assert verify(artifact, "0.2.1")["targetVersion"] == "0.2.1"
+    else:
+        with pytest.raises(ValueError, match="llama"):
+            verify(artifact, "0.2.1")
+
+
+def test_historical_recheck_does_not_accept_an_undeclared_runtime_receipt(artifact):
+    (artifact["base"] / "llama-receipt.json").write_bytes(b"{}")
+    rebind_original(artifact["base"], artifact["candidate"])
+    with pytest.raises(ValueError, match="llama"):
         verify(artifact)
 
 

@@ -18,7 +18,7 @@ from test_source_ledger import add_source
 from test_trace_review import review
 
 
-ORIGINS = {"d1-2b": "http://127.0.0.1:49001", "d3-nano": "http://127.0.0.1:49002", "qwen35-4b": "http://[::1]:49003"}
+ORIGINS = {"d1-2b": "http://127.0.0.1:49001", "d3-nano": "http://127.0.0.1:49002", "qwen35-9b": "http://[::1]:49003"}
 TRIAL_CSV = ("字段口径：本端账号是逐笔交易的本方账号；本方备查账户只用于历史档案查阅，不参加这些交易。\n"
              "本端账号,本方备查账户,证件号\n"
              "SYN-OWNER-PRIVATE,SYN-LEAD-PRIVATE,SYN-ID-PRIVATE\n"
@@ -28,7 +28,7 @@ TRIAL_CSV = ("字段口径：本端账号是逐笔交易的本方账号；本方
 def test_model_configuration_accepts_only_explicit_loopback_origins():
     assert trial.parse_model_endpoints(None) is None
     assert trial.parse_model_endpoints(json.dumps(ORIGINS)) == {
-        "d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-4b": ("::1", 49003)}
+        "d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-9b": ("::1", 49003)}
     for origin in ("http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://localhost:49100",
                    "https://127.0.0.1:49100", "http://127.1:49100", "http://127.0.0.1:49100/path",
                    "http://127.0.0.1:49100#fragment", "http://127.0.0.1:49100?a=1",
@@ -60,7 +60,7 @@ class ModelStub:
         return self.decide(tag, view)
 
     def recheck(self, view, previous, conflicts):
-        self.calls.append(("qwen35-4b", view))
+        self.calls.append(("qwen35-9b", view))
         assert self.reconsider is not None, "unexpected recheck"
         return self.reconsider(view, previous, conflicts)
 
@@ -288,7 +288,7 @@ def test_import_review_reads_only_one_current_original_row(client, make_case, mo
     output = client.post(route, json=body)
     if scenario == "changed":
         assert output.status_code == 409 and output.json()["error"]["code"] == "source_changed"
-        assert [tag for tag, _ in stub.calls].count("qwen35-4b") == 2
+        assert [tag for tag, _ in stub.calls].count("qwen35-9b") == 2
         assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
         return
     answer = output.raise_for_status().json()
@@ -581,12 +581,12 @@ def test_trace_complete_interval_returns_all_original_rows_with_zero_model_calls
         assert client.get(locator["record_url"]).json()["items"][0]["source_row"] == locator["source_row"]
 
 
-def explanation_transport(client, monkeypatch, reply, *, model="qwen35-4b", tokens=42, during_generation=None):
+def explanation_transport(client, monkeypatch, reply, *, model="qwen35-9b", tokens=42, during_generation=None):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (trial.parse_model_endpoints(ORIGINS),), raising=False)
     calls = []
 
     def request(_self, tag, route, body):
-        assert tag == "qwen35-4b"
+        assert tag == "qwen35-9b"
         calls.append((route, body))
         if route == "/apply-template":
             assert body["chat_template_kwargs"] == {"enable_thinking": False}
@@ -624,7 +624,7 @@ def test_rule_trace_can_return_separate_validated_qwen_prose(client, make_case, 
     value = result.json()
     assert value["receipt"] == default["receipt"]
     assert (value["first_calls"], value["recheck_calls"], value["explanation_calls"]) == (0, 0, 1)
-    assert (value["explanation"], value["explanation_model"]) == (text, "qwen35-4b")
+    assert (value["explanation"], value["explanation_model"]) == (text, "qwen35-9b")
     assert [route for route, _ in calls] == ["/apply-template", "/tokenize", "/completion"]
     prompt = calls[0][1]["messages"][0]["content"]
     assert text not in prompt
@@ -637,14 +637,14 @@ def test_rule_trace_can_return_separate_validated_qwen_prose(client, make_case, 
 
 
 @pytest.mark.parametrize("amount,after,refs,model,tokens,count", [
-    ("USD 30.00至90.00", "", ["R1", "R2"], "qwen35-4b", 50, 1),
-    ("CNY 30.01至90.00", "", ["R1", "R2"], "qwen35-4b", 50, 1),
-    ("CNY 90.00至30.00", "", ["R1", "R2"], "qwen35-4b", 50, 1),
-    ("CNY 30.00至90.00", "实际资金已确定。", ["R1", "R2"], "qwen35-4b", 50, 1),
-    ("CNY 30.00至90.00", "", ["R1", "P-C06"], "qwen35-4b", 50, 1),
-    ("CNY 30.00至90.00", "", ["R1", "R1"], "qwen35-4b", 50, 1),
+    ("USD 30.00至90.00", "", ["R1", "R2"], "qwen35-9b", 50, 1),
+    ("CNY 30.01至90.00", "", ["R1", "R2"], "qwen35-9b", 50, 1),
+    ("CNY 90.00至30.00", "", ["R1", "R2"], "qwen35-9b", 50, 1),
+    ("CNY 30.00至90.00", "实际资金已确定。", ["R1", "R2"], "qwen35-9b", 50, 1),
+    ("CNY 30.00至90.00", "", ["R1", "P-C06"], "qwen35-9b", 50, 1),
+    ("CNY 30.00至90.00", "", ["R1", "R1"], "qwen35-9b", 50, 1),
     ("CNY 30.00至90.00", "", ["R1", "R2"], "another-model", 50, 0),
-    ("CNY 30.00至90.00", "", ["R1", "R2"], "qwen35-4b", 0, 0),
+    ("CNY 30.00至90.00", "", ["R1", "R2"], "qwen35-9b", 0, 0),
 ])
 def test_trace_rejects_invalid_or_unverified_explanation_without_changing_receipt(
         client, make_case, monkeypatch, amount, after, refs, model, tokens, count):
@@ -674,7 +674,7 @@ def test_pending_trace_receives_only_the_verified_gap_and_source_roles(client, m
     value = response.json()
     assert (value["receipt"]["status"], value["receipt"]["reason"]) == ("pending", "ledger_evidence_missing")
     assert (value["first_calls"], value["recheck_calls"], value["explanation_calls"]) == (0, 0, 1)
-    assert (value["explanation"], value["explanation_model"]) == ((text, "qwen35-4b") if approved else (None, None))
+    assert (value["explanation"], value["explanation_model"]) == ((text, "qwen35-9b") if approved else (None, None))
     facts = json.loads(calls[0][1]["messages"][0]["content"].splitlines()[-1])
     assert facts["状态"] == "未决" and "币种" not in facts and "下限" not in facts and "上限" not in facts
 
@@ -1091,7 +1091,7 @@ def test_qwen_uses_verified_non_thinking_template_and_bounded_completion(monkeyp
     calls = []
 
     def request(tag, route, body):
-        assert tag == "qwen35-4b"
+        assert tag == "qwen35-9b"
         calls.append(route)
         if route == "/apply-template":
             content = body["messages"][0]["content"]

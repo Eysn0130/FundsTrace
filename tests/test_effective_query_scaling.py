@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from duckdb_plan import measured_plan
+
 from app import table_archive, table_cancellations, table_import
 from test_table_cancellations import source, transaction
 
@@ -61,6 +63,7 @@ def test_sparse_proofs_bound_intermediate_joins_before_commit(database, make_cas
             query = f"select count(*) from {view} where case_id=?"
             assert connection.execute(query, [cid]).fetchone()[0] == size - 2 * pairs
             execution = json.loads(connection.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + query, [cid]).fetchone()[1])
+            execution = measured_plan(execution)
             def join_sizes(node):
                 if node.get("operator_type") == "HASH_JOIN":
                     yield node["operator_cardinality"]

@@ -251,8 +251,9 @@ def cte(source_sql, *, include_ids=False):
     ) """
 
 
-def _result(aggregates):
-    meta = next(row for row in aggregates if row["is_total"])
+def _result(aggregates, *, meta=None):
+    if meta is None:
+        meta = next(row for row in aggregates if row["is_total"])
     if meta.get("case_count", 0) > 1 or meta.get("missing_case", False):
         raise ValueError("funds projection requires one case scope")
     observations = int(meta["observations"] or 0)
@@ -286,7 +287,17 @@ def summary_query(source_sql, group_by=(), *, rollup_groups=None):
     return cte(source_sql) + grouped + aggregate
 
 
-def _summary_parts(group_by=(), *, rollup_groups=None):
+def _account_columns(scoped):
+    # Scope grouping only after canonical selection. The grand total keeps
+    # every fact, and each affected endpoint keeps all of its counterparties.
+    if not scoped:
+        return "*"
+    return """* replace (
+        case when payer_account in (select unnest(?::varchar[])) then payer_account end as payer_account,
+        case when payee_account in (select unnest(?::varchar[])) then payee_account end as payee_account)"""
+
+
+def _summary_parts(group_by=(), *, rollup_groups=None, currency_only=False, with_ledger=False, scoped_accounts=False):
     if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) for name in group_by):
         raise ValueError("invalid funds grouping column")
     columns = ",".join(group_by)
@@ -297,15 +308,24 @@ def _summary_parts(group_by=(), *, rollup_groups=None):
         if not group_by or any(not set(group) <= set(group_by) for group in rollup_groups):
             raise ValueError("rollup keys must belong to selected groups")
         grouping_sets = ",".join("(" + ",".join(group) + ")" for keys in rollup_groups
-                                 for group in (tuple(keys), (*keys, "funds_currency")))
+                                 for group in (tuple(keys), (*keys, "funds_currency"))
+                                 if not currency_only or not group or group[-1] == "funds_currency")
         grouping_marker = f"grouping_id({columns}) _account_group,"
     grouped = f""", _funds_grouped as (
-        select *,case when currency in {_CURRENCIES_SQL} then currency end funds_currency,
+        select {_account_columns(scoped_accounts)},case when currency in {_CURRENCIES_SQL} then currency end funds_currency,
             count(distinct case_id) over () _funds_case_count,
             bool_or(case_id is null) over () _funds_missing_case
         from selected_facts
     ) """
-    return grouped, f"""select {prefix}{grouping_marker}grouping(funds_currency) is_total,funds_currency,
+    # ordinary_facts is the same canonical selection as selected_facts.
+    # Keep the ledger sum separate from the economic interval, even when
+    # both are calculated in the same group. Unknown codes need their own
+    # ledger grouping (see graph_summaries).
+    ledger = """coalesce(funds_currency,'') source_currency,
+        count(*) source_count,count(amount) known_amounts,sum(amount) source_amount,
+        count(*) filter(where fact_time_pending or fact_pair_pending) pending_observation_count,
+        count(*) filter(where fact_pair_pending) pending_pair_observation_count,""" if with_ledger else ""
+    return grouped, f"""select {prefix}{grouping_marker}grouping(funds_currency) is_total,funds_currency,{ledger}
         coalesce(max(_funds_case_count),0) case_count,bool_or(_funds_missing_case) missing_case,
         sum(observation_count) observations,
         count(*) filter(where fact_status='confirmed') confirmed,
@@ -419,23 +439,71 @@ def grouped_summary(source_sql, params=None, group_by=()):
         return {key: decode_summary(values) for key, values in groups.items()}
 
 
-def account_summaries(source_sql, params=None, *, observations=False, selected=False):
-    """Compute total, payer, payee and pair funds from one selected-facts scan.
+_ACCOUNT_KEYS = ("payer_account", "payee_account")
+_ACCOUNT_GROUPS = ((), ("payer_account",), ("payee_account",), _ACCOUNT_KEYS)
+_LEDGER_COUNTS = ("source_count", "pending_observation_count", "pending_pair_observation_count")
+_FUNDS_COUNTS = ("observations", "confirmed", "unresolved", "folded", "unknown_currency", "unknown_amount")
 
-    Grouping flags distinguish an absent key from a genuine null endpoint.
-    Aggregation stays in DuckDB; no observation-sized Python list or cache.
-    """
+
+def _account_groups(rows):
+    buckets = {}
+    for row in rows:
+        key = (row["_account_group"], row["payer_account"], row["payee_account"])
+        buckets.setdefault(key, []).append(row)
+    return buckets
+
+
+def _group_counts(key, rows, fields):
+    # The grand total includes the explicit empty grouping set. For the
+    # others sum only counts, never money. Case guards are global windows.
+    if key[0] == 3:
+        return next(row for row in rows if row["is_total"])
+    if len(rows) == 1:
+        return rows[0]
+    return {**rows[0], **{field: sum(row[field] for row in rows) for field in fields}}
+
+
+def account_summaries(source_sql, params=None, *, observations=False, selected=False, accounts=None):
+    """Group flags distinguish an absent key from a genuine null endpoint."""
     with db.read_lock():
-        keys = ("payer_account", "payee_account")
-        groups = ((), ("payer_account",), ("payee_account",), keys)
-        query = (source_summary_query(source_sql, keys, rollup_groups=groups, canonical=selected)
-                 if observations or selected else summary_query(source_sql, keys, rollup_groups=groups))
-        rows = db.q_raw(query, params)
-        groups = {}
-        for row in rows:
-            key = (row["_account_group"], row["payer_account"], row["payee_account"])
-            groups.setdefault(key, []).append(row)
-        return {key: (decode_source_summary if observations or selected else decode_summary)(values) for key, values in groups.items()}
+        if observations or selected:
+            query = source_summary_query(source_sql, _ACCOUNT_KEYS, rollup_groups=_ACCOUNT_GROUPS,
+                                         canonical=selected, currency_only=True, scoped_accounts=accounts is not None)
+            fields, decode = _LEDGER_COUNTS, decode_source_summary
+        else:
+            grouped, aggregate = _summary_parts(_ACCOUNT_KEYS, rollup_groups=_ACCOUNT_GROUPS, currency_only=True,
+                                                 scoped_accounts=accounts is not None)
+            query = cte(source_sql) + grouped + aggregate
+            fields, decode = _FUNDS_COUNTS, _result
+        bindings = [*(params or []), accounts, accounts] if accounts is not None else params
+        buckets = _account_groups(db.q_raw(query, bindings))
+        for key, rows in buckets.items():
+            buckets[key] = decode(rows, meta=_group_counts(key, rows, fields))
+        return buckets
+
+
+def graph_summaries(source_sql, params, *, accounts=None):
+    """Build both graph projections from one canonical scan and snapshot."""
+    with db.read_lock():
+        grouped, aggregate = _summary_parts(_ACCOUNT_KEYS, rollup_groups=_ACCOUNT_GROUPS,
+                                             currency_only=True, with_ledger=True,
+                                             scoped_accounts=accounts is not None)
+        bindings = [*params, accounts, accounts] if accounts is not None else params
+        funds = _account_groups(db.q_raw(cte(source_sql) + grouped + aggregate, bindings))
+        total = _group_counts((3, None, None), funds[(3, None, None)], ())
+        # Unknown and nonstandard currency codes collapse to NULL for bounds.
+        # The ordinary ledger must preserve every original spelling instead.
+        split = bool(total["unknown_currency"])
+        ledger = {}
+        fields = _FUNDS_COUNTS if split else _FUNDS_COUNTS + _LEDGER_COUNTS
+        for key, rows in funds.items():
+            meta = _group_counts(key, rows, fields)
+            funds[key] = _result(rows, meta=meta)
+            if not split:
+                ledger[key] = decode_source_summary(rows, meta=meta)
+        if split:
+            ledger = account_summaries(source_sql, params, selected=True, accounts=accounts)
+        return funds, ledger
 
 
 def profile_summaries(source_sql, params, account, *, observations=False, selected=False):
@@ -542,13 +610,10 @@ def observation_edges(case_id, source_sql, params):
     """Records whose endpoints differ from their fact's: ``[{fact_id, payer_account, payee_account,
     rep_payer, rep_payee}]``.
 
-    A fact is counted once, on its representative's relation; a same-side
-    payment judged one may hold records that resolve to other endpoints (an
-    evidence record on typed entities, a table row on raw accounts). Their
-    relations stay real connections of the fact (ruling on 4e3a1a2). Only a
-    same-side fold joins records of two relations, so without one nothing is
-    read."""
-    if not db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id limit 1", [case_id]):
+    Same-side judgments and reciprocal directory ledgers can both join records
+    on different edges. Count each fact only on its representative's edge and
+    retain the other connections, including in a partial selection."""
+    if not db.q_raw("select 1 from fact_fold_members where case_id=? and flow_id<>kept_id limit 1", [case_id]):
         return []
     return db.q_raw(cte(source_sql) + """, _funds_edge_reps as (
             select payer_account,payee_account,first_value(id) over w fact_id,
@@ -656,7 +721,8 @@ def directional_fields(incoming, outgoing):
     return result
 
 
-def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonical=False):
+def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonical=False, currency_only=False,
+                         scoped_accounts=False):
     """Exact selected amounts; confirmed events collapse only in canonical mode.
 
     Unconfirmed observations remain separate, without asserting that proximity
@@ -674,14 +740,15 @@ def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonic
         if not group_by or any(not set(group) <= set(group_by) for group in rollup_groups):
             raise ValueError("rollup keys must belong to selected groups")
         grouping_sets = ",".join("(" + ",".join(group) + ")" for keys in rollup_groups
-                                 for group in (tuple(keys), (*keys, "source_currency")))
+                                 for group in (tuple(keys), (*keys, "source_currency"))
+                                 if not currency_only or not group or group[-1] == "source_currency")
         marker = f"grouping_id({columns}) _account_group,"
     relation = "ordinary_facts" if canonical else "_funds_selected"
     money = "amount"
     pending = "case when fact_time_pending or fact_pair_pending then 1 else 0 end" if canonical else "0"
     pending_pair = "case when fact_pair_pending then 1 else 0 end" if canonical else "0"
     return cte(source_sql) + f""", _source_grouped as (
-        select *,coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending,
+        select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending,
             count(distinct case_id) over () _source_cases,
             bool_or(case_id is null) over () _source_missing
         from {relation}
@@ -692,8 +759,9 @@ def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonic
         from _source_grouped group by grouping sets ({grouping_sets})"""
 
 
-def decode_source_summary(rows):
-    meta = next(row for row in rows if row["is_total"])
+def decode_source_summary(rows, *, meta=None):
+    if meta is None:
+        meta = next(row for row in rows if row["is_total"])
     if meta.get("case_count", 0) > 1 or meta.get("missing_case", False):
         raise ValueError("source statistics require one case scope")
     totals = [{"currency": row["source_currency"],

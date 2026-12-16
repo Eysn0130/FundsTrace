@@ -9,6 +9,14 @@ import re
 FIELDS = ("trade_time_utc", "trade_time_original", "trade_time_offset")
 
 
+def display_record(records):
+    """Use a unique payer posting in the selection, even across source-local IDs."""
+    payers = [r for r in records if r.get("self_account") and r["self_account"] == r.get("payer_account")]
+    if len(payers) == 1:
+        return payers[0]
+    return min(records, key=lambda r: (basis(r), clock(r) is None, clock(r) or datetime.min, int(r["id"])))
+
+
 def parsed(value):
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 

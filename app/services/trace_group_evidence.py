@@ -3,7 +3,7 @@ from datetime import time, timezone
 from itertools import groupby
 import json
 
-from .. import db, event_resolution, principal_ledger, table_import, transaction_time
+from .. import db, event_resolution, ledger_navigation, principal_ledger, table_import, transaction_time
 
 
 _CLOCK_COLUMNS = frozenset(map(table_import._norm, (
@@ -37,16 +37,37 @@ def _direction(row, account, *, proved_direction=None):
     return None
 
 
-def _ordered(rows, metadata):
+def _clock_spans(case_id, rows):
+    timed = [row for row in rows if row["trade_time"] is not None]
+    dated = {int(row["id"]) for row in timed if row.get("day_only")}
+    minutes = ledger_navigation._minutes(case_id, timed)
+    return {row["id"]: ledger_navigation._clock_span(row, dated, minutes) for row in timed}
+
+
+def _ordered(rows, metadata, spans):
     if any(row["trade_time"] is None for row in rows):
         return None
     ordered = []
-    for _, group in groupby(rows, key=lambda row: row["trade_time"]):
-        same_time = list(group)
-        proven = principal_ledger.source_order(same_time, metadata)
+    # A minute is an interval, not its first second. Intersecting
+    # intervals need a common posting order, including at the boundaries.
+    index = 0
+    while index < len(rows):
+        end = index + 1
+        high = spans[rows[index]["id"]][1]
+        while end < len(rows) and spans[rows[end]["id"]][0] <= high:
+            high = max(high, spans[rows[end]["id"]][1])
+            end += 1
+        proven = principal_ledger.source_order(rows[index:end], metadata)
         if proven is None:
             return None
+        latest = None
+        for row in proven:
+            low, high = spans[row["id"]]
+            if latest is not None and high < latest:
+                return None
+            latest = max(latest, low) if latest is not None else low
         ordered.extend(proven)
+        index = end
     return ordered
 
 
@@ -56,16 +77,24 @@ def _other_ledger_balances(case_id, rows):
         return {}
     # Only already proved, effective opposite ledger observations may supply
     # another account's balance. Same-side observation balances never do.
-    peers = db.q_raw("""select a.flow_id::varchar anchor_id, p.id::varchar id,
-                    p.self_account, p.balance
-        from event_members a join event_members b
-          on b.case_id=a.case_id and b.event_id=a.event_id and b.status='confirmed'
-        join effective_flows f on f.case_id=a.case_id and f.id=a.flow_id
-        join effective_flows p on p.case_id=b.case_id and p.id=b.flow_id
-        where a.case_id=? and a.status='confirmed' and a.flow_id in (select unnest(?::bigint[]))
-          and p.self_account<>f.self_account and p.self_account in (f.payer_account,f.payee_account)
+    # Project the two sides once. Two independent effective_flows joins can
+    # retain both complete identity maps even for a single selected event.
+    peers = db.q_raw("""with pairs as materialized (
+            select a.case_id, a.flow_id anchor_id, b.flow_id peer_id
+            from event_members a join event_members b
+              on b.case_id=a.case_id and b.event_id=a.event_id and b.status='confirmed'
+            where a.case_id=? and a.status='confirmed' and a.flow_id in (select unnest(?::bigint[]))
+              and b.flow_id<>a.flow_id
+        ), book as materialized (
+            select case_id,id,self_account,payer_account,payee_account,balance from effective_flows
+            where case_id=? and id in (select anchor_id from pairs union all select peer_id from pairs)
+        )
+        select a.anchor_id::varchar anchor_id, p.id::varchar id, p.self_account, p.balance
+        from pairs a join book f on f.case_id=a.case_id and f.id=a.anchor_id
+        join book p on p.case_id=a.case_id and p.id=a.peer_id
+        where p.self_account<>f.self_account and p.self_account in (f.payer_account,f.payee_account)
           and f.self_account in (f.payer_account,f.payee_account)
-          and p.balance is not null order by a.flow_id,p.id""", [case_id, ids])
+          and p.balance is not null order by a.anchor_id,p.id""", [case_id, ids, case_id])
     metadata = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in peers])
     grouped = {}
     for row in peers:
@@ -125,7 +154,10 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
                 "currency_gaps": principal_ledger.source_currency_gaps(case_id, account, ids)}
     start, end = min(stamps), max(stamps)
     if kinds == {"utc"}:
-        start, end = start.replace(tzinfo=timezone.utc), end.replace(tzinfo=timezone.utc)
+        # A timestamp stored at :00 may represent any instant within
+        # the minute. Load both boundary minutes, then order and trim.
+        start = start.replace(second=0, microsecond=0, tzinfo=timezone.utc)
+        end = end.replace(second=59, microsecond=999999, tzinfo=timezone.utc)
     else:
         # A date-only record may have been materialized at midnight although
         # it belongs anywhere on that day. Read both boundary days in full.
@@ -137,10 +169,13 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     [currency] = currencies
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
+    result["spans"] = _clock_spans(case_id, result["rows"])
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
             and not _shared_wall_clock_source(case_id, account, currency)):
         result["status"] = "unknown"
         result["reasons"] = [*result["reasons"], "source_clock_scope_unproved"]
+    if result["rows"] and (result["status"] == "ready" or result["reasons"] == ["source_currency_unproved"]):
+        result["competition"] = ledger_navigation.group_competition(case_id, account, observations)
     return result
 
 
@@ -251,6 +286,26 @@ def _joint_share(rows, opening, sources, targets, *, maximize):
     return total
 
 
+def _allocation_summary(currency, opening, competitors, lower, upper, total):
+    """Explain the attainable share of the group, never sum individual maxima."""
+    if upper == 0:
+        return "按账面先后和余额，这组入账没有流入所选出账。"
+    if lower == total:
+        return f"按账面先后和余额，出账 {currency} {_money(total)} 全部来自所选入账。"
+    if lower == upper:
+        return f"按账面先后和余额，出账中有 {currency} {_money(lower)} 来自所选入账。"
+    parts = []
+    if opening:
+        parts.append(f"原有余额 {_money(opening)}")
+    for kind, label in (("in", "另有入账"), ("out", "另有支出")):
+        item = competitors[kind]
+        if item["count"]:
+            parts.append(f"{label} {item['count']} 笔合计 {item['amount']}")
+    why = "，".join(parts)
+    detail = f"（{why}）" if why else ""
+    return f"按账面记录，出账中可来自所选入账的金额为 {currency} {_money(lower)}–{_money(upper)}{detail}。"
+
+
 def evidence(account, incoming, outgoing, interval, *, retain_scope=False, proved_directions=None):
     selected = incoming + outgoing
     selected_ids = {str(row["id"]) for row in selected}
@@ -271,8 +326,13 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     start, end = (min(times), max(times)) if comparable else (None, None)
     time_basis = transaction_time.basis(selected[0]) if comparable else None
     end_date_unknown = comparable and time_basis == "unqualified" and end.time() == time.min
+    recorded = interval.get("spans", {})
+    if comparable and selected_ids <= recorded.keys():
+        start = min(recorded[key][0] for key in selected_ids)
+        end = max(recorded[key][1] for key in selected_ids)
     unproved_interval = comparable and any(
-        row["stamp"] is None or row["basis"] != time_basis or start <= row["stamp"] <= end
+        row["stamp"] is None or row["basis"] != time_basis
+        or row["stamp"] <= end and row.get("latest", row["stamp"]) >= start
         or (end_date_unknown and row["stamp"].date() == end.date())
         or (time_basis == "unqualified" and row["stamp"].date() == start.date()
             and row["stamp"].time() == time.min)
@@ -284,10 +344,11 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     uncertain_end = end_date_unknown and any(
                          row["trade_time"] is not None and row["trade_time"].date() == end.date() and row["trade_time"] > end
                          for row in interval["rows"])
-    rows = [row for row in interval["rows"] if comparable and (row["trade_time"] is None or start <= row["trade_time"] <= end)]
+    rows = [row for row in interval["rows"] if comparable and (row["trade_time"] is None
+            or recorded[row["id"]][0] <= end and recorded[row["id"]][1] >= start)]
     metadata = interval["metadata"]
     date_order_unknown = uncertain_start or uncertain_end or principal_ledger.has_day_only_order_conflict(rows)
-    ordered = None if date_order_unknown else _ordered(rows, metadata)
+    ordered = None if date_order_unknown else _ordered(rows, metadata, recorded)
     positions = {row["id"]: index for index, row in enumerate(ordered or [])}
     source_ids = [str(row["id"]) for row in incoming]
     target_ids = [str(row["id"]) for row in outgoing]
@@ -310,7 +371,15 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
                 (("before", source_ids), ("after", target_ids))}
     checks["adjacent_balances"] = all(len(opposite[side]) == len(ids) and all(item["book"] for item in opposite[side])
                                        for side, ids in (("before", source_ids), ("after", target_ids)))
-    checks["interval_records"] = bool(located and ledger_ready and not unknown and not unproved_interval)
+    external = []
+    unplaced = False
+    if located and interval.get("competition"):
+        spans, opposing, unplaced = interval["competition"]
+        low = min(spans[key][0] for key in selected_ids)
+        high = max(spans[key][1] for key in selected_ids)
+        external = [key for key, first, last in opposing if first <= high and last >= low and key not in selected_ids]
+    checks["interval_records"] = bool(located and ledger_ready and not unknown and not unproved_interval
+                                      and not external and not unplaced)
     pattern = ("整进" if len(incoming) == 1 else "散进") + ("整出" if len(outgoing) == 1 else "散出")
     amounts = f"入账 {len(incoming)} 笔、出账 {len(outgoing)} 笔"
     if checks["currency_amount"]:
@@ -340,10 +409,15 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     if mixed_currency:
         amounts += "，所选币种不同，分别核对"
         reasons.append("mixed_currency")
+    if external or unplaced:
+        reasons.append("other_ledger_movement")
+        competition += "，另有尚未和本方逐笔对应的跨账簿收支"
     joint = None
-    if checks["own_balance"] and checks["currency_amount"] and checks["interval_records"]:
-        joint = {bound: _money(_joint_share(rows, opening, set(source_ids), set(target_ids), maximize=is_max))
-                 for bound, is_max in (("min", False), ("max", True))}
+    if checks["ledger_roles"] and checks["own_balance"] and checks["currency_amount"] and checks["interval_records"]:
+        sources, targets = set(source_ids), set(target_ids)
+        lower = _joint_share(rows, opening, sources, targets, maximize=False)
+        upper = _joint_share(rows, opening, sources, targets, maximize=True)
+        joint = {"min": _money(lower), "max": _money(upper)}
     share = (f"按已记录账面条件，所选入账在整组选定出账中的可行份额为 {currency} {joint['min']}–{joint['max']}。"
              if joint is not None else "")
     if joint is None and checks["currency_amount"] and sum(intake) < sum(outtake):
@@ -354,16 +428,20 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
         judgment = "原件的交易时钟口径未核，区间与资金先后待核。"
     elif future_inputs:
         judgment = "所选出账早于入账，这组记录无法支持该资金关联。"
+    elif (external or unplaced) and checks["currency_amount"] and not unproved_interval:
+        limit = _money(min(sum(intake), sum(outtake)))
+        reason = "另有时刻未确定的收支" if unplaced else f"另一本账记录了期间的 {len(external)} 笔收支，尚未和本账逐笔对应"
+        judgment = f"{reason}，按所选收支金额，最多可关联 {currency} {limit}。"
     elif joint is not None:
-        judgment = f"按已记录账面可关联 {currency} {joint['min']}–{joint['max']}，实际本金归属待核。"
+        judgment = _allocation_summary(currency, opening, competitors, lower, upper, sum(outtake))
     elif not checks["currency_amount"] or unproved_interval:
-        judgment = "所选或区间竞争流水的币种、金额依据不足，本金归属待核。"
+        judgment = "区间内有金额或币种无法核定的记录，不能与本笔直接相加。"
     elif not checks["order"]:
-        judgment = "流水先后或时间口径待核，暂不能核实本金归属。"
+        judgment = "入账和出账的先后没有排定，改变顺序会影响可用资金。"
     else:
-        judgment = "可回查同一账簿的相关流水，余额或区间收支不足以核实本金归属。"
+        judgment = "本方余额与区间收支还未逐笔对上，当前只显示原始收支。"
     values = [str(row["id"]) for row in rows if row["id"] not in selected_ids]
-    refs = list(dict.fromkeys([*(str(row["id"]) for row in rows[:1] + rows[-1:]), *values[:6],
+    refs = list(dict.fromkeys([*external[:2], *(str(row["id"]) for row in rows[:1] + rows[-1:]), *values[:6],
                               *(item["flow_id"] for items in opposite.values() for item in items[:2])]))
     return {"score": None if future_inputs or mixed_currency else round(100 * sum(checks.values()) / len(checks)),
             "checks": checks, "pattern": pattern,

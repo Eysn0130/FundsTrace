@@ -198,6 +198,11 @@ def ctes(*, scoped=False):
         case when coalesce(f.self_account,'')='' then '' else sha256(f.self_account) end account_sha,
         case when coalesce(f.self_name,'')='' then '' else sha256(f.self_name) end name_sha
       from a02_history_flow_rows f right join a02_history_links r on f.case_id=r.case_id and f.id=r.linked_id
+    ), a02_matched_history as materialized (
+      -- Keep the JSON validation out of the physical-row hash join on 2.0.
+      select r as proof_row,h as fact_row
+      from a02_history_records r
+      join a02_history_facts h on h.case_id=r.case_id and h.source_id=r.history_source_id and h.record_no=r.history_no
     ), a02_bad_roots as (
       select distinct case_id,proof_source_id,original_no,cancellation_no
       from a02_positions p
@@ -209,8 +214,7 @@ def ctes(*, scoped=False):
           or expected_name_sha is null)
       union
       select distinct r.case_id,r.proof_source_id,r.original_no,r.cancellation_no
-      from a02_history_records r
-      join a02_history_facts h on h.case_id=r.case_id and h.source_id=r.history_source_id and h.record_no=r.history_no
+      from a02_matched_history matched(r,h)
       where h.validation_conflict
         or h.disposition in ('imported','duplicate') and h.actual_id is null
         or (h.actual_id is not null or h.linked_id is not null)

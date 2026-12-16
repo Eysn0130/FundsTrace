@@ -75,7 +75,7 @@ function downloadAllowed(url, origin) {
 // The installed Windows app's local review models (llama.cpp in resources/llama, weights in the model directory).
 // Either a well-formed description or nothing: a problem here leaves the models off (runtime_absent), never the app.
 const LLAMA_SERVER = 'funds-trace-llama-server.exe';
-const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-4b'];
+const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-9b'];
 // Fully qualified: a drive (C:\) or UNC (\\server\share\) root, as the backend's PureWindowsPath.is_absolute() requires.
 const fullyQualified = value => typeof value === 'string' && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/])/.test(value);
 // The background review. The installer ships its tree as one archive (files/, profile/ and the support files) and its

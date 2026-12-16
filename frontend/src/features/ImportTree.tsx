@@ -39,6 +39,9 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   }
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
+  if (item.job?.stage === 'importing' && (!node || node.id === item.id)) {
+    return { label: item.job.message?.trim() || '导入中', icon: 'import-loader', tone: 'accent', active: true };
+  }
   const reading = item.phase === 'uploading' && item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行`
     : item.phase === 'uploading' && item.previewNote ? item.previewNote : '识别中';
   return { label: item.phase === 'uploading' || item.phase === 'previewing' ? reading : item.job?.stage === 'importing' ? '导入中' : '识别中', icon: 'import-loader', tone: 'accent', active: true };
@@ -144,7 +147,7 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
     const item = itemsById.get(node.itemId)!, state = importState(item, node);
     const finished = ['done', 'failed', 'skipped'].includes(item.phase);
     const uncertain = item.phase === 'unknown' || item.queryingOnly;
-    const progress = finished ? 1 : node.id === item.id && item.job?.stage === 'importing' && item.job.total > 0 ? item.job.done / item.job.total : undefined;
+    const progress = finished ? 1 : node.id === item.id && item.job?.stage === 'importing' && item.job.done > 0 && item.job.done < item.job.total ? item.job.done / item.job.total : undefined;
     const metadata = showMetadata && index >= 0 ? reviewMetadata(item, node, canReview, canLocateSource) : undefined;
     const descriptionId = metadata ? `${metadataId}-${index}` : undefined;
     const dataSize = metadata ? formatFileSize(node.sizeBytes) : undefined;
@@ -159,7 +162,8 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
     const showTerminal = metadata && !item.job?.withdrawn && (completed || failed);
     const childCount = node.children.length ? (node.kind === 'file' ? `${node.children.length} 个工作表` : `${node.fileCount} 个文件`) : '';
     const groupStatus = node.kind === 'file' || item.phase === 'done' ? '' : ` · ${state.active ? '处理中' : state.label}`;
-    const stateText = item.job?.withdrawn ? state.label : childCount ? childCount + groupStatus
+    const live = original && state.active && item.job?.stage === 'importing';
+    const stateText = item.job?.withdrawn ? state.label : childCount ? childCount + (live ? ` · ${state.label}` : groupStatus)
       : (node.kind === 'archive' || node.kind === 'folder') && !node.fileCount ? `— 个文件 · ${state.label}`
         : state.label.replace(/^完成 · 待核对 (\d+) 条$/, '$1 待核对').replace(/^已导入 /, '');
     return <div key={node.id} role="none"><div ref={element => { if (element) elements.current.set(node.id, element); else elements.current.delete(node.id); }}

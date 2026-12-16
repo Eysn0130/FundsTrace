@@ -33,15 +33,16 @@ async function createUpdateFixture(filename) {
   const url = `https://download.analytix.top${installerPath}`;
   const metadata = { schemaVersion: 1, product: 'com.eysn.fundstrace', version: config.version,
     files: [{ url, sha512, size }], path: url, sha512, releaseDate: new Date().toISOString() };
-  let mode = 'truncate';
+  let mode = 'truncate', manifestGate;
   const requests = { manifest: 0, truncate: 0, corrupt: 0, valid: 0, rejected: 0, tlsFailures: 0,
     transferredBytes: 0, corruptCompleted: 0, validCompleted: 0 };
-  const server = https.createServer({ pfx: await fsp.readFile(config.pfx), passphrase: config.passphrase }, (req, res) => {
+  const server = https.createServer({ pfx: await fsp.readFile(config.pfx), passphrase: config.passphrase }, async (req, res) => {
     req.on('error', () => {}); res.on('error', () => {});
     if (req.method !== 'GET') { res.writeHead(405).end(); return; }
     const pathname = new URL(req.url, 'https://fixture.invalid').pathname;
     if (req.headers.host === 'analytix.top' && pathname === '/fundstrace/latest.yml') {
       requests.manifest++;
+      if (manifestGate) await manifestGate;
       res.writeHead(200, { 'Content-Type': 'application/yaml', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(metadata)); return;
     }
@@ -74,6 +75,11 @@ async function createUpdateFixture(filename) {
   server.on('tlsClientError', () => { requests.tlsFailures++; });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(443, '127.0.0.1', resolve); });
   return { version: config.version, sha256, requests, setMode(value) { mode = value; },
+    holdManifest() {
+      let release;
+      manifestGate = new Promise(resolve => { release = resolve; });
+      return () => { manifestGate = undefined; release(); };
+    },
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
 
@@ -94,8 +100,8 @@ async function runInstalledUpdateJourney({ fixture, primary, evaluate, clickElem
   const phase = () => evaluate(`${button}?.dataset.phase`);
   const waitPhase = (value, ms = 30000) => until(async () => {
     const current = await phase();
-    fixture.lastPhase = ['idle','checking','available','downloading','error','ready','installing','current'].includes(current) ? current : 'unknown';
-    return current === value;
+    fixture.lastPhase = ['idle','checking','available','downloading','error','ready','confirming','installing','current'].includes(current) ? current : 'unknown';
+    return current === value && (value !== 'ready' || await evaluate(`!${button}.disabled`));
   }, ms);
   const click = async () => {
     // Native modal dialogs can leave the owner inactive. A real user first
@@ -133,15 +139,28 @@ async function runInstalledUpdateJourney({ fixture, primary, evaluate, clickElem
   });
   await check('installedUpdateLaterRetainsApplication', async () => {
     const before = fixture.requests.manifest;
-    await click(); await until(() => fixture.requests.manifest > before);
-    await nativeButton(primary.child.pid, 'later'); await waitPhase('ready');
+    fixture.waitingFor = 'laterManifest';
+    // Inspect the pending state before a native modal can block the owner.
+    const release = fixture.holdManifest();
+    try {
+      await click(); await until(() => fixture.requests.manifest > before);
+      fixture.waitingFor = 'laterConfirmation';
+      await waitPhase('confirming');
+      assert.equal(await evaluate(`${button}.disabled`), true);
+    } finally { release(); }
+    await nativeButton(primary.child.pid, 'later');
+    fixture.waitingFor = 'laterReady';
+    await waitPhase('ready');
     assert.ok(!primary.done);
     assert.equal(await evaluate(`document.readyState === 'complete' && !!document.querySelector('#graphContainer')`), true);
   });
   await check('installedUpdateConfirmedRestart', async () => {
     const before = fixture.requests.manifest;
+    fixture.waitingFor = 'restartManifest';
     await click(); await until(() => fixture.requests.manifest > before);
+    fixture.waitingFor = 'restartConfirmation';
     await nativeButton(primary.child.pid, 'restart');
+    fixture.waitingFor = 'restartExit';
     await until(() => primary.done, 30000);
     assert.deepEqual(await primary.exited, { code: 0, signal: null });
   });

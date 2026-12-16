@@ -7,9 +7,9 @@ import time
 from app import db
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
-from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged  # noqa: F401
+from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged, historical_identity_questions  # noqa: F401
 from test_folder_evidence import complete
-from test_import_column_decision import OPEN_DIRECTION, repreview
+from test_import_column_decision import OPEN_ACCOUNTS, OPEN_DIRECTION, repreview
 
 
 def imported_with_a_late_answer(client, case, rule):
@@ -25,7 +25,7 @@ def imported_with_a_late_answer(client, case, rule):
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
-        if client.get(url, params=params).raise_for_status().json()["pending"] == 3:
+        if client.get(url, params=params).raise_for_status().json()["pending"] == 1:
             break
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 0
@@ -80,6 +80,39 @@ def test_one_click_reads_the_source_again_with_the_confirmed_column(client, make
     assert gone.status_code == 409
 
 
+def test_lease_host_first_previews_a_replacement_then_commits_its_own_id(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    old = view["import_id"]
+    [reopened] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": old}).json()["items"]
+    revision = reopened["request"]["ready_revision"]
+    assert revision == view["ready_evidence"]["revision"]
+    reread = client.get(f"/api/v1/cases/{case}/imports/{old}/column-decisions", params={"revision": revision})
+    assert reread.raise_for_status().json()["decisions"] == [decision]
+    url = f"/api/v1/cases/{case}/imports/{old}/column-decisions/apply"
+    payload = {"column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": True}],
+               "preview_only": True, "ready_revision": view["ready_evidence"]["revision"]}
+    before = sessions(case)
+    stale = client.post(url, json={**payload, "ready_revision": "0" * 32})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ready_evidence_stale"
+    assert sessions(case) == before
+    body = client.post(url, json=payload).raise_for_status().json()
+    assert body["committed"] is False and body["changed"] == []
+    assert body["import_id"] == body["preview"]["import_id"] != old
+    assert active_sources(case) == [old]
+    [ready] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": body["import_id"]}).json()["items"]
+    assert ready["stage"] == "ready" and ready["attempt"] == 0
+    assert ready["replaces_source_id"] == old
+    assert ready["request"]["ready_revision"] == body["preview"]["ready_evidence"]["revision"]
+    refreshed = repreview(client, case, body["preview"]).raise_for_status().json()
+    assert refreshed["ready_evidence"]["revision"] != ready["request"]["ready_revision"]
+    assert repreview(client, case, body["preview"]).status_code == 409
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+    job = complete(client, case, refreshed, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert active_sources(case) == [body["import_id"]]
+
+
 def test_an_unconfirmed_or_unknown_suggestion_changes_nothing(client, make_case, models):
     case = make_case()
     view, decision = imported_with_a_late_answer(client, case, models[1])
@@ -108,10 +141,10 @@ def sessions(case):
     return db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"]
 
 
-def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models):
+def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models, historical_identity_questions):
     case = make_case()
     models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
-    view = preview(client, case, OPEN_DIRECTION)
+    view = preview(client, case, OPEN_ACCOUNTS)
     assert import_queue.settle(client.app, 10)
     found = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
     confirmed = repreview(client, case, view, column_decisions=[
@@ -190,3 +223,103 @@ def test_another_case_cannot_apply(client, make_case, models):
     refused = client.post(f"/api/v1/cases/{other}/imports/{view['import_id']}/column-decisions/apply",
                           json={"column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": True}]})
     assert refused.status_code == 404
+
+
+def test_user_rechecks_a_completed_query_without_fabricating_a_model_suggestion(client, make_case, database):
+    from test_ordinary_role_headers import _commit, _query_ledger, lines
+    from test_cross_source_support import cold_reopen
+
+    cid = make_case("SYN manual account review")
+    head, rows = _query_ledger("姓名(查询条件)")
+    view = preview(client, cid, lines(head, *rows))
+    assert view["automatic"] and _commit(client, cid, view)["result"]["ok"] == 2
+    old = view["import_id"]
+    base = f"/api/v1/cases/{cid}"
+    url = f"{base}/imports/{old}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True, "ready_revision": view["ready_evidence"]["revision"]}
+    before = sessions(cid)
+    assert client.post(url, json={**body, "preview_only": False}).status_code == 422
+    assert client.post(url, json={**body, "column_decisions": []}).status_code == 422
+    assert client.post(url, json={**body, "ready_revision": "0"*32}).status_code == 409
+    assert sessions(cid) == before
+    reply = client.post(url, json=body).raise_for_status().json()
+    fresh = reply["preview"]
+    assert not reply["committed"] and not fresh["automatic"]
+    assert fresh["import_id"] != old and active_sources(cid) == [old]
+    assert "self_name" not in fresh["mapping"]
+    path = f"{base}/imports/{fresh['import_id']}/preview"
+    edit = {"mode": "B", "mapping": {**fresh["mapping"], "self_name": head[0]},
+            "ready_revision": fresh["ready_evidence"]["revision"]}
+    changed = client.post(path, json=edit).raise_for_status().json()
+    assert active_sources(cid) == [old]
+    assert client.post(path, json=edit).status_code == 409
+    result = _commit(client, cid, changed)["result"]
+    assert result["ok"] == 2 and not result.get("model_mapping")
+    cold_reopen(database)
+    assert active_sources(cid) == [fresh["import_id"]]
+    facts = client.get(f"{base}/flows?granularity=observations").json()["items"]
+    assert sorted((r["amount"], r["payer_name"], r["payee_name"]) for r in facts) == [
+        ("10.01", "合成甲", "合成乙"), ("17.39", "合成乙", "合成甲")]
+    assert client.post(url, json=body).status_code == 404
+
+
+def test_commit_before_question_planning_preserves_only_the_frozen_preview(client, make_case, models, monkeypatch):
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", .97)})
+    started, proceed = threading.Event(), threading.Event()
+    plan = import_queue.plan
+
+    def delayed(*args, **kwargs):
+        started.set()
+        assert proceed.wait(20)
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(import_queue, "plan", delayed)
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION)
+    try:
+        assert started.wait(5)
+        assert view["column_questions"] == 3
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+    finally:
+        proceed.set()
+    assert import_queue.settle(client.app, 20)
+    progress = staged(client, case, view).raise_for_status().json()
+    assert progress["planned"] and progress["pending"] == 0
+    assert len(progress["questions"]) == 3 and len(seen) == 2
+    [answer] = progress["decisions"]
+    assert answer["column"] == 3 and answer["status"] == "suggested"
+    assert answer["admission"] == "confirm_required"
+
+
+def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(client, make_case, models, historical_identity_questions):
+    from app.services.decisions import evidence_import
+    import pytest
+
+    started, release = threading.Event(), threading.Event()
+    answer = by_field({COUNTER_ACCOUNT: ("C5", .99)})
+
+    def late(role, text):
+        started.set()
+        assert release.wait(20)
+        return answer(role, text)
+
+    models[1]["answer"] = late
+    case = make_case()
+    view = preview(client, case, OPEN_ACCOUNTS)
+    try:
+        assert started.wait(5)
+        job = complete(client, case, view, ready=True)
+        assert job["stage"] == "done"
+    finally:
+        release.set()
+    assert import_queue.settle(client.app, 20)
+    [row] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (row["column"], row["field"], row["admission"]) == (5, "counter_account", "confirm_required")
+    binding = import_queue._region_binding(case, view["import_id"], row["scope"])
+    with pytest.raises(evidence_import.Unavailable, match="stale"):
+        evidence_import._read(binding)
+    assert import_queue._whole_column(case, view["import_id"], row["scope"], 5)
+    client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert import_queue._whole_column(case, view["import_id"], row["scope"], 5) is None

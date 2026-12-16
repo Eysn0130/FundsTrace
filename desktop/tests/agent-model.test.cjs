@@ -6,13 +6,13 @@ const { agentModel } = require('../harness/agent-model.cjs');
 const { HEADER } = require('../host-policy.cjs');
 
 test('the foreground model is read from the data service with the bootstrap header; anything else means none', async t => {
-  let reply = { available: true, baseUrl: 'http://127.0.0.1:41234/v1', model: 'qwen35-4b', apiKey: 'synthetic-relay-key' };
+  let reply = { available: true, baseUrl: 'http://127.0.0.1:41234/v1', model: 'qwen35-9b', apiKey: 'synthetic-relay-key' };
   let status = 200, seen;
   const server = http.createServer((req, res) => { seen = req; res.statusCode = status; res.end(typeof reply === 'string' ? reply : JSON.stringify(reply)); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const port = server.address().port;
-  assert.deepEqual(await agentModel(port, 'synthetic-token', HEADER), { baseUrl: 'http://127.0.0.1:41234/v1', model: 'qwen35-4b', apiKey: 'synthetic-relay-key' });
+  assert.deepEqual(await agentModel(port, 'synthetic-token', HEADER), { baseUrl: 'http://127.0.0.1:41234/v1', model: 'qwen35-9b', apiKey: 'synthetic-relay-key' });
   assert.equal(seen.url, '/__desktop/agent-model');
   assert.equal(seen.headers[HEADER.toLowerCase()], 'synthetic-token');
   assert.equal(Object.keys(seen.headers).some(name => name.startsWith('sec-fetch-')), false, 'no browser-style headers');

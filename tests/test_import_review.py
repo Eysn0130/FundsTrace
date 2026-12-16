@@ -148,12 +148,20 @@ def test_record_page_plan_materializes_before_joins_and_replaces_nested_loop(dat
             yield node
             yield from walk(node.get('children', []))
 
-    assert any(node['name'] == 'BLOCKWISE_NL_JOIN' for node in walk(plans[0]))
+    # On 2.0 the legacy query now hashes the equality keys and evaluates
+    # the status predicate in the join. Both old plans join before TOP_N.
+    import duckdb
+    if duckdb.__version__.startswith('2.'):
+        top = next(node for node in walk(plans[0]) if node['name'] == 'TOP_N')
+        assert any(node['name'] == 'HASH_JOIN' and "status = 'confirmed'" in str(node['extra_info']['Conditions'])
+                   for node in walk(top['children']))
+    else:
+        assert any(node['name'] == 'BLOCKWISE_NL_JOIN' for node in walk(plans[0]))
     assert not any(node['name'] == 'BLOCKWISE_NL_JOIN' for node in walk(plans[1]))
     page = next(node for node in walk(plans[1]) if node.get('extra_info', {}).get('CTE Name') == '_record_page')
     producer = list(walk(page['children'][:1]))
     assert any(node['name'] == 'TOP_N' for node in producer)
-    assert not any(node.get('extra_info', {}).get('Table') in {'flow_sources', 'event_members', 'resolved_events'} for node in producer)
+    assert not any(node.get('extra_info', {}).get('Table', '').rsplit('.', 1)[-1] in {'flow_sources', 'event_members', 'resolved_events'} for node in producer)
     assert any(node['name'] == 'CTE_SCAN' for node in walk(plans[1]))
     assert 'record_no between ?::bigint and ?::bigint' in queries[1][0]
     assert min(keys) in queries[1][1] and max(keys) in queries[1][1]

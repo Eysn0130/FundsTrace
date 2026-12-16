@@ -11,7 +11,7 @@
 ## 显示与资源
 
 - graph-view、布局、标签和裁剪仅为显示，canvas 保存完整图，视觉导出说明视图／标签状态；按后端 policy 呈精确值／范围／未知，不从几何重算金融结论。普通资金展示用“笔”，来源观察／审计用“条”。
-- 裁剪仅隐藏 drawing group，考虑路径／标签边界及穿窗边，编辑后失效几何。model.label 可懒绘，fundsLabel／来源元数据仍保全文本金额；保留 all／export、手动 path ratio 及隐藏标签几何，结构锚点不是业务角色。细节依 `docs/graph-viewport.md`、`docs/graph-render.md`。
+- 裁剪仅隐藏屏外 drawing group，考虑路径、标签边界及穿窗边，编辑后更新几何。账户文字保留自己的节点锚点，关系文字保留真实路径锚点，窗口边界自然裁剪。悬停只改强调，账户前后层序由明确的单点选择改变。fundsLabel 和来源元数据保留全文及精确金额，保存和导出保留手工路径比例及完整范围。细节依 `docs/graph-viewport.md`、`docs/graph-render.md`。
 - G6 4.8.19 本地补丁以完整哈希固定，vendor 更换按 `static/vendor/G6-PATCH.md` 核来源／许可及验证，不向其他版本盲套。--graph-assets 仅合成预览，不进生产配置。
 
 ## 选择验证

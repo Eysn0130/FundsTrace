@@ -410,3 +410,37 @@ def test_old_ready_and_historical_support_survive_new_orphan_assessment(client, 
     assert client.delete(url + f"/sources/{new['import_id']}/operation",
                          params={"expected_batch_id": str(new_job["result"]["batch_id"])}).is_success
     assert {row["amount"] for row in ok(client.get(url + "/flows"))["items"]} == {"10.00", "20.00", "301.00"}
+
+
+@pytest.mark.parametrize("caption,marker,reason", [
+    ("交易金额（万元）", "借", "unknown_unit"),
+    (None, "贷", "conflicting_direction"),
+    (None, "借", "transaction_valid"),
+])
+def test_grouped_minor_unit_checks_separate_scale_and_direction(client, make_case, monkeypatch,
+                                                              caption, marker, reason):
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    book = Workbook()
+    page = book.active
+    if caption:
+        page.append([caption])
+    page.append(["双方信息", None, "交易要素", None, None, "收支发生额(分)", None, "余额信息", None])
+    page.append(["本方账卡", "对方账卡", "交易日期", "时刻", "交易币种", "贷方", "借方", "账面余额", "可用余额",
+                 "交易状态", "交易金额", "进出标识"])
+    page.append(["000SYN-OUR", "000SYN-PEER", "2046-03-15", "08:01:35", "CNY", "0", "1324", "70.30",
+                 "55.30", "成功", "13.24", marker])
+    parent = 2 if caption else 1
+    for left, right in ("AB", "CE", "FG", "HI"):
+        page.merge_cells(f"{left}{parent}:{right}{parent}")
+    raw = io.BytesIO()
+    book.save(raw)
+    book.close()
+    case = make_case("Synthetic independent scale")
+    view = preview(client, case, raw.getvalue(), "unbound.xlsx")
+    assert view["table_summary"]["reason_counts"].get(reason) == 1
+    assert complete(client, case, view)["stage"] == "done"
+    posted = ok(client.get(case_url(case) + "/flows"))["items"]
+    if reason == "transaction_valid":
+        assert facts(posted) == [("2046-03-15 08:01:35", "000SYN-OUR", "000SYN-PEER", "13.24", "70.30", "CNY")]
+    else:
+        assert posted == []

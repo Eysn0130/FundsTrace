@@ -4,6 +4,8 @@ import io
 from PIL import Image
 import pytest
 
+from duckdb_plan import measured_plan
+
 from test_cases import insert_flow
 from funds_assertions import unresolved_funds
 from decimal import Decimal
@@ -470,7 +472,7 @@ def test_default_empty_registry_count_avoids_metadata_before_paginating(
         examined.add(signature)
         plan = json.loads(database.con().execute(
             "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).fetchone()[1])
-        metadata_scans = [node["extra_info"] for node in operators(plan)
+        metadata_scans = [node["extra_info"] for node in operators(measured_plan(plan))
                           if node.get("operator_type") == "TABLE_SCAN"
                           and str(node.get("extra_info", {}).get("Table", "")).rsplit(".", 1)[-1].strip('"') in forbidden]
         assert not metadata_scans, (

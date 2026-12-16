@@ -104,3 +104,44 @@ test('a removed live session stays hidden across Host starts only for its author
   await assert.rejects(call('removedLive','3','unauthorized'), {code:'DSH_CONFLICT'});
   await assert.rejects(call('removeLive','1','first',{sessionId:'invalid/session'}), {code:'DSH_INVALID'});
 });
+
+test('a transient failure cannot replace the migrated profile or reset its permission marker', async t => {
+  const {workbenchSettings, migrateLegacySettings} = await load();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-settings-retry-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const legacyHome = path.join(root,'legacy'), settingsHome = path.join(root,'settings');
+  const profile = path.join('dsh','profiles','web');
+  const patch = path.join(profile,'cordis.patch.yml');
+  const original = 'permission: workspace-write\n';
+  fs.mkdirSync(path.join(legacyHome,profile),{recursive:true});
+  fs.writeFileSync(path.join(legacyHome,patch),original);
+  await migrateLegacySettings({legacyHome,settingsHome});
+  let attempts=0;
+  const settings=workbenchSettings({settingsHome,startHost:async()=>{attempts++;throw Error('SYN startup interrupted');}});
+  try {
+    for (let i=1;i<=2;i++) {
+      await assert.rejects(settings.request('read',null,()=>true), /SYN startup interrupted/);
+      assert.equal(attempts,i);
+      assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),original);
+      assert.equal(fs.readFileSync(path.join(legacyHome,patch),'utf8'),original);
+      assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
+    }
+  } finally { await settings.dispose(); }
+});
+
+test('a failed migration cannot mark an old profile as a new installation', async t => {
+  const { migrateLegacySettings, MIGRATION_MARKER } = await load();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-migration-retry-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const legacyHome=path.join(root,'prior'), settingsHome=path.join(root,'current');
+  const patch = path.join('dsh','profiles','web','cordis.patch.yml');
+  fs.mkdirSync(path.join(legacyHome,patch), {recursive:true});
+  await assert.rejects(migrateLegacySettings({legacyHome,settingsHome}));
+  assert.equal(fs.existsSync(path.join(settingsHome,MIGRATION_MARKER)),false);
+  assert.equal(fs.existsSync(path.join(settingsHome,'dsh','profiles','web')),false);
+  fs.rmdirSync(path.join(legacyHome,patch));
+  fs.writeFileSync(path.join(legacyHome,patch),'permission: workspace-write\n');
+  assert.equal(await migrateLegacySettings({legacyHome,settingsHome}),'carried over');
+  assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),'permission: workspace-write\n');
+  assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
+});

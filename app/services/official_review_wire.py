@@ -4,9 +4,12 @@ from dataclasses import dataclass, field
 import json
 import re
 
-from .desktop_model_trial import _RECHECK, _SEED, _THINKING_OFF, _json
+from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 
+# One absolute budget per decision, including the first answers and all MCP turns.
+THINKING_SECONDS = 300
+DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
 PATHS = {CHAT: "/v1/chat/completions", RESPONSES: "/v1/responses"}
@@ -270,7 +273,8 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
     return expected if payload == expected else None
 
 
-def forwarded_request(approved, protocol, prompt, schema=None):
+def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
+                      direction_choice=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -280,14 +284,68 @@ def forwarded_request(approved, protocol, prompt, schema=None):
     slot = "messages" if is_chat else "input"
     opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
     body = {**approved, slot: [opening, *approved[slot][1:]]}
-    if body.keys() & FIXED_FIELDS.keys() or "json_schema" in body:
+    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls", "repeat_penalty"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
+    if is_chat and body.get("tools"):
+        # The gate binds exactly one call and its evidence to each turn.
+        # Ask llama-server for that shape, and still reject parallel replies.
+        body["parallel_tool_calls"] = False
+        added.append("parallel_tool_calls")
+    if answer_budget is not None:
+        # Keep the same local context allowance as the thinking experiment.
+        # Do not send a reasoning budget in non-thinking mode.
+        if (not is_chat or thinking_budget is not None or type(answer_budget) is not int
+                or answer_budget < max(_PREDICT, body["max_tokens"])):
+            raise ValueError("Invalid local answer budget")
+        body["max_tokens"] = answer_budget
+    if thinking_budget is not None:
+        # The pinned host always requests 256. Validate that native envelope
+        # unchanged; only the gate may spend the remaining local context.
+        if not is_chat or type(thinking_budget) is not int or thinking_budget < max(_PREDICT, body["max_tokens"]):
+            raise ValueError("Invalid local review budget")
+        # b12548 counts thinking and the final answer against one maximum.
+        # Keep the complete original reply allowance even at the context limit.
+        body["reasoning_budget_tokens"] = thinking_budget - _PREDICT
+        added.append("reasoning_budget_tokens")
+        body["max_tokens"] = thinking_budget
+        body["chat_template_kwargs"] = {"enable_thinking": True}
     if schema is not None:
         body["json_schema"] = schema
         added.append("json_schema")
+    if direction_choice:
+        if not is_chat or not schema or body.get("tools") or thinking_budget is not None:
+            raise ValueError("Invalid blind direction review")
+        body["repeat_penalty"] = DIRECTION_REPEAT_PENALTY
+        added.append("repeat_penalty")
     return _json(body).encode(), added
+
+
+def without_reasoning(raw):
+    """Drop private Qwen deltas before the host sees them or builds another turn.
+
+    Keep every frame (including its model ID, tool fragments and finish reason)
+    for the ordinary complete-stream checks. Never turn reasoning into content.
+    """
+    frames = []
+    for line in raw.splitlines():
+        # llama-server sends an empty SSE comment while a long turn runs.
+        # It carries no response, tool argument, model identity or completion.
+        if not line.strip() or line == b":":
+            continue
+        if not line.startswith(b"data:"):
+            raise ValueError("Invalid chat stream")
+        data = line[5:].strip()
+        if data != b"[DONE]":
+            frame = decode(data)
+            for choice in frame["choices"]:
+                reasoning = choice["delta"].pop("reasoning_content", None)
+                if reasoning is not None and type(reasoning) is not str:
+                    raise ValueError("Invalid reasoning delta")
+            data = _json(frame).encode()
+        frames.append(b"data: " + data + b"\n\n")
+    return b"".join(frames)
 
 
 def _chat_terminal(raw):
@@ -297,7 +355,9 @@ def _chat_terminal(raw):
     # recheck model, and at least one frame must name it.
     done = named = False
     for line in raw.splitlines():
-        if not line.strip():
+        # llama-server sends an empty SSE comment while a long turn runs.
+        # It carries no response, tool argument, model identity or completion.
+        if not line.strip() or line == b":":
             continue
         if done or not line.startswith(b"data:"):
             raise ValueError("Invalid chat stream")

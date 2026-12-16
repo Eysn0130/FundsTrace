@@ -29,13 +29,19 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
     cid = make_case("Synthetic unordered context")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-NO-PROOF")]
+    for row in ordinary:
+        row["交易流水号"] = "SYN-SHARED-001"
     observations = imported(client, cid, ordinary)
+    from test_mirror_pending_groups import confirm_local_pair
+    for anchor in observations:
+        assert read_context(client, cid, anchor["id"])["funds"]["count"] == {"lower": 0, "upper": 2}
+    confirm_local_pair(client, cid, [r["id"] for r in observations])
     for anchor in observations:
         result = read_context(client, cid, anchor["id"])
         assert len({row["context_group"] for row in result["rows"]}) == 2
         assert {row["context_relation"] for row in result["rows"]} == {"anchor", "same_time"}
         assert all(row["event_id"] is None for row in result["rows"])
-        # Both own ledgers' records of one transfer fold (ticket P0-1): no
+        # The user linked the records of one transfer. No
         # event is claimed, the rows stay separate, the transfer counts once.
         assert result["funds"]["count"] == {"lower": 0, "upper": 1}
 

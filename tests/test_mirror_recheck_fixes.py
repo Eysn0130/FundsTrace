@@ -8,7 +8,8 @@ issuer's truth.
    Q2 ("订单号 PAY0002") in SYN-B's own ledger. The truth is two transfers,
    P1-Q1 and P2-Q2: P2-Q1 name two orders of one shape. Swapping only the two
    rows of the receipt file must neither change the count (2 笔 200.00) nor
-   the pairing, booked in the same second or 90 seconds apart.
+   the pairing, booked in the same second or 90 seconds apart. The
+   excerpts count separately until both books close around the payments.
 2. A pair the 120-second rule folded can be answered "two transfers" by the
    user, taken back with "same", and travels in the case package.
 3. A verdict exported while its two records read as transfers between an
@@ -24,11 +25,12 @@ import itertools
 
 import pytest
 
+from mirror_order_evidence import bank_bookends, clearing_register
 from test_cross_source_support import register
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import listing
-from test_mirror_free_text_orders import book
+from test_mirror_free_text_orders import book, plain_bookends
 from package_formats import layered
 
 _names = itertools.count()
@@ -60,6 +62,15 @@ def pairing(client, cid, label):
             for item in items.values() if item["mirror_role"] == "kept"}
 
 
+def assert_open_window(client, cid, count):
+    value = track_all(client, cid)
+    assert edges(value) == [(count, f"{100 * count}.00")]
+    [pending] = value["mirror_pending"]
+    items = listing(client, cid)["items"]
+    assert len(items) == count and set(pending["member_ids"]) == {item["id"] for item in items}
+    assert all(item["mirror_peer_id"] is None for item in items)
+
+
 # 1. Receipt row order -------------------------------------------------------
 
 PAYMENTS = [("P1", "采购货款", "900.00"), ("P2", "订单号 PAY0002", "800.00")]
@@ -75,13 +86,18 @@ def by_summary(payments, receipts):
     return lambda item: names[(side(item), item["summary"])]
 
 
-def plain_ledgers(client, make_case, receipts_at, swapped, payments=PAYMENTS, receipts=RECEIPTS):
-    """Plain own-ledger CSVs with local serials and balances."""
+def plain_ledgers(client, make_case, receipts_at, swapped, payments=PAYMENTS, receipts=RECEIPTS, *, numbered=True, scoped=False):
+    """Write each reference in the order of its own ledger, including a permutation of the receipts."""
     cid = make_case(f"Synthetic receipt order {next(_names)}")
-    paid = [("2026-01-02 10:00:00", "100.00", balance, summary, f"SYN-A-LOCAL-{name}") for name, summary, balance in payments]
-    got = [(f"2026-01-02 {receipts_at}", "100.00", balance, summary, f"SYN-B-LOCAL-{name}") for name, summary, balance in receipts]
-    register(client, cid, book("payer.csv", A, B, "借", paid))
-    register(client, cid, book("payee.csv", B, A, "贷", got[::-1] if swapped else got))
+    paid = [("2026-01-02 10:00:00", "100.00", balance, summary, f"SYN-XFER-{name[1:]}" if numbered else f"SYN-A-LOCAL-{name}") for name, summary, balance in payments]
+    got = [(f"2026-01-02 {receipts_at}", "100.00", balance, summary, f"SYN-XFER-{name[1:]}" if numbered else f"SYN-B-LOCAL-{name}") for name, summary, balance in receipts]
+    a = book("payer.csv", A, B, "借", paid)
+    b = book("payee.csv", B, A, "贷", got[::-1] if swapped else got)
+    if scoped:
+        register(client, cid, clearing_register((a, [1, 2]), (b, [2, 1] if swapped else [1, 2])))
+    else:
+        register(client, cid, a)
+        register(client, cid, b)
     return cid, by_summary(payments, receipts)
 
 
@@ -92,7 +108,7 @@ def posting_tables(client, make_case, receipts_at, swapped):
     def rows(own, records, clock):
         result = []
         for order, (name, summary, balance) in enumerate(records, 1):
-            row = transaction(own, **{"交易流水号": f"{own}-LOCAL-{name}", "交易时间": f"2026-01-02 {clock}",
+            row = transaction(own, **{"交易流水号": f"SYN-XFER-{name[1:]}", "交易时间": f"2026-01-02 {clock}",
                                       "本笔交易后账面余额": balance, "记账顺序号": str(order), "摘要": summary})
             result.append({key: value for key, value in row.items() if key not in REFERENCE_HEADERS})
         return result
@@ -108,10 +124,39 @@ def posting_tables(client, make_case, receipts_at, swapped):
 @pytest.mark.parametrize("build", [plain_ledgers, posting_tables], ids=["plain-ledger", "posting-order-table"])
 def test_swapping_two_receipt_rows_changes_neither_count_nor_pairing(client, make_case, build, receipts_at, swapped):
     cid, label = build(client, make_case, receipts_at, swapped)
-    value = track_all(client, cid)
+    assert_open_window(client, cid, 4)
+    # P2 and Q1 state different orders. Once the ledgers are complete
+    # that one excluded edge suffices: P2 must be Q2, leaving P1 for Q1.
+    if build is posting_tables:
+        bank_bookends(client, cid, "SYN-A", "SYN-B", "2026-01-02", (1000, 1000), (799, 1201))
+    else:
+        plain_bookends(client, cid, (1000, 1000), (799, 1201))
+    value = graph(client, cid)
     assert edges(value) == [(2, "200.00")]
     assert value["mirror_pending"] == []
     assert pairing(client, cid, label) == TRUTH
+
+
+@pytest.mark.parametrize("first_receipt,second_payment,unique", [
+    ("订单号 PAY0001", "订单号 PAY0002", True),
+    ("本次付款指令编号：甲/一", "本次付款指令编号：乙/一", True),
+    ("订单号 PAY0001", "", False),
+    ("订单号 BANK-901", "订单号 BANK-902", False),
+    ("本次付款指令：状态已受理", "本次付款指令：状态已完成", False),
+])
+def test_only_independent_conflicts_on_a_competing_edge_rule_out_a_swap(first_receipt, second_payment, unique):
+    from datetime import datetime
+    from app import mirror_pairs
+
+    def row(index, serial, note=""):
+        return {"id": index, "payer_account": A, "payee_account": B, "trade_no": serial, "summary": note}
+
+    pairs = [(row(0, "BANK-901"), row(1, "BANK-901", first_receipt)),
+             (row(2, "BANK-902", second_payment), row(3, "BANK-902"))]
+    reach = {i: (datetime(2041, 3, 2, 10),) * 2 for i in range(6)}
+    assert mirror_pairs._only_matching(pairs, reach) is unique
+    # A third unlabelled receipt keeps an alternate assignment open.
+    assert not mirror_pairs._only_matching(pairs + [(row(4, ""), row(5, ""))], reach)
 
 
 def distinct_orders(balances):
@@ -124,11 +169,13 @@ def distinct_orders(balances):
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
-def test_a_shared_order_number_outranks_the_posting_order(client, make_case, swapped):
+def test_scoped_references_identify_the_pairs_despite_the_posting_order(client, make_case, swapped):
     # Q2's balance shows it was booked before Q1; only P2 and Q2 name the same order.
     payments = [("P1", "采购货款", "900.00"), ("P2", "订单号 PAY0002", "800.00")]
     receipts = [("Q1", "转账", "1200.00"), ("Q2", "订单号 PAY0002", "1100.00")]
-    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
+    cid, _ = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
+    assert_open_window(client, cid, 4)
+    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts, scoped=True)
     value = track_all(client, cid)
     assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
     assert pairing(client, cid, label) == TRUTH
@@ -137,11 +184,12 @@ def test_a_shared_order_number_outranks_the_posting_order(client, make_case, swa
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
 @pytest.mark.parametrize("receipts_at", ["10:00:00", "10:01:30"], ids=["same-second", "90-seconds"])
 def test_balances_that_chain_give_each_ledger_its_posting_order(client, make_case, receipts_at, swapped):
+    # v20: the four coded notes differ pair by pair, so no pairing is proven (text gate), whatever the
+    # balances say of each ledger's posting order: four records wait with a dot.
     payments, receipts = distinct_orders(["900.00", "800.00", "1100.00", "1200.00"])
     cid, label = plain_ledgers(client, make_case, receipts_at, swapped, payments, receipts)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
-    assert pairing(client, cid, label) == TRUTH
+    assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
@@ -150,12 +198,12 @@ def test_numbers_only_one_side_writes_never_tell_records_apart(client, make_case
     # number of a shape the other side never writes: like a number on one
     # side only (v6), it says nothing about which receipt books which
     # payment, so the four records fold as two interchangeable pairs (review
-    # of 143a228, item 4; 143a228 left them to the user).
+    # of 143a228, item 4; 143a228 left them to the user). v20: the coded
+    # notes differ, so no pair is proven (text gate): four records wait.
     payments, receipts = distinct_orders(["900.00", "500.00", "1100.00", "1600.00"])
     cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
-    assert len(pairing(client, cid, label)) == 2
+    assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
 
 # Review of 143a228, item 3: when the sides differ in size and clocks and
@@ -184,14 +232,16 @@ def test_a_receipt_halfway_between_two_payments_is_left_to_the_user(client, make
     # and either could be the payment's: left to the user.
     (("600.00", "700.00"), [(3, "300.00")]),
     # Balances that do not chain leave the two receipts alike in every
-    # respect the rules read: whichever one is folded, the facts are the same.
-    (("600.00", "900.00"), [(2, "200.00")]),
+    # respect the rules read, yet one ledger holds one record more than the
+    # other in the window: the least gap is no evidence of which receipt has
+    # no counterpart (P0-M, v19), so it is left to the user too.
+    (("600.00", "900.00"), [(3, "300.00")]),
 ], ids=["posting-order-known", "interchangeable"])
 def test_two_receipts_in_one_second_for_one_payment(client, make_case, balances, expected):
     cid, value = two_payments_one_receipt(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "转账")],
                                           [("2026-01-02 10:00:30", "100.00", balance, "转账") for balance in balances])
     assert edges(value) == expected
-    assert len(value["mirror_pending"]) == (expected == [(3, "300.00")])
+    assert len(value["mirror_pending"]) == 1
 
 
 def test_a_date_only_payment_against_two_receipts_that_day_is_left_to_the_user(client, make_case):
@@ -211,14 +261,15 @@ def test_a_date_only_payment_against_two_receipts_that_day_is_left_to_the_user(c
     assert (len(group["payer_ids"]), len(group["payee_ids"])) == (1, 2)
 
 
-def test_interchangeable_records_still_fold_without_a_posting_order(client, make_case):
+def test_interchangeable_records_without_a_posting_order_or_shared_number_wait(client, make_case):
     # Two equal payments in one second without order numbers, received in one
-    # second: whichever payment a receipt is paired with, the facts are the same.
+    # second: either could be the counterpart. The rows do not prove a pairing.
     payments = [("P1", "转账", "900.00"), ("P2", "转账", "500.00")]
     receipts = [("Q1", "转账", "1100.00"), ("Q2", "转账", "1600.00")]
-    cid, _ = plain_ledgers(client, make_case, "10:00:30", True, payments, receipts)
+    cid, _ = plain_ledgers(client, make_case, "10:00:30", True, payments, receipts, numbered=False)
     value = track_all(client, cid)
-    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
+    assert edges(value) == [(4, "400.00")] and len(value["mirror_pending"]) == 1
+    assert pairing(client, cid, lambda item: item["id"]) == set()
 
 
 # 2. A pair the rule folded can be told apart by the user ---------------------
@@ -229,11 +280,16 @@ def modal_groups(client, cid, anchor):
     return response.json()["mirror_groups"]
 
 
-def rule_pair_case(client, make_case):
-    """One CNY 100.00 transfer, booked 30 seconds apart: the 120-second rule folds it."""
+def rule_pair_case(client, make_case, *, scoped=True):
+    """One CNY 100.00 transfer, booked 30 seconds apart, with or without a clearing reference."""
     cid = make_case(f"Synthetic rule pair {next(_names)}")
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账")]))
+    a = book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1")])
+    b = book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1")])
+    if not scoped:
+        register(client, cid, a)
+        register(client, cid, b)
+        return cid
+    register(client, cid, clearing_register((a, [1]), (b, [1])))
     value = track_all(client, cid)
     assert edges(value) == [(1, "100.00")] and value["mirror_pending"] == []
     roles = {item["mirror_role"]: item["id"] for item in listing(client, cid)["items"]}
@@ -242,6 +298,7 @@ def rule_pair_case(client, make_case):
 
 def test_the_user_can_split_a_pair_the_rule_folded_and_take_it_back(client, make_case, database):
     from test_mirror_pending_groups import decide
+    assert_open_window(client, rule_pair_case(client, make_case, scoped=False), 2)
     cid, kept, folded = rule_pair_case(client, make_case)
     # The modal shows the rule's answer for the anchor's pair.
     [group] = modal_groups(client, cid, kept)
@@ -264,15 +321,29 @@ def test_the_user_can_split_a_pair_the_rule_folded_and_take_it_back(client, make
         "select verdict from mirror_decisions where case_id=? order by seq", [cid])] == ["separate", "same"]
 
 
-def test_a_split_rule_pair_travels_in_the_case_package(client, make_case):
+@pytest.mark.parametrize("scoped,layer", [(False, 8), (True, 9)], ids=["closed-ledgers", "clearing-cells"])
+def test_a_split_rule_pair_travels_in_the_case_package(client, make_case, scoped, layer):
     from test_mirror_pending_groups import decide, export_import, package_meta
-    cid, kept, _ = rule_pair_case(client, make_case)
+    if scoped:
+        # The clearing register also contributes portable number cells.
+        cid, kept, _ = rule_pair_case(client, make_case)
+    else:
+        # Keep the original two files and the mirror-only package layer.
+        cid = rule_pair_case(client, make_case, scoped=False)
+        assert_open_window(client, cid, 2)
+        plain_bookends(client, cid, (1000, 500), (899, 601))
+        assert edges(graph(client, cid)) == [(1, "100.00")]
+        [kept] = [item["id"] for item in listing(client, cid)["items"] if item["mirror_role"] == "kept"]
     [group] = modal_groups(client, cid, kept)
+    assert (group["verdict"], group["facts"]["rule"]) == ("same", "120s")
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert layered(meta) == 8 and "mirror_decisions.parquet" in names
-    assert edges(track_all(client, restored)) == [(2, "200.00")]
+    assert layered(meta) == layer and "mirror_decisions.parquet" in names
+    assert edges(graph(client, restored)) == [(2, "200.00")]
+    assert graph(client, restored)["mirror_pending"] == []
+    assert edges(track_all(client, restored)) == ([(2, "200.00")] if scoped
+                                                 else [(2, "2.00"), (2, "2.00"), (2, "200.00")])
 
 
 def test_a_rule_pair_can_also_be_named_as_a_pair(client, make_case):
@@ -445,7 +516,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     from app import analysis_snapshot, mirror_pairs
     from test_mirror_pending_groups import decide
     # Under ledger-mirror-pairs-v7 the swapped receipts folded P1 with Q2 and left P2 and Q1 apart: 3 笔 300.00.
-    cid, label = plain_ledgers(client, make_case, "10:00:00", True)
+    cid, label = plain_ledgers(client, make_case, "10:00:00", True, scoped=True)
     assert edges(track_all(client, cid)) == [(2, "200.00")]
     ids = {label(item): int(item["id"]) for item in listing(client, cid)["items"]}
     database.x("delete from mirror_pairs where case_id=?", [cid])
@@ -465,34 +536,38 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert analysis_snapshot.revision(cid) != before
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
-        "ledger-mirror-pairs-v18"}
+        "ledger-mirror-pairs-v29"}
 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --
 
-def test_a_two_transfers_verdict_the_rule_works_around_can_still_be_seen_and_changed(client, make_case):
+def test_a_two_transfers_verdict_leaves_its_window_to_the_user(client, make_case):
     from test_mirror_pending_groups import decide
+    original = make_case("Synthetic verdict without clearing evidence")
     cid = make_case("Synthetic verdict beside a new rule pair")
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账"),
-                                                          ("2026-01-02 10:01:00", "100.00", "700.00", "转账")]))
-    track_all(client, cid)
-    times = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}
-    p, q1, q2 = times["10:00:00"], times["10:00:30"], times["10:01:00"]
+    books = [book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账", "SYN-XFER-1"),
+                                           ("2026-01-02 10:00:40", "100.00", "800.00", "转账", "SYN-XFER-2")]),
+             book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账", "SYN-XFER-1"),
+                                           ("2026-01-02 10:01:00", "100.00", "700.00", "转账", "SYN-XFER-2")])]
+    for member in books:
+        register(client, original, member)
+    assert_open_window(client, original, 4)
+    register(client, cid, clearing_register((books[0], [1, 2]), (books[1], [1, 2])))
+    assert edges(track_all(client, cid)) == [(2, "200.00")]
+    times = {(item["raw_self_account"], item["trade_time"][-8:]): item["id"] for item in listing(client, cid)["items"]}
+    p, p2 = times[(A, "10:00:00")], times[(A, "10:00:40")]
+    q1, q2 = times[(B, "10:00:30")], times[(B, "10:01:00")]
     [rule] = modal_groups(client, cid, p)
     assert set(rule["member_ids"]) == {p, q1} and rule["facts"]["rule"] == "120s"
     assert decide(client, cid, rule, "separate").status_code == 200
-    # The rule now folds P with Q2; the user's answer about P and Q1 is still listed.
-    listed = {frozenset(group["member_ids"]): group for group in modal_groups(client, cid, p)}
-    assert set(listed) == {frozenset((p, q1)), frozenset((p, q2))}
-    assert listed[frozenset((p, q2))]["verdict"] == "same" and listed[frozenset((p, q2))]["facts"]["rule"] == "120s"
-    told = listed[frozenset((p, q1))]
-    assert told["verdict"] == "separate" and "rule" not in told["facts"]
-    # Changed back from that listing: P and Q1 are one transfer again.
-    assert decide(client, cid, told, "same").status_code == 200
+    # Through v19 the rule then folded P1 with Q2 and P2 with Q1 around the answer. From v20 a window
+    # holding a pair the user told apart has no proof of any other pairing: all four wait in one group,
+    # and nothing is folded against the user's answer.
+    [group] = modal_groups(client, cid, p)
+    assert set(group["member_ids"]) == {p, p2, q1, q2} and group.get("verdict") is None
     roles = {item["id"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {p: "kept", q1: "folded", q2: None}
-    assert edges(graph(client, cid)) == [(2, "200.00")]
+    assert set(roles.values()) == {None}
+    assert edges(graph(client, cid)) == [(4, "400.00")]
 
 
 # Review of 143a228, performance: work grows with records, not their pairs --
@@ -535,8 +610,10 @@ def test_an_oversized_group_naming_orders_is_not_compared_pair_by_pair(client, m
     # that differ, left to the user as for 3 payments and 2 receipts above
     # (ledger-mirror-pairs-v9; v8 folded 50 by time order past 64 records).
     (True, (200, 0, 1)),
-    # Equal balances give no order: the payments are alike, so any 50 fold.
-    (False, (150, 50, 0)),
+    # Equal balances give no order, yet the ledgers hold 150 and 50 records of
+    # the window: which 100 payments have no counterpart is no rule's to say
+    # (P0-M, v19), so it waits as one oversized group too.
+    (False, (200, 0, 1)),
 ], ids=["posting-order-known", "interchangeable"])
 def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case, database, monkeypatch, chained, expected):
     from app import mirror_pairs
@@ -602,15 +679,16 @@ def test_two_uncrossed_pairings_leaving_different_payments_are_left_to_the_user(
 
 
 @pytest.mark.parametrize("receipts_first", [False, True], ids=["payments-first", "receipts-first"])
-def test_the_one_uncrossed_optimal_pairing_is_folded(client, make_case, receipts_first):
+def test_two_payments_against_three_receipts_wait_whatever_pairing_crosses_nothing(client, make_case, receipts_first):
     # P1 names an order Q1 contradicts. P1-Q2 with P2-Q1 and P1-Q2 with P2-Q3
-    # tie on seconds; only the second crosses no posting order: 3 笔 300.00.
+    # tie on seconds; only the second crosses no posting order: 3 笔 300.00
+    # through v18. Two payments against three receipts in one window: from
+    # v19 (P0-M) the rule folds none of them, all five wait with a dot; the
+    # exact comparison of settle stays covered by test_mirror_settle_exhaustive.
     payments = [("2026-01-02 10:00:00", "100.00", "900.00", "订单号 PAY0001"), ("2026-01-02 10:00:20", "100.00", "800.00", "转账")]
     receipts = [("2026-01-02 10:00:10", "100.00", "600.00", "订单号 PAY0009"), ("2026-01-02 10:00:20", "100.00", "700.00", "转账"),
                 ("2026-01-02 10:00:30", "100.00", "800.00", "转账")]
     cid, value = ordered_case(client, make_case, payments, receipts, receipts_first)
-    assert edges(value) == [(3, "300.00")] and value["mirror_pending"] == []
-    clock = lambda item: (item["self_account"] == item["payer_account"], item["trade_time"][-8:])
-    items = {item["id"]: item for item in listing(client, cid)["items"]}
-    folded = {frozenset((clock(item), clock(items[item["mirror_peer_id"]]))) for item in items.values() if item["mirror_role"] == "kept"}
-    assert folded == {frozenset(((True, "10:00:00"), (False, "10:00:20"))), frozenset(((True, "10:00:20"), (False, "10:00:30")))}
+    assert edges(value) == [(5, "500.00")]
+    [group] = value["mirror_pending"]
+    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (2, 3)

@@ -10,7 +10,7 @@ from app.services.decisions import gates
 from app.services.desktop_model_trial import Choice, ProviderError
 
 
-ENDPOINTS = {"d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-4b": ("127.0.0.1", 49003)}
+ENDPOINTS = {"d1-2b": ("127.0.0.1", 49001), "d3-nano": ("127.0.0.1", 49002), "qwen35-9b": ("127.0.0.1", 49003)}
 OPTIONS = {"C3": "第3列", "C5": "第5列", "DEFER": "原件不足"}
 
 
@@ -36,6 +36,51 @@ def test_single_choice_returns_the_option_and_the_servers_confidence(monkeypatch
         "type": "choice", "instructions": "哪一列是本方账号？", "criteria": OPTIONS}}}
 
 
+@pytest.mark.parametrize("stop", ["revoked", "deadline"])
+def test_card_first_answer_rechecks_grant_and_time_before_sending(monkeypatch, stop):
+    from app.services.decisions import card_queue
+    from test_decisions_runtime import serve
+
+    seen, answers, connected, verified = [], {}, [], []
+    server = serve(answers, seen)
+    answers[server.server_port] = ("C5", .9)
+    provider = trial._LoopbackProvider(dict.fromkeys(gates.FIRST, ("127.0.0.1", server.server_port)))
+
+    class Connected(trial.HTTPConnection):
+        def connect(self):
+            super().connect()
+            connected.append(self)
+
+    def active():
+        if connected:
+            if stop == "revoked":
+                return False
+            provider.deadline = 0  # Time spent checking the card consumes this same lease.
+        return True
+
+    def ask(check):
+        return card_queue._answer(provider, "SYN", "q", OPTIONS, "a" * 64, {}, {}, {}, check,
+                                  lambda code: verified.append(code) or "supported", (.75, None))
+
+    monkeypatch.setattr(trial, "HTTPConnection", Connected)
+    try:
+        if stop == "revoked":
+            assert ask(active) == "stale"
+        else:
+            with pytest.raises(ProviderError, match="model deadline reached"):
+                ask(active)
+        assert len(connected) == 1 and connected[0].sock is None and not seen and not verified
+        if stop == "revoked":
+            # A direct trial call on the same provider cannot inherit the cancelled question.
+            assert provider.single_choice("d1-2b", "SYN direct", "q", OPTIONS) == Choice("C5", .9)
+            assert ask(lambda: True).gate.passed
+            assert [body["state"] for _, _, body in seen] == ["SYN direct", "SYN", "SYN"]
+            assert verified == ["C5"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.mark.parametrize("confidence", [None, "0.9", True, math.nan, math.inf, -0.01, 1.01, [0.9]])
 def test_missing_or_malformed_confidence_is_none(monkeypatch, confidence):
     answer = {"choice": "C3"} if confidence is None else {"choice": "C3", "confidence": confidence}
@@ -55,7 +100,7 @@ def test_single_choice_rejects_an_answer_outside_the_question(monkeypatch, answe
         provider.single_choice("d1-2b", "m", "q", OPTIONS)
 
 
-@pytest.mark.parametrize("tag, options", [("qwen35-4b", OPTIONS), ("d1-2b", {}), ("d1-2b", {"C1": 1})])
+@pytest.mark.parametrize("tag, options", [("qwen35-9b", OPTIONS), ("d1-2b", {}), ("d1-2b", {"C1": 1})])
 def test_single_choice_is_a_first_answer_question_with_labelled_options(monkeypatch, tag, options):
     provider, sent = provider_answering(monkeypatch, {"choice": "C3", "confidence": 0.9})
     with pytest.raises(ValueError):
@@ -86,7 +131,7 @@ def test_gate_needs_agreement_and_both_confidences_over_the_callers_threshold(fi
 
 @pytest.mark.parametrize("first, threshold", [
     ({"d1-2b": Choice("C3", 0.9)}, 0.75),
-    ({"d1-2b": Choice("C3", 0.9), "qwen35-4b": Choice("C3", 0.9)}, 0.75),
+    ({"d1-2b": Choice("C3", 0.9), "qwen35-9b": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": Choice("C3", 0.9), "d3-lite": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": ("C3", 0.9), "d3-nano": Choice("C3", 0.9)}, 0.75),
     ({"d1-2b": Choice("C3", 0.9), "d3-nano": Choice("C3", 0.9)}, 0),

@@ -271,12 +271,10 @@ def test_tracing_state_is_a_declared_layer(client, make_case, database):
 
 def chain_case(client, make_case, name):
     """B and C are main accounts; after C's import A→B→C is on the default canvas."""
-    from test_proven_destinations import imported as own_imported
+    from test_proven_destinations import imported as own_imported, main_book
     cid = make_case(name)
-    own_imported(client, cid, statement(B, ("2026-05-05 09:00:00", A, "进", "100.00"),
-                                        ("2026-05-05 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
-    own_imported(client, cid, statement(C, ("2026-05-05 10:00:00", B, "进", "100.00"),
-                                        ("2026-05-05 11:00:00", D, "出", "30.00")), "c.csv", mark_own=True)
+    own_imported(client, cid, main_book(B, "2026-05-05"), "b.csv", mark_own=True)
+    own_imported(client, cid, main_book(C, "2026-05-05"), "c.csv", mark_own=True)
     return cid
 
 

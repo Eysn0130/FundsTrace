@@ -272,8 +272,8 @@ const countStart=source.indexOf('function fundsCount('),countEnd=source.indexOf(
 const context=vm.createContext({state:{edgeLabels:new Set(['money'])}});
 vm.runInContext(fs.readFileSync(root+'/static/money.js','utf8'),context);
 vm.runInContext(constants+'\n'+source.slice(countStart,countEnd)+'\n'+source.slice(start,end),context);
-assert.equal(context.edgeLabel(data.uncertain),'2笔·¥200.00');
-assert.equal(context.edgeLabel(data.known),'3笔·¥9.06');
+assert.equal(context.edgeLabel(data.uncertain),'¥200.00\n2笔');
+assert.equal(context.edgeLabel(data.known),'¥9.06\n3笔');
 """
             rendered = subprocess.run(["node", "-e", script, str(root)], input=json.dumps({"uncertain": graph["edges"][0],
                 "known": known_graph["edges"][0]}), text=True, capture_output=True)

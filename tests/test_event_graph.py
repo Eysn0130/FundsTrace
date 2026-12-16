@@ -86,10 +86,15 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     cid, other = make_case("Synthetic ordinary graph"), make_case("Synthetic unrelated graph")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-ORDINARY")]
+    for row in ordinary:
+        row["交易流水号"] = "SYN-SHARED-001"
     rows = imported(client, cid, ordinary)
     track(client, cid, rows)
     edge = graph(client, cid)["edges"][0]
-    # Ticket P0-1: the two own-ledger records fold into one unresolved transfer.
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    from test_mirror_pending_groups import confirm_local_pair
+    confirm_local_pair(client, cid, [r["id"] for r in rows])
+    edge = graph(client, cid)["edges"][0]
     assert edge["cnt"] == 1 and edge["total"] == '100.00' and "event_summary" not in edge
     assert edge["funds"]["count"] == {"lower": 0, "upper": 1} and edge["funds"]["folded_observation_count"] == 1
     assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "100.00"}]

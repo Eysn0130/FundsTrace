@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { startupTarget, assertLayout, assertWaitingObservation, assertHandoffObservation,
+const { startupFrames, startupTarget, assertLayout, assertWaitingObservation, assertHandoffObservation,
   assertNativeWindowBounds, expectedStartupBounds, assertNativeClientGeometry, frameSummary, VIEWPORTS, DEVICE_SCALES } = require('./installed-startup-journey.cjs');
 
 function layout(width = 1440, height = 880, dpr = 1) {
@@ -287,4 +287,23 @@ test('chromeless startup surface fills the full Win32 client with zero top chrom
   assert.throws(() => assertNativeClientGeometry(native,{width:944,height:581,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
   assert.throws(() => assertNativeClientGeometry(native,{width:944,height:500,dpr:1}),/STARTUP_NATIVE_CLIENT_CHROME/);
   assert.throws(() => assertNativeClientGeometry(native,{width:944,height:625,dpr:1},26),/STARTUP_NATIVE_CLIENT_CHROME_CHANGED/);
+});
+
+
+test('the installed overlay streams its own measured frames through disposal without replaying the waiting history', () => {
+  const stream = startupFrames('overlay');
+  const value = handoff();
+  const frames = value.samples.filter(item => item.phase !== 'waiting');
+  value.samples = value.samples.filter(item => item.phase === 'waiting');
+  const send = (sessionId, sequence, frame, errors = 0) => stream.receive({
+    sessionId, method:'Runtime.bindingCalled', params:{ name:'__fundsTraceStartupFrame',
+      payload:JSON.stringify({ sequence, frame, resourceErrors:0, scriptErrors:errors, cspViolations:0 }) },
+  });
+  send('business', 1, frames[0], 1);
+  frames.forEach((frame, index) => send('overlay', index + 1, frame));
+  stream.append(value);
+  assert.equal(assertHandoffObservation(value, { targetGone:true }).lastObservedOpacity, frames.at(-1).exitOpacity);
+  assert.throws(() => assertHandoffObservation(value, { targetGone:false }), /TARGET_NOT_DISPOSED/);
+  send('overlay', frames.length + 2, frames.at(-1));
+  assert.throws(() => stream.append(value), /FRAME_STREAM_INVALID/);
 });

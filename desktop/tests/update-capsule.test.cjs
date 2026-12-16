@@ -116,3 +116,22 @@ test('feedback readiness replays the latest update state without duplicate progr
   assert.equal(h.feedback.length, 1);
   h.view.disconnectedCallback(); assert.equal(h.listeners.has('funds:feedback-ready'), false);
 });
+
+test('confirmation disables restart on the capsule and retires the old task action until later settles', async () => {
+  const h = fixture(); await flush();
+  const ready = { ...h.available, phase: 'ready', percent: 100 };
+  h.emit(ready);
+  const previous = h.feedback.at(-1).actions[0];
+  h.emit({ ...ready, phase: 'confirming' });
+  assert.equal(h.view.hidden, false);
+  assert.equal(h.button.disabled, true);
+  assert.equal(h.status.textContent, '确认更新中');
+  assert.equal(h.feedback.at(-1).status, 'running');
+  assert.equal(h.feedback.at(-1).actions.length, 0);
+  h.button.click(); await previous.run();
+  assert.deepEqual(h.calls, []);
+  h.emit(ready);
+  assert.equal(h.button.disabled, false);
+  h.button.click(); await flush();
+  assert.deepEqual(h.calls, ['install']);
+});

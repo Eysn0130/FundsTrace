@@ -31,7 +31,7 @@ async function codec(runtimeDir) {
 }
 
 /** Build FundsTrace's overlay (applied after upstream's bundles and the user's own layer) from --dump-default-config. */
-export async function createHarnessPolicy({runtimeDir, dump}) {
+export async function createHarnessPolicy({runtimeDir, dump, localProfile}) {
   const {parseEntryYaml, stringifyEntryYaml} = await codec(runtimeDir);
   const rows = parseEntryYaml(dump);
   if (fingerprint(rows) !== defaultFingerprint) throw Error('Unrecognized Harness web bundle composition');
@@ -44,6 +44,26 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
   ];
   const runtime = row('web-runtime');
   patches.push({id: runtime.id, name: runtime.name, config: {...runtime.config, openBrowser: false, printUrl: false}});
+  if (localProfile !== undefined) {
+    // The Web presets own isolated compactors. An override replaces the whole preset:
+    // only restate the pinned originals, never a customized plugin list or its settings.
+    const active = new Map(parseEntryYaml(localProfile).map(entry => [entry.id, entry]));
+    for (const preset of rows.filter(entry => entry.name === '@deepseek-ai/dsh-agent-preset')) {
+      if (!isDeepStrictEqual(active.get(preset.id)?.config, preset.config)) continue;
+      const group = preset.config.plugins.find(entry => entry.id === 'compaction');
+      const compactor = group.config.find(entry => entry.id === 'compaction-basic');
+      // Keep 4K each for the adapter's margin, a summary, and differences between its
+      // prompt estimate and the Harness meter (3.5 versus 4 characters per token).
+      const budget = {provider: localProvider, headroomTokens: 12288, maxTokens: 4096,
+        ...(preset.id === 'preset-ptc' ? {retainTokens: 2048} : {})};
+      compactor.config = {modelPolicies: [
+        {...budget, model: 'qwen35-9b'},
+        // The last answering model normally summarizes its own history. 4B is no longer registered.
+        {...budget, model: 'qwen35-4b', summarizationProvider: localProvider, summarizationModel: 'qwen35-9b'},
+      ]};
+      patches.push(preset);
+    }
+  }
   return stringifyEntryYaml(patches).trimEnd() + '\n' + AUTO_REVIEW;
 }
 

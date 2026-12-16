@@ -190,7 +190,10 @@ def test_changed_existing_identity_or_cancellation_effect_uses_full_fallback(cli
     assert events.summary(cid)["confirmed_events"] == 1
     if change == "effective":
         assert events.summary(cid)["excluded_reference_entries"] == 1
-        assert events.summary(cid)["unknown_entries"] >= 0
+        assert events.summary(cid)["observed_entries"] == 3
+        assert events.summary(cid)["confirmed_entries"] == 2
+        assert events.summary(cid)["conflict_entries"] == 1
+        assert events.summary(cid)["unknown_entries"] == 0
     assert_full_equal(database, cid)
 
 

@@ -1,4 +1,7 @@
-"""Import 2+1: which staged column uses the product adopts without asking the user.
+"""Column agreement gates, historical v1 receipts and the account/name veto.
+
+The current column-oriented queue never issues a three-vote admission.
+Its evidence and wording cannot inherit a historical qualification.
 
 The maintainer's decision of 2026-12-10: where the two first models agree above
 the gate and the review model, asked the same question without their answers,
@@ -15,13 +18,22 @@ the field (`shape_refusal`) and where the user withdrew the same column under
 the same heading row before (`import_column_rejections`).
 """
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import re
+import unicodedata
 
 from ... import db, table_import
 
 
 AGREED = "model_agreed"
 PROOF_KIND = "three_vote_agreement"
+SUMMARY_KIND = "summary_column_agreement"
+SUMMARY_VERSION = "summary-column-v3"
+# Independent held-out results for the exact v3 question, proof and runtime.
+# No measurement means suggestions only. Neither AUTO_FIELDS nor a review vote
+# can open this path.
+SUMMARY_MEASUREMENT: dict | None = None
 # field -> the held-out measurement that opened it: {"set", "questions", "wrong",
 # "material"}. "material" is the material version it was measured with: a
 # change of material (and so of question) closes the field until measured
@@ -34,8 +46,55 @@ AUTO_FIELDS: dict[str, dict] = {}
 
 # One wrong column here makes the whole source wrong (every row's side, or its
 # owner): these open only on a program proof, never on three votes
-# (coordinator, 2026-12-10).
-NEVER_BY_VOTES = frozenset({"direction", "self_account"})
+# (coordinator, 2026-12-10). Account and name answers are a prefill for the
+# user only, never adopted by votes: on 408 real-original questions the review
+# could not tell own from counterparty by the data (coordinator, 2026-12-11).
+NEVER_BY_VOTES = frozenset({"direction", "self_account", "counter_account", "self_name", "counter_name"})
+
+
+def summary_gate(runtime_revision):
+    """Return the gate receipt only for the independently measured runtime."""
+    from . import import_columns
+    entry = SUMMARY_MEASUREMENT
+    if (not isinstance(entry, dict) or not isinstance(entry.get("set"), str) or not entry["set"].strip()
+            or type(entry.get("questions")) is not int or entry["questions"] <= 0
+            or type(entry.get("wrong")) is not int or entry["wrong"] != 0
+            or entry.get("material") != import_columns.COLUMN_VERSION
+            or entry.get("proof_version") != SUMMARY_VERSION
+            or entry.get("threshold") != str(import_columns.THRESHOLD)
+            or not isinstance(runtime_revision, str) or not re.fullmatch(r"rt-[0-9a-f]{24}", runtime_revision)
+            or entry.get("runtime_revision") != runtime_revision):
+        return None
+    return {"threshold": entry["threshold"], "threshold_basis": "summary_column_holdout",
+            "material_version": entry["material"],
+            "measurement_sha256": sha256(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def summary_pair(staged):
+    """A prior pair still needs a live measurement to act without the user."""
+    from . import gates, import_columns
+    gate = staged.get("gate")
+    proof, first = staged.get("proof"), staged.get("first")
+    return (isinstance(gate, dict) and gate.get("material_version") == import_columns.COLUMN_VERSION
+            and gate.get("threshold_basis") == "summary_column_holdout"
+            and gate.get("threshold") == str(import_columns.THRESHOLD)
+            and isinstance(gate.get("measurement_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", gate["measurement_sha256"]) and staged.get("field") == "summary"
+            and staged.get("kind") == "column_use_decision" and type(staged.get("version")) is int
+            and staged["version"] == 1 and staged.get("basis") == "model_header_choice"
+            and staged.get("admission") == "auto" and staged.get("review", False) is None
+            and isinstance(staged.get("agreement"), dict) and staged["agreement"].get("admitted") is True
+            and staged["agreement"].get("reason") is None
+            and isinstance(proof, dict) and proof.get("kind") == SUMMARY_KIND and proof.get("version") == SUMMARY_VERSION
+            and isinstance(first, list) and len(first) == len(gates.FIRST)
+            and all(isinstance(answer, dict) and answer.get("model") == model and answer.get("choice") == "summary"
+                    and answer.get("confidence_bucket") in ("0_75_0_90", "0_90_0_95", "ge_0_95")
+                    for model, answer in zip(gates.FIRST, first)))
+
+
+def summary_admitted(staged):
+    """Only the exact, currently qualified pair may stand without the user."""
+    return summary_pair(staged) and staged["gate"] == summary_gate(staged.get("runtime_revision"))
 
 
 def _opened(field):
@@ -84,6 +143,42 @@ def shape_refusal(field, heading, values):
     return None
 
 
+# The shape veto (coordinator, 2026-12-11, from the measurement line's 408
+# real-original questions with the answer heading hidden: the review alone
+# cannot tell own from counterparty accounts or names by their data). Before an
+# account or name answer is staged, the answer column's whole content must look
+# like the field; otherwise the answer is not offered at all. Thresholds as the
+# measurement line measured them; fewer than five written rows cannot be judged
+# and are not offered either. Cells are compared after NFKC and trimming, so
+# full-width and padded copies of one value count once. Direction keeps its own gate.
+SHAPED = frozenset({"self_account", "counter_account", "self_name", "counter_name"})
+SHAPE_ROWS = 5
+_DIGIT = re.compile(r"[0-9]")
+_DIGITS_ONLY = re.compile(r"[0-9]+")
+
+
+def field_shape(field, texts):
+    """Whether a column's written cells look like `field`: "fits", "misfits" or "too_few" (fewer than five)."""
+    cells = [unicodedata.normalize("NFKC", str(text)).strip() for text in texts if text is not None]
+    cells = [cell for cell in cells if cell]
+    if len(cells) < SHAPE_ROWS:
+        return "too_few"
+    written, distinct = len(cells), len(set(cells))
+    few = distinct <= max(3, written * 0.05)
+    many = distinct >= written * 0.30
+    if field in ("self_account", "counter_account"):
+        digits = sum(bool(_DIGITS_ONLY.fullmatch(cell)) for cell in cells)
+        fits = digits >= written * 0.95 and (few if field == "self_account" else many)
+    elif field in ("self_name", "counter_name"):
+        numbered = sum(bool(_DIGIT.search(cell)) for cell in cells)
+        fits = numbered <= written * 0.05 and (few if field == "self_name" else many)
+    elif field == "direction":
+        fits = few
+    else:
+        raise ValueError("no shape for this field")
+    return "fits" if fits else "misfits"
+
+
 def withdrawn(header_sha256, field, column):
     """Whether the user withdrew this column use under this heading row on this machine."""
     if not header_sha256:
@@ -116,11 +211,23 @@ def refusal(field, agreement, heading, values, header_sha256, column):
     return None
 
 
-def current(staged):
+def current(staged, *, ready=True):
     """The staged decision as it stands now: an agreed column the field's switch
     no longer opens, or that the user has since withdrawn under the same
     heading row, is a suggestion again. The original cannot change under one
     preview revision, so the shape check made at staging still holds."""
+    if staged.get("field") == "summary" and staged.get("admission") == "auto":
+        if not ready or not summary_admitted(staged):
+            reason = "field_not_measured"
+        elif withdrawn(staged.get("header_sha256"), "summary", staged["column"]):
+            reason = "withdrawn_before"
+        else:
+            return staged
+        from . import import_columns
+        return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required",
+                "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": "suggestion_only_unmeasured",
+                         "material_version": import_columns.COLUMN_VERSION},
+                "agreement": {"admitted": False, "reason": reason}}
     if staged.get("proof", {}).get("kind") != PROOF_KIND or staged.get("admission") != "auto":
         return staged
     if _opened(staged["field"]) and not withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):

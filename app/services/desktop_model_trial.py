@@ -1,5 +1,7 @@
 """Evidence assistance for an explicitly enabled local desktop trial."""
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
+from contextvars import ContextVar
 from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -19,7 +21,7 @@ from .cases import ServiceError
 
 
 _FIRST = ("d1-2b", "d3-nano")
-_RECHECK = "qwen35-4b"
+_RECHECK = "qwen35-9b"
 _MAX_BYTES = 128 * 1024
 _SECONDS = 60
 _CONTEXT = 8192
@@ -52,6 +54,31 @@ ModelEndpoints = dict[str, tuple[str, int]]
 
 class ProviderError(Exception):
     """A transport or reply failed without exposing source or response text."""
+
+
+class _RevokedFirst(Exception):
+    """The question was withdrawn before a first model received it."""
+
+
+# The same four-argument single_choice is also used by trials and stand-ins.
+# Scope the grant to this caller and provider, never to a shared connection.
+_first_grant = ContextVar("first_grant", default=None)
+
+
+def first_answers(provider, material, question, options, active):
+    """Ask both first models for one live question, or return None on revocation."""
+    token = _first_grant.set((provider, active))
+    try:
+        first = {}
+        for tag in _FIRST:
+            if active is not None and not active():
+                return None
+            first[tag] = provider.single_choice(tag, material, question, options)
+        return first if active is None or active() else None
+    except _RevokedFirst:
+        return None
+    finally:
+        _first_grant.reset(token)
 
 
 class Choice(NamedTuple):
@@ -494,7 +521,7 @@ class _LoopbackProvider:
             raise ProviderError("model deadline reached")
         return remaining
 
-    def _request(self, tag, route, payload):
+    def _request(self, tag, route, payload, *, sending=nullcontext):
         body = _json(payload).encode()
         if len(body) > _MAX_BYTES:
             raise ProviderError("model input too large")
@@ -508,11 +535,17 @@ class _LoopbackProvider:
             timer.daemon = True
             timer.start()
             try:
-                conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
-                with conn.getresponse() as response:
-                    if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
-                        raise ProviderError("model HTTP response rejected")
-                    data = response.read(_MAX_BYTES + 1)
+                # A review must still own its grant after lazy loading and connecting.
+                with sending(conn.sock):
+                    if route == "/v1/systemone" and (grant := _first_grant.get()) and grant[0] is self:
+                        if grant[1] is not None and not grant[1]():
+                            raise _RevokedFirst
+                        self._remaining()  # Checking the live source can itself take the rest of the lease.
+                    conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
+                    with conn.getresponse() as response:
+                        if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
+                            raise ProviderError("model HTTP response rejected")
+                        data = response.read(_MAX_BYTES + 1)
                 self._remaining()
             finally:
                 timer.cancel()

@@ -1,6 +1,8 @@
-"""Import 2+1: a column the three models named independently is adopted
-without the user, in a field opened for it, and can be withdrawn before the
-import. Synthetic originals and a stub runtime only."""
+"""Historical v1 three-vote receipts: read, confirm, reject and withdraw.
+
+The current queue must never create one. Only the fixture constructs an old
+admission on a synthetic original using the old question and review gate.
+"""
 import json
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 from app import db
 from app.services import import_column_decision, imports
 from app.services.decisions import gates, import_agreement, import_columns, import_queue, review
+from app.services.decisions.queue import Decision
 from app.services.desktop_model_trial import Choice
 from test_decisions_import_queue import DIRECTION, attempts, by_field, models, staged  # noqa: F401
 from test_automatic_table_import import preview
@@ -22,7 +25,8 @@ def reviewer(monkeypatch):
     """The review host, ready and answering `said["choice"]` (None: it cannot serve)."""
     said = {"choice": "C3", "asked": 0}
 
-    def choice(provider, text, question, options):
+    def choice(provider, text, question, options, *, active=None):
+        assert active()
         said["asked"] += 1
         if said["choice"] is None:
             raise review._Unserved()
@@ -41,8 +45,39 @@ def agreed(client, case, rule, content=OPEN_DIRECTION):
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, case, content)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["direction"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("suggested", None)
     [decision] = [item for item in staged(client, case, view).json()["decisions"] if item["field"] == "direction"]
+    # Even the synthetic legacy switch cannot open the product question.
+    assert decision["admission"] == "confirm_required" and decision["review"] is None
+    assert decision["gate"]["material_version"] == import_columns.COLUMN_VERSION
+    # Reconstruct the historical, field-oriented receipt in this fixture.
+    # All subsequent operations use the actual read, withdrawal and write APIs.
+    [(position, _, columns, scope, headings)] = [
+        ask for ask in import_queue.plan(case, view["import_id"], view)[0] if ask[1][2] == "C3"]
+    asked = import_columns.material("direction", columns)
+    first = {tag: Choice("C3", 0.9) for tag in gates.FIRST}
+    gate = gates.first_agreement(first, threshold=import_columns.THRESHOLD, abstain=("NONE",))
+    vote = review.with_review(None, Decision(gate, first, asked.counts, asked.sha256),
+                              asked.text, asked.question, asked.options, threshold=import_columns.THRESHOLD,
+                              abstain=("NONE",), agree=import_agreement.opened("direction"),
+                              active=lambda: import_queue._live(case, view["import_id"], scope["preview_revision"]))
+    unanimous = gates.unanimous(first, gate, vote.review, abstain=("NONE",))
+    reason = import_agreement.refusal("direction", (unanimous.passed, unanimous.reason), headings[3],
+                                      columns[2].values, decision["header_sha256"], 3)
+    historical = {
+        **decision, "admission": "confirm_required" if reason else "auto",
+        "agreement": {"admitted": not reason, "reason": reason},
+        "proof": {"kind": "none" if reason else "three_vote_agreement"},
+        "first": [{**item, "choice": "C3"} for item in decision["first"]],
+        "review": None if vote.review is None else {"model": review.RECHECK, "choice": vote.review},
+        "material_sha256": asked.sha256, "material_counts": {**asked.counts, "sampled_rows": scope["sample_rows"]},
+        "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": "bank_bill_template_split_holdout"}}
+    historical.pop("position")
+    historical.pop("status")
+    db.x("update import_column_decisions set position=?, decision_json=? where import_id=? and position=?",
+         [position.rsplit(":", 1)[0] + ":direction", json.dumps(historical), view["import_id"], position])
+    [decision] = [item for item in staged(client, case, view).raise_for_status().json()["decisions"]
+                  if item["field"] == "direction"]
     return view, decision
 
 
@@ -161,6 +196,37 @@ def test_combined_or_misshapen_columns_are_never_adopted_without_the_user():
     assert refusal("counter_account", "对端账号", ["6222000011112222", "SYN-B"]) is None
 
 
+def test_an_account_or_name_answer_must_have_the_shape_of_its_field_over_five_written_rows():
+    shape = import_agreement.field_shape
+    distinct = [f"62220000111{n:05d}" for n in range(20)]
+    one = ["6222000011112222"] * 20
+    names = [f"某{chr(0x4e00 + n)}" for n in range(20)]
+    # Five written rows at least; blanks do not count.
+    assert shape("counter_account", distinct[:4] + ["", None, "  "]) == "too_few"
+    assert shape("counter_account", distinct[:5]) == "fits"
+    # Own account: digits only (full-width too) and a few distinct values; counterparty: many.
+    assert shape("self_account", one) == "fits"
+    assert shape("self_account", ["６２２２０００"] * 20) == "fits"
+    assert shape("self_account", distinct) == "misfits"
+    assert shape("counter_account", one) == "misfits"
+    assert shape("counter_account", distinct) == "fits"
+    # 95% digits only: one mixed cell in twenty passes, two do not.
+    assert shape("counter_account", distinct[:19] + ["SYN-B"]) == "fits"
+    assert shape("counter_account", distinct[:18] + ["SYN-B", "张三"]) == "misfits"
+    # Names: at most 5% of rows carry a digit.
+    assert shape("self_name", ["甲公司"] * 20) == "fits"
+    assert shape("self_name", names) == "misfits"
+    assert shape("counter_name", names) == "fits"
+    assert shape("counter_name", names[:19] + ["6222000011112222"]) == "fits"
+    assert shape("counter_name", names[:18] + ["6222000011112222", "账户2"]) == "misfits"
+    assert shape("counter_name", ["甲公司"] * 20) == "misfits"
+    # Full-width and padded copies of one value are one value.
+    assert shape("self_account", ["111", "１１１", " 111", "111　", "222", "333"]) == "fits"
+    # Distinct at most max(3, 5%): three own accounts in a short column still fit.
+    assert shape("self_account", ["111", "222", "333", "111", "222"]) == "fits"
+    assert shape("self_account", ["111", "222", "333", "444", "111"]) == "misfits"
+
+
 def test_two_votes_of_three_never_make_a_column_unanimous():
     first = {"d1-2b": Choice("C3", 0.9), "d3-nano": Choice("C3", 0.95)}
     gate = gates.first_agreement(first, threshold=0.75, abstain=("NONE",))
@@ -192,16 +258,20 @@ def test_remapping_an_agreed_column_withdraws_it_for_the_same_heading_row(client
 
 
 def test_a_field_opens_only_with_a_clean_measurement_of_the_current_material(monkeypatch):
-    for entry in ({**MEASURED, "wrong": 1}, {**MEASURED, "questions": 0}, {**MEASURED, "material": "old"},
+    for entry in ({**MEASURED, "material": import_columns.COLUMN_VERSION},
+                  {**MEASURED, "wrong": 1}, {**MEASURED, "questions": 0}, {**MEASURED, "material": "old"},
                   {k: v for k, v in MEASURED.items() if k != "questions"}):
         monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {"direction": entry})
         assert not import_agreement.opened("direction") and import_agreement.switch() == "none"
     monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {field: MEASURED for field in (
         "self_card", "direction", "self_account", "counter_name")})
-    # A wrong direction or own account makes the whole source wrong: only a program proof opens them.
-    assert [import_agreement.opened(field) for field in ("self_card", "direction", "self_account", "counter_name")] == [
-        False, False, False, True]
-    assert import_agreement.switch() == "counter_name"
+    # A wrong direction or own account makes the whole source wrong, and account and
+    # name answers are only a prefill: only a program proof opens them.
+    assert not any(import_agreement.opened(field) for field in ("self_card", *import_columns.FIELDS))
+    assert import_agreement.switch() == "none"
+    monkeypatch.setattr(import_agreement, "NEVER_BY_VOTES", frozenset())
+    assert [import_agreement.opened(field) for field in ("self_card", "direction", "counter_name")] == [
+        False, True, True]
 
 
 def test_no_field_is_opened_in_this_build():

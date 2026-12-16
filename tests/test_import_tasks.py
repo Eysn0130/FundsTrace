@@ -130,6 +130,38 @@ def test_failure_rolls_back_rows_mains_sources_and_receipt_then_explicit_retry(d
     assert database.q("select attempt from import_sessions where import_id=?", [iid])[0]["attempt"] == 2
 
 
+@pytest.mark.parametrize("failure", [MemoryError, imports.db.duckdb.OutOfMemoryException])
+def test_import_memory_error_keeps_original_and_restores_budget_before_retry(database, make_case, monkeypatch, failure):
+    cid = make_case("SYN import memory budget")
+    database._set_memory_limit(database.con(), 1024**3)
+    monkeypatch.setattr(database, "_engine_memory", int(16 * 1024**3 * .8))
+    monkeypatch.setattr(database.write_resources, "available_bytes", lambda: 8 * 1024**3)
+    preview = upload(cid)
+    iid = preview["import_id"]
+    budget = lambda: database.q_raw("select current_setting('memory_limit') n")[0]["n"]
+    seen = []
+
+    def exhausted(*args, **kwargs):
+        seen.append(budget())
+        assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
+        raise failure("SYN private memory details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "_mark_mains", exhausted)
+        imports.commit(str(cid), iid, body(preview))
+        failed = poll(cid, iid)
+    assert seen == ["4.0 GiB"] and budget() == "1.0 GiB"
+    assert failed["stage"] == "error" and failed["error_code"] == "import_memory_limit"
+    assert "内存不足" in failed["error"] and "SYN private" not in str(failed)
+    assert failed["recoverable"] and failed["result"] is None
+    for table in ("flows", "batches", "import_sources", "flow_sources", "import_records", "import_source_operations"):
+        assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0
+    assert imports.repreview(str(cid), iid, body(preview))["import_id"] == iid
+    imports.commit(str(cid), iid, body(preview))
+    assert poll(cid, iid)["stage"] == "done" and budget() == "1.0 GiB"
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
+
+
 def test_source_tamper_rejected_before_preview_commit_or_download(database, make_case):
     cid = make_case()
     preview = upload(cid)

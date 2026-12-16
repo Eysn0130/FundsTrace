@@ -91,6 +91,65 @@ def test_fresh_pair_repeat_and_old_reimport_never_add_effective_money(client, da
     assert client.get(f"/api/v1/cases/{other}/imports/{first['import_id']}").status_code == 404
 
 
+def test_repeat_ignores_cancellation_proofs_from_another_member(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic unrelated cancellation proofs")
+    _, paired = paired_source()
+    first = complete(client, cid, preview(client, cid, paired, "first.zip"))
+    assert first["result"]["table_summary"]["cancelled"] == 2
+    _, other = source([transaction("SYN-OTHER", "SYN-OTHER", "12.00")])
+    assert complete(client, cid, preview(client, cid, other, "other.zip"))["result"]["ok"] == 1
+    bind = imports._bind_stored_cancellation_history
+    scans = []
+
+    def observe(case_id, plan, rows, *args):
+        scans.append(0)
+        def measured():
+            for row in rows:
+                scans[-1] += 1
+                yield row
+        return bind(case_id, plan, measured(), *args)
+
+    monkeypatch.setattr(imports, "_bind_stored_cancellation_history", observe)
+    repeated = complete(client, cid, preview(client, cid, other, "repeat.zip"))
+    assert repeated["stage"] == "done"
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 1)
+    assert count(database, "effective_flows", cid) == 2
+    assert scans == [0, 0]
+
+
+def test_repeat_reads_only_the_three_proof_positions_in_a_shared_member(client, database, make_case, monkeypatch):
+    from test_table_cancellations import round_trip, source as archive, transaction as posting
+
+    cid = make_case("Synthetic cancellation lookup")
+    rows = round_trip() + [posting(**{"交易账号": f"SYN-OTHER-{i}", "交易流水号": f"SYN-ID-{i}"})
+                           for i in range(20)]
+    _, content = archive(rows)
+    first = complete(client, cid, preview(client, cid, content, "first.zip"))
+    assert first["stage"] == "done"
+    assert first["result"]["table_summary"]["cancelled"] == 2
+    observed = []
+    read = imports._cancellation_history_batches
+
+    def observe(case_id, positions, excluded, fields):
+        # An empty first page cannot terminate the search. Neither the
+        # digest nor the row number alone identifies a physical occurrence.
+        digest = next(iter(positions))[0]
+        unrelated = [(digest, 10000 + i) for i in range(4095)] + [("0" * 64, 5)]
+        for batch in read(case_id, [*unrelated, *positions], excluded, fields):
+            observed.extend(row[9] for row in batch)
+            yield batch
+
+    monkeypatch.setattr(imports, "_cancellation_history_batches", observe)
+    view = preview(client, cid, content, "again.zip")
+    assert sorted(observed) == [2, 3, 4]
+    observed.clear()
+    job = complete(client, cid, view)
+    assert job["stage"] == "done"
+    assert sorted(observed) == [2, 3, 4]
+    assert job["result"]["ok"] == 0
+    assert count(database, "effective_flows", cid) == 21
+
+
 def test_conflicting_historical_manual_facts_revoke_pair_and_remain_a_gap(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic historical table mapping conflict")
     payload, content = paired_source()

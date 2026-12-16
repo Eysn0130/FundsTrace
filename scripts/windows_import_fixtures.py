@@ -111,7 +111,7 @@ def chain_rows(conflicting=False):
 
 def generate(output):
     versions = {name: version(name) for name in ('openpyxl', 'xlwt', 'duckdb')}
-    if versions != {'openpyxl': '3.1.5', 'xlwt': '1.3.0', 'duckdb': '1.5.6'}:
+    if versions != {'openpyxl': '3.1.5', 'xlwt': '1.3.0', 'duckdb': '2.0.1'}:
         raise ValueError('Fixture interpreter does not match locked development packages')
     output = output.absolute()
     output.mkdir(parents=True, exist_ok=True)

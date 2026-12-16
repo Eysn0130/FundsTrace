@@ -318,6 +318,96 @@ def test_trial_workbook_equal_rows_conform_to_direct_fact_identity(client, make_
         assert len(observed) == 1 and None not in observed
         if with_cards:
             assert [json.loads(row["details"]["source_ledger_evidence"])["own_card"] for row in records] == cards
+        assert "same_ledger_repeat" not in result["result"]["readings"]
+        assert all("same_ledger_repeat" not in row["details"] for row in records)
+        [flow] = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+        assert (flow["currency"], flow["amount"]) == ("CNY", "100.00" if with_cards else "10.01")
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
+@pytest.mark.parametrize("variant", ["other-number", "no-number", "no-balance", "reused-number"])
+def test_trial_different_cards_need_an_exclusive_transaction_number_and_balance(
+        client, make_case, monkeypatch, directory, variant):
+    from test_automatic_table_import import preview
+    from test_open_table_voucher_reference import COLUMNS, source_row
+    from test_table_multisheet_append import encoded
+
+    values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
+    if variant == "other-number":
+        values[1]["交易流水号"] = "SYN-SEPARATE"
+    elif variant == "no-number":
+        for row in values:
+            row["交易流水号"] = row["凭证号"] = ""
+    elif variant == "no-balance":
+        for row in values:
+            row["交易余额"] = ""
+    else:
+        # A third movement reuses the number. Only this unambiguous movement counts.
+        values.append(source_row(**{"交易金额": "12.00", "交易净额": "-12.00", "交易余额": "888.00",
+                                    "交易时间": "2026-09-01 10:20:00"}))
+    raw = encoded([("Synthetic ledger", [COLUMNS, *[[row.get(field, "") for field in COLUMNS] for row in values]])], ".xlsx")
+    case = make_case("Synthetic trial number proof")
+    enable(client, monkeypatch)
+    view = (trial_directory(client, case, [("original/ledger.xlsx", raw)]) if directory
+            else preview(client, case, raw, "direct.xlsx"))
+    assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v69" if directory else "funds-trace-table-v95")
+    job = complete(client, case, view)
+    expected = {"other-number": ["100.00", "100.00"], "reused-number": ["12.00"]}.get(variant, [])
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (len(expected), 0)
+    base = f"/api/v1/cases/{case}"
+    rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
+    assert [row["reason_code"] for row in rows[:2]] == [
+        "transaction_valid" if variant == "other-number" else "conflicting_field"] * 2
+    flows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted((flow["currency"], flow["amount"]) for flow in flows) == [("CNY", amount) for amount in expected]
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
+@pytest.mark.parametrize("numbered", [False, True], ids=["unnumbered", "numbered"])
+def test_an_ordinary_workbook_does_not_inherit_the_trial_card_rule(client, make_case, directory, numbered):
+    from test_automatic_table_import import preview
+    from test_open_table_voucher_reference import COLUMNS, source_row
+    from test_table_multisheet_append import encoded
+
+    case = make_case("Synthetic ordinary card evidence")
+    values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
+    if not numbered:
+        for row in values:
+            row["交易流水号"] = row["凭证号"] = ""
+    raw = encoded([("Synthetic ledger", [COLUMNS, *[[row.get(field, "") for field in COLUMNS] for row in values]])], ".xlsx")
+    view = (trial_directory(client, case, [("original/ledger.xlsx", raw)]) if directory
+            else preview(client, case, raw, "direct.xlsx"))
+    assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v67" if directory else "funds-trace-table-v69")
+    job = complete(client, case, view)
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (0 if numbered else 2, 0)
+    base = f"/api/v1/cases/{case}"
+    rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
+    assert [(r["source_row"], r["disposition"]) for r in rows] == [
+        (n, "unresolved" if numbered else "imported") for n in (2, 3)]
+    flows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted((f["amount"], f["currency"]) for f in flows) == ([] if numbered else [("100.00", "CNY")] * 2)
+
+
+def test_a_mixed_trial_directory_uses_the_registered_reading_of_each_member(client, make_case, monkeypatch):
+    from test_open_table_voucher_reference import COLUMNS, source_row
+    from test_same_ledger_repeat import TWICE
+    from test_table_multisheet_append import encoded
+
+    case = make_case("Synthetic mixed trial and regular rows")
+    enable(client, monkeypatch)
+    values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
+    raw = encoded([("Synthetic ledger", [COLUMNS, *[[row.get(field, "") for field in COLUMNS] for row in values]])], ".xlsx")
+    view = trial_directory(client, case, [("trial.xlsx", raw), ("ordinary.csv", TWICE)])
+    assert view["table_summary"]["profile"] == "funds-trace-table-archive-v69"
+    job = complete(client, case, view)
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (4, 2), job
+    base = f"/api/v1/cases/{case}"
+    records = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
+    assert [(r["member_path"], r["source_row"], r["details"].get("trial_member_parser_version"),
+             "same_ledger_repeat" in r["details"]) for r in records if r["disposition"] == "duplicate"] == [
+        ("ordinary.csv", 4, None, True), ("trial.xlsx/worksheets/0001", 3, "funds-trace-table-v95", False)]
+    flows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted(row["amount"] for row in flows) == ["100.00", "100.00", "1000.00", "50.00"]
 
 
 def test_trial_directory_reopens_coded_csv_with_its_original_profile_and_positions(client, database, make_case, monkeypatch):

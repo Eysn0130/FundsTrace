@@ -189,10 +189,13 @@ if(process.env.FUNDS_GRAPH_BASELINE_DIR)test('quality optimization exactly prese
   const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path'),beforeContext=vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(process.env.FUNDS_GRAPH_BASELINE_DIR,'graph-route-quality.js'),'utf8'),beforeContext);
   const before=beforeContext.FundsGraphRouteQuality;
-  const legacyResult = input => {
-    const { totalLength, edgeLengths, collisionKeys, ...existing } = structuredClone(quality.evaluate(input));
-    assert.ok(Number.isFinite(totalLength) && totalLength >= 0);
-    return existing;
+  const compare = input => {
+    const result=structuredClone(quality.evaluate(input)), expected=structuredClone(before.evaluate(input));
+    assert.ok(Number.isFinite(result.totalLength) && result.totalLength >= 0);
+    // A legacy baseline predates these three fields. A current baseline
+    // also freezes lengths and every collision key, not just their counts.
+    for(const key of ['totalLength','edgeLengths','collisionKeys'])if(!Object.hasOwn(expected,key))delete result[key];
+    assert.deepEqual(result,expected);
   };
   const scenes=[
     {},
@@ -212,9 +215,8 @@ if(process.env.FUNDS_GRAPH_BASELINE_DIR)test('quality optimization exactly prese
   ];
   for(const input of scenes)for(const maxChecks of [0,1,20,100,1000,120000])for(const witnessLimit of [0,1,4,40])for(const steps of [2,12,24]){
     const graph={...input,maxChecks,witnessLimit,steps};
-    assert.deepEqual(legacyResult(graph),structuredClone(before.evaluate(graph)));
-    if(maxChecks===100)assert.deepEqual(legacyResult({...graph,nodes:[...(graph.nodes||[])].reverse(),edges:[...(graph.edges||[])].reverse()}),
-      structuredClone(before.evaluate({...graph,nodes:[...(graph.nodes||[])].reverse(),edges:[...(graph.edges||[])].reverse()})));
+    compare(graph);
+    if(maxChecks===100)compare({...graph,nodes:[...(graph.nodes||[])].reverse(),edges:[...(graph.edges||[])].reverse()});
   }
   for(const path of scenes.flatMap(scene=>(scene.edges||[]).map(item=>item.path)))for(const steps of [2,12,24])for(const maxSegments of [1,5,64])
     assert.deepEqual(structuredClone(quality.sample(path,{steps,maxSegments,maxWork:100})),structuredClone(before.sample(path,{steps,maxSegments,maxWork:100})));

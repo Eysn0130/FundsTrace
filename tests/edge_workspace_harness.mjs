@@ -21,15 +21,15 @@ test('ordinary money labels retain known source values and omit missing legacy s
     totalLabel: (_totals, value) => `¥${value}` });
   vm.runInContext(section('function fundsCount(', 'function fundsTotal('), context);
   vm.runInContext(section('function edgeLabel(', 'function renderGraph('), context);
-  assert.equal(context.edgeLabel({cnt:2,total:'288.00'}), '2笔·¥288.00');
-  assert.equal(context.edgeLabel({cnt:2,total:'74.82',funds:{status:'bounded'},pending_observation_count:2}), '2笔·¥74.82');
+  assert.equal(context.edgeLabel({cnt:2,total:'288.00'}), '¥288.00\n2笔');
+  assert.equal(context.edgeLabel({cnt:2,total:'74.82',funds:{status:'bounded'},pending_observation_count:2}), '¥74.82\n2笔');
   assert.equal(context.edgeLabel({cnt:null,total:null,pending_observation_count:2}), '');
   const selected = {cnt:2,total:'74.82',source_observation_notice:{observation_count:2}};
-  assert.equal(context.edgeLabel(selected), '2笔（同笔待核）·原额合计¥74.82');
+  assert.equal(context.edgeLabel(selected), '原额合计¥74.82\n2笔（同笔待核）');
   context.state.edgeLabels = new Set();
   assert.equal(context.edgeLabel({cnt:null,total:null,pending_observation_count:1}), '');
-  assert.equal(context.edgeLabel({cnt:1,total:'11.13'}), '1笔');
-  assert.equal(context.edgeLabel(selected), '2笔（同笔待核）');
+  assert.equal(context.edgeLabel({cnt:1,total:'11.13'}), '');
+  assert.equal(context.edgeLabel(selected), '');
 });
 
 // The DOM preserves real ancestry, detached-control identity and event order.
@@ -194,7 +194,7 @@ function harness() {
     toast: (message, type) => notices.push({ message, type }),
     preferenceStorage: { setItem() {} }, cancelGraphLayout() {}, resetGraphView() {}, newGraphPresentation: () => ({}),
     revokePhotoCrop() {}, syncEdgeTypeControl() {}, syncFlowCkCount() {}, updateHeader() {}, resetBatchView() {},
-    scheduleGraphLabels() {}, syncGraphEdgeLabel() {}, nodePhotoUrl: () => '', openPhotoCrop() {},
+    scheduleGraphLabels() {}, applyGraphEdgeDetail() {}, syncGraphEdgeLabel() {}, nodePhotoUrl: () => '', openPhotoCrop() {},
     loadGraph: async () => {}, renderGraph() {},
     bindTableHorizontalScroll(parts) { for (const node of Object.values(parts)) assert.ok(node); return { sync() {}, destroy() { scrollDisposals += 1; } }; },
     setTimeout: callback => { callback(); return 0; }, clearTimeout() {}, requestAnimationFrame: callback => { callback(); return 0; },
@@ -420,7 +420,7 @@ test('unresolved bilateral detail retains two original records and their known m
   await opened(h, model, [flow(17,{amount:'37.41'}),flow(18,{amount:'37.41'})], 2);
   assert.equal(h.document.querySelector('.source-ledger-note'), null);
   assert.match(h.document.querySelector('.edge-facts').textContent, /2 笔.*74\.82/s);
-  assert.equal(h.run('edgeLabel(fixtureModel.data)'), '2笔·¥74.82');
+  assert.equal(h.run('edgeLabel(fixtureModel.data)'), '¥74.82\n2笔');
   assert.equal(h.rows().length, 2);
   assert.match(h.element('edgeDisplayed').textContent, /2 \/ 2 条记录/);
 });
@@ -441,7 +441,7 @@ test('mixed confirmed and original detail uses its existing count and retains al
     funds:{status:'bounded',observation_count:3,confirmed_event_count:1,unresolved_observation_count:1}});
   await opened(h, model, [flow(17,{amount:'100.00',observation_ids:['17','18']}),flow(19,{amount:'7.00'})], 2);
   assert.match(h.document.querySelector('.edge-facts').textContent, /2 笔（来源 3 条）.*107\.00/s);
-  assert.equal(h.run('edgeLabel(fixtureModel.data)'), '2笔·¥107.00');
+  assert.equal(h.run('edgeLabel(fixtureModel.data)'), '¥107.00\n2笔');
 });
 
 for (const pure of [true, false]) test(`source observations keep ${pure ? 'pure source' : 'mixed'} detail counts separate from financial transactions`, async () => {

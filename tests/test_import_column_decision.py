@@ -5,7 +5,7 @@ import json
 from app import db
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
-from test_decisions_import_queue import DIRECTION, attempts, by_field, models, staged  # noqa: F401
+from test_decisions_import_queue import DIRECTION, asked_column, attempts, by_field, models, staged, historical_identity_questions  # noqa: F401
 from test_folder_evidence import complete
 
 # The direction column's heading is not a rule alias; its values are.
@@ -13,13 +13,16 @@ OPEN_DIRECTION = ("交易时间,交易金额,标记,账号,对方\n"
                   "2026-01-01 10:00:00,100.25,收,SYN-A,SYN-B\n"
                   "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C\n"
                   "2026-01-01 10:07:00,3.00,收,SYN-A,SYN-D\n").encode()
+# The same with a counterparty column that has the shape of accounts (five written rows, all digits, distinct).
+OPEN_ACCOUNTS = ("交易时间,交易金额,标记,账号,对方\n" + "".join(
+    f"2026-01-01 10:0{n}:00,{n}.00,{'收付'[n % 2]},SYN-A,622200001111000{n}\n" for n in range(1, 6))).encode()
 
 
 def ready(client, case, rule, content=OPEN_DIRECTION):
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, case, content)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["direction"] == ("adopted", None)
+    assert attempts(case)["c3"] == ("suggested", None)
     [decision] = [item for item in staged(client, case, view).json()["decisions"] if item["field"] == "direction"]
     assert decision["status"] == "suggested"
     return view, decision
@@ -63,7 +66,7 @@ def test_an_unproved_choice_enters_only_when_the_user_confirms_it(client, make_c
     job = complete(client, case, second, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 3
     # The frozen field is never asked again, and the import task asks nothing.
-    assert len(seen) == asked and sum(DIRECTION in text for _, text in seen) == 2
+    assert len(seen) == asked and sum(asked_column(text) == "C3" for _, text in seen) == 2
     flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert sorted(row["payer_account"] == "SYN-A" for row in flows) == [False, False, True]
     request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
@@ -280,13 +283,13 @@ def test_a_redo_after_a_program_update_waits_with_nothing_written(client, make_c
     assert len(seen) == asked
 
 
-def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
+def test_one_batch_confirms_every_cell_or_none(client, make_case, models, historical_identity_questions):
     from test_decisions_import_queue import COUNTER_ACCOUNT
 
     _, rule = models
     case = make_case()
     rule["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
-    view = preview(client, case, OPEN_DIRECTION)
+    view = preview(client, case, OPEN_ACCOUNTS)
     assert import_queue.settle(client.app, 10)
     decisions = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
     assert {"direction", "counter_account"} <= decisions.keys()
@@ -304,7 +307,7 @@ def test_one_batch_confirms_every_cell_or_none(client, make_case, models):
             for item in second["table_summary"]["mapping_evidence"]}
     assert {("direction", 3, "manual_override"), ("counter_account", 5, "manual_override")} <= used
     job = complete(client, case, second, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert job["stage"] == "done" and job["result"]["ok"] == 5
     assert sorted(item["field"] for item in job["result"]["model_mapping"]) == ["counter_account", "direction"]
 
 
@@ -320,11 +323,11 @@ def test_a_confirmed_column_is_offered_again_under_the_same_heading_row(client, 
     assert remembered["header_sha256"] == decision["header_sha256"]
     # The same heading row in another case: offered from memory, the models are not asked about it.
     other = make_case("Synthetic same heading")
-    asked = sum(DIRECTION in text for _, text in seen)
+    asked = sum(asked_column(text) == "C3" for _, text in seen)
     rule["answer"] = by_field({DIRECTION: ("C5", 0.9)})
     later = preview(client, other, OPEN_DIRECTION.replace("100.25".encode(), "7.00".encode()))
     assert import_queue.settle(client.app, 10)
-    assert sum(DIRECTION in text for _, text in seen) == asked
+    assert sum(asked_column(text) == "C3" for _, text in seen) == asked
     [offered] = [item for item in staged(client, other, later).json()["decisions"] if item["field"] == "direction"]
     assert (offered["basis"], offered["column"], offered["first"]) == ("remembered_confirmation", 3, [])
     # Still one click: confirmed, it is the user's own decision again.
@@ -339,7 +342,7 @@ def test_a_confirmed_column_is_offered_again_under_the_same_heading_row(client, 
     third = make_case("Synthetic forgotten heading")
     preview(client, third, OPEN_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    assert sum(DIRECTION in text for _, text in seen) == asked + 2
+    assert sum(asked_column(text) == "C3" for _, text in seen) == asked + 2
 
 
 def test_a_different_heading_row_is_not_remembered(client, make_case, models):
@@ -349,10 +352,10 @@ def test_a_different_heading_row_is_not_remembered(client, make_case, models):
     repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"],
                                                       "confirmed_by_user": True}]).raise_for_status()
     other = make_case("Synthetic other heading")
-    asked = sum(DIRECTION in text for _, text in seen)
+    asked = sum(asked_column(text) == "C3" for _, text in seen)
     preview(client, other, OPEN_DIRECTION.replace("对方".encode(), "对方名".encode()))
     assert import_queue.settle(client.app, 10)
-    assert sum(DIRECTION in text for _, text in seen) == asked + 2
+    assert sum(asked_column(text) == "C3" for _, text in seen) == asked + 2
 
 
 def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
@@ -369,15 +372,15 @@ def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
 
     rule["answer"] = late
     view = preview(client, case, OPEN_DIRECTION)
-    # Direction, counterparty account and name are open in the one region.
+    # The region has three open fields and two unresolved physical columns.
     assert view["column_questions"] == 3
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
         waiting = client.get(url, params=params).raise_for_status().json()
-        if waiting["pending"] == 3:
+        if waiting["pending"] == 1:
             break
-    assert waiting["pending"] == 3 and waiting["decisions"] == []
+    assert waiting["pending"] == 1 and waiting["decisions"] == []
     # The rules' result is imported without waiting for the models.
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done"
@@ -394,6 +397,7 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
+    assert view["column_review_positions"] == 3
 
 
 def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):
@@ -434,3 +438,62 @@ def test_an_expired_preview_shows_no_answers(client, make_case, models):
     view, _decision = ready(client, case, rule)
     db.x("update import_sessions set expires_at=timestamp '2000-01-01 00:00:00' where import_id=?", [view["import_id"]])
     assert staged(client, case, view).status_code == 409
+
+
+def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch):
+    import threading
+
+    seen, rule = models
+    data = ("交易时间,交易金额,标记,账号,对方账号,对方户名,附加内容\n"
+            "2026-01-01 10:00:00,100.25,收,SYN-A,SYN-B,合成乙,额外项\n"
+            "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C,合成丙,额外项\n").encode()
+    cid = make_case()
+    view, direction = ready(client, cid, rule, data)
+    assert view["column_questions"] == 2
+    repreview(client, cid, view, column_decisions=[
+        {"receipt_id": direction["position"], "confirmed_by_user": True}]).raise_for_status()
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    recorded, release = threading.Event(), threading.Event()
+    remember = import_queue._remembered
+
+    def slow(*args):
+        column = remember(*args)
+        if column is not None:
+            recorded.set()
+            assert release.wait(10)
+        return column
+
+    monkeypatch.setattr(import_queue, "_remembered", slow)
+    other = make_case("Synthetic memory")
+    try:
+        second = preview(client, other, data)
+        assert second["column_questions"] == 2 and recorded.wait(5)
+        early = staged(client, other, second).raise_for_status().json()
+        assert early["planned"] is False
+        assert [d["basis"] for d in early["decisions"]] == ["remembered_confirmation"]
+    finally:
+        release.set()
+    assert import_queue.settle(client.app, 10)
+    current = staged(client, other, second).raise_for_status().json()
+    assert current["planned"] is True and current["pending"] == 0 and current["questions"] == []
+    assert [(d["field"], d["column"]) for d in current["decisions"]] == [("direction", 3)]
+    assert seen == []
+
+
+def test_remembered_direction_is_checked_against_the_new_original(client, make_case, models):
+    seen, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status()
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    other = make_case("SYN different column under same title")
+    changed = OPEN_DIRECTION + "2026-01-01 10:09:00,4.00,20260821,SYN-A,SYN-E\n".encode()
+    later = preview(client, other, changed)
+    assert import_queue.settle(client.app, 10)
+    assert not [item for item in staged(client, other, later).json()["decisions"] if item["field"] == "direction"]
+    assert attempts(other)["c3"] == ("undecided", "answer_shape_mismatch")
+    assert any(asked_column(text) == "C3" for _, text in seen)
+    assert "direction" not in later["mapping"]

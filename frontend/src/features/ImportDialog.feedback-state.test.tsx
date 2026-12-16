@@ -34,6 +34,17 @@ describe('import feedback state', () => {
     const progress = screen.getByRole('progressbar', { name: '导入处理进度' }); expect(progress.getAttribute('value')).toBe('0');
     reopened.unmount();
   });
+  it.each([0, 12000])('keeps the file busy before completion even when the writer reports %i rows', async done => {
+    const client = clientFor();
+    client.job = vi.fn(async () => ({ ...job, done, total: 12000, message: '核对账户' }));
+    const view = render(<ImportDialog target={{ caseId: '1', name: '合成案件' }} client={client}
+      scopeSignal={new AbortController().signal} resume={resume} onClose={vi.fn()} onImported={vi.fn()} />);
+    const status = await screen.findByText('核对账户');
+    expect(status.closest('[role=treeitem]')?.querySelector('progress')?.hasAttribute('value')).toBe(false);
+    expect(screen.getByRole('progressbar', { name: '导入处理进度' }).getAttribute('value')).toBe('0');
+    expect(client.commit).not.toHaveBeenCalled();
+    view.unmount();
+  });
   it('labels an upload without a known total as indeterminate', async () => {
     const client = clientFor(); let resolve!: (value: ImportPreview) => void;
     client.preview = vi.fn(() => new Promise<ImportPreview>(done => { resolve = done; }));

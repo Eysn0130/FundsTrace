@@ -74,6 +74,10 @@ class Pending:
     answer: Callable[[Any, Evidence], "Decision | str"]
     adopt: Callable[[Decision, Evidence], "str | None"]
     roles: tuple[str, ...] = ("d1-2b", "d3-nano")
+    # Opaque live card identity. Never part of the evidence or the durable binding.
+    review_owner: object | None = field(default=None, repr=False)
+    # A suggestion is a successful proposal, never a formal business write.
+    suggestion_only: bool = False
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -104,13 +108,16 @@ def runtime_revision(runtime):
         facts = runtime.facts()
     except Exception:
         return None
-    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build") if key in facts}
+    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "threads") if key in facts}
+    # The old shared thread count already describes equal-sized role pools.
+    if "qwen_threads" in facts and facts["qwen_threads"] != facts.get("threads"):
+        stable["qwen_threads"] = facts["qwen_threads"]
     if not stable:
         return None
     return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
 
 
-def _binding_sha256(item, evidence, revision):
+def binding_sha256(item, evidence, revision):
     return sha256(json.dumps({"domain": item.domain, "position": item.position, "binding": dict(evidence.binding),
                               "digest": evidence.digest, "runtime": revision},
                              sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
@@ -118,6 +125,10 @@ def _binding_sha256(item, evidence, revision):
 
 _OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_error": "failed",
              "runtime_failed": "failed", "review_isolation_unavailable": "failed",
+             "model_timeout": "failed", "model_interrupted": "failed",
+             "review_timeout": "failed", "review_interrupted": "failed",
+             "investigation_timeout": "failed", "investigation_interrupted": "failed",
+             "investigation_unserved": "failed",
              "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
              "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed"}
 
@@ -138,7 +149,7 @@ class DecisionQueue:
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
         self._cancelled: set[tuple] = set()
-        # A newer binding the user asked for while the old one was running.
+        # One successor for a newer binding or a newly opened review card.
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
         self._cond = threading.Condition()
         self._thread = None
@@ -148,14 +159,14 @@ class DecisionQueue:
 
     def submit(self, item: Pending, *, front: bool = False) -> bool:
         """Queue one pending decision. False when it is already queued or
-        running for the same binding, settled for this binding, or cannot be
-        asked. A new binding for a position still running is asked next."""
+        running for the same binding and authority, settled for this binding,
+        or cannot be asked. A reopened card can outlive the original ticket."""
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
         with self._cond:
             if self._closed:
                 return False
-            if item.key in self._items:
+            if item.key in self._items and item.review_owner is None:
                 if front:
                     self._items.move_to_end(item.key, last=False)
                 return False
@@ -170,18 +181,25 @@ class DecisionQueue:
                             binding_sha256=sha256(f"{item.domain}:{item.position}:{reason}".encode()).hexdigest(),
                             outcome=outcome, reason=reason, runtime_revision=revision)
             return False
-        binding = _binding_sha256(item, evidence, revision)
+        binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
         if settled is not None and (settled["outcome"] in registry.SETTLED
                                     or settled["outcome"] == "failed" and not front):
             return False
         with self._cond:
-            running, waiting = self._current, self._follow.get(item.key, (None,))[0]
-            # The same object may be running or waiting: never rebind it in place.
-            if self._closed or item.key in self._items or item is running or item is waiting:
+            active = self._items.get(item.key)
+            if active is not None and item.review_owner is None:
                 return False
-            if running is not None and running.key == item.key:
-                if binding in (running.binding_sha256, waiting and waiting.binding_sha256):
+            if self._current is not None and self._current.key == item.key:
+                active = self._current
+            waiting = self._follow.get(item.key, (None,))[0]
+            # Never rebind an in-flight answer. Keep the latest new ticket's
+            # own evidence, answer and write callbacks if its predecessor expires.
+            if self._closed or item is active or item is waiting:
+                return False
+            if active is not None:
+                if any(other is not None and binding == other.binding_sha256
+                       and item.review_owner is other.review_owner for other in (active, waiting)):
                     return False
                 item.snapshot, item.binding_sha256 = evidence, binding
                 self._follow[item.key] = (item, front)
@@ -283,16 +301,17 @@ class DecisionQueue:
         registry.record(item.case_id, item.domain, item.position, binding_sha256=item.binding_sha256,
                         outcome=outcome, reason=reason,
                         gate_passed=None if decision is None else (decision.review_gate or decision.gate).passed,
-                        counts=None if decision is None else {
-                            **decision.counts, **({"review_asked": 1} if (
-                                decision.review_gate is not None
-                                and decision.review_gate.reason != "review_isolation_unavailable")
-                                # The review of two agreeing answers (import_agreement).
-                                or (decision.review_gate is None and decision.review is not None) else {})},
+                        counts=None if decision is None else decision.counts,
                         material_sha256=None if decision is None else decision.material_sha256,
                         runtime_revision=revision)
 
     def _run(self, item):
+        if item.review_owner is not None:
+            # The earlier card may have finished before revocation reached
+            # the server. Its settled outcome also settles this same question.
+            prior = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
+            if prior and prior["outcome"] in registry.SETTLED:
+                return
         while db._busy and not self._cancelled_now(item):
             time.sleep(_YIELD_SECONDS)
         if self._cancelled_now(item):
@@ -306,11 +325,26 @@ class DecisionQueue:
         if item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
         # One lease per item: the provider's time limit starts when its models are ready.
+        provider = None
         try:
             with runtime.lease(item.roles) as provider:
+                from ..official_review_gateway import OfficialReviewProvider
+                if isinstance(provider, OfficialReviewProvider):
+                    provider.begin_decision()
                 decision = item.answer(provider, item.snapshot)
-        except ProviderError as error:
+        except (ProviderError, TimeoutError, InterruptedError) as error:
             reason = getattr(error, "reason", None)
+            # The native loopback provider signals its deadline with this fixed
+            # exception, not a structured stage. Never store the exception text.
+            deadline = getattr(provider, "deadline", None)
+            if (isinstance(error, TimeoutError) or error.args == ("model deadline reached",)
+                    or error.args == ("model transport or response failed",) and deadline is not None
+                    and time.monotonic() >= deadline):
+                reason = "model_timeout"
+            elif isinstance(error, InterruptedError) or error.args == ("model lease ended",):
+                reason = "model_interrupted"
+            elif error.args == ("model input too large",):
+                reason = OVER_BUDGET
             if reason in _NOT_ENABLED:
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
             return self._record(item, *_outcome(reason if reason in _OUTCOMES else "model_error"), revision=revision)
@@ -334,18 +368,22 @@ class DecisionQueue:
                 refused = item.adopt(decision, item.snapshot)
                 if refused is not None:
                     raise _Refused(refused)
-                self._record(item, "adopted", None, decision, revision)
+                self._record(item, "suggested" if item.suggestion_only else "adopted", None, decision, revision)
         except _Refused as refusal:
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
 
+_creation = threading.Lock()
+
+
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
-    queue = getattr(app.state, "decision_queue", None)
-    if queue is None:
-        queue = app.state.decision_queue = DecisionQueue(
-            lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
-    return queue
+    with _creation:
+        queue = getattr(app.state, "decision_queue", None)
+        if queue is None:
+            queue = app.state.decision_queue = DecisionQueue(
+                lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
+        return queue
 
 
 class _Absent:

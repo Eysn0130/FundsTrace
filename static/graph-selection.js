@@ -26,7 +26,50 @@
     if (oldTabindex === null) container.setAttribute('tabindex', '0');
     const media = global.matchMedia?.('(prefers-reduced-motion: reduce)');
     const halos = new Map(), styled = new Map(), outlines = new Map(), graphEvents = [];
-    let hovered = new Set(), feedbackTargets = new Set();
+    let hovered = new Set(), feedbackTargets = new Set(), overviewHover = null;
+    let spaceHeld = false, pan = null;
+    const panMode = () => spaceHeld || !!pan;
+
+    function updatePanCursor() {
+      if (panMode()) container.classList.add('graph-pan-mode');
+      else container.classList.remove('graph-pan-mode');
+    }
+    function releasePanKey(event) {
+      if (!spaceHeld || event.key !== ' ') return;
+      spaceHeld = false;
+      updatePanCursor();
+    }
+    function finishPan(event) {
+      if (!pan || event && event.pointerId !== pan.id) return;
+      const { id } = pan;
+      pan = null;
+      if (current()) options.onPanEnd?.();
+      if (container.hasPointerCapture?.(id)) container.releasePointerCapture(id);
+      updatePanCursor();
+    }
+    function resetPan() {
+      if (!panMode()) return;
+      spaceHeld = false;
+      finishPan();
+      updatePanCursor();
+    }
+    function startPan(event) {
+      if (!spaceHeld || pan || drag || options.otherEditActive?.() || event.button !== 0 || !current() || !interactive() || modalOpen()) return;
+      // Capture before G6 can treat the hit shape as a node, bend or amount.
+      container.setPointerCapture(event.pointerId);
+      pan = { id:event.pointerId, x:event.clientX, y:event.clientY };
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    function movePan(event) {
+      if (!pan || pan.id !== event.pointerId) return;
+      if (!current() || !interactive() || !(event.buttons & 1)) { finishPan(event); return; }
+      const dx = event.clientX - pan.x, dy = event.clientY - pan.y;
+      if (options.translatePan) options.translatePan(dx, dy);
+      else graph.translate(dx, dy);
+      pan.x = event.clientX;
+      pan.y = event.clientY;
+    }
     let nodes = new Map(), drag = null, destroyed = false, notifying = false, visualsVisible = true,
       suppressUntil = 0, commitCount = 0, lastCommitMs = 0;
 
@@ -36,7 +79,12 @@
       try { options.onChange?.({ ids: new Set(ids), count: ids.size }); } finally { notifying = false; }
     }
     function getNodes() {
-      return new Map((graph.getNodes?.() || []).map(item => [itemId(item), item]).filter(([id]) => id !== null));
+      const index = new Map();
+      for (const item of graph.getNodes?.() || []) {
+        const id = itemId(item);
+        if (id !== null) index.set(id, item);
+      }
+      return index;
     }
     function node(id) { return nodes.get(String(id)); }
     function focus() { try { container.focus?.({ preventScroll: true }); } catch (_) { container.focus?.(); } }
@@ -59,7 +107,9 @@
     // the item state cache; source styles, role shadows and photo models survive.
     function setSelected(item, selected) {
       if (!item || item.destroyed) { styled.delete(item); return; }
-      if (selected) {
+      if (selected && item.passive && ids.size>=50) {
+        styled.set(item,item.get('styles'));
+      } else if (selected) {
         const styles = item.get?.('styles') || {};
         if (!styled.has(item)) styled.set(item, styles);
         const model = modelOf(item), attrs = item.getKeyShape?.()?.attr?.() || {};
@@ -83,6 +133,7 @@
       }
     }
     function removeOutline(item) {
+      if (item?.passive && !item.destroyed) item.setBulkOutline(null);
       const outline = outlines.get(item)?.shape;
       if (outline && !outline.destroyed) outline.remove?.();
       outlines.delete(item);
@@ -92,18 +143,34 @@
       if (!model) { const existed = outlines.has(item); removeOutline(item); return existed; }
       const size = sizeOf(model), border = model.style?.lineWidth ?? item.getKeyShape?.()?.attr?.()?.lineWidth ?? 0;
       const color = selectionColor() || '#66d9ef';
-      const radius = Math.max(size.width, size.height) / 2 + Math.max(3, (finite(border) ? border : 0) / 2 + 2);
+      if (item.passive && ids.size>=50 && ids.has(itemId(item))) {
+        // A bulk selection must not inflate the entire graph into fully
+        // editable shapes merely to paint a two-unit selection stroke.
+        outlines.set(item,null);
+        return item.setBulkOutline(visualsVisible && !feedbackTargets.has(itemId(item)) ? color : null);
+      }
+      const gap = Math.max(3, (finite(border) ? border : 0) / 2 + 2);
+      const type = ['rect', 'diamond', 'ellipse'].includes(model.type) ? model.type : 'circle';
+      const radius = Math.max(size.width, size.height) / 2 + gap;
+      const rx = type === 'circle' ? radius : size.width / 2 + gap;
+      const ry = type === 'circle' ? radius : size.height / 2 + gap;
       let outline = outlines.get(item), changed = false;
-      if (outline?.shape.destroyed) { outlines.delete(item); outline = null; }
+      if (outline && (outline.shape.destroyed || outline.type !== type)) { removeOutline(item); outline = null; }
+      const geometry = () => {
+        if (type === 'ellipse') return { x:0, y:0, rx, ry };
+        if (type === 'rect') return { x:-rx, y:-ry, width:rx*2, height:ry*2, radius:2 };
+        if (type === 'diamond') return { path:[['M',0,-ry],['L',rx,0],['L',0,ry],['L',-rx,0],['Z']] };
+        return { x:0, y:0, r:radius };
+      };
       if (!outline) {
         // Role borders remain untouched. A single selection uses its DOM ring;
         // multi-selection and hover use this static Canvas contour instead.
-        const shape = item.getContainer?.()?.addShape?.('circle', { name: 'funds-selection-outline', capture: false,
-          attrs: { x: 0, y: 0, r: radius, stroke: color, lineWidth: 2, fill: null, shadowBlur: 0 } });
+        const shape = item.getContainer?.()?.addShape?.(type === 'diamond' ? 'path' : type, { name: 'funds-selection-outline', capture: false,
+          attrs: { ...geometry(), stroke: color, lineWidth: 2, fill: null, shadowBlur: 0, lineJoin:'round' } });
         if (!shape) return false;
-        outline = { shape, radius, color, visible: true }; outlines.set(item, outline); changed = true;
+        outline = { shape, type, rx, ry, color, visible: true }; outlines.set(item, outline); changed = true;
       }
-      if (outline.radius !== radius) { outline.shape.attr?.({ r: radius }); outline.radius = radius; changed = true; }
+      if (outline.rx !== rx || outline.ry !== ry) { outline.shape.attr?.(geometry()); outline.rx = rx; outline.ry = ry; changed = true; }
       if (outline.color !== color) { outline.shape.attr?.({ stroke: color }); outline.color = color; changed = true; }
       const selected = ids.has(itemId(item)), opacity = selected ? 1 : .5, lineWidth = selected ? 2 : 1.25;
       if (outline.opacity !== opacity || outline.lineWidth !== lineWidth) {
@@ -161,15 +228,46 @@
       for (const [item] of outlines) if (!decorated.has(itemId(item))) { removeOutline(item); outlineChanged = true; }
       for (const id of decorated) outlineChanged = syncOutline(node(id)) || outlineChanged;
       if (outlineChanged) graph.paint?.();
-      if (!visualsVisible || ids.size !== 1 || feedbackTargets.has([...ids][0])) { removeHalos(); return; }
-      const zoom = Math.abs(graph.getZoom?.() || 1), { width, height } = dimensions();
+      positionHalo();
+    }
+    // At overview scale a Canvas outline can be narrower than one pixel.
+    // Project a single pointer-transparent cue, without enlarging hit areas.
+    function positionOverviewHover(scale=1,dx=0,dy=0) {
+      if (visualsVisible && current() && !drag && !panMode() && !ids.size && hovered.size===1) {
+        const id=hovered.values().next().value, model=modelOf(node(id));
+        if (model && !feedbackTargets.has(id)) {
+          const {width,height}=sizeOf(model), zoom=Math.abs(graph.getZoom?.() || 1)*scale;
+          if (Math.max(width,height)*zoom<5) {
+            const pos=project(model.x,model.y), x=pos.x*scale+dx, y=pos.y*scale+dy;
+            if (x>=0 && y>=0 && x<container.clientWidth && y<container.clientHeight) {
+              if (!overviewHover) {
+                overviewHover=document.createElement('div');
+                overviewHover.className='graph-overview-hover';
+                layer.appendChild(overviewHover);
+              }
+              overviewHover.style.left=x+'px';
+              overviewHover.style.top=y+'px';
+              return;
+            }
+          }
+        }
+      }
+      overviewHover?.remove();
+      overviewHover=null;
+    }
+    function positionHalo(scale=1, dx=0, dy=0) {
+      positionOverviewHover(scale,dx,dy);
+      if (!current() || !visualsVisible || ids.size !== 1 || feedbackTargets.has([...ids][0])) { removeHalos(); return; }
+      const zoom = Math.abs(graph.getZoom?.() || 1)*scale, { width, height } = dimensions();
       for (const [id, halo] of halos) if (!ids.has(id)) { halo.remove(); halos.delete(id); }
       for (const id of ids) {
         const model = modelOf(node(id));
         if (!model || !finite(model.x) || !finite(model.y)) { halos.get(id)?.remove(); halos.delete(id); continue; }
-        const point = project(model.x, model.y), size = sizeOf(model);
-        const diameter = (outlines.get(node(id))?.radius || Math.max(size.width, size.height) / 2 + 4) * 2;
-        const w = Math.max(0.5, diameter * zoom), h = w;
+        const origin = project(model.x, model.y), size = sizeOf(model);
+        const point = {x:origin.x*scale+dx, y:origin.y*scale+dy};
+        const outline = outlines.get(node(id));
+        const w = Math.max(0.5, (outline?.rx ?? size.width / 2 + 4) * 2 * zoom);
+        const h = Math.max(0.5, (outline?.ry ?? size.height / 2 + 4) * 2 * zoom);
         if (!finite(point.x) || !finite(point.y) || point.x + w / 2 < 0 || point.y + h / 2 < 0 || point.x - w / 2 > width || point.y - h / 2 > height) {
           halos.get(id)?.remove(); halos.delete(id); continue;
         }
@@ -181,13 +279,33 @@
           Object.assign(halo.style, { position: 'absolute', pointerEvents: 'none', transform: 'translate(-50%, -50%)' });
         }
         Object.assign(halo.style, { left: `${point.x}px`, top: `${point.y}px`, width: `${w}px`, height: `${h}px` });
-        halo.firstElementChild.style.borderWidth = `${Math.max(0.5, Math.min(2, 1.5 * zoom))}px`;
+        const ring = halo.firstElementChild;
+        const type = outline?.type || 'circle';
+        const full = Math.min(w,h) >= 20;
+        const weight = Math.max(.5,Math.min(2,1.5*zoom)) * (type==='diamond' ? Math.SQRT2 : 1);
+        if (ring.getAttribute('data-shape') !== type) ring.setAttribute('data-shape',type);
+        if (ring.getAttribute('data-depth') !== String(full)) ring.setAttribute('data-depth',String(full));
+        ring.style.borderWidth = `${weight}px`;
       }
       pauseMotion();
     }
     function setHover(values = []) {
       if (!current()) return;
-      hovered = new Set([...asIds(values)].filter(id => nodes.has(id))); refresh();
+      // A hover only changes the old and new endpoints. Selected contours
+      // already take precedence, even if the entire graph is selected.
+      const previous = hovered;
+      hovered = new Set([...asIds(values)].filter(id => nodes.has(id)));
+      positionOverviewHover();
+      let changed = false;
+      for (const id of previous) {
+        if (hovered.has(id) || ids.has(id)) continue;
+        removeOutline(node(id));
+        changed = true;
+      }
+      for (const id of hovered) {
+        if (!previous.has(id) && !ids.has(id)) changed = syncOutline(node(id)) || changed;
+      }
+      if (changed) graph.paint?.();
     }
     function setFeedbackTargets(values = []) {
       if (!current()) return;
@@ -214,11 +332,13 @@
       if (openItem) options.onPrimary?.(openItem);
       return changed;
     }
-    function select(id, { toggle = false, open = false } = {}) {
+    function select(id, { toggle = false, open = false, foreground = false } = {}) {
       const item = node(id); if (!item || !current()) return false;
       const key = String(id), next = toggle ? new Set(ids) : new Set();
       if (toggle && next.has(key)) next.delete(key); else next.add(key);
-      return replace(next, open && !toggle ? item : null);
+      const changed = replace(next, open && !toggle ? item : null);
+      if (foreground && !toggle && current() && ids.size === 1 && ids.has(key)) options.onForeground?.(item);
+      return changed;
     }
     function clear() {
       const changed = replace(new Set());
@@ -244,9 +364,58 @@
       refresh();
       if (ids.size !== previous.size || [...ids].some(id => !previous.has(id))) notify();
     }
+    // Compatibility MouseEvents round coordinates to CSS pixels. Keep
+    // the matching primary mouse sample for slow movement at high zoom.
+    let pointerSample = null;
+    function cancelPointer(event) {
+      if (!drag || event.isPrimary === false || (event.pointerType && event.pointerType !== 'mouse') || (drag.pointerId != null && event.pointerId !== drag.pointerId)) return;
+      cancelDrag(false);
+    }
+    function lostNodeCapture(event) {
+      const active = drag;
+      if (!active || active.capture !== event.target || active.pointerId !== event.pointerId) return;
+      const surface = active.capture;
+      surface.removeEventListener('lostpointercapture', lostNodeCapture);
+      active.capture = null;
+      // Chromium can drop capture before mouseup. Only a live primary
+      // mouse still held over this canvas may recover once. Never resume
+      // after release, blur, revocation or a second loss.
+      if ((event.buttons & 1) && event.isPrimary !== false && event.pointerType === 'mouse'
+        && !active.recaptured && current() && !document.hidden && document.hasFocus?.() !== false
+        && surface.isConnected !== false && !modalOpen()
+        && (!document.elementFromPoint || document.elementFromPoint(event.clientX,event.clientY) === surface)) {
+        active.recaptured = true;
+        captureNodePointer(active);
+        if (active.capture) return;
+      }
+      finishDrag(false);
+    }
+    function captureNodePointer(active) {
+      const surface=active.surface, id=active.pointerId;
+      if (id==null || !surface?.setPointerCapture || !surface.hasPointerCapture) return;
+      try { surface.setPointerCapture(id); }
+      catch (error) {
+        // A delayed compatibility mouse event can outlive its pointer.
+        if (error.name==='NotFoundError' || error.name==='InvalidStateError') return;
+        throw error;
+      }
+      if (!surface.hasPointerCapture(id)) return;
+      active.capture=surface;
+      surface.addEventListener('lostpointercapture',lostNodeCapture);
+    }
+    function rememberPointer(event) {
+      if (event.pointerType !== 'mouse' || event.isPrimary === false) return;
+      pointerSample = {pointerId:event.pointerId,type:event.type, time:event.timeStamp, x:event.clientX, y:event.clientY};
+    }
+    function matchingPointer(source) {
+      const sample=pointerSample;
+      return sample && sample.time===source.timeStamp && sample.type.replace('pointer','mouse')===source.type
+        && Math.abs(sample.x-source.clientX)<1 && Math.abs(sample.y-source.clientY)<1 ? sample : null;
+    }
     function toWorld(event) {
-      const source = eventSource(event), x = finite(source.clientX) ? source.clientX : event?.clientX;
-      const y = finite(source.clientY) ? source.clientY : event?.clientY;
+      const source = eventSource(event), sample = matchingPointer(source);
+      const x = sample ? sample.x : finite(source.clientX) ? source.clientX : event?.clientX;
+      const y = sample ? sample.y : finite(source.clientY) ? source.clientY : event?.clientY;
       if (!finite(x) || !finite(y)) return null;
       const point = graph.getPointByClient?.(x, y);
       if (point && finite(point.x) && finite(point.y)) return { x: point.x, y: point.y, clientX: x, clientY: y };
@@ -254,10 +423,27 @@
       return { x: (x - rect.left) / zoom, y: (y - rect.top) / zoom, clientX: x, clientY: y };
     }
     function removeDragListeners() {
+      pointerSample = null;
+      global.removeEventListener?.('pointercancel', cancelPointer, true);
+      global.removeEventListener?.('pointermove', rememberPointer, true);
+      global.removeEventListener?.('pointerup', rememberPointer, true);
       global.removeEventListener?.('mousemove', onMouseMove);
       global.removeEventListener?.('mouseup', onMouseUp);
       global.removeEventListener?.('blur', onWindowBlur);
       global.removeEventListener?.('mouseout', onWindowExit);
+    }
+    function takeScene(active) {
+      const group = graph.get?.('group');
+      if (!group?.getMatrix || !group.setMatrix || !graph.refreshPositions || active.starts.size !== nodes.size) return;
+      const matrix = group.getMatrix();
+      active.scene = { group, matrix: matrix ? Array.from(matrix) : null, zoom: Math.abs(graph.getZoom?.() || 1), x: 0, y: 0 };
+    }
+    function restoreScene(active) {
+      const scene = active.scene;
+      if (!scene) return;
+      if (scene.x || scene.y) scene.group.setMatrix(scene.matrix);
+      scene.x = 0; scene.y = 0;
+      options.onSceneMove?.({ restored: true });
     }
     function commitPositions(active, dx, dy) {
       if (!current()) return false;
@@ -265,40 +451,55 @@
       if (!deltaX && !deltaY) return false;
       const startTime = global.performance?.now?.() ?? Date.now();
       withPaint(() => {
-        options.onBeforeMove?.({ ids: new Set(active.ids), dx: deltaX, dy: deltaY, preview: active.preview });
+        restoreScene(active);
+        const preview = !!active.scene;
+        options.onBeforeMove?.({ ids: new Set(active.ids), dx: deltaX, dy: deltaY, offsetX: dx, offsetY: dy, preview });
         if (!current()) return;
         const edges = new Set();
         for (const [id, start] of active.starts) {
           const item = node(id), model = modelOf(item);
           if (!model || item.destroyed) continue;
           const point = { x: start.x + dx, y: start.y + dy };
-          if (active.preview && graph.refreshPositions) { model.x = point.x; model.y = point.y; }
+          if (preview) { model.x = point.x; model.y = point.y; }
           else if (item.updatePosition) {
             item.updatePosition(point);
             for (const edge of item.getEdges?.() || []) edges.add(edge);
           } else graph.updateItem?.(item, point);
         }
-        if (active.preview) graph.refreshPositions?.();
-        else for (const edge of edges) if (!edge.destroyed) edge.refresh?.();
-        options.onAfterMove?.({ ids: new Set(active.ids), preview: active.preview });
+        if (preview) graph.refreshPositions();
+        // The host computes new curve controls and fits the label in the same
+        // pass. Refreshing here first would calculate the old curve as well.
+        if (options.onAfterMove) options.onAfterMove({ ids: new Set(active.ids), preview, edges });
+        else if (!preview) for (const edge of edges) if (!edge.destroyed) edge.refresh?.();
       });
       if (!current()) return false;
       commitCount += 1; lastCommitMs = Math.max(0, (global.performance?.now?.() ?? Date.now()) - startTime);
       active.appliedX = dx; active.appliedY = dy; refresh();
       return true;
     }
-    function createPreview(active) {
-      const zoom = Math.abs(graph.getZoom?.() || 1);
-      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-      for (const [id, start] of active.starts) {
-        const point = project(start.x, start.y), size = sizeOf(modelOf(node(id)));
-        left = Math.min(left, point.x - size.width * zoom / 2); right = Math.max(right, point.x + size.width * zoom / 2);
-        top = Math.min(top, point.y - size.height * zoom / 2); bottom = Math.max(bottom, point.y + size.height * zoom / 2);
+    function moveDragFrame(active) {
+      if (drag !== active || !current()) return;
+      const scene = active.scene;
+      if (!scene) { commitPositions(active, active.dx, active.dy); return; }
+      const x = active.dx * scene.zoom, y = active.dy * scene.zoom;
+      if (x === scene.x && y === scene.y) return;
+      let matrix = scene.matrix;
+      if (x || y) {
+        matrix = matrix ? matrix.slice() : [1,0,0,0,1,0,0,0,1];
+        matrix[6] += x; matrix[7] += y;
       }
-      const preview = document.createElement('div'); preview.className = 'graph-selection-preview';
-      Object.assign(preview.style, { position: 'absolute', pointerEvents: 'none', left: `${left - 6}px`, top: `${top - 6}px`,
-        width: `${right - left + 12}px`, height: `${bottom - top + 12}px` });
-      layer.appendChild(preview); active.element = preview;
+      scene.x = x; scene.y = y;
+      withPaint(() => {
+        scene.group.setMatrix(matrix);
+        options.onSceneMove?.({ restored: false });
+      });
+    }
+    function scheduleDragFrame(active) {
+      if (!active.coalesce || typeof global.requestAnimationFrame !== 'function') { moveDragFrame(active); return; }
+      if (active.frame != null) return;
+      active.frame = global.requestAnimationFrame(() => {
+        active.frame = null; moveDragFrame(active);
+      });
     }
     function updateDrag(event) {
       if (!drag) return;
@@ -315,34 +516,55 @@
           const model = modelOf(node(id));
           if (finite(model?.x) && finite(model?.y)) active.starts.set(id, { x: model.x, y: model.y });
         }
-        active.preview = active.ids.size >= 50; active.started = true;
-        options.onMoveStart?.({ ids: new Set(active.ids), preview: active.preview });
+        active.coalesce = active.ids.size >= 50 || (node(active.id)?.getEdges?.()?.length || 0) >= 50;
+        active.started = true;
+        if (event.type==='mousemove') captureNodePointer(active);
+        if (active.coalesce) takeScene(active);
+        if (active.ids.size === 1) options.onForeground?.(node(active.id));
+        options.onMoveStart?.({ ids: new Set(active.ids), preview: !!active.scene });
         if (!current()) { cancelDrag(true); return; }
-        if (active.preview) createPreview(active);
       }
       const active = drag;
-      active.dx = point.x - active.start.x; active.dy = point.y - active.start.y;
-      if (active.preview) {
-        const origin = project(active.start.x, active.start.y), target = project(active.start.x + active.dx, active.start.y + active.dy);
-        active.element.style.transform = `translate(${target.x - origin.x}px, ${target.y - origin.y}px)`;
-      } else commitPositions(active, active.dx, active.dy);
+      const scene = active.scene;
+      const dx = scene ? (point.clientX - active.start.clientX) / scene.zoom : point.x - active.start.x;
+      const dy = scene ? (point.clientY - active.start.clientY) / scene.zoom : point.y - active.start.y;
+      if (dx !== active.dx || dy !== active.dy) {
+        active.dx = dx; active.dy = dy;
+        scheduleDragFrame(active);
+      }
       stop(event);
     }
     function finishDrag(cancelled, stale = false) {
       const active = drag; drag = null; removeDragListeners();
       if (!active) return;
-      active.element?.remove();
+      if (active.capture) {
+        active.capture.removeEventListener('lostpointercapture',lostNodeCapture);
+        if (active.capture.hasPointerCapture(active.pointerId)) active.capture.releasePointerCapture(active.pointerId);
+      }
+      if (active.frame != null) global.cancelAnimationFrame?.(active.frame);
       if (!active.started) return;
       suppressUntil = Date.now() + 400;
       if (stale || !current()) return;
-      if (cancelled && !active.preview) commitPositions(active, 0, 0);
-      else if (!cancelled && active.preview) commitPositions(active, active.dx, active.dy);
       const moved = !cancelled && !!(active.dx || active.dy);
+      if (moved) commitPositions(active, active.dx, active.dy);
+      else if (active.scene) {
+        if (active.scene.x || active.scene.y) withPaint(() => restoreScene(active));
+        else restoreScene(active);
+      } else commitPositions(active, 0, 0);
       options.onMoveEnd?.({ ids: new Set(active.ids), moved, dx: cancelled ? 0 : active.dx, dy: cancelled ? 0 : active.dy,
-        preview: active.preview, cancelled, committed: moved });
+        preview: !!active.scene, cancelled, committed: moved });
       refresh();
     }
     function cancelDrag(stale) { finishDrag(true, stale); }
+    function capturedMove(event) {
+      // After the threshold and capture, only the held node owns this
+      // movement. Do not let the Canvas adapter synthesize hover/drag for
+      // the graph underneath it. Release and cancellation still bubble.
+      if (!drag?.started || !drag.capture || drag.capture!==event.target || event.buttons!==1
+        || !drag.capture.hasPointerCapture(drag.pointerId) || !options.ownsMove?.() || !current()) return;
+      event.stopPropagation();
+      updateDrag(event);
+    }
     function onMouseMove(event) {
       // The browser can miss mouseup when the pointer is released outside its
       // surface. A later move without the primary button is a completed drag,
@@ -351,6 +573,7 @@
       updateDrag(event);
     }
     function onMouseUp(event) {
+      if (event.button != null && event.button !== 0) return;
       if (drag && !drag.started && !interactive()) { cancelDrag(false); return; }
       if (drag && current()) updateDrag(event);
       finishDrag(false);
@@ -359,7 +582,11 @@
     // Only an explicit cancellation restores geometry; a revoked binding is
     // still rejected inside finishDrag before any preview can be committed.
     function onWindowBlur() { finishDrag(false); }
-    function onWindowExit(event) { if (event.relatedTarget === null) finishDrag(false); }
+    function onWindowExit(event) {
+      if (event.relatedTarget!==null) return;
+      if ((event.buttons & 1) && drag?.capture?.hasPointerCapture(drag.pointerId)) return;
+      finishDrag(false);
+    }
     function onContainerMouseDown(event) {
       if (!current() || !interactive() || (event.button != null && event.button !== 0) || editing(event.target) || modalOpen()) return;
       // A fresh native gesture cannot be the previous drag's generated click.
@@ -367,12 +594,15 @@
       suppressUntil = 0;
     }
     function onMouseDown(event) {
-      if (!current() || !interactive() || modifier(event) || editing(eventSource(event).target) || modalOpen()) return;
+      if (panMode() || drag || options.otherEditActive?.() || options.canDrag?.(event) === false || !current() || !interactive() || modifier(event) || editing(eventSource(event).target) || modalOpen()) return;
       const source = eventSource(event);
       if (source.button != null && source.button !== 0) return;
       const id = itemId(event.item), start = toWorld(event); if (!node(id) || !start) return;
-      cancelDrag(false); focus();
-      drag = { id, start, started: false, dx: 0, dy: 0, appliedX: 0, appliedY: 0 };
+      focus();
+      drag = { id, start, pointerId:pointerSample?.pointerId, surface:matchingPointer(source) ? source.target : null, started: false, dx: 0, dy: 0, appliedX: 0, appliedY: 0 };
+      global.addEventListener?.('pointercancel', cancelPointer, true);
+      global.addEventListener?.('pointermove', rememberPointer, true);
+      global.addEventListener?.('pointerup', rememberPointer, true);
       global.addEventListener?.('mousemove', onMouseMove);
       global.addEventListener?.('mouseup', onMouseUp);
       global.addEventListener?.('blur', onWindowBlur);
@@ -382,27 +612,55 @@
     function onNodeClick(event) {
       // G6 may emit click from canvas mouseup before our window mouseup, with
       // a larger movement threshold. The active drag owns that whole gesture.
-      if (drag?.started || !current() || !interactive() || suppressClick() || editing(eventSource(event).target) || modalOpen()) return;
-      focus(); select(itemId(event.item), { toggle: modifier(event), open: !modifier(event) });
+      if (panMode() || drag?.started || options.otherEditActive?.() || (eventSource(event).button != null && eventSource(event).button !== 0) || !current() || !interactive() || suppressClick() || editing(eventSource(event).target) || modalOpen()) return;
+      if (options.canDrag?.(event) === false) return;
+      const toggle = modifier(event), target = event.target;
+      const foreground = target && (target === event.item?.getKeyShape?.() || target.get?.('name') === 'text-shape');
+      focus(); select(itemId(event.item), { toggle, open: !toggle, foreground });
     }
     function onCanvasClick(event) {
-      if (drag?.started || !current() || !interactive() || suppressClick() || editing(eventSource(event).target) || modalOpen()) return;
+      if (panMode() || drag?.started || options.otherEditActive?.() || (eventSource(event).button != null && eventSource(event).button !== 0) || !current() || !interactive() || suppressClick() || editing(eventSource(event).target) || modalOpen()) return;
       focus(); clear();
     }
     function onKeyDown(event) {
+      if (spaceHeld && event.key === ' ') { stop(event); return; }
       if (!current() || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || editing(event.target) || modalOpen()
         || !container.contains(event.target || document.activeElement)) return;
       if (!interactive()) { stop(event); return; }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && String(event.key).toLowerCase() === 'a') {
+      // Keep one owner from press to release. Escape cancels the active
+      // edit; clearing selection is a separate command when idle.
+      if (drag || pan || options.otherEditActive?.()) {
+        if (event.key === 'Escape' && drag) { stop(event); cancelDrag(false); }
+        else if (event.key === ' ' || ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase()==='a')) stop(event);
+        return;
+      }
+      if (event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !drag) {
+        stop(event);
+        spaceHeld = true;
+        options.onPanStart?.();
+        updatePanCursor();
+      } else if ((event.ctrlKey || event.metaKey) && !event.altKey && String(event.key).toLowerCase() === 'a') {
         stop(event); nodes = getNodes(); replace(new Set(nodes.keys()));
       } else if (event.key === 'Escape') { stop(event); clear(); }
     }
-    function onVisibility() { if (document.hidden) finishDrag(false); pauseMotion(); }
+    function onVisibility() { if (document.hidden) { resetPan(); finishDrag(false); } pauseMotion(); }
     function onGraph(name, handler) { graph.on?.(name, handler); graphEvents.push([name, handler]); }
     onGraph('node:click', onNodeClick); onGraph('canvas:click', onCanvasClick); onGraph('node:mousedown', onMouseDown);
-    for (const name of ['viewportchange', 'afterlayout', 'afterrender', 'node:drag', 'aftergraphrefreshposition', 'afterrefreshpositions']) onGraph(name, refresh);
+    // Node events also arrive before the window drag handler. Its own
+    // commit refreshes the selected outlines after the coordinates change.
+    onGraph('node:drag', () => { if (!drag) refresh(); });
+    for (const name of ['viewportchange', 'afterlayout', 'afterrender', 'aftergraphrefreshposition', 'afterrefreshpositions']) onGraph(name, refresh);
     container.addEventListener('keydown', onKeyDown);
+    for (const name of ['pointerdown','pointermove','pointerup']) container.addEventListener(name, rememberPointer, true);
+    container.addEventListener('pointerdown', startPan, true);
+    container.addEventListener('pointermove', movePan);
+    container.addEventListener('pointercancel', finishPan);
+    container.addEventListener('lostpointercapture', finishPan);
+    container.addEventListener('keyup', releasePanKey);
+    container.addEventListener('blur', resetPan);
+    global.addEventListener?.('blur', resetPan);
     container.addEventListener('mousedown', onContainerMouseDown, true);
+    container.addEventListener('mousemove', capturedMove, true);
     document.addEventListener?.('visibilitychange', onVisibility);
     media?.addEventListener?.('change', pauseMotion);
     if (!media?.addEventListener) media?.addListener?.(pauseMotion);
@@ -419,8 +677,18 @@
       if (current()) withPaint(() => { for (const item of styled.keys()) setSelected(item, false); });
       destroyed = true;
       for (const [name, handler] of graphEvents) graph.off?.(name, handler);
+      resetPan();
       container.removeEventListener('keydown', onKeyDown);
+      for (const name of ['pointerdown','pointermove','pointerup']) container.removeEventListener(name, rememberPointer, true);
+      container.removeEventListener('pointerdown', startPan, true);
+      container.removeEventListener('pointermove', movePan);
+      container.removeEventListener('pointercancel', finishPan);
+      container.removeEventListener('lostpointercapture', finishPan);
+      container.removeEventListener('keyup', releasePanKey);
+      container.removeEventListener('blur', resetPan);
+      global.removeEventListener?.('blur', resetPan);
       container.removeEventListener('mousedown', onContainerMouseDown, true);
+      container.removeEventListener('mousemove', capturedMove, true);
       document.removeEventListener?.('visibilitychange', onVisibility);
       media?.removeEventListener?.('change', pauseMotion);
       if (!media?.removeEventListener) media?.removeListener?.(pauseMotion);
@@ -429,10 +697,12 @@
       for (const item of outlines.keys()) removeOutline(item);
       removeHalos(); layer.remove(); styled.clear(); nodes.clear(); ids.clear(); hovered.clear(); feedbackTargets.clear();
     }
-    return Object.freeze({ ids, select, clear, rebind, refresh, setHover, setFeedbackTargets, setVisualsVisible, destroy,
+    return Object.freeze({ ids, select, clear, rebind, refresh, positionHalo, setHover, setFeedbackTargets, setVisualsVisible, destroy,
+      panMode, matchingPointer, hasPointer: () => drag !== null, pointerItem: () => drag && node(drag.id),
+      cancelMove: () => cancelDrag(false),
       status: () => ({ count: ids.size, haloCount: halos.size, animatedCount: [...halos.values()].filter(halo => halo.firstElementChild.classList.contains('graph-selection-breathe')).length,
         outlineCount: outlines.size, visualsVisible,
-        dragging: !!drag?.started, preview: !!drag?.preview, commitCount, lastCommitMs, destroyed }) });
+        dragging: !!drag?.started, preview: !!drag?.scene, commitCount, lastCommitMs, destroyed }) });
   }
   global.FundsGraphSelection = Object.freeze({ create });
 })(typeof window === 'undefined' ? globalThis : window);

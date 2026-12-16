@@ -290,7 +290,7 @@ def test_refresh_cards_plan_materializes_case_and_scalar_fields_before_flow_join
         assert 'f.source_row=r.record_no' in joined
         scans = [n['extra_info'] for n in walk(plan) if str(n.get('extra_info', {}).get('Table', '')).endswith('flow_sources')]
         assert len(scans) == 1
-        assert 'source_id=' in str(scans[0].get('Filters', ''))
+        assert 'source_id=' in str(scans[0].get('Filters', '')).replace(' ', '')
 
 
 def test_refresh_cards_insert_failure_rolls_back_both_source_indexes(database, make_case):

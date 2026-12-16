@@ -13,6 +13,8 @@
 
 .outputs-page {position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text-primary);font-size:13px;line-height:20px}
 .outputs-page[hidden], .outputs-page [hidden] {display:none!important}
+/* Prepare one empty, inert preview at the real panel size without covering the canvas. */
+.outputs-page.op-prewarm[hidden] {display:flex!important;visibility:hidden;pointer-events:none}
 .outputs-page[hidden][data-opening-browser] {display:flex!important;background:transparent;pointer-events:none}
 .outputs-page[hidden][data-opening-browser] .op-body {opacity:0}
 .outputs-page[data-opening-browser] .op-tools {position:absolute;inset:0;height:100%;opacity:0;pointer-events:none}

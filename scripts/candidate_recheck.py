@@ -14,8 +14,10 @@ import subprocess
 import zipfile
 
 if __package__:
+    from .release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from .upgrade_baseline import load_baseline, validate_installer_identity
 else:
+    from release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from upgrade_baseline import load_baseline, validate_installer_identity
 
 REPOSITORY = "Eysn0130/FundsTrace"
@@ -200,12 +202,22 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
             "Candidate files and original checksums differ")
     require({name for name in sums if name.startswith(PAYLOAD)} == {name for name in expected if name.startswith(PAYLOAD)},
             "Payload checksum set differs")
+    receipt = actual.get(PREFIX + LLAMA_RECEIPT)
+    if llama_declaration(candidate, "v" + version):
+        require(receipt is not None, "Original llama receipt missing")
+        verify_llama_receipt(candidate, receipt.read_bytes(), sums)
+    else:
+        require(receipt is None and not any(name.lower().startswith(LLAMA_ROOT) for name in expected),
+                "Undeclared llama runtime evidence")
     installer = base / "electron" / installer_name
     verify_file(installer, installer_record)
     with installer.open("rb") as stream:
         require(stream.read(2) == b"MZ", "Original installer is not a PE file")
     native = base / "backend/funds-trace-backend/build-manifest.json"
-    require(digest(native) == candidate.get("nativeManifestSha256"), "Original native manifest differs")
+    packaged = expected[PAYLOAD + "resources/backend/build-manifest.json"]
+    native_sha256 = digest(native)
+    require(native_sha256 == candidate.get("nativeManifestSha256") == packaged["sha256"]
+            and native.stat().st_size == packaged["bytes"], "Original native manifest differs")
     native_value = read_json(native)
     require(native_value.get("platform") == "win32" and native_value.get("arch") == "x64" and
             native_value.get("protocol") == 1, "Original backend identity differs")
@@ -219,7 +231,7 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
     return {"evidenceRoot": str(base), "installerPath": str(installer),
             "originalManifestSha256": digest(manifests[0]),
             "originalChecksumsSha256": digest(base / "windows-candidate.sha256"),
-            "nativeManifestSha256": digest(native), "targetVersion": version,
+            "nativeManifestSha256": native_sha256, "targetVersion": version,
             "targetSha256": target_sha256, "targetBytes": target_bytes,
             "upgradeBaseline": baseline}
 
@@ -345,6 +357,31 @@ def gh_json(endpoint):
     return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPOSITORY}/{endpoint}"]))
 
 
+def download_artifact(run, run_id, commit, source_root):
+    """Acquire one immutable candidate, checking its identity before extraction."""
+    artifacts = []
+    page = 1
+    while True:
+        listing = gh_json(f"actions/runs/{run_id}/artifacts?per_page=100&page={page}")
+        batch = listing["artifacts"]
+        artifacts.extend(batch)
+        if len(batch) < 100:
+            require(len(artifacts) == listing["total_count"], "Incomplete artifact listing")
+            break
+        page += 1
+    origin = validate_source(run, artifacts, run_id, commit)
+    source_root.mkdir(parents=True)
+    archive = source_root / "original-artifact.zip"
+    with archive.open("xb") as output:
+        subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{origin['artifactId']}/zip"],
+                       stdout=output, check=True)
+    artifact_digest = origin["artifactDigest"]
+    require(isinstance(artifact_digest, str) and artifact_digest == "sha256:" + digest(archive),
+            "Downloaded artifact digest differs from the selected artifact ID")
+    extract_artifact(archive, source_root / "artifact")
+    return origin
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -368,26 +405,7 @@ def main():
         version = read_json(project / "desktop/package.json")["version"]
         baseline = load_baseline(project / "desktop/upgrade-baseline.json", version)
         run = gh_json(f"actions/runs/{args.run_id}")
-        artifacts = []
-        page = 1
-        while True:
-            listing = gh_json(f"actions/runs/{args.run_id}/artifacts?per_page=100&page={page}")
-            batch = listing["artifacts"]
-            artifacts.extend(batch)
-            if len(batch) < 100:
-                require(len(artifacts) == listing["total_count"], "Incomplete artifact listing")
-                break
-            page += 1
-        origin = validate_source(run, artifacts, args.run_id, args.commit)
-        source_root.mkdir(parents=True)
-        archive = source_root / "original-artifact.zip"
-        with archive.open("xb") as output:
-            subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{origin['artifactId']}/zip"],
-                           stdout=output, check=True)
-        artifact_digest = origin["artifactDigest"]
-        require(isinstance(artifact_digest, str) and artifact_digest == "sha256:" + digest(archive),
-                "Downloaded artifact digest differs from the selected artifact ID")
-        extract_artifact(archive, source_root / "artifact")
+        origin = download_artifact(run, args.run_id, args.commit, source_root)
         origin.update(verify_artifact(source_root / "artifact", version, args.sha256, args.bytes, baseline))
         origin.update(source=SOURCE_KIND, rebuilt=False)
         write_json(source_root / "source.json", origin)

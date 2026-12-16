@@ -4,6 +4,9 @@
   const demoCase = document.currentScript.dataset.demoCase;
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
+  // A failed iframe navigation can fire load with a browser error page.
+  // Only a document still accessible to this origin can receive case data.
+  const panelOf = frame => frame?.contentDocument?.defaultView?.agentPreviewPanel;
   const base = new URL('.', document.currentScript.src).pathname;
   let harnessCase = null, harnessPath = null, stopFonts = () => {};
   // One Harness binding per window: the case's conversation, file view and managers share it.
@@ -53,8 +56,8 @@
     const service=window.FundsConversationSettings;
     if(!service)return;
     conversationPreferences=service.preferences();
-    for(const f of frames.values())f.contentWindow.agentPreviewPanel?.preferences?.(conversationPreferences);
-    featureFrame?.contentWindow?.agentFeatures?.refreshInventory?.();
+    for(const f of frames.values())panelOf(f)?.preferences?.(conversationPreferences);
+    featureFrame?.contentDocument?.defaultView?.agentFeatures?.refreshInventory?.();
   }
   const managementFrame=(container,mode,onClose,onPlugins)=>{
     // Live: the case's own Harness frame (same gateway origin). Paired preview: a separate loopback Web Host.
@@ -305,7 +308,7 @@
     if(e.storageArea!==localStorage||!e.key?.startsWith(recordPrefix)||!e.newValue)return;
     const row=JSON.parse(e.newValue);
     if(row.created!==caseStamp(row.caseId))return;
-    frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+    panelOf(frames.get(row.key))?.navigation?.restoreRecord(row);
     archivalEvent();
     window.dispatchEvent(new CustomEvent('funds:history-workspace',{detail:row.caseId}));
   });
@@ -325,7 +328,7 @@
         const {openTranscript}=await import('/static/session-history.js');
         const stillCurrent=()=>intent===searchIntent&&caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden;
         if(!stillCurrent())return false;
-        return await openTranscript(hit,{anchor:dock,current:stillCurrent,validView:()=>caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden,restore:()=>current?.contentWindow?.agentPreviewPanel?.navigation?.focusSearch()});
+        return await openTranscript(hit,{anchor:dock,current:stillCurrent,validView:()=>caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden,restore:()=>panelOf(current)?.navigation?.focusSearch()});
       }
       if(hit.canvasId!=null && scope().canvasId!==hit.canvasId){
         if(canvases.disabled||!Array.from(canvases.options).some(o=>!o.disabled&&o.value===hit.canvasId))throw Error();
@@ -347,7 +350,7 @@
       const frame=current;
       if(!frame||!searchAvailable(frame.contentWindow))return false;
       // A newly visited case creates its panel asynchronously.
-      if(!frame.contentWindow.agentPreviewPanel?.navigation){
+      if(!panelOf(frame)?.navigation){
         await new Promise((resolve,reject)=>{
           const ready=e=>{if(e.detail===frame){cleanup();resolve()}};
           const timeout=setTimeout(()=>{cleanup();reject(Error())},8000);
@@ -356,7 +359,7 @@
         });
       }
       if(intent!==searchIntent||current!==frame||!searchAvailable(frame.contentWindow)||caseContext().generation!==generation)return false;
-      if(!frame.contentWindow.agentPreviewPanel.navigation.openRecord(hit))throw Error();
+      if(!panelOf(frame)?.navigation?.openRecord(hit))throw Error();
       return true;
     }catch{if(intent===searchIntent)toast('搜索结果已不可用，请重新搜索。','warn');return false}
   }
@@ -371,7 +374,7 @@
   function publish() {
     if (!current) return;
     const binding = scope();
-    current.contentWindow?.agentPreviewPanel?.bind(binding, options(cases), options(canvases));
+    panelOf(current)?.bind(binding, options(cases), options(canvases));
   }
   function bind() {
     const {caseId, canvasId} = scope();
@@ -385,7 +388,7 @@
         window.FundsAgentWorkbench.revoke();
       }
       if (current) {
-        current.contentWindow?.agentPreviewPanel?.setPresented(false);
+        panelOf(current)?.setPresented(false);
         current.hidden = true;
       }
       current = frames.get(key);
@@ -396,13 +399,21 @@
         frame.dataset.caseId=caseId;frame.dataset.canvasId=canvasId;
         const seed = caseId === demoCase && canvasId === '0' ? 'review' : 'new';
         frame.src = base + 'index.html?dock=' + seed + (reviewSession ? '&navOpen=1' : '');
-        frame.addEventListener('load', () => { if (current === frame) publish(); });
+        frame.addEventListener('load', () => {
+          if (current !== frame || !frame.isConnected || frame.dataset.key !== frameKey(scope())) return;
+          if (!frame.contentDocument) {
+            window.agentPreviewDock.startupReport('failed', 'session_failed');
+            window.FundsFeedback?.notify({scope:caseContext(), severity:'warning', title:'Agent 面板加载失败'});
+            return;
+          }
+          publish();
+        });
         dock.append(frame);
         frames.set(key, frame);
         current = frame;
       }
       current.hidden = !!featureFrame && !featureFrame.hidden;
-      current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden && !current.hidden);
+      panelOf(current)?.setPresented(!dock.hidden && !current.hidden);
     }
     // bindFeedback fires before the graph has updated both native selectors.
     queueMicrotask(publish);
@@ -437,20 +448,32 @@
     // Told once per event to the startup page (desktop/preload.cjs FundsAgentStartup); nothing outside the desktop app.
     startupReport(name, reason) {
       if (!live) return;
-      window.FundsAgentStartup?.report(name, reason);
-      // Warm only the window's tools service. Do not restore a webpage or
-      // start a terminal before the user asks. A failed warmup is retried on demand.
-      if (name === 'session-bound') void this.toolsPath().catch(() => {});
+      const startup = window.FundsAgentStartup;
+      const accepted = startup?.report(name, reason);
+      if (name !== 'input-ready' || !startup?.prewarm || !harnessPath) return;
+      // Main admits only the first window's initial input-ready. Reuse the
+      // existing binding without asking for a new Host or a Session.
+      const claim = harnessPath, owner = current;
+      void Promise.resolve(accepted).then(async allowed => {
+        if (allowed !== true) return;
+        let ready = false;
+        try {
+          const path = await claim;
+          if (claim === harnessPath && owner === current && harnessCase === scope().caseId) {
+            ready = await window.FundsAgentOutputs?.prewarm(path);
+          }
+        } finally { void startup.report(ready ? 'files-ready' : 'files-failed'); }
+      }).catch(() => {});
     },
     // The gateway owns reuse and revocation. Never cache a retired path here.
     toolsPath: () => live ? runtimeReady().then(() => window.FundsAgentWorkbench.tools()) : null,
     // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
-    previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
+    previewSession: async () => (live && scope().caseId ? current?.contentDocument?.defaultView?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
     annotationTarget(reveal = false) {
       if (!live || !current || current.hidden || current.dataset.key !== frameKey(scope())) return null;
       if (reveal && dock.hidden) reopen.click();
-      const target = current.contentWindow?.FundsLiveAnnotationTarget?.();
+      const target = current?.contentDocument?.defaultView?.FundsLiveAnnotationTarget?.();
       if (!target) return null;
       const context = JSON.stringify([this.caseOf(current.contentWindow), scope().canvasId, target.id]);
       return {context, draft:target.draft};
@@ -466,9 +489,9 @@
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {
       if (dock.hidden) return false;
-      const live = current?.contentWindow?.FundsLiveReference;
+      const live = current?.contentDocument?.defaultView?.FundsLiveReference;
       if (live) return live(id);
-      const draft = current?.contentWindow?.document.querySelector('#draft');
+      const draft = current?.contentDocument?.querySelector('#draft');
       if (!draft || dock.hidden) return false;
       const text = '`' + id + '` ';
       draft.focus(); draft.setRangeText(text, draft.selectionStart, draft.selectionEnd, 'end');
@@ -535,7 +558,7 @@
         key:saved?.key||frameKey({caseId:record.caseId,canvasId:'0'}),seed:saved?.seed||'new',title:record.title,
         short:record.title.slice(0,4),hasJournal:record.hasMessages!==false,stamp:record.stamp,status:'restored'};
       writePreview(row);
-      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+      panelOf(frames.get(row.key))?.navigation?.restoreRecord(row);
       archivalEvent();
     },
     async readArchivedPreview(record,request){
@@ -561,7 +584,7 @@
       const status=deleting?'removed':'restored';
       if(deleting){delete row.messages;delete row.title;delete row.short}
       writePreview({...row,status});
-      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.applyArchive(row.id,status);
+      panelOf(frames.get(row.key))?.navigation?.applyArchive(row.id,status);
       archivalEvent();
     },
     async changeHistory(sender,id,fields){
@@ -586,12 +609,12 @@
         const {openSearch}=await import('./navigation/global-search.js');
         if(!searchAvailable(sender))return;
         searchDialog=openSearch({caseList:searchCases,frames,demoCase,reviewSession,openTarget:openSearchTarget,previewRows,
-          restore(){if(searchAvailable(sender))sender.agentPreviewPanel.navigation.focusSearch()}});
+          restore(){if(searchAvailable(sender))panelOf(current)?.navigation?.focusSearch()}});
       }finally{searchOpening=false}
     },
     shortcutActions() {
       if (!current || dock.hidden || current.hidden || current.dataset.key !== frameKey(scope())) return null;
-      return current.contentWindow?.agentPreviewPanel?.navigation?.shortcuts || null;
+      return panelOf(current)?.navigation?.shortcuts || null;
     },
     hasNativeManagement:Boolean(settingsOrigin || live),
     get hasConversationSettings(){return !!window.FundsConversationSettings},
@@ -620,7 +643,7 @@
     },
     fold(sender) {
       if (!current || (current.contentWindow !== sender && featureFrame?.contentWindow !== sender)) return;
-      current.contentWindow?.agentPreviewPanel?.setPresented(false);
+      panelOf(current)?.setPresented(false);
       if(searchDialog?.open)searchDialog.close();
       setDockHidden(true);
       (caption.hidden ? shell : caption).append(reopen);
@@ -656,22 +679,22 @@
   };
   reopen.onclick = () => {
     setDockHidden(false);
-    current?.contentWindow?.agentPreviewPanel?.setPresented(!current.hidden);
+    panelOf(current)?.setPresented(!current.hidden);
     reopen.hidden = true;
     if (featureFrame && !featureFrame.hidden) featureFrame.focus();
-    else current?.contentWindow?.agentPreviewPanel?.focus();
+    else panelOf(current)?.focus();
     window.dispatchEvent(new Event('resize'));
   };
   function syncDesignPage() {
     const page = location.hash.match(/^#agent-design\/(plugins|tasks)$/)?.[1];
     if (!page) {
       if (!featureFrame || featureFrame.hidden) return;
-      featureFrame.contentWindow.agentFeatures?.leave?.();
+      featureFrame?.contentDocument?.defaultView?.agentFeatures?.leave?.();
       featureFrame.hidden = true;
       if (current) {
         current.hidden = false;
-        current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden);
-        if (!dock.hidden) current.contentWindow?.agentPreviewPanel?.focus();
+        panelOf(current)?.setPresented(!dock.hidden);
+        if (!dock.hidden) panelOf(current)?.focus();
       }
       return;
     }
@@ -680,26 +703,27 @@
       featureFrame.id = 'agentDesignPage';
       featureFrame.src = base + 'navigation/feature-page.html?v=plugin-rows-3';
       featureFrame.addEventListener('load', () => {
+        if (!featureFrame.contentDocument) return;
         window.FundsConversationShortcuts?.attachWindow(featureFrame.contentWindow);
         publish();
         const page = location.hash.match(/^#agent-design\/(plugins|tasks)$/)?.[1];
-        if (page) featureFrame.contentWindow.agentFeatures?.show(page);
+        if (page) featureFrame?.contentDocument?.defaultView?.agentFeatures?.show(page);
       });
       dock.append(featureFrame);
     }
     if (current) {
-      current.contentWindow?.agentPreviewPanel?.setPresented(false);
+      panelOf(current)?.setPresented(false);
       current.hidden = true;
     }
     featureFrame.hidden = false;
     featureFrame.title = page === 'plugins' ? 'Agent 插件' : 'Agent 自动化';
     publish();
-    featureFrame.contentWindow.agentFeatures?.show(page);
+    featureFrame?.contentDocument?.defaultView?.agentFeatures?.show(page);
     if (!dock.hidden) featureFrame.focus();
   }
   window.addEventListener('hashchange',syncDesignPage);
   syncDesignPage();
-  const dismissFloating = () => current?.contentWindow?.agentPreviewPanel?.navigation?.outside();
+  const dismissFloating = () => panelOf(current)?.navigation?.outside();
   document.addEventListener('pointerdown', event => {
     if (!event.target.closest('#agentPreviewSplitter,.ft-global-search,.feedback-confirm,.funds-feedback')) dismissFloating();
   }, true);

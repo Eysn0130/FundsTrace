@@ -25,14 +25,14 @@
       ]
     },
     {
-      "id": "qwen35-4b",
-      "name": "Qwen3.5-4B-Q4_K_M.gguf",
-      "bytes": 3032091584,
-      "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+      "id": "qwen35-9b",
+      "name": "Qwen3.5-9B-Q4_K_M.gguf",
+      "bytes": 5680522464,
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
       "sources": [
-        { "id": "modelscope", "check": "E0 v3", "url": "https://modelscope.cn/models/ggml-org/Qwen3.5-4B-GGUF/resolve/e95dc6ff966680b31bbaccdc6edfe258e6db09b8/Qwen3.5-4B-Q4_K_M.gguf" },
-        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf" },
-        { "id": "huggingface", "check": "Range 2026-12-02", "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf" }
+        { "id": "modelscope", "check": "Range 2026-12-15", "url": "https://modelscope.cn/models/unsloth/Qwen3.5-9B-GGUF/resolve/ae90f0d1c1be2b9250b0ef68265615f6fe3c777b/Qwen3.5-9B-Q4_K_M.gguf" },
+        { "id": "hf-mirror", "check": "Range 2026-12-15", "url": "https://hf-mirror.com/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf" },
+        { "id": "huggingface", "check": "Range 2026-12-15", "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf" }
       ]
     }
   ]

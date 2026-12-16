@@ -21,14 +21,14 @@ MODEL, PROMPT, ANSWER = gate.MODEL, gate.PROMPT, gate.ANSWER
 TOOL, PLUGIN_TOOL = gate.TOOL, gate.PLUGIN_TOOL
 FIXED = '"temperature":0,"seed":20261122,"cache_prompt":false,"chat_template_kwargs":{"enable_thinking":false}'
 FIXED_NAMES = ["temperature", "seed", "cache_prompt", "chat_template_kwargs"]
-HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_tokens":256,"messages":[{"role":"user","content":"'
+HEAD = ('{"model":"qwen35-9b","stream":true,"store":false,"max_tokens":256,"messages":[{"role":"user","content":"'
         + PROMPT + '"}],"stream_options":{"include_usage":true},')
 GOLDEN_WITHOUT_TOOL = (HEAD + FIXED + "}").encode()
 GOLDEN_WITH_TOOL = (
     HEAD + '"tools":[{"type":"function","function":{"name":"mcp__fundstrace__read_source_witness","description":'
     '"Read one registered column page of the active source when more evidence is needed.","parameters":'
     '{"type":"object","additionalProperties":false,"required":["page"],"properties":{"page":{"type":"string",'
-    '"enum":["P17","P33"]}}}}}],' + FIXED + "}").encode()
+    '"enum":["P17","P33"]}}}}}],' + FIXED + ',"parallel_tool_calls":false}').encode()
 SCHEMA = {"type": "object", "properties": {"account_column": {"type": "string", "enum": ["C17", "C18", "DEFER"]}},
           "required": ["account_column"], "additionalProperties": False}
 
@@ -194,7 +194,7 @@ def test_repeated_runs_of_a_constrained_review_without_tools_send_identical_byte
                                                    + models._json(SCHEMA).encode() + b"}",)}
 
 
-RESPONSES_HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_output_tokens":256,"input":[{"role":"user",'
+RESPONSES_HEAD = ('{"model":"qwen35-9b","stream":true,"store":false,"max_output_tokens":256,"input":[{"role":"user",'
                   '"content":[{"type":"input_text","text":"' + PROMPT + '"}]}],')
 RESPONSES_TOOL = ('"tools":[{"type":"function","name":"mcp__fundstrace__read_source_witness","description":'
                   '"Read one registered column page of the active source when more evidence is needed.","parameters":'
@@ -349,7 +349,7 @@ def test_receipt_names_the_appended_fields_and_both_request_hashes():
                          "chat_template_kwargs": {"enable_thinking": False}},
         "answer_format": {"mode": "none", "reason": "no_schema_registered"}}
     assert [(turn["added_fields"], turn["forwarded_bytes"]) for turn in done.receipt["native_turns"]] == [
-        (FIXED_NAMES, len(raw)) for raw in done.raw]
+        ([*FIXED_NAMES, "parallel_tool_calls"], len(raw)) for raw in done.raw]
     assert all(turn["request_sha256"] != turn["forwarded_sha256"] for turn in done.receipt["native_turns"])
     assert done.receipt["native_response_sha256"] == done.receipt["native_turns"][-1]["response_sha256"]
 
@@ -439,6 +439,7 @@ def test_answer_schema_is_not_sent_with_a_request_that_offers_the_tool():
 
 
 @pytest.mark.parametrize("extra", [
+    {"parallel_tool_calls": True}, {"parallel_tool_calls": False}, {"repeat_penalty": 1.01},
     {"temperature": 0}, {"temperature": 0.7}, {"seed": 20261122}, {"seed": 1}, {"cache_prompt": False},
     {"cache_prompt": True}, {"json_schema": SCHEMA}, {"response_format": {"type": "json_object"}},
     {"grammar": "root ::= [0-9]+"}, {"top_p": 1}, {"chat_template_kwargs": {"enable_thinking": True}},
@@ -466,7 +467,7 @@ def test_other_writings_of_the_output_budget_stay_refused(budget):
 
 
 @pytest.mark.parametrize("text", [
-    '{"model":"qwen35-4b","model":"qwen35-4b","stream":true,"store":false,"max_tokens":256,'
+    '{"model":"qwen35-9b","model":"qwen35-9b","stream":true,"store":false,"max_tokens":256,'
     '"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"' + PROMPT + '"}]}',
     WRITINGS["compact"](gate._native_request([gate.USER], pages=())) + "{}",
     "[" + WRITINGS["compact"](gate._native_request([gate.USER], pages=())) + "]",
@@ -510,7 +511,7 @@ def test_image_review_is_forwarded_as_the_gate_writes_it(write):
     fixed = {"temperature": 0, "seed": 20261122, "cache_prompt": False,
              "chat_template_kwargs": {"enable_thinking": False}}
     expected = [{"model": MODEL, "stream": True, "store": False, "max_tokens": 256, "messages": [plain],
-                 "stream_options": {"include_usage": True}, "tools": [gate.IMAGE_TOOL], **fixed},
+                 "stream_options": {"include_usage": True}, "tools": [gate.IMAGE_TOOL], **fixed, "parallel_tool_calls": False},
                 {"model": MODEL, "stream": True, "store": False, "max_tokens": 256, "messages": [plain, *turns[1:]],
                  "stream_options": {"include_usage": True}, "tools": [], **fixed}]
     assert answer == {"reading": "合成读数"}
@@ -556,3 +557,51 @@ def test_authorization_outside_ascii_is_refused_quietly(authorization, capfd):
     # The refusal neither fails the review of the key holder nor reaches the model.
     assert (done.answer, done.stage, len(done.raw)) == (ANSWER, "terminal_matched", 1)
     assert "Traceback" not in captured.err and captured.err == ""
+
+
+@pytest.mark.parametrize("message", [gate.says(ANSWER), gate.asks("P17")])
+def test_idle_empty_sse_comment_does_not_replace_or_reject_a_complete_reply(message):
+    with_keepalive = b":\r\n\r\n" + message.replace(b"data:", b":\n\ndata:")
+    for raw in (with_keepalive, wire.without_reasoning(with_keepalive)):
+        assert wire.terminal(raw, wire.CHAT) == wire.terminal(message, wire.CHAT)
+    for malformed in (b":\n\n", b": arbitrary bytes\n\n" + message, message + b"data: [DONE]\n\n"):
+        with pytest.raises((ValueError, wire.TerminalFailure)):
+            wire.terminal(malformed, wire.CHAT)
+
+
+def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
+    from app.services.decisions import review
+
+    options = {"direction": "收支方向", "NEW": "保留为新列", "NONE": "待核"}
+    for target in ("direction", "channel"):
+        choices = {target: options["direction"], "NEW": options["NEW"], "NONE": options["NONE"]}
+        question = "SYN 选择一列的用途"
+        material = "SYN 列内容"
+        prompt = (material + "\n\n" + question + "\n选项：\n"
+                  + "\n".join(f"{code}：{label}" for code, label in choices.items())
+                  + '\n只回答一个 JSON 对象，choice 的值为选项代号。')
+        body = gate._native_request([{"role": "user", "content": prompt}], pages=())
+
+        def script(session):
+            return _answer(_post(session, "/v1/chat/completions", WRITINGS["compact"](body)))
+
+        with gate._model([gate.says({"choice": target})]) as (port, seen):
+            provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, gate.Host(script, prompt, wire.CHAT), wire.CHAT)
+            provider.begin_decision()
+            assert review.choice(provider, material, question, choices) == target
+            [sent] = seen
+            receipt = provider.official_review_receipt
+            expected = 1.015 if target == "direction" else None
+            assert sent.get("repeat_penalty") == expected
+            assert receipt["forwarding"]["fixed_fields"].get("repeat_penalty") == expected
+            assert ("repeat_penalty" in receipt["native_turns"][0]["added_fields"]) == (expected is not None)
+            assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_a_previous_4b_frame_cannot_prove_a_9b_review_on_either_protocol():
+    assert MODEL == "qwen35-9b"
+    for protocol, response, request in (
+            (wire.CHAT, _chat_answer(MODEL, "qwen35-4b", MODEL), _direct()),
+            (wire.RESPONSES, _responses_answer(completed="qwen35-4b"), _responses_direct)):
+        done = _run([response], request, protocol=protocol, offers={})
+        assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")

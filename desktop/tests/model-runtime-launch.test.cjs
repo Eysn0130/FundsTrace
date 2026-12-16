@@ -30,7 +30,7 @@ test('the installed Windows app describes the pinned server and the manifest wei
   assert.deepEqual(value, {
     server: `${WINDOWS_RESOURCES}\\llama\\${LLAMA_SERVER}`,
     lowMemory: false,
-    weights: Object.fromEntries(['d1-2b', 'd3-nano', 'qwen35-4b'].map(role => [role, {
+    weights: Object.fromEntries(['d1-2b', 'd3-nano', 'qwen35-9b'].map(role => [role, {
       path: `${WINDOWS_MODELS}\\${manifest.get(role).name}`, bytes: manifest.get(role).bytes, sha256: manifest.get(role).sha256 }])),
     review: { archive: `${WINDOWS_RESOURCES}\\${REVIEW_ARCHIVE}`, unpackRoot: 'C:\\Users\\张 三\\AppData\\Local\\FundsTrace\\r',
       node: `${WINDOWS_RESOURCES}\\review-runtime\\${REVIEW_NODE}` },
@@ -49,7 +49,7 @@ test('a model description that cannot be formed leaves the models off instead of
   const broken = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-manifest-')), 'manifest.json');
   t.after(() => fs.rmSync(path.dirname(broken), { recursive: true, force: true }));
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'model-manifest.json'), 'utf8'));
-  fs.writeFileSync(broken, JSON.stringify({ ...manifest, files: manifest.files.filter(file => file.id !== 'qwen35-4b') }));
+  fs.writeFileSync(broken, JSON.stringify({ ...manifest, files: manifest.files.filter(file => file.id !== 'qwen35-9b') }));
   assert.equal(modelRuntimeConfig({ resourcesPath: WINDOWS_RESOURCES, localModels: { directory: WINDOWS_MODELS, totalMemory: 16 * GiB, manifestFile: broken } }), undefined);
 });
 

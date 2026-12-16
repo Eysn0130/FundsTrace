@@ -378,14 +378,16 @@ def test_transfer_reads_current_notes_again_immediately_before_edit(draft_transf
 
 
 def test_main_resolves_a_draft_without_the_published_tag_endpoint(draft_transfer, monkeypatch):
-    _, _, _, state = draft_transfer
+    _, expected, _, state = draft_transfer
     state["draft_tag_404"] = True
     run_id = "12345"
 
     def fake_gh(*args):
         if args == ("api", f"repos/{transfer.REPO}/actions/runs/{run_id}"):
-            return json.dumps({"conclusion": "success", "event": "workflow_dispatch",
+            return json.dumps({"conclusion": "success", "event": "workflow_dispatch", "head_branch": "main",
                                "path": ".github/workflows/windows-candidate.yml", "head_sha": SOURCE}).encode()
+        if args == ("api", f"repos/{transfer.REPO}/compare/{SOURCE}...main?per_page=1"):
+            return json.dumps({"merge_base_commit": {"sha": SOURCE}}).encode()
         assert args == ("api", f"repos/{transfer.REPO}/commits/{TAG}")
         return json.dumps({"sha": SOURCE}).encode()
 
@@ -395,7 +397,8 @@ def test_main_resolves_a_draft_without_the_published_tag_endpoint(draft_transfer
 
     monkeypatch.setattr(transfer, "gh", fake_gh)
     monkeypatch.setattr(transfer.subprocess, "run", stop_before_source_fetch)
-    monkeypatch.setattr("sys.argv", ["transfer_windows_candidate.py", "--run-id", run_id, "--tag", TAG])
+    monkeypatch.setattr("sys.argv", ["transfer_windows_candidate.py", "--run-id", run_id, "--tag", TAG,
+                                    "--sha256", expected["sha256"], "--bytes", str(expected["bytes"])])
     with pytest.raises(RuntimeError, match="Stopped before source fetch"):
         transfer.main()
     assert state["api_calls"] == ["releases?per_page=100&page=1", f"releases/{RELEASE_ID}"]

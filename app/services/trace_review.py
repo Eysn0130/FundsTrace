@@ -31,6 +31,7 @@ class Review:
     directions: tuple[frozenset[int], frozenset[int]]
     trace_cards: dict = field(default_factory=dict)
     limited_principal_targets: frozenset[int] = frozenset()
+    pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
 # All callers that issue, use or revoke a review hold the existing DB lock.
@@ -87,6 +88,27 @@ def verify_selection(token, case_id, canvas_id, removed, added):
     return review
 
 
+def pair_receipt(token, case_id, canvas_id, anchor_id, card):
+    """Only the still-open card which triggered this exact change may claim it."""
+    previous = _reviews.get(token)
+    if not previous or (previous.case_id, previous.canvas_id, previous.anchor_id) != (case_id, canvas_id, anchor_id):
+        return None
+    receipt = previous.pair_receipt
+    pair = card["review"]["pair"]
+    if (not receipt or receipt["analysis_revision"] != card["analysis_revision"]
+            or receipt["prior_revision"] != previous.revision
+            or previous.canvas_membership is not None and previous.canvas_membership != canvas_membership(case_id, canvas_id)):
+        return None
+    if receipt.get("kind") == "mirror_pair":
+        # A two-ledger fold is not a confirmed economic event. Bridge the
+        # change only to the exact pair this card proved, still folded.
+        if any(group["group_key"] == receipt["group_key"] and group["verdict"] == "same"
+               and group["member_ids"] == receipt["member_ids"] for group in card["mirror_groups"]):
+            return receipt
+    elif pair["status"] == "confirmed" and set(receipt["member_ids"]) == set(map(str, pair["candidate_ids"])):
+        return receipt
+
+
 def revoke(token, case_id, canvas_id):
     review = _reviews.get(token)
     if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
@@ -125,9 +147,23 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
-    unique_filter = "count(*) over (partition by fs.flow_id)=1 and " if unique else ""
+    unique_filter = "count(*) over (partition by r.flow_id)=1 and " if unique else ""
     preference = "(session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no"
-    return db.q_raw(f"""select fs.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
+    # During a multi-batch withdrawal the planner may hash the entire
+    # journal including original-row JSON before applying the ID filter.
+    # Materialize only the narrow, requested links first. Keep every source
+    # of each requested flow until the original preference/uniqueness test.
+    return db.q_raw(f"""with selected as materialized (
+            select case_id,flow_id,source_id,source_row from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))
+        ), originals as materialized (
+            select fs.flow_id, r.case_id, r.source_id, r.record_no, r.source_row, r.member_path,
+                   r.disposition, r.reason_code, r.details_json
+              from import_records r join selected fs
+                on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+             where r.case_id=? and r.disposition<>'removed'
+        )
+        select r.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
               r.disposition,{"r.reason_code," if unique else ""}{ledger}
               r.record_no,json_extract_string(r.details_json,'$.sheet') sheet,m.encoding,session.suffix,
               json_extract_string(r.details_json,'$.resolution_evidence') identity_evidence,
@@ -136,14 +172,12 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               json_extract_string(r.details_json,'$.bank_posting_pair_evidence') is not null native_pair_contract,
               json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope,
               json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.source_direction') direction
-        from flow_sources fs
-        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        from originals r
+        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-        {"" if every_source else f"qualify {unique_filter}row_number() over (partition by fs.flow_id order by {preference})=1"}
-        order by fs.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids)])
+        {"" if every_source else f"qualify {unique_filter}row_number() over (partition by r.flow_id order by {preference})=1"}
+        order by r.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids), case_id])
 
 
 def _review_table_summary(receipt):
@@ -570,7 +604,14 @@ def _clues(case_id, account, anchors, rows, role, *, product=False, calculated_t
                       "score": details["score"], "cnt": len(entries), "currency": details["currency"],
                       "total": details["observed_in" if role == "source" else "observed_out"],
                       "evidence": details})
-    ranked = sorted(items, key=lambda item: -(item["score"] or 0))[:10]
+    def rank(item):
+        share = item["evidence"]["conditional_group_share"]
+        # A forced contribution is more informative than a merely possible
+        # one. Do not rank amounts across currencies, or treat unknown as zero.
+        forced = share is not None and Decimal(share["min"]) > 0
+        return forced, item["score"] if item["score"] is not None else -1
+
+    ranked = sorted(items, key=rank, reverse=True)[:10]
     _evidence_locations(case_id, [item["evidence"] for item in ranked])
     return ranked
 
@@ -772,37 +813,45 @@ def _bank_csv_verified_zero(ledger_evidence, original_amount, account, currency,
             and row["trade_time_utc"] is None and row["trade_time"] == stamp.isoformat(sep=" "))
 
 
-def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons):
+def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons, case_id):
     if not zeros:
         return []
-    from .. import table_movement_units
+    from .. import table_movement_units, unit_statement_reading
 
     # A registered single table shares its declared scale unless an original
     # row has a documentary assignment. Recheck those with the importer's
     # actual scope rules, even if the normalized value in the journal is zero.
-    if not any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row):
-        return []
-    stream.seek(0)
-    with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
-        physical = list(records)
-    candidates = table_import._candidates(physical[0], locator["parser_version"])
-    claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
-                                         single_sheet=True, signed_contract=None, endpoint_notes={})
+    # Read the original's unit statements as its source was committed: by the
+    # unit-statement reading only when the source records it (R1).
+    stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?",
+                      [case_id, locator["source_id"]])
+    readings = json.loads(stored[0]["readings_json"] or "{}") if stored else {}
+    read = {unit_statement_reading.LEGACY_POLICY: 1, unit_statement_reading.POLICY: unit_statement_reading.VERSION}.get(
+        readings.get(unit_statement_reading.RECEIPT_KEY), 0)
+    with unit_statement_reading.reading(read):
+        if not any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row):
+            return []
+        stream.seek(0)
+        with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
+            physical = list(records)
+        candidates = table_import._candidates(physical[0], locator["parser_version"])
+        claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
+                                              single_sheet=True, signed_contract=None, endpoint_notes={})
 
-    def factor(number, row):
-        resolved, issue, _ = table_movement_units.apply(claims, 1, number, row, candidates)
-        amounts = resolved.get("amount", ())
-        return amounts[0]["factor"] if not issue and len(amounts) == 1 else None
+        def factor(number, row):
+            resolved, issue, _ = table_movement_units.apply(claims, 1, number, row, candidates)
+            amounts = resolved.get("amount", ())
+            return amounts[0]["factor"] if not issue and len(amounts) == 1 else None
 
-    scales = {factor(number, row) for number, row in comparisons.items()}
-    if len(scales) != 1 or None in scales:
-        return list(zeros)
-    [common] = scales
-    return [number for number, row in zeros.items() if factor(number, row) != common]
+        scales = {factor(number, row) for number, row in comparisons.items()}
+        if len(scales) != 1 or None in scales:
+            return list(zeros)
+        [common] = scales
+        return [number for number, row in zeros.items() if factor(number, row) != common]
 
 
 def _scan_bank_csv_destination(stream, locator, document, dispositions, columns, account, currency, anchor_clock, *,
-                               zero_evidence):
+                               zero_evidence, case_id):
     from . import trial_pair_comparison as bank
 
     position, last = locator["source_row"], document["source_rows"]
@@ -886,7 +935,7 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
     blockers = [n for clock, n in uncertain if clock is None or earliest is None or clock < first_end]
     relevant_zeros = {n: row for n, (clock, row) in zero_rows.items() if earliest is None or clock < first_end}
     blockers.extend(_bank_csv_zero_scale_conflicts(
-        stream, locator, document, relevant_zeros, {position: anchor_row, **nearest_rows}))
+        stream, locator, document, relevant_zeros, {position: anchor_row, **nearest_rows}, case_id))
     if earliest == since:
         blockers.append(position)
     spans = {n: ends - clock for clock, ends, n in later} | dict(day_tied)
@@ -963,7 +1012,8 @@ def _bank_csv_source_destination(case_id, own, locator, rows):
                     return None
                 stream.seek(0)
             found = _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
-                                               account, currency, anchor_clock, zero_evidence=zero_evidence)
+                                               account, currency, anchor_clock, zero_evidence=zero_evidence,
+                                               case_id=case_id)
     except ServiceError as error:
         if error.status not in (404, 409):
             raise
@@ -1363,7 +1413,8 @@ def _mirror_groups(case_id, rows, anchor_id=None):
             row["context_relation"] = "pair_candidate"
             rows[row["id"]] = row
     for group in groups:
-        if group["verdict"] is None and (group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
+        if group["verdict"] in (None, "separate") and (
+                group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
             anchor = anchor_id if anchor_id is not None and str(anchor_id) in group["member_ids"] else None
             group["pair_page"] = mirror_pairs.pair_page(case_id, group["group_key"], anchor=anchor)
     return groups
@@ -1870,7 +1921,7 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
     return "insufficient", "counterparty_role_unproven"
 
 
-def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation):
+def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation, *, persist=True):
     """Admit a field-only historical receipt against the current locked binding."""
     def outcome(status, reason):
         cited = (db.q("""select m.sha256 from import_members m where m.case_id=? and m.source_id=? and m.member_path=?""",
@@ -1878,7 +1929,7 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         record = (citation["sha256"], citation["member_path"], cited[0]["sha256"], citation["source_row"]) if cited else None
         receipt = _verification_receipt(revision, flow_id, status, reason, candidate, citation, anchor_id=anchor_id,
                                         record=record)
-        if status == "supported":
+        if persist and status == "supported":
             # A check the original supports verifies the record; one it does
             # not leaves the record as it was (F32).
             _store_verification(case_id, receipt)
@@ -2064,10 +2115,18 @@ def _shared_account(row, anchor):
         return None
     shared = {row.get("raw_payer_account"), row.get("raw_payee_account")} & {
         anchor.get("raw_payer_account"), anchor.get("raw_payee_account")} - {None, ""}
+    if len(shared) == 2:
+        # Opposite transfers may share both endpoints. Only an explicit
+        # common book holder disambiguates whose statement is under review.
+        own = row.get("raw_self_account")
+        if (own in shared and own == anchor.get("raw_self_account")
+                and row.get("raw_payer_account") == anchor.get("raw_payee_account")
+                and row.get("raw_payee_account") == anchor.get("raw_payer_account")):
+            return own
     return next(iter(shared)) if len(shared) == 1 else None
 
 
-def _read_rows(case_id, source_id, locator, document, evidence, positions, extra):
+def _read_rows(case_id, source_id, locator, document, evidence, positions, extra, *, physical_presence=False):
     """Cells of the wanted rows, chunked within the page budget; positions no read could deliver are returned apart."""
     source_roles = [entry for entry in evidence
                     if not (entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "manual_override")]
@@ -2079,7 +2138,8 @@ def _read_rows(case_id, source_id, locator, document, evidence, positions, extra
         try:
             with imports._source(session, snapshot=True) as stream:
                 cells.update(import_originals.read_cells(stream, locator["suffix"], locator, document, source_roles,
-                                                         {*chunk, *extra}, locator["parser_version"]))
+                                                         {*chunk, *extra}, locator["parser_version"],
+                                                         physical_presence=physical_presence))
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
                 zipfile.BadZipFile, import_originals.ET.ParseError):
             if len(chunk) == 1:
@@ -2089,19 +2149,33 @@ def _read_rows(case_id, source_id, locator, document, evidence, positions, extra
     return cells, failed
 
 
-def _two_ended_region(locator, evidence):
+def _physical_header(locator, document):
+    """Two-ended rows may have no own-ledger scope. Use the registered header covering this row."""
+    row = locator["source_row"]
+    headers = (document.get("header_row"), *document.get("header_rows", ()))
+    header = max((n for n in headers if type(n) is int and 0 < n <= row), default=None)
+    if header and header < row and locator["header_scope"] in (None, str(header)):
+        return str(header)
+
+
+def _two_ended_region(locator, evidence, *, document=None):
     """For a table with a payer and a payee on every row: the header row and each end's account column."""
-    columns = {entry["field"]: entry for entry in evidence
-               if entry.get("field") in {"payer_account", "payee_account"} and entry.get("candidate_count") == "1"}
-    if set(columns) != {"payer_account", "payee_account"} or len({entry.get("header_row") for entry in columns.values()}) != 1:
+    header = _physical_header(locator, document) if document is not None else locator["header_scope"]
+    if not header or not header.isdecimal() or not 0 < int(header) < locator["source_row"]:
         return None
-    header_row = columns["payer_account"].get("header_row")
-    if not str(header_row or "").isdecimal() or not 0 < int(header_row) < locator["source_row"]:
-        return None
-    return int(header_row), {side: int(entry["column_index"]) for side, entry in columns.items()}
+    columns = {}
+    for entry in evidence:
+        field = entry.get("field")
+        if entry.get("header_row") != header or field not in {"payer_account", "payee_account"}:
+            continue
+        if field in columns or entry.get("candidate_count") != "1" or entry.get("basis") == "manual_override":
+            return None
+        columns[field] = int(entry["column_index"])
+    if len(set(columns.values())) == 2:
+        return int(header), columns
 
 
-def _member_verdicts(case_id, source_id, entries, revision, anchors, shared):
+def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, original_cells=None):
     """The automatic verdicts of one original member's rows, from chunked reads of its cells."""
     def receipt(row, locator, status, reason, candidate=None, citation=None):
         identity = (locator["sha256"], locator["member_path"], locator["member_sha256"], int(locator["source_row"]))
@@ -2120,20 +2194,30 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared):
                 if parents:
                     extra |= parents | {scope["header_row"]}
                 continue
-        if (two := _two_ended_region(locator, evidence)) and shared.get(row["id"]):
+        if shared.get(row["id"]) and (two := _two_ended_region(locator, evidence, document=document)):
             plans[row["id"]] = ("two_ended", two, None)
             positions.add(locator["source_row"])
             continue
         result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
     if not plans:
-        return result
+        if original_cells is None or not all(_citation_scope(locator) for _, locator in entries):
+            return result
+        # A statement can report the book movements without naming either
+        # peer. Return the physical cells for share checks only. No column
+        # verdict is upgraded by this read.
+        positions.update(locator["source_row"] for _, locator in entries)
     try:
-        cells, failed = _read_rows(case_id, source_id, entries[0][1], document, evidence, positions, extra)
+        if original_cells is not None:
+            extra.update(int(locator["header_scope"]) for _, locator in entries)
+        cells, failed = _read_rows(case_id, source_id, entries[0][1], document, evidence, positions, extra,
+                                   physical_presence=original_cells is not None)
     except ServiceError as error:
         if error.status != 409:
             raise
         return {**result, **dict(receipt(row, locator, "insufficient", "original_unavailable")
                                  for row, locator in entries if row["id"] in plans)}
+    if original_cells is not None:
+        original_cells.update(cells)
     for row, locator in entries:
         if row["id"] not in plans:
             continue

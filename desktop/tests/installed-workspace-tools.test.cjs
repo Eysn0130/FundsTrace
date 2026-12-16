@@ -763,3 +763,39 @@ for(const newline of ['LF','CRLF'])test(`the actual native graph entry waits for
     }
   }
 });
+
+for (const collapsed of [true, false]) test(`installed sidebar drag waits for a reachable separator, collapsed=${collapsed}`, async () => {
+  const source = await fs.readFile(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
+  const start = source.indexOf('async function revealSidebarForResize(');
+  const end = source.indexOf('async function portClosed(', start);
+  assert.ok(start >= 0 && end > start);
+  let open = !collapsed, moving = true, obscured = false, clicks = 0;
+  const handle = {
+    parentElement: {getAnimations: () => []},
+    getAttribute: key => ({'aria-orientation':'vertical','aria-valuenow':'288','aria-valuemax':'444'})[key],
+    getBoundingClientRect: () => ({x:335,y:117,width:10,height:560}),
+  };
+  const elements = {
+    '#btnSidebarToggle': {getAttribute: key => key === 'aria-expanded' ? String(open) : null},
+    '#left': {get inert() { return !open; }, getAnimations: () => moving ? [{playState:'running'}] : [],
+      getBoundingClientRect: () => ({width:open ? 288 : 0})},
+    '#workspaceSidebarResize':handle,
+  };
+  const evaluate = async expression => vm.runInNewContext(expression, {document:{
+    querySelector:key => elements[key], elementFromPoint:(x,y) => open && !obscured && x===340 && y===257 ? handle : null,
+  }});
+  const context = vm.createContext({assert, evaluate, clickElement:async expression => {
+    assert.equal(await evaluate(expression), elements['#btnSidebarToggle']);
+    assert.equal(open, false);
+    clicks++; open = true;
+  }, until:async read => {
+    if (moving) { assert.equal(await read(), null); moving = false; }
+    return read();
+  }});
+  vm.runInContext(source.slice(start,end), context);
+  const result = await context.revealSidebarForResize();
+  assert.deepEqual({...result}, {x:340,y:257,hit:true,current:288,maximum:444});
+  assert.equal(clicks, Number(collapsed));
+  obscured = true;
+  await assert.rejects(context.revealSidebarForResize(), /PRESENTATION_SEPARATOR_REACHABLE/);
+});

@@ -1,14 +1,42 @@
-"""Rows read by the preview running on this thread, reported to its progress channel.
+"""In-memory progress for a preview or an active import attempt.
 
 Readers report how far the current table has been collected; an archive marks
 each new member. A table read more than once (for example while choosing its
 delimiter) counts its furthest position, not every pass. Only a preview that
-installed a sink with reporting() observes anything; nothing is stored here.
+installed a sink with reporting() observes row counts. Write phases live only
+for the duration of one import attempt and carry no committed row counts.
 """
 from contextlib import contextmanager
 import threading
 
 _local = threading.local()
+_writing = {}
+_write_lock = threading.Lock()
+
+
+def _key(session):
+    return tuple(session[key] for key in ("case_id", "import_id", "surface", "owner_token", "attempt"))
+
+
+@contextmanager
+def writing(session):
+    """Publish a stage name only. Progress readers never depend on the writer transaction."""
+    key = _key(session)
+
+    def phase(message):
+        with _write_lock:
+            _writing[key] = message
+
+    try:
+        yield phase
+    finally:
+        with _write_lock:
+            _writing.pop(key, None)
+
+
+def write_message(session):
+    with _write_lock:
+        return _writing.get(_key(session))
 
 
 class Rows:

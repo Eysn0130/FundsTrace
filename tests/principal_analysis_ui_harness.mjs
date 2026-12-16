@@ -68,9 +68,9 @@ test('the actual edge label preserves ordinary confirmed and unresolved amounts'
   vm.runInContext(section('function esc(', 'function toast('), scope);
   vm.runInContext(section('function fmtEdgeSpan(', 'function renderGraph('), scope);
   scope.edge = {cnt:1,total:'100.00',amount_totals:[{currency:'CNY',amount:'100.00'}],funds:{status:'exact',count:{lower:1,upper:1},totals:[{currency:'CNY',amount:'100.00',lower:'100.00',upper:'100.00'}]}};
-  assert.equal(vm.runInContext('edgeLabel(edge)', scope), '1笔·¥100.00');
+  assert.equal(vm.runInContext('edgeLabel(edge)', scope), '¥100.00\n1笔');
   scope.edge.cnt = 2; scope.edge.total = '200.00'; scope.edge.amount_totals = [{currency:'CNY',amount:'200.00'}]; scope.edge.funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
-  assert.equal(vm.runInContext('edgeLabel(edge)', scope), '2笔·¥200.00');
+  assert.equal(vm.runInContext('edgeLabel(edge)', scope), '¥200.00\n2笔');
   assert.match(app, /in_observation_count \?\? n.in_cnt/);
   assert.match(app, /'out_funds', 'in_funds'/);
   assert.match(app, /'currencies', 'funds', 'event_summary'/);
@@ -131,32 +131,32 @@ test('actual edge retains exact source amounts while dedicated analysis retains 
   vm.runInContext(section('function esc(','function toast('),scope);
   vm.runInContext(section('function fmtEdgeSpan(','function renderGraph('),scope);
   scope.edge={cnt:1,total:'12.34',amount_totals:[{currency:'CNY',amount:'12.34'}],funds};
-  assert.equal(vm.runInContext('edgeLabel(edge)',scope),'1笔·¥12.34');
+  assert.equal(vm.runInContext('edgeLabel(edge)',scope),'¥12.34\n1笔');
   assert.equal(facts.displayCount(funds),'1 条来源记录 · 0–1 个事件（待核）');
   assert.equal(facts.displayTotals(funds),'CNY 0.00–12.34（待核）');
   funds.status='unknown';funds.totals=[{currency:'CNY',amount:null,lower:'0.00',upper:'90071992547409.91'}, {currency:'USD',amount:null,lower:'1.01',upper:null}];
   assert.equal(facts.displayTotals(funds),'CNY 0.00–90,071,992,547,409.91（待核） / USD ≥1.01（上界未知）');
   scope.edge.cnt=2; scope.edge.total=null; scope.edge.amount_totals=[{currency:'CNY',amount:'90071992547409.91'},{currency:'USD',amount:'1.01'}];
   const before = JSON.stringify(scope.edge);
-  assert.equal(vm.runInContext('edgeLabel(edge)',scope),'2笔·¥90,071,992,547,409.91\nUSD 1.01');
+  assert.equal(vm.runInContext('edgeLabel(edge)',scope),'¥90,071,992,547,409.91\nUSD 1.01\n2笔');
   assert.equal(JSON.stringify(scope.edge),before);
   assert.equal(facts.count(funds),'0–1 个事件（待核）');
   assert.equal(facts.displayTotals({status:'unknown',totals:[]}),'金额待定');
 });
 
 
-test('ordinary source labels retain the original main display contract', () => {
+test('ordinary source labels show every amount above the exact count', () => {
   const scope = vm.createContext({window:{FundsFacts:facts},FundsMoney:context.FundsMoney,state:{edgeLabels:new Set(['money'])}});
   const section=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
   vm.runInContext(section('function esc(','function toast('),scope);
   vm.runInContext(section('function fmtEdgeSpan(','function renderGraph('),scope);
   for (const [name,cnt,amounts,expected] of [
-    ['H01',1,[['CNY','12.34']],'1笔·¥12.34'],
-    ['R01_repeat',1,[['CNY','12.34']],'1笔·¥12.34'],
-    ['R02',2,[['CNY','24.68']],'2笔·¥24.68'],
-    ['X01',1,[['CNY','90071992547409.91']],'1笔·¥90,071,992,547,409.91'],
-    ['X02',2,[['CNY','12.34'],['USD','56.78']],'2笔·¥12.34\nUSD 56.78'],
-    ['T01_each_edge',1,[['CNY','12.34']],'1笔·¥12.34'],
+    ['H01',1,[['CNY','12.34']],'¥12.34\n1笔'],
+    ['R01_repeat',1,[['CNY','12.34']],'¥12.34\n1笔'],
+    ['R02',2,[['CNY','24.68']],'¥24.68\n2笔'],
+    ['X01',1,[['CNY','90071992547409.91']],'¥90,071,992,547,409.91\n1笔'],
+    ['X02',2,[['CNY','12.34'],['USD','56.78']],'¥12.34\nUSD 56.78\n2笔'],
+    ['T01_each_edge',1,[['CNY','12.34']],'¥12.34\n1笔'],
   ]) {
     scope.edge={cnt,amount_totals:amounts.map(([currency,amount])=>({currency,amount})),funds:{status:'bounded',count:{lower:0,upper:cnt}}};
     assert.equal(vm.runInContext('edgeLabel(edge)',scope),expected,name);

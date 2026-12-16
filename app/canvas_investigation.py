@@ -122,10 +122,7 @@ def _display_record(row, mirrors):
         return row
     scope = {str(flow_id) for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     held = [entry for entry in records if entry["id"] in scope] or [row]
-    own = [entry for entry in held if entry.get("self_account") == row["payer_account"]]
-    return own[0] if len(own) == 1 else min(held, key=lambda entry: (
-        transaction_time.basis(entry), transaction_time.clock(entry) is None,
-        transaction_time.clock(entry) or datetime.min, int(entry["id"])))
+    return transaction_time.display_record(held)
 
 
 def _first_stamp(row, mirrors, by_id, date_only, end):

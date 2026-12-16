@@ -28,7 +28,7 @@ from typing import Annotated, List, Literal, Optional
 import pandas as pd
 import duckdb
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
@@ -244,10 +244,16 @@ def _require_canvas(case_id, canvas_id):
 def _require_flows(case_id, flow_ids, *, effective=False):
     ids = list(dict.fromkeys(int(i) for i in flow_ids))
     if ids:
-        marks = ",".join("?" for _ in ids)
         table = "effective_visible_flows" if effective else "flows"
-        owned = db.q(f"select id from {table} where case_id=? and id in ({marks})", [case_id, *ids])
-        if len(owned) != len(ids):
+        # Keep the original ownership check inside the transaction. A long
+        # membership list should not create one SQL parameter/result per ID.
+        if len(ids) >= 512 and all(-(1 << 63) <= i < (1 << 63) for i in ids):
+            count = db.q_raw(f"select count(*) n from {table} where case_id=? "
+                             "and id in (select unnest(?::bigint[]))", [case_id, ids])[0]["n"]
+        else:
+            marks = ",".join("?" for _ in ids)
+            count = len(db.q_raw(f"select id from {table} where case_id=? and id in ({marks})", [case_id, *ids]))
+        if count != len(ids):
             raise HTTPException(404, "流水不存在、已匹配冲正撤销或不属于当前案件" if effective
                                 else "流水不存在或不属于当前案件")
     return ids
@@ -658,14 +664,34 @@ def _directional_money(rows):
 
 # ---------------- 图谱 / 追踪 ----------------
 
-@app.get("/api/graph")
-def graph(case_id: int, canvas_id: int = 0):
+@app.get("/api/graph", response_model=dict)
+def graph(case_id: int, canvas_id: int = 0, response: Response = None,
+          frame: Annotated[str | None, Header(alias="X-FundsTrace-Graph")] = None,
+          accept: Annotated[str | None, Header()] = None) -> dict | Response:
     from . import analysis_snapshot
     from .services import book_scope
+    stream = False
     with analysis_snapshot.case_read_snapshot(case_id):
         if books := book_scope.active:
             books.bind_live(case_id,canvas_id)
-        return _graph(case_id, canvas_id)
+        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
+            from . import graph_transfer
+            _require_canvas(case_id, canvas_id)
+            token = frame.partition(":")[2]
+            delta = graph_transfer.changes(case_id, canvas_id, token) if token else None
+            result = _graph(case_id, canvas_id, delta=delta)
+            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=True)
+            stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
+                      and not result.get("_frame", {}).get("base"))
+        else:
+            result = _graph(case_id, canvas_id)
+    headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
+    if stream:
+        return StreamingResponse(graph_transfer.stream_rows(result),
+                                 media_type=graph_transfer.STREAM_TYPE, headers=headers)
+    if response is not None:
+        response.headers.update(headers)
+    return result
 
 
 @app.post("/api/canvas/investigation/time")
@@ -691,7 +717,7 @@ def _funds_directional(incoming, outgoing):
 
 
 @app.post("/api/graph/view")
-def graph_view(body: canvas_investigation.TimeInvestigationIn):
+def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
     """Read the active business view; viewport culling is never a scope input."""
     from . import analysis_snapshot
     with analysis_snapshot.case_read_snapshot(body.case_id):
@@ -779,7 +805,7 @@ def _decorate_terminals(nodes, source, params, dots=None):
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
 
 
-def _graph(case_id: int, canvas_id: int, view=None):
+def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
     from . import funds_projection, event_resolution, analysis_snapshot
     canvas_source = """select f.* from effective_flows f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
@@ -841,8 +867,25 @@ def _graph(case_id: int, canvas_id: int, view=None):
             params += clause_params
         elif not view.include_undated:
             source += " and f.trade_time is not null"
-    prefix = funds_projection.cte(source)
-    nodes = db.q(prefix + """
+    # Names, endpoints and original row IDs only depend on the selected observations.
+    # Economic and ordinary-ledger amounts below still use their separate fact rollups.
+    prefix = f"""with selected_observations as (select * from ({source}) f
+        qualify row_number() over (partition by case_id,id order by id)=1) """
+    # This projection contains just strings, integer flags and one optional
+    # timestamp. Avoid recursively copying every row and every ID list.
+    # Scope the outputs, never the inputs to the canonical fact selection.
+    accounts = sorted(delta.accounts) if delta else None
+    node_scope = edge_scope = ""
+    node_params = [*params, case_id, case_id, case_id, case_id]
+    edge_params = list(params)
+    if delta:
+        node_scope = "and n.account in (select unnest(?::varchar[]))"
+        node_params.append(accounts)
+        edge_scope = """and (payer_account,payee_account) in
+            (select (unnest(?::varchar[]),unnest(?::varchar[])))"""
+        pairs = sorted(delta.pairs)
+        edge_params.extend([[a for a, _ in pairs], [b for _, b in pairs]])
+    nodes = db.q_raw(prefix + f"""
         select n.account,max(n.name) as name,
             max(case when exists(select 1 from effective_main_accounts m
                 where m.case_id=? and m.account=n.account) then 1 else 0 end) is_main,
@@ -853,8 +896,11 @@ def _graph(case_id: int, canvas_id: int, view=None):
               union all select payee_account,payee_name from selected_observations) n
         left join effective_account_ids ai on ai.case_id=? and ai.account=n.account
         left join effective_account_photos ap on ap.case_id=? and ap.account=n.account
-        where coalesce(n.account,'')<>''
-        group by n.account""", [*params, case_id, case_id, case_id, case_id])
+        where coalesce(n.account,'')<>'' {node_scope}
+        group by n.account""", node_params)
+    for node in nodes:
+        if node["photo_at"] is not None:
+            node["photo_at"] = db.clean(node["photo_at"])
     if view is not None and view.scope == "visible":
         # A relationship filter can retain an isolated node. Its current-view
         # totals are zero and its card falls back to an evidenced association;
@@ -869,16 +915,16 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 union all select payee_account,payee_name from canvas)
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
                 group by account""", [case_id, canvas_id, missing]))
-    edges = db.q(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
+    # sql_bounds already returns the original clock domain and formatted text.
+    edges = db.q_raw(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
         payee_account as target,list(distinct payee_name) as target_names,{transaction_time.sql_bounds()},
         list(distinct summary) filter(where summary is not null and summary<>'') summaries,
         list(id order by id) ids
         from selected_observations
         where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
-        group by payer_account,payee_account""", params)
-    rollups = funds_projection.account_summaries(source, params)
+        {edge_scope} group by payer_account,payee_account""", edge_params)
+    rollups, sources = funds_projection.graph_summaries(source, params, accounts=accounts)
     empty = funds_projection.summarize_rows([])
-    sources = funds_projection.account_summaries(source, params, selected=True)
     source_empty = funds_projection.empty_source_summary()
     # A payment counts once, on its representative record's edge. Records whose
     # representative sits on another edge (a same-side pair judged one whose two
@@ -889,6 +935,10 @@ def _graph(case_id: int, canvas_id: int, view=None):
         elsewhere[(row["payer_account"], row["payee_account"])] += 1
         counted_on[(row["payer_account"], row["payee_account"])].add((row["rep_payer"], row["rep_payee"]))
     for edge in edges:
+        # DISTINCT has no order. Keep multi-line summaries stable on reread
+        # (including undo) without sorting the underlying observations.
+        if edge["summaries"] and len(edge["summaries"]) > 1:
+            edge["summaries"].sort()
         # The selected rows' own names; several are a stated conflict, not one of them.
         for side in ("source", "target"):
             edge[side + "_name"], edge[side + "_names"] = evidence_resolution.reported_names(edge[side + "_names"])
@@ -914,18 +964,23 @@ def _graph(case_id: int, canvas_id: int, view=None):
     # its own subtotal line when it has no counterparty (F31, Mid 4).
     from .services import tracing
     trace_pending = tracing.pending_on_canvas(case_id, canvas_id)
-    dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
-    for item in trace_pending:
-        if item["anchor_id"] in dots:
-            item["subtotal"] = dots[item["anchor_id"]]
-    _decorate_terminals(nodes, source, params, dots)
-    tracked = [r["flow_id"] for r in db.q(
+    # Every two-ended original ID occurs on exactly one source/target edge.
+    # The rollup counts original observations, including members folded into
+    # one fact. Only an unrepresented observation can add a terminal subtotal.
+    if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
+        dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
+        for item in trace_pending:
+            if item["anchor_id"] in dots:
+                item["subtotal"] = dots[item["anchor_id"]]
+        _decorate_terminals(nodes, source, params, dots)
+    tracked = delta.tracked if delta else [r["flow_id"] for r in db.q_raw(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
     evidence_resolution.decorate_accounts(case_id, nodes, source_sql=source, params=params)
-    _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
+    if any(node["account"].startswith(counterparty.LEAF_PREFIX) for node in nodes):
+        _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
     cards = sorted({card for node in nodes for card in (node.get("cards") or []) if card})
     shared = {}
     if cards:
@@ -959,12 +1014,12 @@ def _graph(case_id: int, canvas_id: int, view=None):
     product = decisions.product_cards(app.state)
     from . import mirror_pairs
     if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
-        observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
+        observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
         # A two-ledger fold already counts the pair once; its "two observations
         # at their original sum" notice would contradict the graph (ticket P0-1).
         # An undecided possible same transfer holding both observations shows
         # no text either: only the edge's dot marks it (P0-3).
-        journals = ({} if product and len(edges) == 1 and len(observations) == 2
+        journals = ({} if delta is None and product and len(edges) == 1 and len(observations) == 2
                     and not result["funds"]["confirmed_event_count"]
                     and not result["funds"].get("folded_observation_count")
                     and not any(group["verdict"] is None and not group["oversize"]
@@ -1346,7 +1401,7 @@ def track_bulk(body: BulkTrackIn):
             acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
             if acct in mains:
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction))
+                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
                  in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
@@ -1427,9 +1482,61 @@ def track_bulk(body: BulkTrackIn):
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
-                "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
-                **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+        result = {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
+                  "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
+                  **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+        reviews = []
+        if body.direction == "target" and decisions.runtime_present(app.state):
+            from .services.decisions import trace_route
+            reviews = trace_route.issue(body.case_id, body.canvas_id, detail)
+    if reviews and body.expected_ids is not None:
+        # The canvas editor first validates its tracked_ids against the
+        # graph. A fast local answer must not race that initial read.
+        result["trace_reviews"] = reviews
+    elif reviews:
+        by_anchor = {str(item["anchor_id"]): item for item in detail}
+        for item in reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
+                                             expected=item["ticket"]):
+                by_anchor[item["anchor_id"]]["model_check"] = check
+    return result
+
+
+class TraceReviewTicket(BaseModel):
+    anchor_id: int = Field(gt=0, lt=2**63)
+    ticket: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class TrackReviewIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    trace_reviews: list[TraceReviewTicket]
+
+
+@app.post("/api/track/review")
+def track_review(body: TrackReviewIn):
+    """After the canvas editor confirmed the bulk write, start only its still-live questions."""
+    from .services.decisions import trace_route
+    with db._lock:
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+    checks = []
+    if decisions.runtime_present(app.state):
+        for item in body.trace_reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
+                checks.append(check)
+    return {"ok": True, "checks": checks}
+
+
+@app.delete("/api/track/review")
+def revoke_track_review(body: TrackReviewIn):
+    """End in-flight review authority without altering any user decision or tracked row."""
+    from .services.decisions import trace_route
+    with _case_transaction(body.case_id):
+        _require_canvas(body.case_id, body.canvas_id)
+        trace_route.revoke(body.case_id, body.canvas_id, body.trace_reviews)
+    return {"ok": True}
+
 
 @app.post("/api/track/refresh")
 def track_refresh(body: CaseIdIn):
@@ -1447,7 +1554,8 @@ def track_refresh(body: CaseIdIn):
 
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
-            review: bool = False, canvas_id: int = 0):
+            review: bool = False, canvas_id: int = 0,
+            previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     with db._lock:
         from .services import book_scope
         if books := book_scope.active:
@@ -1461,7 +1569,36 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
                                  product=decisions.product_cards(app.state))
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
         from .services import tracing
+        if decisions.runtime_present(app.state):
+            from .services.decisions import card_queue
+            if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                value = _context(flow_id, x, side, case_id, for_review=True)
+                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+        if previous_review is not None:
+            # Only a receipt of this very review can bridge a revision change.
+            if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+                card["review"]["pair_check_receipt"] = receipt
+            else:
+                try:
+                    trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
+                except HTTPException:
+                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                    raise
+        if decisions.runtime_present(app.state):
+            from .services.decisions import trace_route
+            # Bind both questions to the same live card before a fast answer can
+            # change the revision. The existing single status follows the pair first.
+            polling = previous_review is not None
+            pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
+            route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
+            if check := pair or route:
+                card["review"]["model_check"] = check
+            if pair and route:
+                card["review"]["model_checks"] = [pair, route]
+    if previous_review is not None:
+        return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)
     if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
         card["review"]["local_next_outflow_trial"] = trial
@@ -1504,7 +1641,10 @@ def context_summary(body: ContextSummaryIn,
 
 @app.get("/api/context/{anchor_id}/record/{flow_id}")
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
+                   check_only: bool = False,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
+    # Direct opens and legacy check_only polls both read the original.
+    # Identifier columns are checked by rules or an explicit /verify request.
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
     from . import source_ledger
@@ -2434,7 +2574,7 @@ def _html_money(value, code="CNY"):
 
 
 def _html_edge_label(facts):
-    """edgeLabel (static/app.js) with the canvas's default money label: "2笔·¥200.00"."""
+    """Default canvas label for a raw graph relation submitted to HTML export."""
     if facts.get("kind") == "source_ledger":
         return ""
     cnt, total, totals = facts.get("cnt"), facts.get("total"), facts.get("amount_totals")
@@ -2453,14 +2593,13 @@ def _html_edge_label(facts):
     else:
         currencies = facts.get("currencies")
         amounts = "—" if total is None else _html_money(total, currencies[0] if isinstance(currencies, list) and currencies else "CNY")
-    return f"{count}（同笔待核）·原额合计{amounts}" if pending else f"{count}·{amounts}"
+    return f"原额合计{amounts}\n{count}（同笔待核）" if pending else f"{amounts}\n{count}"
 
 
 def _html_node_label(row):
-    """nodeLabel (static/app.js): mark, the name in 14-character lines, the number."""
+    """The same account name, marker and complete number as the canvas node."""
     mark = "★ " if _flag(row.get("is_main")) else "◆ " if _flag(row.get("is_same_name")) else ""
     name = str(row.get("name") or "(未知)")
-    name = "\n".join(name[start:start + 14] for start in range(0, len(name), 14))
     account = row.get("account")
     number = row.get("display_account") or row.get("account_number") or (
         "—" if str(account or "").startswith("fte_") else account or "")
@@ -3110,12 +3249,12 @@ buildWM();
     return {fill:color(input.fill)||{src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role],
       stroke:color(input.stroke)||(data.is_main===1?'#e8c46a':data.is_same_name===1?'#a79be0':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role]),
       lineWidth:finite(input.lineWidth)&&input.lineWidth>=.5&&input.lineWidth<=5?input.lineWidth:data.is_main===1?2.8:1.5,
-      shadowColor:'rgba(0,0,0,.22)',shadowBlur:5};
+      shadowBlur:0};
   }
   function edgeStyle(input){
     var safe=presentation.sanitizeEdge(input),stroke=safe.stroke||'#7f8b99';
     return Object.assign({stroke:stroke,lineWidth:1.4,lineDash:[],lineCap:'round',lineJoin:'round',lineAppendWidth:8},safe,
-      {endArrow:{path:'M 0,0 L 10,5 L 10,-5 Z',fill:stroke}});
+      {endArrow:{path:'M 6,0 L 18,6 L 18,-6 Z',d:3,fill:stroke}});
   }
   var nodes=DATA.nodes.map(function(n){
     var raw=n.annotation||{},annotation=presentation.create({annotations:[{id:n.id,text:raw.text,anchor:raw.anchor,

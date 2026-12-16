@@ -689,3 +689,32 @@ test('destroy hard-closes an in-flight entrance and late animation or media even
   assert.equal([...h.motion.listeners.values()].flat().length, 0);
   assert.equal([...h.view.listeners.values()].flat().length, 0);
 });
+
+test('a large overview respects its live camera floor and announces sub-percent scales', () => {
+  const h = harness();
+  h.setState({ zoom: 0.0034, minZoom: 0.0001 });
+  assertZoom(h, '0.34%');
+  assert.equal(h.zoomOut.disabled, false);
+  h.zoomOut.click();
+  assert.deepEqual(h.actions, [['zoom', 'out']]);
+  h.setState({ zoom: 0.0001 });
+  assertZoom(h, '0.01%');
+  assert.equal(h.zoomOut.disabled, true);
+});
+
+test('gesture status updates avoid geometry reads without postponing control lock or host resize',()=>{
+  const h=harness({slot:{}});
+  const original=h.host.getBoundingClientRect.bind(h.host);
+  let reads=0;
+  h.host.getBoundingClientRect=()=>{reads++; return original();};
+  h.state.busy=true;
+  const frame=h.controller.sync({controlsOnly:true});
+  assert.equal(frame.available,false);
+  assert.equal(reads,0);
+  h.state.busy=false;
+  assert.equal(h.controller.sync({controlsOnly:true}).available,true);
+  assert.equal(reads,0);
+  h.resizeSlot({width:40});
+  assert.ok(reads>0);
+  assert.equal(h.controller.sync({controlsOnly:true}).panelVisible,false);
+});

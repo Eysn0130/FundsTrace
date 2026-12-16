@@ -67,7 +67,7 @@ def _old(case_id, import_id):
 
 def _late(case_id, import_id, revision, choices):
     """The staged suggestions of the imported preview the batch names, all of them or none."""
-    rows = {row["position"]: json.loads(row["decision_json"]) for row in db.q_raw(
+    rows = {row["position"]: import_agreement.current(json.loads(row["decision_json"]), ready=False) for row in db.q_raw(
         """select position, decision_json from import_column_decisions
            where case_id=? and import_id=? and preview_revision=?""", [int(case_id), import_id, revision])}
     missing = [choice.receipt_id for choice in choices if choice.receipt_id not in rows]
@@ -76,7 +76,7 @@ def _late(case_id, import_id, revision, choices):
     if any(choice.rejected_by_user for choice in choices):
         raise ServiceError(422, "column_decision_invalid", "已入账来源的建议只能确认")
     # Refused before the original is read again: a suggestion the models did not adopt needs the user.
-    if any(not choice.confirmed_by_user and import_agreement.current(rows[choice.receipt_id])["admission"] != "auto"
+    if any(not choice.confirmed_by_user and rows[choice.receipt_id]["admission"] != "auto"
            for choice in choices):
         raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
     return [(choice, rows[choice.receipt_id]) for choice in choices]
@@ -100,7 +100,11 @@ def _freeze(case_id, new_id, preview, items, origin):
     revision = (preview.get("ready_evidence") or {}).get("revision")
     if revision is None:
         raise _needs_review()
-    _restage(case_id, new_id, revision, [(decision, origin, receipt) for decision, receipt, _mine in items])
+    # Replaying a user's own confirmation never transfers the automatic
+    # authority of the old preview into this replacement.
+    _restage(case_id, new_id, revision, [
+        (import_agreement.current(decision, ready=False) if mine and decision["field"] == "summary" else decision,
+         origin, receipt) for decision, receipt, mine in items])
     return imports.repreview(case_id, new_id, RepreviewRequest(
         mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
         column_decisions=[ColumnDecisionChoice(receipt_id=receipt, confirmed_by_user=mine)
@@ -119,13 +123,25 @@ def _restage(case_id, new_id, revision, sources):
     return positions
 
 
-def apply_sync(cancelled, case_id, import_id, choices):
+def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready_revision=None):
     """Returns {"import_id", "committed", "preview", "changed"} for the replacing session."""
     from app.api.models import CommitRequest
 
     old, frozen, revision = _old(case_id, import_id)
-    batch = _late(case_id, import_id, revision, choices)
+    if ready_revision is not None and ready_revision != revision:
+        raise ServiceError(409, "ready_evidence_stale", "对应的导入修订已更新，请重新打开导入记录")
+    manual = choices is None
+    if manual and (not preview_only or not ready_revision):
+        raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
+    batch = [] if manual else _late(case_id, import_id, revision, choices)
     earlier = import_column_decision.frozen(frozen)
+    expected = frozen.get("mapping")
+    if (manual and len(earlier) == 1 and earlier[0].get("proof_kind") == import_agreement.SUMMARY_KIND
+            and earlier[0]["field"] == "summary" and earlier[0]["basis"] == import_column_decision.AGREED):
+        # A new review starts from the rule mapping. The admission belonged
+        # to the original revision and cannot authorize its replacement.
+        expected = {field: column for field, column in expected.items() if field != "summary"}
+        earlier = []
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
                                        replacing=frozenset({import_id}), review_of=import_id)
@@ -140,16 +156,21 @@ def apply_sync(cancelled, case_id, import_id, choices):
             current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
                                                          entry["basis"] == import_column_decision.CONFIRMED)
                                                         for entry in earlier], import_id)
-        if current.get("mode") != frozen.get("mode") or current.get("mapping") != frozen.get("mapping"):
+        if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
         changed = _rows_changed(old, current)
+        if manual:
+            # A new session with its own revision. The prior source stays active
+            # until a separate explicit commit wins the replacement transaction.
+            return {"import_id": new_id, "committed": False, "preview": {**current, "automatic": False},
+                    "changed": changed}
         second = _freeze(case_id, new_id, current, [(decision, choice.receipt_id, choice.confirmed_by_user)
                                                     for choice, decision in batch], import_id)
         request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                       [new_id])[0]["request_json"] or "{}")
         agreed = any(entry["basis"] == import_column_decision.AGREED for entry in import_column_decision.frozen(request))
-        if changed or agreed:
-            # Rows read otherwise than the import, or a column the models adopted: the user looks first.
+        if preview_only or changed or agreed:
+            # The host can now reserve this ID before it starts the ordinary commit.
             return {"import_id": new_id, "committed": False, "preview": second, "changed": changed}
         ready = (second.get("ready_evidence") or {}).get("revision")
         imports.commit(case_id, new_id, CommitRequest(

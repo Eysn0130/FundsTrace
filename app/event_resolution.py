@@ -333,7 +333,9 @@ def _full_rebuild(case_id, *, pair_decision=None):
     # Projection writes need only events and memberships. Release the book
     # evidence before constructing database batches.
     del observations
-    counts = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
+    # Source exclusions determine membership. Rejoining every account and
+    # display projection just to count can exhaust the upgrade transaction.
+    counts = db.q_raw("select count(*) n from source_effective_flows where case_id=?", [case_id])[0]["n"]
     confirmed = sum(row["status"] == "confirmed" for row in memberships)
     conflicted = sum(row["status"] == "conflict" and row["flow_id"] in effective_ids for row in memberships)
     del effective_ids
@@ -529,7 +531,7 @@ def _incremental(case_id, source_ids):
     if not db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id]) and summary(case_id) is None:
         return None
     counts = db.q_raw("""select
-        (select count(*) from effective_flows where case_id=$cid) observed,
+        (select count(*) from source_effective_flows where case_id=$cid) observed,
         (select count(*) from resolved_events where case_id=$cid) events,
         (select count(*) from event_members where case_id=$cid and status='confirmed') confirmed,
         (select count(*) from event_members m where m.case_id=$cid and m.status='conflict'
@@ -751,8 +753,9 @@ def ledger_metadata(case_id, flow_ids):
 
     if not flow_ids:
         return {}
-    result = _explicit_metadata(case_id, flow_ids)
-    evidence = balance_chain.ledger_evidence(case_id, flow_ids)
+    with db.read_lock():
+        result = _explicit_metadata(case_id, flow_ids)
+        evidence = balance_chain.ledger_evidence(case_id, flow_ids)
     for flow_id, chain in evidence.items():
         declared = result.get(flow_id)
         if declared is None or declared.get("undeclared"):
@@ -786,25 +789,47 @@ def _explicit_metadata(case_id, flow_ids):
             result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
-    query = f"""select fs.flow_id,fs.source_id,r.member_path,
-        coalesce(o.entity_id,f.self_account) own_account,f.currency,
-        json_extract_string(r.details_json,'$.{LEDGER_FIELD}') evidence
-        from flow_sources fs join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    # Even an empty list of matched registrations can make the planner
+    # hash the whole journal, including its JSON. Resolve the keys first,
+    # then read just those record numbers within each source.
+    marks = ",".join("?" for _ in flow_ids)
+    query = f"""
+        select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
+               coalesce(o.entity_id,f.self_account) own_account,f.currency
+        from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
-        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-        left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
-        where fs.case_id=? and fs.flow_id in ({','.join('?' for _ in flow_ids)})
+        join (select case_id,id,self_account,currency from flows where case_id=? and id in ({marks})) f
+          on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join (select case_id,flow_id,entity_id from resolved_endpoints
+                   where case_id=? and role='self' and flow_id in ({marks})) o
+          on o.case_id=f.case_id and o.flow_id=f.id
+        where fs.case_id=? and fs.flow_id in ({marks})
           and s.parser_version in ({','.join('?' for _ in profiles)})"""
-    for row in db.q_raw(query, [case_id, *flow_ids, *profiles]):
-        evidence = validate_ledger(row["evidence"]) if row["evidence"] else None
-        scope = None
-        if evidence:
-            region = evidence.pop("posting_scope")
-            if region and row["own_account"]:
-                scope = hashlib.sha256(_json([row["source_id"], row["member_path"], region,
-                                             row["own_account"], row["currency"]]).encode()).hexdigest()
-        values[str(row["flow_id"])].append((row["source_id"], evidence, scope))
+    sources = defaultdict(dict)
+    for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
+        sources[link["source_id"]][link["source_row"]] = link
+    for source, links in sources.items():
+        # A flow can have several registrations. source_row here is the
+        # journal's record_no, not the row within a member of an archive.
+        numbers = sorted(links)
+        for offset in range(0, len(numbers), 4096):
+            page = numbers[offset:offset + 4096]
+            records = db.q_raw(f"""select record_no,member_path,
+                    json_extract_string(details_json,'$.{LEDGER_FIELD}') evidence
+                from import_records where case_id=? and source_id=?
+                  and record_no between ?::bigint and ?::bigint
+                  and record_no in (select unnest(?::bigint[]))""", [case_id, source, page[0], page[-1], page])
+            for record in records:
+                row = links[record["record_no"]]
+                evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
+                scope = None
+                if evidence:
+                    region = evidence.pop("posting_scope")
+                    if region and row["own_account"]:
+                        scope = hashlib.sha256(_json([source, record["member_path"], region,
+                                                     row["own_account"], row["currency"]]).encode()).hexdigest()
+                values[str(row["flow_id"])].append((source, evidence, scope))
     result = {}
     for flow_id, declarations in values.items():
         evidence = {_json(value) for _, value, _ in declarations}

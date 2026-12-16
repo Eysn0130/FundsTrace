@@ -119,7 +119,10 @@ def test_parameter_table_is_pinned():
     assert int(value(first, "--ubatch-size")) >= mr.CONTEXT
     for forbidden in ("--hf-repo", "--model-url", "--tools", "--agent", "--props", "--metrics", "--api-key",
                       "--connect", "--rpc"):
-        assert forbidden not in common + first
+        assert forbidden not in common + first + mr.PARAMETERS["recheck"]
+    recheck = mr.PARAMETERS["recheck"]
+    assert value(recheck, "--ctx-size") == "32768"
+    assert tuple("8192" if arg == "32768" else arg for arg in recheck) == common
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -203,6 +206,16 @@ def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):
     assert runtime.status()["reason"] == "runtime_absent"
 
 
+@pytest.mark.parametrize("cores, expected", [(None, 1), (2, 2), (4, 4), (12, 4), (32, 4)])
+def test_cpu_worker_budget_is_bound_to_the_runtime_receipt(lab, monkeypatch, cores, expected):
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    runtime = lab.runtime()
+    try:
+        assert runtime.facts()["threads"] == expected
+    finally:
+        runtime.close()
+
+
 def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(lab):
     runtime = lab.runtime()
     # The pinned release is a fact before any model has started.
@@ -216,7 +229,7 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
             (entry,) = lab.started(role)
             port = str(runtime._processes[role].port)
             assert entry["argv"] == ["--model", lab.weights[role]["path"], "--alias", role, "--port", port,
-                                     "--threads", str(os.cpu_count()), *mr.PARAMETERS["common"],
+                                     "--threads", str(min(4, os.cpu_count() or 1)), *mr.PARAMETERS["common"],
                                      *mr.PARAMETERS["first"]]
         assert provider.business_decision("d1-2b", _view()) == {"choice": "A", "witness": "W1"}
         assert set(provider.first_transport) == {"d1-2b"}
@@ -234,6 +247,10 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
         provider.endpoints[mr.RECHECK]
         (entry,) = lab.started(mr.RECHECK)
         assert "--batch-size" not in entry["argv"]
+        argv = entry["argv"]
+        assert argv.count("--ctx-size") == 1
+        assert argv[argv.index("--ctx-size") + 1] == "32768"
+        assert mr.CONTEXT == 8192  # The two SystemOne inputs have not changed.
     with pytest.raises(ProviderError, match="lease ended"):
         provider.endpoints["d1-2b"]
     facts = runtime.facts()
@@ -242,7 +259,7 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
 
 
 @pytest.mark.parametrize("mode,owner", [
-    ({"d1-2b": {"alias": "qwen35-4b"}}, None),
+    ({"d1-2b": {"alias": "qwen35-9b"}}, None),
     ({"d1-2b": {"build": "b9999-other"}}, None),
     ({"d1-2b": {"slots": 4}}, None),
     ({}, lambda port, pid: False),
@@ -328,6 +345,26 @@ def test_slow_load_waits_and_load_limit_fails(lab, monkeypatch):
     assert runtime.last_start_failure == "health"
 
 
+def test_lazy_review_load_uses_the_thinking_grant_but_obeys_a_shorter_limit(lab, monkeypatch):
+    from app.services import official_review_wire as wire
+
+    runtime = lab.runtime()
+    with runtime.lease(mr.FIRST) as provider:
+        seen = []
+        def endpoint(role, lease, deadline):
+            assert role == mr.RECHECK and lease is runtime._lease
+            seen.append(deadline)
+        monkeypatch.setattr(runtime, "_endpoint", endpoint)
+        monkeypatch.setattr(provider, "_review", lambda *a, **kw: provider.endpoints[mr.RECHECK])
+        started = time.monotonic()
+        provider.review_counterparty("SYN", {}, None, None, None, thinking=True)
+        assert seen == [provider.deadline]
+        assert started + wire.THINKING_SECONDS - 2 < seen[0] <= started + wire.THINKING_SECONDS
+        provider.endpoints.deadline = started + 1
+        provider.review_counterparty("SYN", {}, None, None, None, thinking=True)
+        assert seen[1] == started + 1
+
+
 def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
     lab.modes(**{mr.RECHECK: {"load_seconds": 30}})
     runtime = lab.runtime()
@@ -347,6 +384,66 @@ def test_a_load_inside_a_lease_stops_at_the_provider_deadline(lab):
             assert len(lab.started(mr.RECHECK)) == before  # nothing starts once time is up
     # Running out of the caller's time is not a model failure.
     assert runtime.status()["state"] == "ready"
+
+
+def test_review_deadline_also_bounds_waiting_for_a_foreground_load(lab):
+    runtime = lab.runtime()
+    errors = []
+    with runtime.lease(mr.FIRST) as provider:
+        def request_qwen():
+            try:
+                provider.endpoints[mr.RECHECK]
+            except ProviderError as error:
+                errors.append(error.args)
+
+        # A cold foreground start owns this lock independently of the review.
+        with runtime._start_lock:
+            provider.deadline = time.monotonic() + 0.1
+            caller = threading.Thread(target=request_qwen)
+            caller.start()
+            caller.join(1)
+            stopped_in_time = not caller.is_alive()
+        caller.join(5)
+        assert stopped_in_time and errors == [("model deadline reached",)]
+    assert lab.started(mr.RECHECK) == [] and runtime.last_start_failure is None
+
+
+def test_expired_review_cannot_interrupt_a_ready_foreground_model(lab):
+    runtime = lab.runtime()
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append("cut"))
+    with runtime.front(5):
+        with runtime.lease(mr.FIRST) as provider:
+            provider.deadline = time.monotonic() - 1
+            with pytest.raises(ProviderError, match="deadline"):
+                provider.endpoints[mr.RECHECK]
+            assert cuts == []
+
+
+def test_revocation_while_loading_qwen_blocks_even_prompt_tokenization(lab, monkeypatch):
+    import test_official_review_mcp as gate
+
+    runtime = lab.runtime()
+    active = True
+
+    def fresh():
+        if not active:
+            raise ProviderError("synthetic source revoked")
+
+    with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
+        def cold_load(role, deadline):
+            nonlocal active
+            assert role == mr.RECHECK
+            active = False
+            return port
+
+        monkeypatch.setattr(runtime, "_host", gate.Host(gate.Session.review, context_window=8192))
+        with runtime.lease(mr.FIRST) as provider:
+            monkeypatch.setattr(runtime, "_ensure", cold_load)
+            with pytest.raises(ProviderError):
+                provider.review_counterparty(gate.PROMPT, {}, None, fresh, gate.BINDING)
+            assert not active and not seen.tokenized and not seen
+            assert provider.official_review_receipt is None
 
 
 def test_idle_models_unload_but_not_during_a_lease(lab, monkeypatch):
@@ -495,3 +592,30 @@ def test_every_lease_prepares_the_review_tree_before_its_provider_exists(lab, mo
     # A host without `prepare` (the pending host) has nothing to prepare.
     with runtime.lease(mr.FIRST):
         pass
+
+
+@pytest.mark.parametrize("cores,idle,free,platform,expected", [
+    (8, 8, 20, "win32", 8), (8, 7, 20, "win32", 6), (8, 4, 20, "win32", 4),
+    (16, 12, 16, "win32", 8), (6, 8, 20, "win32", 6), (2, 8, 20, "win32", 2),
+    (8, 8, 15, "win32", 4), (8, 8, None, "win32", 4), (8, 8, 20, "darwin", 4),
+])
+def test_qwen_workers_respect_the_live_host_budget(monkeypatch, cores, idle, free, platform, expected):
+    from app import write_resources
+    monkeypatch.setattr(write_resources, "idle_cpus", lambda: idle)
+    monkeypatch.setattr(write_resources, "available_bytes", lambda: free and free * 1024**3)
+    assert mr._qwen_workers(cores, platform) == expected
+
+
+def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(mr, "_qwen_workers", lambda *_: 8)
+    runtime = lab.runtime()
+    monkeypatch.setattr(mr, "_qwen_workers", lambda *_: 4)
+    with runtime.lease() as provider:
+        provider.endpoints[mr.RECHECK]
+        for role in mr.ROLES:
+            [entry] = lab.started(role)
+            argv = entry["argv"]
+            assert argv.count("--threads") == 1
+            assert argv[argv.index("--threads") + 1] == ("8" if role == mr.RECHECK else "4")
+    assert runtime.facts()["threads"] == 4 and runtime.facts()["qwen_threads"] == 8

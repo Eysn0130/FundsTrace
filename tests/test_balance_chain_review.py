@@ -208,12 +208,12 @@ def test_mid6_an_earlier_ready_with_a_balance_column_is_compared_by_the_reading_
         assert (job["stage"], job["error_code"]) == ("error", "balance_reading_repreview"), job
 
 
-def test_b4_a_chained_posting_order_settles_a_two_ledger_burst(client, make_case):
+def test_b4_a_chained_posting_order_does_not_identify_two_overlapping_transfers(client, make_case):
     """A pays B 100 twice in one second; a 50 to C between them. B books two receipts.
 
     A's balances 900 → 850 → 750 order the two payments only through the 50 in
-    between (the two alone do not chain), so the two receipts fold onto them in
-    order: 5 records, 3 payments (250.00), 2 folded.
+    between. Each payment may still match either receipt. All five records
+    count (4 × 100.00 plus 50.00), with no fold.
     """
     from test_cross_source_support import register
     head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
@@ -226,9 +226,11 @@ def test_b4_a_chained_posting_order_settles_a_two_ledger_burst(client, make_case
     register(client, cid, ("payer.csv", payer))
     register(client, cid, ("payee.csv", payee))
     value = client.get(f"/api/v1/cases/{cid}/stats").json()
-    assert value["funds"]["count"]["upper"] == 3
-    assert value["amount_totals"] == [{"currency": "CNY", "amount": "250.00"}]
-    assert value["funds"].get("folded_observation_count", 0) == 2
+    assert value["funds"]["count"]["upper"] == 5
+    assert value["amount_totals"] == [{"currency": "CNY", "amount": "450.00"}]
+    assert value["funds"].get("folded_observation_count", 0) == 0
+    from app import mirror_pairs
+    assert mirror_pairs.undecided_count(cid) == 1
 
 
 @pytest.mark.parametrize("second,reason", [

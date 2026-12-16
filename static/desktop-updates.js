@@ -5,7 +5,7 @@
   const phases = {
     available: ['更新', 'download'],
     downloading: ['下载中', null], ready: ['重启更新', 'install'],
-    installing: ['正在重启', null], error: ['重试更新', 'check'],
+    confirming: ['确认更新中', null], installing: ['正在重启', null], error: ['重试更新', 'check'],
   };
   root.customElements.define('funds-desktop-update', class extends HTMLElement {
     connectedCallback() {
@@ -34,6 +34,7 @@
         available: ['warning', '有可用更新', `FundsTrace ${value.version || ''} 可下载。`],
         downloading: ['running', '正在下载更新', `正在下载 FundsTrace ${value.version || ''}。`],
         ready: ['warning', '更新已准备好', '下载已完成，重启后继续安装。'],
+        confirming: ['running', '确认更新中', '正在核对更新信息并等待重启确认。'],
         installing: ['running', '正在重启以更新', '安装结果将在下次启动后确认。'],
         current: ['success', '更新检查完成', `当前已是最新版本${value.currentVersion ? ' ' + value.currentVersion : ''}。`],
         error: ['error', '更新未完成', '请重试检查更新，或从官网下载最新版覆盖安装。'],

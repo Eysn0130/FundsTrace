@@ -28,7 +28,9 @@ chromeSize.observe(composerFooter);
 function wheelTranscript(event, frame) {
  if (!frame || event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? frame.clientHeight : 1;
- frame.contentWindow.scrollBy(0, event.deltaY * unit);
+ const view = frame.contentDocument?.defaultView;
+ if (!view) return;
+ view.scrollBy(0, event.deltaY * unit);
  event.preventDefault();
 }
 chromeHeader.addEventListener('wheel', event => {
@@ -119,14 +121,16 @@ function bindFrame(s){
  let f=liveMode?bots.frame:document.createElement('iframe');
  if(!liveMode){ f.title=s.name+' · DeepSeek Harness 原生会话'; f.src='dsh/index.html?view=floating-2&seed='+s.seed;}
  f.addEventListener('load', () => {
+  const doc = f.contentDocument;
+  if (!doc?.defaultView) return;
   syncTranscriptInsets(f);
-  if (embedded) window.parent.FundsConversationShortcuts?.attachWindow(f.contentWindow);
+  if (embedded) window.parent.FundsConversationShortcuts?.attachWindow(doc.defaultView);
   // Live sessions use the upstream double-Esc stop, which already steps aside for menus and approval cards.
-  if(!liveMode)f.contentDocument.addEventListener('keydown',stopShortcut,true);
-  for (const type of ['pointerdown','keydown','wheel']) f.contentDocument.addEventListener(type,avatar.onPresence,{passive:true});
-  f.contentDocument.addEventListener('pointerdown', () => { closePop(); closeComposerMenus(); scopePicker.close(); navigation?.outside(); });
+  if(!liveMode)doc.addEventListener('keydown',stopShortcut,true);
+  for (const type of ['pointerdown','keydown','wheel']) doc.addEventListener(type,avatar.onPresence,{passive:true});
+  doc.addEventListener('pointerdown', () => { closePop(); closeComposerMenus(); scopePicker.close(); navigation?.outside(); });
   // An exposed gutter belongs to the transcript even beside a composited iframe overlay.
-  f.contentDocument.addEventListener('wheel', event => {
+  doc.addEventListener('wheel', event => {
    const x = event.clientX;
    if (event.clientY >= composerFooter.offsetTop &&
        (x < composerFooter.offsetLeft || x >= composerFooter.offsetLeft + composerFooter.offsetWidth)) {

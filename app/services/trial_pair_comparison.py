@@ -2039,16 +2039,20 @@ def compare(case_id, source_id, body):
     unless a competing record contests it (mirror_pairs.rule_conclusions)."""
     result = _compare(case_id, source_id, body)
     from .. import mirror_pairs
-    flows = db.q_raw("""select source_row record_no,flow_id from flow_sources
-        where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
-        [int(case_id), source_id, list(body.record_nos)])
-    by_record = {int(row["record_no"]): int(row["flow_id"]) for row in flows}
-    if len(by_record) == 2 and len(set(by_record.values())) == 2:
-        first, second = (by_record[number] for number in body.record_nos)
-        rule = mirror_pairs.rule_conclusions(int(case_id), [first]).get(first)
-        if rule is not None and int(rule["peer_id"]) == second:
-            result.update(status="same_by_rule", reason="two_ledger_rule",
-                          two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
+    # The physical comparison reads the original outside the write lock.
+    # Bind the final links and all pages of the rule proof to one live state.
+    with db.read_lock():
+        _active_original(int(case_id), source_id)
+        flows = db.q_raw("""select source_row record_no,flow_id from flow_sources
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+            [int(case_id), source_id, list(body.record_nos)])
+        by_record = {int(row["record_no"]): int(row["flow_id"]) for row in flows}
+        if len(by_record) == 2 and len(set(by_record.values())) == 2:
+            first, second = (by_record[number] for number in body.record_nos)
+            rule = mirror_pairs.rule_conclusions(int(case_id), [first]).get(first)
+            if rule is not None and int(rule["peer_id"]) == second:
+                result.update(status="same_by_rule", reason="two_ledger_rule",
+                              two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
     return result
 
 

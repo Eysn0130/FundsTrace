@@ -86,6 +86,38 @@ test('windows on the same case share one Host; it stops with the last of them an
   }
 });
 
+test('late model availability reaches each current case once, keeping its work and tools alive', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = await backend({current:[{id:1,created_at:'a'}, {id:2,created_at:'b'}]});
+  const starting = Promise.withResolvers(), finish = Promise.withResolvers();
+  const started = [], stopped = [], enabled = [];
+  const startHost = async ({caseKey, role}) => {
+    started.push(caseKey);
+    if (caseKey === '2-b') { starting.resolve(); await finish.promise; }
+    return {port:1, peer:'test', stop:async () => stopped.push(caseKey),
+      enableLocalModel:() => enabled.push(role || caseKey)};
+  };
+  const gateway = await createGateway({backendOrigin:api.origin, bootstrap:'synthetic', startHost});
+  try {
+    await gateway.prewarm('1');
+    const original = await gateway.open(1, '1');
+    await gateway.open(2, '1');
+    const tools = await gateway.openTools(1);
+    const opening = gateway.open(3, '2');
+    await starting.promise;
+    const update = gateway.modelsReady();
+    gateway.close(3); // its pending start outlives the last owner
+    finish.resolve();
+    await assert.rejects(opening);
+    await update;
+    assert.deepEqual(enabled, ['1-a']);
+    assert.deepEqual(stopped, ['2-b']);
+    assert.equal(await gateway.openTools(1), tools);
+    assert(gateway.allowsSocket(1, gateway.origin.replace('http:', 'ws:') + original + 'api/remote.mux'));
+    assert.deepEqual(started, ['1-a','fundstrace-tools','2-b']);
+  } finally { finish.resolve(); await gateway.dispose(); await api.close(); }
+});
+
 test('switching to another case revokes the old binding at once, even if the new one fails; clean-up errors do not block', async () => {
   const { createGateway } = await import('../harness/workbench/gateway.mjs');
   const cases = { current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] };
@@ -107,5 +139,118 @@ test('switching to another case revokes the old binding at once, even if the new
   } finally {
     await gateway.dispose();
     await api.close();
+  }
+});
+
+test('tools startup and demand share one opening, and navigation revokes every waiter', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const starts = [], stopped = [], ready = Promise.withResolvers();
+  const startHost = async ({ role, identity, signal }) => {
+    assert.equal(role, 'tools');
+    const index = starts.push({ identity, signal });
+    if (index === 1) await ready.promise;
+    return { port: 1, peer: 'synthetic', stop: async () => { stopped.push(index); } };
+  };
+  const gateway = await createGateway({ backendOrigin: 'http://127.0.0.1:1', bootstrap: 't', startHost });
+  try {
+    const first = gateway.openTools(7), wait = gateway.openTools(7);
+    const old = Promise.allSettled([first, wait]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(starts.length, 1);
+    gateway.closeAll(7);
+    assert.equal(starts[0].signal.aborted, true);
+    const reopened = gateway.openTools(7);
+    ready.resolve();
+    assert.deepEqual((await old).map(item => item.status), ['rejected', 'rejected']);
+    const fresh = await reopened;
+    assert.equal(await gateway.openTools(7), fresh);
+    gateway.close(7);
+    assert.equal(await gateway.openTools(7), fresh, 'a case switch keeps the same tools workspace');
+    assert.deepEqual(starts.map(item => item.identity), ['tools-0', 'tools-0']);
+    assert.deepEqual(stopped, [1]);
+  } finally { ready.resolve(); await gateway.dispose(); }
+  assert.deepEqual(stopped, [1, 2]);
+});
+
+test('a pending tools restart is cancelled when the window is forgotten during shutdown', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const stopped = Promise.withResolvers();
+  let starts = 0;
+  const startHost = async () => { starts++; return { port: 1, peer: 't', stop: () => stopped.promise }; };
+  const gateway = await createGateway({ backendOrigin: 'http://127.0.0.1:1', bootstrap: 't', startHost });
+  await gateway.openTools(1);
+  gateway.closeAll(1);
+  const pending = assert.rejects(gateway.openTools(1));
+  gateway.forget(1);
+  const done = gateway.dispose();
+  stopped.resolve();
+  await Promise.all([done, pending]);
+  assert.equal(starts, 1, 'no orphan Host is started after its last reference has gone');
+});
+
+test('the workbench preserves business request identities and cannot act as Main', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = http.createServer((req,res) => {
+    if (req.headers['x-fundstrace-desktop'] !== 'test-only-bootstrap') return res.writeHead(403).end();
+    if (req.url.startsWith('/__desktop/')) {
+      res.writeHead(req.headers['sec-fetch-site'] ? 403 : 200).end(); return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(['review','graph','preview-id'].map(name=>req.headers['x-fundstrace-'+name])));
+  });
+  await new Promise(resolve => api.listen(0,'127.0.0.1',resolve));
+  const backendOrigin = 'http://127.0.0.1:' + api.address().port;
+  const gateway = await createGateway({backendOrigin, bootstrap:'test-only-bootstrap'});
+  try {
+    const headers = gateway.headersFor(7);
+    const data = await fetch(gateway.origin+'/api/graph', {headers:{...headers,
+      'X-FundsTrace-Review':'syn-review','X-FundsTrace-Graph':'syn-graph','X-FundsTrace-Preview-Id':'syn-preview'}});
+    assert.deepEqual(await data.json(), ['syn-review','syn-graph','syn-preview']);
+    assert.equal((await fetch(gateway.origin+'/__desktop/agent-model',{headers})).status,403);
+    assert.equal((await fetch(backendOrigin+'/__desktop/agent-model',
+      {headers:{'x-fundstrace-desktop':'test-only-bootstrap'}})).status,200);
+  } finally {
+    await gateway.dispose();
+    await new Promise(resolve => api.close(resolve));
+  }
+});
+
+test('an upstream close applies only to the proxy hop and a reused connection checks each request', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = http.createServer((req, res) => {
+    res.setHeader('connection','close');
+    res.end(req.url === '/api/cases' ? JSON.stringify([{id:1,created_at:'SYN'}]) : 'ok');
+  });
+  await new Promise(resolve => api.listen(0,'127.0.0.1',resolve));
+  const backendOrigin = 'http://127.0.0.1:' + api.address().port;
+  const startHost = async () => ({port:api.address().port,peer:'SYN',stop:async()=>{}});
+  const gateway = await createGateway({backendOrigin, bootstrap:'SYN-only', startHost});
+  const agent = new http.Agent({keepAlive:true, maxSockets:1});
+  function request(headers, path='/api/cases') {
+    return new Promise((resolve,reject)=>{
+      const req = http.get(gateway.origin+path,{headers,agent},response=>{
+        response.on('error',reject);
+        response.on('end',()=>resolve([response.statusCode,req.reusedSocket]));
+        response.resume();
+      });
+      req.on('error',reject);
+    });
+  }
+  try {
+    const headers = gateway.headersFor(7);
+    assert.deepEqual(await request(headers),[200,false]);
+    assert.deepEqual(await request(headers),[200,true]);
+    assert.deepEqual(await request({}),[403,true]);
+    const path = await gateway.open(7, '1');
+    assert.deepEqual(await request(headers,path),[200,true]);
+    assert.deepEqual(await request(gateway.headersFor(8),path),[410,true]);
+    gateway.close(7);
+    assert.deepEqual(await request(headers,path),[410,true]);
+    gateway.forget(7);
+    assert.deepEqual(await request(headers,path),[403,true]);
+  } finally {
+    await gateway.dispose();
+    agent.destroy();
+    await new Promise(resolve=>api.close(resolve));
   }
 });

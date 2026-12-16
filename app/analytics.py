@@ -144,7 +144,7 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     ids = sorted({int(key) for values in members.values() for key in values})
     for offset in range(0, len(ids), funds_projection.CHUNK):
         entries.update((row["id"], row) for row in db.q_raw(
-            """select cast(id as varchar) id,self_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
+            """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
             [case_id, ids[offset:offset + funds_projection.CHUNK]]))
     for row in joined:
@@ -158,10 +158,8 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         row["_ledger_entries"] = {account: values[0] if len(values) == 1 else None
                                   for account, values in by_account.items() if account}
         row["_entries"] = recorded
-        shown = row["_ledger_entries"].get(row["payer_account"]) or min(
-            recorded, key=lambda entry: (transaction_time.basis(entry), transaction_time.clock(entry) is None,
-                                        transaction_time.clock(entry) or _dt.min, int(entry["id"])))
         if show_payer_time:
+            shown = transaction_time.display_record(recorded)
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown
     bare = {str(row["id"]): row["trade_time"] for row in flows if row.get("trade_time_utc") is None}

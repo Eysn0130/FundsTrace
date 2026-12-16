@@ -1,4 +1,5 @@
 import { readHarnessPolicy } from '../policy/readback.mjs';
+import { upgradeLocalDefault } from './local-identity.mjs';
 import { readFileSync } from 'node:fs';
 
 // A separate credential for this one disposable Harness process. The FundsTrace
@@ -16,6 +17,7 @@ export function apply(ctx) {
   ctx.appReady.onReady(() => setImmediate(async () => {
     try {
       const readback = await readHarnessPolicy(ctx, {syntheticModel:process.env.FT_HARNESS_TEST_MODEL, localModel:process.env.FT_HARNESS_LOCAL_MODEL});
+      await upgradeLocalDefault(ctx, process.env.FT_HARNESS_LOCAL_MODEL);
       await ctx.workspaceController.create({path:process.cwd()});
       process.send?.({type:'fundstrace-policy-ready',readback});
     } catch (error) {

@@ -236,6 +236,14 @@ async function linkedHarness() {
   return { ...h, messages, receive, bind, last };
 }
 
+test('a retained embedded analysis document never replaces the host case preference', async () => {
+  const h = await linkedHarness();
+  h.storage.set('fund_case', 'host-case');
+  await h.bind('2', 2, { active: false }); await h.ready();
+  assert.equal(h.element('caseSel').value, '2');
+  assert.equal(h.storage.get('fund_case'), 'host-case');
+});
+
 test('analysis requests a parent-owned case and preserves its draft across home and case changes', async () => {
   const h = await linkedHarness(); await h.edit('subjects', 'SYN-CASE-A'); await h.edit('pSrc', '000-A');
   await h.bind('1', 1, { active: false }); await h.bind('1', 1, { active: true });

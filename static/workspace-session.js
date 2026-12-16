@@ -13,6 +13,7 @@
   let restoring = false;
   function capture() {
     if (restoring || !state.caseId || state.graphLoading || document.querySelector('#graphPage')?.inert) return false;
+    if (state.graphSelection?.status?.().dragging) state.graphSelection.cancelMove?.();
     captureNodeDraft();
     const query = Object.fromEntries(Object.entries(fields).map(([key,id]) => [key,$('#'+id)?.value || '']));
     Object.assign(query, { tracked:$('#fTracked').checked, page:state.search.page, size:state.search.size,
@@ -54,7 +55,7 @@
       view.root = expiredScope ? null : nodes.has(saved.root) ? saved.root : null;
       view.direction = expiredScope ? 'both' : saved.direction; view.labelMode = saved.labelMode;
       state.forceFit = expiredScope; state.forceRebuild = true; state.justAdded = null;
-      renderGraph();
+      renderGraph(null, false, { restoringCanvas: true });
       // Invalidates the opening snapshot's delayed fit, while respecting chrome
       // resizing already accounted for by the shared camera controller.
       state.graphCamera?.cancelFocus?.('workspace-restore');

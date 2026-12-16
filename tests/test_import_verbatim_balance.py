@@ -100,7 +100,7 @@ def test_bound_original_and_cited_reply_on_the_same_read_only_action(
             requests[2][2]["messages"][0]["content"])
     else:
         assert (result["first_calls"], result["recheck_calls"]) == (1, 0)
-        assert len(requests) == 3 and all(entry[0] == "qwen35-4b" for entry in requests)
+        assert len(requests) == 3 and all(entry[0] == "qwen35-9b" for entry in requests)
         raw = requests[0][2]["messages"][0]["content"]
     transmitted, _ = json.JSONDecoder().raw_decode(raw.split("\n原据=", 1)[1])
     assert transmitted["范围"]["revision"] == body["revision"]
@@ -279,7 +279,7 @@ def test_money_unit_derivation_rejects_an_unresolved_balance_or_an_asserted_unit
 
 @pytest.mark.parametrize(("mode", "first"), [
     ("two_plus_one", ("d1-2b", "/v1/systemone")),
-    ("single_qwen", ("qwen35-4b", "/apply-template")),
+    ("single_qwen", ("qwen35-9b", "/apply-template")),
 ])
 def test_unapproved_host_and_revocation_during_request_stop_before_further_reads(
         client, monkeypatch, review_source, mode, first):
@@ -305,3 +305,24 @@ def test_unapproved_host_and_revocation_during_request_stop_before_further_reads
     revoked = client.post(action, json=body)
     assert revoked.status_code == 409 and revoked.json()["error"]["code"] == "original_balance_review_revoked"
     assert calls == [first]
+
+
+@pytest.mark.parametrize("purpose", ["balance", "units"])
+def test_read_only_review_must_not_validate_a_shiftable_balance_even_when_both_models_agree(
+        client, monkeypatch, review_source, purpose):
+    base, job, body, _, _, grant = review_source
+    grant(purpose=purpose)
+    answer = (_answer(row="R4") if purpose == "balance" else
+              {"amount": "C5", "balance": "C6", "currency": "C8", "amount_unit": "NOT_DECLARED",
+               "balance_unit": "NOT_DECLARED", "row": "R4"})
+
+    def transport(_, tag, route, payload):
+        assert route == "/v1/systemone" and tag in models._FIRST
+        return {"answers": {k: {"choice": v} for k, v in answer.items()}, "usage": {"output_tokens": 0}}
+
+    monkeypatch.setattr(models._LoopbackProvider, "_request", transport)
+    result = client.post(job + "/layout-review/model-trial", json=body).raise_for_status().json()
+    assert result["state"] == "pending" and result["prepared_preview"] is None
+    assert [r["admitted_original"] for r in result["packet"]["facts"]["local_model_replies"]] == [False, False]
+    assert result["packet"]["facts"]["local_model_source_rows"] == [2, 3, 4]
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0

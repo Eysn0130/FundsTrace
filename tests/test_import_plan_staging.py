@@ -254,6 +254,27 @@ def test_completed_members_release_original_objects_before_next_parser(database,
         close_plan(plan)
 
 
+def test_alternating_distant_journal_positions_only_decode_requested_records(database, monkeypatch):
+    monkeypatch.setattr(staging, "PLAN_CHUNK", 16)
+    store = staging.PlanStore()
+    records = store.sequence("records")
+    try:
+        records.extend({"record_no": n + 1, "details": {"note": f"SYN-{n}"}} for n in range(512))
+        positions = [n + offset for n in range(100) for offset in (0, 256)]
+        for n in positions:
+            item = records[n]
+            assert item["record_no"] == n + 1
+            if n % 11 == 0:
+                item["details"]["note"] = f"SYN-edited-{n}"
+        assert store.decode_calls <= len(positions) + staging.PLAN_CHUNK
+        store.flush()
+        for n, item in enumerate(records):
+            edited = n in positions and n % 11 == 0
+            assert item["details"]["note"] == (f"SYN-edited-{n}" if edited else f"SYN-{n}")
+    finally:
+        store.close()
+
+
 def test_staging_scan_and_update_use_chunk_queries_not_one_query_per_record(database):
     store = staging.PlanStore()
     values = store.sequence("records")

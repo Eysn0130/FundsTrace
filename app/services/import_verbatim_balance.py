@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 import sys
 
-from .. import db
+from .. import db, table_import
 from . import assistance, desktop_model_trial as models, import_balance_trial as balance
 from . import import_layout_trial, import_ready_evidence, import_verbatim_money as money, imports, trial_user_decision
 from .cases import ServiceError
@@ -95,6 +95,14 @@ def _registered_original(case_id, import_id, body, grant, active):
         else:
             roles = money.proof(header, grid, profile, grant.columns, grant.purpose,
                                 registered=scope["header_rows"] == [1])
+            if profile in table_import.CSV_TAIL_COMPLETE_ROW_PROFILES:
+                # Keep the model's entire original input and every competing
+                # heading. A short row cannot witness a monetary role or unit.
+                for role, finding in list(roles.items()):
+                    if finding.get("unit_columns") and any(len(row) != len(header) for row in grid.values()):
+                        del roles[role]
+                    else:
+                        finding["source_rows"] = [n for n in finding["source_rows"] if len(grid[n]) == len(header)]
     return binding, data, roles
 
 

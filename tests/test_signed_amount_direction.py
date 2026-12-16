@@ -280,11 +280,13 @@ def test_f_registered_bank_statements_count_a_negative_payment_with_an_agreeing_
 
 
 # (g) Two ledgers of one transfer: A's statement shows -20 to B, B's shows +20
-# from A, 30 seconds apart. They are one transfer, counted once. Each file
-# also holds an unrelated posting of the other sign.
+# from A, 30 seconds apart. The common local number alone leaves two
+# observations. A clearing reference or the user's decision establishes
+# one payment. Each file also holds an unrelated posting of the other sign.
 
+@pytest.mark.parametrize("scoped", [False, True], ids=["local", "scoped"])
 @pytest.mark.parametrize("flagged", [False, True], ids=["sign-only", "agreeing-flags"])
-def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_case, flagged):
+def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_case, flagged, scoped):
     case_id = make_case("Synthetic two ledgers")
     if flagged:
         headers = [*BASE[:4], "收付标志", *BASE[4:]]
@@ -298,21 +300,47 @@ def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_c
                   ["2030-01-02 11:00:00", A, D, "5.00", "CNY", "转账"]]
         b_rows = [["2030-01-02 10:00:30", B, A, "20.00", "CNY", "转账"],
                   ["2030-01-02 12:00:00", B, E, "-3.00", "CNY", "转账"]]
+    headers = [*headers, "交易流水号"]
+    a_rows = [[*a_rows[0], "SYN-AB-001"], [*a_rows[1], "SYN-DA-002"]]
+    b_rows = [[*b_rows[0], "SYN-AB-001"], [*b_rows[1], "SYN-BE-003"]]
+    if scoped:
+        headers += ["本方户名", "对方户名", "参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"]
+        for rows in (a_rows, b_rows):
+            for index, row in enumerate(rows):
+                row.extend([f"SYN-holder-{row[1]}", f"SYN-holder-{row[2]}"])
+                row.extend(["SYN-BANK", "SYN-CLEAR", "SYN-PAY", "SYN-ORDER-859"] if index == 0 else [""] * 4)
     a_view, _ = _import(client, case_id, "A.csv", _csv(headers, a_rows))
     b_view, _ = _import(client, case_id, "B.csv", _csv(headers, b_rows))
 
     assert _dispositions(client, case_id, a_view) == {2: "imported", 3: "imported"}
     assert _dispositions(client, case_id, b_view) == {2: "imported", 3: "imported"}
     # Four observations: A->B on both ledgers, D->A on A's, B->E on B's.
-    assert _money_flows(client, case_id) == sorted([(A, B, "20.00"), (A, B, "20.00"), (D, A, "5.00"), (B, E, "3.00")])
+    original = sorted([(A, B, "20.00"), (A, B, "20.00"), (D, A, "5.00"), (B, E, "3.00")])
+    assert sorted((r["raw_payer_account"], r["raw_payee_account"], r["amount"])
+                  for r in _observations(client, case_id)) == original
+    if not scoped:
+        from test_mirror_pending_groups import decide
+        assert _money_flows(client, case_id) == original
+        stats = _stats(client, case_id)
+        assert (stats["flows"], _totals(stats)) == (4, {"CNY": "48.00"})
+        assert _graph_edges(client, case_id) == {(A, B): (2, "40.00"), (D, A): (1, "5.00"), (B, E): (1, "3.00")}
+        [group] = client.get("/api/graph", params={"case_id": case_id}).json()["mirror_pending"]
+        assert decide(client, case_id, group, "same").status_code == 200
     events = client.get(f"/api/v1/cases/{case_id}/flows", params={"page_size": 200}).json()["items"]
     pair = sorted(item.get("mirror_role") or "" for item in events
-                  if (item["payer_account"], item["payee_account"]) == (A, B))
+                  if (item["raw_payer_account"], item["raw_payee_account"]) == (A, B))
     assert pair == ["folded", "kept"]
     stats = _stats(client, case_id)
     # One transfer of 20.00, plus 5.00 and 3.00: three payments, 28.00.
     assert (stats["flows"], _totals(stats)) == (3, {"CNY": "28.00"})
-    assert _graph_edges(client, case_id) == {(A, B): (1, "20.00"), (D, A): (1, "5.00"), (B, E): (1, "3.00")}
+    edges = _graph_edges(client, case_id)
+    if scoped:
+        # The declared tables have source-local entity IDs. Only one of
+        # the two A→B relations carries the payment.
+        names = {r[side + "_account"]: r["raw_" + side + "_account"] for r in events for side in ("payer", "payee")}
+        assert [(count, amount) for count, amount in edges.values() if not count] == [(0, "0.00")]
+        edges = {(names[a], names[b]): value for (a, b), value in edges.items() if value[0]}
+    assert edges == {(A, B): (1, "20.00"), (D, A): (1, "5.00"), (B, E): (1, "3.00")}
 
 
 # Guards: the rule never reads these as money (they pass before the change).

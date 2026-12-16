@@ -1,25 +1,28 @@
 """The first round of review (the "+1" of 2+1), shared by the three domains.
 
-Asked only where the two first answers differ and at least one is a grounded
-choice. The review model reads the same question and the same material as the
+Asked only where the two first answers differ or agree below the confidence gate.
+The review model reads the same question and the same material as the
 first answers, without their answers and without tools, and names one option.
 Its choice forms two votes of three only with a first choice that is grounded
-on its own (gates.review_vote). The second round, which shows the review the
-first answers' claims and may read the source through tools, is not built yet.
+on its own (gates.review_vote). For supported card questions, card_queue follows a split with a scoped
+investigation and only the domain verifier can accept a claim.
 
 The review runs in the official host. Until that host is available on this
 machine nothing is asked, and the item's binding says so (`binding`), so that
 the same question is asked again once it is.
 """
 from dataclasses import replace
+from time import monotonic
 
 from ..desktop_model_trial import ProviderError
 from ..model_runtime import Unavailable
 from . import gates
 
 
-REVIEW_VERSION = "review-round1-v1"
-RECHECK = "qwen35-4b"
+# A different reviewer must get a fresh attempt, even when the host
+# reports no weight metadata. Earlier decisions keep the recorded model.
+REVIEW_VERSION = "review-agent-v6-qwen35-9b-no-thinking"
+RECHECK = "qwen35-9b"
 
 
 def ready(provider):
@@ -47,34 +50,73 @@ def binding(runtime, *, measured=False, agree=None):
 
 
 UNAVAILABLE = "review_isolation_unavailable"
+UNSERVED = frozenset({UNAVAILABLE, "review_timeout", "review_interrupted", "input_over_budget"})
+
+
+def failure_reason(provider, error):
+    """A stopped host reports a stage, not a vote. Cancellation alone does not prove a timeout."""
+    stage = getattr(provider, "last_review_stage", None)
+    if stage in {"prompt_over_budget", "witness_over_budget", "tool_budget_exceeded"}:
+        return "input_over_budget"
+    # A named gateway refusal predates any time spent shutting down the
+    # host. It is not an isolation failure and cannot count as a vote.
+    if stage in {"mcp_protocol_version_rejected", "mcp_request_unregistered", "native_stream_rejected",
+                 "proposal_unparseable", "proposal_shape_invalid", "host_terminal_invalid", "host_terminal_mismatch"}:
+        return "review_invalid"
+    if stage in {"native_stream_incomplete", "host_terminal_unavailable"}:
+        return "review_interrupted"
+    if isinstance(error, TimeoutError) or error.args == ("model deadline reached",):
+        return "review_timeout"
+    # Shutdown can finish after the deadline even when the host stopped
+    # before it. Older providers only expose the deadline itself.
+    if stage in {"review_interrupted", UNAVAILABLE}:
+        expired = getattr(provider, "last_review_deadline_reached", None)
+        if expired is not None:
+            return "review_timeout" if expired else stage
+    deadline = getattr(provider, "deadline", None)
+    if deadline is not None and monotonic() >= deadline:
+        return "review_timeout"
+    if (isinstance(error, InterruptedError) or stage == "review_interrupted"
+            or getattr(error, "stage", None) == "review_interrupted"):
+        return "review_interrupted"
+    return UNAVAILABLE
 
 
 class _Unserved(Exception):
     """The host did not answer (as opposed to answering outside the options)."""
 
 
-def choice(provider, text, question, options):
+def freshness(active):
+    """A release or replacement revokes every later turn, including MCP reads."""
+    def check():
+        if not active():
+            raise ProviderError("review source revoked")
+    return check
+
+
+def choice(provider, text, question, options, *, active=None):
     """The review's own option code, or None for a reply that names no option.
     A runtime that cannot serve (`Unavailable`) is raised to the queue; any
     other host failure raises `_Unserved`."""
     codes = list(options)
     prompt = (text + "\n\n" + question + "\n选项：\n"
               + "\n".join(f"{code}：{label}" for code, label in options.items())
-              + "\n只回答一个选项代号。")
+              + '\n只回答一个 JSON 对象，choice 的值为选项代号。')
     schema = {"type": "object", "properties": {"choice": {"type": "string", "enum": codes}},
               "required": ["choice"], "additionalProperties": False}
     try:
-        answer = provider.review_counterparty(prompt, {}, None, None, None, answer_schema=schema)
+        check = None if active is None else freshness(active)
+        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=False)
     except Unavailable:
         raise
-    except ProviderError:
-        raise _Unserved() from None
-    value = answer.get("choice") if isinstance(answer, dict) else None
+    except (ProviderError, TimeoutError, InterruptedError) as error:
+        raise _Unserved(failure_reason(provider, error)) from None
+    value = answer["choice"] if type(answer) is dict and set(answer) == {"choice"} else None
     return value if value in codes else None
 
 
 def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False,
-                agree=False):
+                agree=False, active=None):
     """The decision with the first round of review added where it applies.
 
     `measured` is False until the domain has measured review votes on held-out
@@ -91,22 +133,22 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         if not agree or not ready(provider):
             return decision
         try:
-            named = choice(provider, asked_text, question, options)
+            named = choice(provider, asked_text, question, options, active=active)
         except (_Unserved, Unavailable):
             return decision
-        return replace(decision, review=named)
+        return replace(decision, review=named, counts={**decision.counts, "review_asked": 1})
     if not gates.reviewable(decision.first, decision.gate, threshold=threshold,
                                                     abstain=abstain):
         return decision
     # The binding expected a review: a host that cannot serve now leaves the
     # item open (failed), never settled on the first answers alone.
-    unserved = replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
     if not ready(provider):
-        return unserved
+        return replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
+    decision = replace(decision, counts={**decision.counts, "review_asked": 1})
     try:
-        named = choice(provider, asked_text, question, options)
-    except _Unserved:
-        return unserved
+        named = choice(provider, asked_text, question, options, active=active)
+    except _Unserved as failure:
+        return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
     vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
     if vote.passed and not measured:
         vote = gates.Gate(False, None, "review_vote_unmeasured")

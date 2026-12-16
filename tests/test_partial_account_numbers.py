@@ -9,16 +9,17 @@ dot. A "same" answer reads that one record on the account. All numbers and names
 """
 import pytest
 
+from test_card_account_alias import confirm_payment
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import track_all
 
 ZHANG, LI, OTHER = "6217000000000001", "6222000033334444", "6222001234567890"
-HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
-PAYEE = ("li.csv", (HEAD + f"2026-01-02 10:00:30,{LI},李四,{ZHANG},张三,贷,100.00,600.00\n").encode())
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+PAYEE = ("li.csv", (HEAD + f"2026-01-02 10:00:30,{LI},李四,{ZHANG},张三,贷,100.00,600.00,SYN-PAY-002\n").encode())
 
 
 def _payer(*rows):
-    return ("zhang.csv", (HEAD + "".join(f"2026-01-0{day} 10:00:00,{ZHANG},张三,{number},{name},借,{amount},900.00\n"
+    return ("zhang.csv", (HEAD + "".join(f"2026-01-0{day} 10:00:00,{ZHANG},张三,{number},{name},借,{amount},900.00,SYN-PAY-00{day}\n"
                                          for day, number, name, amount in rows)).encode())
 
 
@@ -53,10 +54,8 @@ def test_one_scientific_number_under_two_names_is_two_nodes(client, make_case):
 
 @pytest.mark.parametrize("number", ["6.22200E+15", "6.22200003333444E+15"])
 def test_a_scientific_number_that_fits_one_account_of_that_name_is_that_account(client, make_case, number):
-    """The digits fit Li Si's account and the name is hers: one payment, one Li Si node, no dot. The node
-    and the record's source detail say why."""
+    """The node and the source detail explain the account match before any payment decision."""
     cid = _case(client, make_case, _payer((2, number, "李四", "100.00")), PAYEE)
-    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
     digits = number.split("E")[0].replace(".", "")
     sentence = f"按损坏号 {number} 的有效数字 {digits}（共 16 位）与户名李四，认定为账号 {LI}（规则）"
     nodes = {node["account"]: node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]}
@@ -64,6 +63,8 @@ def test_a_scientific_number_that_fits_one_account_of_that_name_is_that_account(
     [record] = [item for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
                 if item["raw_payee_account"] == number]
     assert client.get(f"/api/v1/cases/{cid}/flows/{record['id']}/sources").json()["account_readings"] == [sentence]
+    confirm_payment(client, cid, ZHANG, LI)
+    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
 def test_a_fit_under_another_name_waits_with_a_dot_and_an_answer_settles_it(client, make_case):
@@ -87,7 +88,7 @@ def _workbook(number, name):
     from openpyxl import Workbook
     book = Workbook()
     book.active.append(HEAD.strip().split(","))
-    book.active.append(["2026-01-02 10:00:00", ZHANG, "张三", number, name, "借", "100.00", "900.00"])
+    book.active.append(["2026-01-02 10:00:00", ZHANG, "张三", number, name, "借", "100.00", "900.00", "SYN-PAY-002"])
     stream = io.BytesIO()
     book.save(stream)
     book.close()
@@ -100,6 +101,7 @@ def test_a_long_number_a_workbook_stored_as_a_number_counts_and_is_read_on_its_a
     cid = _case(client, make_case, _workbook(int(LI[:-1] + "0"), "李四"), PAYEE)
     records = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert sorted(item["payee_display_account"] for item in records) == ["6.22200003333444E+15", LI]
+    confirm_payment(client, cid, ZHANG, LI)
     assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
@@ -119,7 +121,7 @@ def test_digits_that_fit_two_own_accounts_wait_unpaired_with_a_dot(client, make_
     user may still say which record it is, pair by pair. On b57bdd9 it was linked to Li Si's ledger as the
     only one holding a receipt, with that pair suggested."""
     from test_card_account_alias import _answer
-    other = ("other.csv", (HEAD + f"2026-01-05 09:00:00,{OTHER},李四,6299000000000009,王五,贷,7.00,7.00\n").encode())
+    other = ("other.csv", (HEAD + f"2026-01-05 09:00:00,{OTHER},李四,6299000000000009,王五,贷,7.00,7.00,SYN-OTHER-005\n").encode())
     book = _payer((2, "6.22200E+15", "李四", "100.00"))
     cid = _case(client, make_case, book, PAYEE, other)
     node = f"6.22200E+15·李四·{_digest(book)}"
@@ -143,7 +145,7 @@ def test_digits_that_fit_two_own_accounts_wait_unpaired_with_a_dot(client, make_
 
 def test_digits_that_fit_two_own_accounts_each_with_a_receipt_wait_together(client, make_case):
     """Both own ledgers hold a receipt of 100 from Zhang San: the record waits with both, paired with neither."""
-    other = ("other.csv", (HEAD + f"2026-01-03 09:00:00,{OTHER},李四,{ZHANG},张三,贷,100.00,100.00\n").encode())
+    other = ("other.csv", (HEAD + f"2026-01-03 09:00:00,{OTHER},李四,{ZHANG},张三,贷,100.00,100.00,SYN-OTHER-003\n").encode())
     book = _payer((2, "6.22200E+15", "李四", "100.00"))
     cid = _case(client, make_case, book, PAYEE, other)
     assert _graph(client, cid) == (3, sorted([(ZHANG, f"6.22200E+15·李四·{_digest(book)}", 1), (ZHANG, LI, 1), (ZHANG, OTHER, 1)]), 1)
@@ -159,7 +161,7 @@ def _masked(client, database, make_case, name):
     # The table importer keeps no masked counterparty yet: a record written to one, as another reader
     # might keep it, is inserted directly.
     database.x("""insert into flows(case_id,trade_time,payer_account,payer_name,payee_account,payee_name,self_account,
-            self_name,amount,balance,currency) values (?,'2026-01-02 10:00:00',?,'张三','6222****4444',?,?,'张三',100,900,'CNY')""",
+            self_name,amount,balance,currency,trade_no) values (?,'2026-01-02 10:00:00',?,'张三','6222****4444',?,?,'张三',100,900,'CNY','SYN-PAY-002')""",
                [cid, ZHANG, name, ZHANG])
     with database.transaction():
         mirror_pairs.rebuild(cid)
@@ -169,9 +171,10 @@ def _masked(client, database, make_case, name):
 
 def test_a_masked_number_that_fits_one_account_of_that_name_is_that_account(client, database, make_case):
     cid = _masked(client, database, make_case, "李四")
-    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
     assert database.q_raw("select basis from account_partials where case_id=?", [cid]) == [
         {"basis": f"按可见位 6222…4444 与户名李四，认定为账号 {LI}（规则）"}]
+    confirm_payment(client, cid, ZHANG, LI)
+    assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
 def test_a_masked_number_under_another_name_is_its_own_node_with_a_dot(client, database, make_case):

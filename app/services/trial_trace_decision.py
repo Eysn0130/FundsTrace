@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import analysis_snapshot, db, event_resolution, import_originals, principal_ledger, table_import, transaction_time
+from .. import analysis_snapshot, db, event_resolution, import_originals, principal_ledger, table_import, time_precision, transaction_time
 from . import cases, imports, trace_group_evidence
 
 
@@ -364,11 +364,15 @@ def model_records(packet):
     return records
 
 
-def _applies(note, scope, *, complete=True):
+def _applies(note, scope, *, complete=True, ledger_spans=()):
+    if (note["account"] != scope["account"] or _issuer_key(note["issuer"]) != _issuer_key(scope["issuer"])
+            or note["currency"] != scope["currency"]):
+        return False
     start, end = (datetime.fromisoformat(scope[key]) for key in ("start", "end"))
-    covered = note["start"] <= start <= end <= note["end"] if complete else note["start"] <= end and start <= note["end"]
-    return (note["account"] == scope["account"] and _issuer_key(note["issuer"]) == _issuer_key(scope["issuer"])
-            and note["currency"] == scope["currency"] and covered)
+    if complete:
+        return note["start"] <= start <= end <= note["end"]
+    return (note["start"] <= end and start <= note["end"]
+            or any(note["start"] <= high and low <= note["end"] for low, high in ledger_spans))
 
 
 def _post_book_row(note):
@@ -468,6 +472,24 @@ def _physical_book(case_id, book, note, rows, ordered):
     return columns[_COLUMNS.index("余额")] + 1
 
 
+def _straddles_start(case_id, account, currency, start):
+    # Only a posting stored at :00 can be a minute-only time. Do not
+    # extend financial checks to earlier, precisely timed postings.
+    if not start.second:
+        return False
+    minute = start.replace(second=0)
+    rows = db.q_raw("""select f.id from flows f
+        left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
+        where f.case_id=? and f.trade_time_utc is null and f.trade_time=?
+          and (f.self_account=? or s.entity_id=?)
+          and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
+          and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
+        limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.UNKNOWN_CURRENCIES),
+                     principal_ledger.MAX_LEDGER_ROWS + 1])
+    return len(rows) > principal_ledger.MAX_LEDGER_ROWS or bool(
+        time_precision.whole_minutes(case_id, {row["id"]: minute for row in rows}))
+
+
 def verify_and_recompute(case_id, packet, choice, refs, *, ledger_scope=None):
     """Accept only the cited original scope, then run the usual ledger solver."""
     from . import assistance
@@ -507,16 +529,23 @@ def verify_and_recompute(case_id, packet, choice, refs, *, ledger_scope=None):
         member, book, note = approved
         if not _applies(note, scope) or _post_book_row(note) != locator["source_row"]:
             return None
-        if any(other is not member
-               and _applies(statement, scope, complete=False) and _post_book_row(statement) is None
+        coverage = principal_ledger.read(case_id, account, currency, note["start"], note["end"])
+        if coverage["status"] != "ready" or _straddles_start(case_id, account, currency, note["start"]):
+            return None
+        # The declaration can cover more rows than the selected trace interval.
+        rows = coverage["rows"]
+        spans = trace_group_evidence._clock_spans(case_id, rows)
+        if (any(low < note["start"] or high > note["end"] for low, high in spans.values())
+                or principal_ledger.has_day_only_order_conflict(rows)):
+            return None
+        # Every row we are about to certify as post-book must withstand
+        # counterevidence, including those outside the user's selection.
+        if any(other is not member and _post_book_row(statement) is None
+               and _applies(statement, scope, complete=False, ledger_spans=spans.values())
                for other, _, statement in notes):
             return None
-        coverage = principal_ledger.read(case_id, account, currency, note["start"], note["end"])
-        rows = coverage["rows"]
-        if coverage["status"] != "ready" or principal_ledger.has_day_only_order_conflict(rows):
-            return None
         metadata = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in rows])
-        ordered = trace_group_evidence._ordered(rows, metadata)
+        ordered = trace_group_evidence._ordered(rows, metadata, spans)
         if ordered is None or any(entry.get("conflict") for entry in metadata.values()):
             return None
         column = _physical_book(case_id, book, note, rows, ordered)

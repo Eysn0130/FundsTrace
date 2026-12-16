@@ -11,6 +11,7 @@ const { readWindowState } = require('../preferences.cjs');
 const VIEWPORTS = Object.freeze([[1440, 880], [1302, 604], [960, 580], [960, 440], [683, 284]].map(Object.freeze));
 const DEVICE_SCALES = Object.freeze([1, 1.25, 1.5, 2]);
 const OBSERVATION_KEY = '__fundsTraceStartupObservation';
+const FRAME_BINDING = '__fundsTraceStartupFrame';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const near = (actual, expected, tolerance = 1) => Number.isFinite(actual) && Math.abs(actual - expected) <= tolerance;
 
@@ -70,6 +71,7 @@ const INSTALL_OBSERVATION = `(() => {
     const box = element.getBoundingClientRect();
     return { x:number(box.x), y:number(box.y), width:number(box.width), height:number(box.height) };
   };
+  let sequence = 0;
   let geometry, geometryAt = -Infinity, width = -1, height = -1, raf = 0;
   function sample(now, source, rafTime) {
     if (now - geometryAt >= 100 || width !== innerWidth || height !== innerHeight) {
@@ -90,6 +92,11 @@ const INSTALL_OBSERVATION = `(() => {
       brandPresent:surface.contains(brand) && brand.contains(caption) && brand.contains(wait),
       brandVisible:getComputedStyle(brand).visibility === 'visible', ...geometry });
     if (state.samples.length > state.sampleLimit) state.samples.shift();
+    const frame = state.samples.at(-1);
+    if (frame.phase === 'handoff' || frame.phase === 'complete') {
+      window.${FRAME_BINDING}(JSON.stringify({ sequence: ++sequence, frame, resourceErrors: state.resourceErrors,
+        scriptErrors: state.scriptErrors, cspViolations: state.cspViolations }));
+    }
   }
   function tick(rafTime) { if (!state.stopped) { sample(performance.now(), 'raf', rafTime); raf = requestAnimationFrame(tick); } }
   const observer = new MutationObserver(() => sample(performance.now(), 'mutation'));
@@ -359,9 +366,40 @@ function assertHandoffObservation(value, { targetGone } = {}) {
     frameIntervals:frameSummary(samples) };
 }
 
+// The startup target is destroyed on completion. A final Runtime.evaluate
+// can lose the last frames, especially after a long wait for the Agent.
+// Listen on the existing CDP connection, only for this overlay session.
+function startupFrames(sessionId) {
+  const frames = [];
+  let invalid = false;
+  return {
+    receive(message) {
+      if (message.sessionId !== sessionId || message.method !== 'Runtime.bindingCalled'
+          || message.params?.name !== FRAME_BINDING) return;
+      try {
+        const entry = JSON.parse(message.params.payload);
+        if (entry.sequence !== frames.length + 1 || frames.length >= 4096
+            || !['handoff', 'complete'].includes(entry.frame.phase)) invalid = true;
+        else frames.push(entry);
+      } catch { invalid = true; }
+    },
+    append(value) {
+      assert.ok(!invalid, 'STARTUP_FRAME_STREAM_INVALID');
+      for (const item of frames) {
+        value.samples.push(item.frame);
+        for (const key of ['resourceErrors', 'scriptErrors', 'cspViolations']) {
+          value[key] = Math.max(value[key], item[key]);
+        }
+      }
+    },
+  };
+}
+
 async function createInstalledStartupProbe({ cdp, target, evaluate, until, screenshotPrefix } = {}) {
   assert.ok(cdp && target?.targetId && target?.sessionId && typeof evaluate === 'function' && typeof until === 'function');
   if (screenshotPrefix) assert.ok(path.isAbsolute(screenshotPrefix), 'STARTUP_SCREENSHOT_ABSOLUTE_PATH');
+  const frames = startupFrames(target.sessionId);
+  await cdp.send('Runtime.addBinding', { name: FRAME_BINDING }, target.sessionId);
   await until(async () => {
     try { return await evaluate(INSTALL_OBSERVATION, target); } catch { return false; }
   }, 10000);
@@ -377,6 +415,7 @@ async function createInstalledStartupProbe({ cdp, target, evaluate, until, scree
     return !targetInfos.some(info => info.targetId === target.targetId);
   }
   return {
+    receive: frames.receive,
     async observeWaitingAndLayout() {
       const matrix = [], screenshots = [];
       let reference;
@@ -420,16 +459,14 @@ async function createInstalledStartupProbe({ cdp, target, evaluate, until, scree
       const deadline = performance.now() + timeoutMs;
       let gone = false;
       while (performance.now() < deadline) {
-        try { await read(); } catch {
-          gone = await targetGone();
-          if (gone) break;
-          throw new Error('STARTUP_OBSERVATION_READ_FAILED');
-        }
         if (await targetGone()) { gone = true; break; }
         await delay(35);
       }
       let handoff;
-      try { handoff = assertHandoffObservation(latest, { targetGone:gone }); }
+      try {
+        frames.append(latest);
+        handoff = assertHandoffObservation(latest, { targetGone:gone });
+      }
       catch (error) { error.startupObservation = latest; throw error; }
       return { handoff, observation:latest, limits:{ deliberatelyHeldBusinessRenderer:true,
         measuredUserColdStart:false, actualSystemDpiValidated:false,
@@ -438,6 +475,6 @@ async function createInstalledStartupProbe({ cdp, target, evaluate, until, scree
   };
 }
 
-module.exports = { installedLocalTarget, startupTarget, createInstalledStartupProbe, assertLayout, assertWaitingObservation,
+module.exports = { startupFrames, installedLocalTarget, startupTarget, createInstalledStartupProbe, assertLayout, assertWaitingObservation,
   assertHandoffObservation, assertNativeWindowBounds, assertNativeMaximizedWindowBounds, assertNativeCaptionState,
   assertSavedPresentationWindow, expectedStartupBounds, assertNativeClientGeometry, frameSummary, VIEWPORTS, DEVICE_SCALES };
