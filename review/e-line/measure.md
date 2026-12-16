@@ -40,3 +40,26 @@ where l.case_id=? group by l.held;
 2. 已知不是同一本账的键对（户名不同、互为收付对手、一卡多户等）在第 2 条里 `rows=` 的最大值，即“真实反例最大重合长度”。
 3. 各 `copy_short_*`、`copy_serial_differs`（看 detail 里 differs 的字段分布，尤其 clock、counter）、`copy_twin_serials`、`copy_two_numberings`、`copy_union_open`、`copy_order_unsettled`、`serial_not_unique`、`names_differ`、`members_transact`、`class_*` 各多少对。
 4. 第 4 条里 `leg_repeats_in_source`、`leg_no_prior_balance` 各多少组；大案第 3 组那 1,027 组落在哪一类。
+
+## 请 P 线先量：读取生效后的查询耗时（做法一，最外层套一层）
+
+启用读取的提交还没写（等上面的数字和顾问意见），但“最外层套一层”的读法不改代码就能量。先跑完上面的计算让并类表有内容，再各跑三遍取中位数，对比套与不套：
+
+```sql
+-- 不套：现状
+select payer_account, payee_account, currency, count(*), sum(amount)
+from effective_flows where case_id=? group by all;
+
+-- 套一层：每端按并类表读
+with read as (
+  select r.* replace(coalesce(pl.ledger, r.payer_account) as payer_account,
+                     coalesce(ql.ledger, r.payee_account) as payee_account,
+                     coalesce(sl.ledger, r.self_account) as self_account)
+  from effective_flows r
+  left join ledger_identities pl on pl.case_id=r.case_id and pl.member=r.payer_account
+  left join ledger_identities ql on ql.case_id=r.case_id and ql.member=r.payee_account
+  left join ledger_identities sl on sl.case_id=r.case_id and sl.member=r.self_account)
+select payer_account, payee_account, currency, count(*), sum(amount) from read where case_id=? group by all;
+```
+
+再各量一次按单个账本取流水（`where case_id=? and self_account=?`，取一个并类后的账本键），这是账本导航和追踪最常走的读法。做法二（并进现有的卡别名、遮蔽号、写法归一那条链）要改投影，等启用读取的提交里给。
