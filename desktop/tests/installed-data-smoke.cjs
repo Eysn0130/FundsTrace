@@ -64,7 +64,7 @@ async function entries(ready) {
   assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));
   const installRoot = path.resolve(process.argv[2]);
   const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
-  const dataDir = path.join(userRoot, 'data');
+  const dataDir = path.join(userRoot, 'data-v2');
   stage = 'owned-default-data';
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'),
     'FundsTrace synthetic installer lifecycle v1\n');

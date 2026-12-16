@@ -747,9 +747,9 @@ async function assertStartupData(userRoot, freshStartup) {
     const root = await fs.lstat(userRoot);
     assert.ok(root.isDirectory() && !root.isSymbolicLink(), 'FRESH_USER_ROOT');
     // lstat also rejects a dangling link: a fresh GUI must create its own state.
-    for (const relative of ['data', 'preferences.json'])
+    for (const relative of ['data-v2', 'preferences.json'])
       await assert.rejects(fs.lstat(path.join(userRoot, relative)), { code:'ENOENT' });
-  } else assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
+  } else assert.ok((await fs.stat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
 }
 async function readPresentationPreferences(userRoot) {
   // The lifecycle sentinel binds this path to the disposable CI user above.
@@ -1099,9 +1099,9 @@ async function restorePresentationPreferences(snapshot) {
     await check('backendReleasedAfterClose', waitForBackendRelease);
     await check('clientCreatedDefaultData', async () => {
       const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
-      assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
+      assert.ok((await fs.stat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
       assert.ok((await fs.stat(path.join(userRoot, 'preferences.json'))).isFile());
-      await assert.rejects(fs.stat(path.join(userRoot, 'data', 'license.dat')), { code:'ENOENT' });
+      await assert.rejects(fs.stat(path.join(userRoot, 'data-v2', 'license.dat')), { code:'ENOENT' });
     });
     report.status = 'passed'; return;
   }

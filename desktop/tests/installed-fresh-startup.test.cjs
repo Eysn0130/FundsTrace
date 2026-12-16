@@ -46,7 +46,7 @@ test('fresh preflight requires sentinel-only user state and does not create data
   await assert.rejects(check(directory, true));
   assert.equal(await fs.readFile(preferences, 'utf8'), '{}');
   await fs.rm(preferences);
-  const data = path.join(directory, 'data');
+  const data = path.join(directory, 'data-v2');
   await fs.mkdir(data); await assert.rejects(check(directory, true));
   await fs.writeFile(path.join(data, 'fund.duckdb'), 'synthetic database marker');
   await assert.rejects(check(directory, true));
