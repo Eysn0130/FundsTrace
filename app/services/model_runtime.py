@@ -877,8 +877,15 @@ class ModelRuntime:
         lease starts a model (it waits) and foreground requests are refused (FrontBusy). Otherwise
         nothing is interrupted and nothing is held: the writer waits or writes in smaller parts.
         """
+        # Never waits: for a lease, for a request, or for anything that may itself be waiting on the
+        # database the writer holds. Stopping the processes is bounded by STOP_SECONDS each.
         held = False
-        if self._lease_lock.acquire(blocking=False):
+        with self._state:
+            if self._holds and not self._closed:
+                # Another write already holds the memory; a lease waiting for it changes nothing.
+                self._holds += 1
+                held = True
+        if not held and self._lease_lock.acquire(blocking=False):
             try:
                 with self._state:
                     if not self._closed and not self._front_active and self._front_loading is None:

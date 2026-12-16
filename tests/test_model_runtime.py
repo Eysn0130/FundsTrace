@@ -681,9 +681,11 @@ def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkey
     runtime = lab.runtime()
     with runtime.lease(mr.FIRST):
         pids = lab.pids(runtime)
-        # A lease in progress is not interrupted, and nothing is held.
+        # A lease in progress is not interrupted and not waited for: the writer is told at once.
+        started = time.monotonic()
         with runtime.hold_for_write() as held:
             assert held is False and set(lab.pids(runtime)) == set(mr.FIRST)
+        assert time.monotonic() - started < 1
     with runtime.front(10):
         with runtime.hold_for_write() as held:
             assert held is False
@@ -709,6 +711,11 @@ def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkey
         worker = threading.Thread(target=background)
         worker.start()
         assert not leased.wait(0.8) and runtime._processes == {}
+        # A second writer is answered at once while that lease waits: the memory is already given.
+        started = time.monotonic()
+        with runtime.hold_for_write() as again:
+            assert again is True and time.monotonic() - started < 1
+        assert not leased.is_set()
     assert leased.wait(10)
     worker.join(10)
     assert not runtime.background_blocked()
