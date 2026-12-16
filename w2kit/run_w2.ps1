@@ -302,7 +302,13 @@ if ($FailFast) {
         $WerKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
         $QueueBefore = Get-RegValue $WerKey 'ForceQueue'
         try {
+            # A server image may also hold WER off and ask no consent: switch it on for these cells (runner only).
             Set-ItemProperty -LiteralPath $WerKey -Name ForceQueue -Value 1 -Type DWord
+            Set-ItemProperty -LiteralPath $WerKey -Name Disabled -Value 0 -Type DWord
+            if (-not (Test-Path -LiteralPath (Join-Path $WerKey 'Consent'))) { New-Item -Path (Join-Path $WerKey 'Consent') -Force | Out-Null }
+            Set-ItemProperty -LiteralPath (Join-Path $WerKey 'Consent') -Name DefaultConsent -Value 1 -Type DWord
+            Start-Service WerSvc -ErrorAction SilentlyContinue
+            $Summary.wer_service_for_failfast = [string](Get-Service WerSvc).Status
             $Summary.failfast_exit = Invoke-AsNormalUser 'w2-failfast' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
                 '--out', $Out, '--label', 'failfast', '--phases', 'failfast')
         } finally {

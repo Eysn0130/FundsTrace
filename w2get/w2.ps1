@@ -1,5 +1,5 @@
 # W2 on the acceptance PC as it is (-Mode acceptance: no system or security setting is changed), one command. Fetched by its user from this public branch:
-#   iwr -Headers @{Accept='application/vnd.github.raw'} 'https://api.github.com/repos/Eysn0130/FundsTrace/contents/w2kit/w2.ps1?ref=claude/project-thread-3e703u' -OutFile C:\w2.ps1
+#   iwr -Headers @{Accept='application/vnd.github.raw'} 'https://api.github.com/repos/Eysn0130/FundsTrace/contents/w2get/w2.ps1?ref=claude/project-thread-3e703u' -OutFile C:\w2.ps1
 #   powershell -ep bypass -File C:\w2.ps1
 # The two download links below are short-lived Actions artifact links, filled in just before the run:
 # the bundle (Python, hash-checked wheels, source, kit) and the candidate installer. Synthetic only.
@@ -76,4 +76,7 @@ L "install=$((Get-Content -Raw (Join-Path $Run.FullName 'install.json')) -replac
 L "prepare=$(($S.review_prepare | ConvertTo-Json -Compress))"
 if (Test-Path -LiteralPath (Join-Path $Run.FullName 'uninstall.json')) { L "uninstall=$((Get-Content -Raw (Join-Path $Run.FullName 'uninstall.json')) -replace '\s+', '')" }
 L "evidence sha256=$((Get-FileHash -LiteralPath (Join-Path $Run.FullName 'EVIDENCE.sha256') -Algorithm SHA256).Hash)"
+# The acceptance PC stays usable: the candidate goes back on after the real uninstall (data was kept).
+$Again = Start-Process -FilePath $Setup.FullName -ArgumentList '/S' -PassThru -Wait
+L "reinstalled exit=$($Again.ExitCode) version=$((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\b56dd6f8-a8a1-5427-b970-3e6cc301a2c0' -ErrorAction SilentlyContinue).DisplayVersion)"
 L 'DONE'
