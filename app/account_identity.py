@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v1``).
+"""Which identifiers name one ledger (``ledger-identity-v2``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -36,7 +36,9 @@ import unicodedata
 
 from . import balance_chain, counterparty
 
-POLICY = "ledger-identity-v1"
+# v2: the identities are read by effective_flows and the repeated legs counted once in
+# same_side_folds; a case read under v1 (stored only) is read again.
+POLICY = "ledger-identity-v2"
 
 
 class Bar(NamedTuple):
@@ -484,6 +486,12 @@ def copies(left, right, *, bar=BAR):
 # such a pair is dissolved.
 CLASHES = frozenset({"copy_union_open", "copy_serial_differs", "copy_twin_serials", "names_differ", "members_transact",
                      "counter_posts_twice"})
+# Checks a pair the rule joins must also pass, each ``(left legs, right legs) -> reason or None``: a
+# reason keeps the two keys apart, and their class with them, and the nodes are marked as possibly
+# counted twice. Each reason starts with ``_SET_APART``. A check reads what the exports state, never
+# a number of a case. None stands for this release.
+SET_APART = ()
+_SET_APART = "set_apart_"
 # A leg that more ledgers than this state alike is a batch leg (one payer, one
 # number, many payees): its ledgers are not compared for it.
 PAIR_FAN = 16
@@ -690,6 +698,7 @@ def _joined(case_id):
                 reason = "counter_posts_twice" if any(
                     posted_apart(posted[serial], (left, numbered[0][serial]), (right, numbered[1][serial]))
                     for serial in numbered[0].keys() & numbered[1].keys() & posted.keys()) else apart(left, right)
+                reason = reason or next(filter(None, (check(legs[left], legs[right]) for check in SET_APART)), None)
             verdicts[(left, right)] = (reason, verdict.shared or pairs[(left, right)], verdict.detail)
             if reason is None:
                 classed[find_class(left)] = find_class(right)
@@ -704,7 +713,7 @@ def _joined(case_id):
             # post as one ledger, or that the case keeps apart, dissolves it.
             clash = next((reason for left in members for right in members if left < right
                           for reason in [verdicts.get((left, right), (apart(left, right),))[0]]
-                          if reason in CLASHES), None)
+                          if reason in CLASHES or (reason or "").startswith(_SET_APART)), None)
             inside = [pair for pair, verdict in verdicts.items() if verdict[0] is None and pair[0] in members]
             if clash:
                 for pair in inside:

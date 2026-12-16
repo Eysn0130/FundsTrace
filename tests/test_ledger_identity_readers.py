@@ -27,6 +27,18 @@ def _totals(client, cid):
     return stats["funds"]["count"], stats["funds"]["observation_count"], stats["amount_totals"]
 
 
+def _exported(client, cid):
+    """The tracked workbook's postings: time, serial, ends, amount and currency, one row a posting."""
+    import io
+    from openpyxl import load_workbook
+    _canvas(client, cid)
+    book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content),
+                         read_only=True)
+    head, *rows = book["追踪流水"].values
+    columns = [head.index(name) for name in ("交易时间", "交易流水号", "付款账号", "收款账号", "交易金额", "币种")]
+    return sorted(tuple(row[index] for index in columns) for row in rows)
+
+
 def _two_exports(client, cid, rows=None):
     rows = rows or _busy()
     return (register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows)),
@@ -175,3 +187,24 @@ def test_a_posting_that_names_another_number_of_its_ledger_names_no_counterparty
     assert not db.q_raw("select 1 from effective_flows where case_id=? and payer_account=payee_account "
                         "and payer_account<>''", [cid])
     assert _totals(client, cid)[0]["upper"] == 61
+
+
+def test_a_pair_a_check_sets_apart_stays_two_nodes_marked(client, make_case, monkeypatch):
+    """A check a joined pair must also pass: the two stay apart, every record counts where it is
+    written, and both nodes say how many records coincide."""
+    monkeypatch.setattr(account_identity, "SET_APART", (lambda left, right: "set_apart_synthetic",))
+    cid = make_case("readers set apart")
+    _two_exports(client, cid)
+    canvas = _canvas(client, cid)
+    assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 120
+    assert canvas["marks"][ACCOUNT] == {"accounts": [{"account": CARD, "records": 60}], "legs": 0}
+    assert db.q_raw("select verdict from ledger_identity_pairs where case_id=?", [cid]) == [
+        {"verdict": "set_apart_synthetic"}]
+
+
+def test_the_export_counts_as_the_canvas(client, make_case):
+    """The workbook export of a case holding both exports lists each posting once, as for one export."""
+    cid, alone = make_case("readers export"), make_case("readers export alone")
+    register(client, alone, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    _two_exports(client, cid)
+    assert _exported(client, cid) == _exported(client, alone)
