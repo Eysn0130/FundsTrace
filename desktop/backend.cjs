@@ -34,11 +34,15 @@ function isStartingReport(value) {
 // The backend reads one line of at most 4096 characters, its newline included. The models' paths come from the user's
 // profile, so a very long profile could exceed it: then the backend starts without local models (runtime_absent).
 const BOOTSTRAP_LIMIT = 4096;
-function bootstrapLine(bootstrap, modelRuntime) {
-  const line = JSON.stringify(bootstrap);
-  if (modelRuntime === undefined) return line;
-  const withModels = JSON.stringify({ ...bootstrap, modelRuntime });
-  return [...withModels].length + 1 <= BOOTSTRAP_LIMIT ? withModels : line;
+// The knowledge base's paths (config.knowledge) are optional the same way: without them it runs without an engine.
+function bootstrapLine(bootstrap, modelRuntime, knowledge) {
+  let value = bootstrap;
+  for (const extra of [modelRuntime === undefined ? undefined : { modelRuntime }, knowledge]) {
+    if (extra === undefined) continue;
+    const next = { ...value, ...extra };
+    if ([...JSON.stringify(next)].length + 1 <= BOOTSTRAP_LIMIT) value = next;
+  }
+  return JSON.stringify(value);
 }
 
 function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, startupLimit = 1200000, stopTimeout = 12000, onExit = () => {}, onStarting = () => {} } = {}) {
@@ -106,7 +110,7 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
     const bootstrap = { protocol: 1, token, dataDir: config.dataDir, synthetic: config.synthetic };
     if (Object.hasOwn(config, 'modelTrial')) bootstrap.modelTrial = config.modelTrial;
     if (Object.hasOwn(config, 'referenceReviewScopeFile')) bootstrap.referenceReviewScopeFile = config.referenceReviewScopeFile;
-    child.stdin.write(`${bootstrapLine(bootstrap, config.modelRuntime)}\n`);
+    child.stdin.write(`${bootstrapLine(bootstrap, config.modelRuntime, config.knowledge)}\n`);
   });
   return { ready, stop };
 }

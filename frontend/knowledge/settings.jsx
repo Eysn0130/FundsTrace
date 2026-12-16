@@ -68,7 +68,7 @@ function Settings(){
 
 export function installSettings(call){
   request=call
-  window.FundsKnowledgeSettings=Object.freeze({mount(seat){
+  return Object.freeze({mount(seat){
     const root=createRoot(seat)
     flushSync(()=>root.render(<Settings/>))
     return ()=>root.unmount()

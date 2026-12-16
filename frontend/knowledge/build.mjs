@@ -21,7 +21,7 @@ const page = {
   resolve: { alias: { 'emoji-mart': emojiOff, '@emoji-mart/data': emojiOff } }
 }
 // Libraries' 'use client' markers have no meaning in an IIFE bundle.
-const OUTPUTS = ['desk.js', 'desk.css', 'reader.js', 'reader.css', 'inter.woff2', 'link-mask.mjs', 'THIRD_PARTY_NOTICES.txt']
+const OUTPUTS = ['rail.js', 'desk.js', 'desk.css', 'reader.js', 'reader.css', 'inter.woff2', 'link-mask.mjs', 'THIRD_PARTY_NOTICES.txt']
 await Promise.all(OUTPUTS.map(name => rm(path.join(outDir, name), { force: true })))
 const rollupOptions = { onwarn(warning, warn) { if (warning.code !== 'MODULE_LEVEL_DIRECTIVE') warn(warning) } }
 await build({
@@ -30,6 +30,14 @@ await build({
     outDir, emptyOutDir: false, target: 'chrome140', copyPublicDir: false, rollupOptions,
     lib: { entry: path.join(root, 'main.jsx'), name: 'KnowledgeDesktop', formats: ['iife'],
            fileName: () => 'desk.js', cssFileName: 'desk' }
+  }
+})
+// The entry the workbench loads on every start: no React, no styles, only the button, the page and the loader.
+await build({
+  ...page,
+  build: {
+    outDir, emptyOutDir: false, target: 'chrome140', copyPublicDir: false, rollupOptions,
+    lib: { entry: path.join(root, 'rail.mjs'), name: 'KnowledgeRail', formats: ['iife'], fileName: () => 'rail.js' }
   }
 })
 await build({
@@ -53,14 +61,15 @@ await build({
 })
 
 const read = name => readFile(path.join(outDir, name), 'utf8')
-const data = await read('desk.js')
+const data = await read('rail.js')
 if (data.split('__FTKB_WINDOW__').length !== 2 || /import\(["']https?:/.test(data)) throw Error('Bad window binding')
+if ((await read('desk.js')).includes('__FTKB_WINDOW__')) throw Error('The desk must take the window token from rail.js')
 
 // Shipped pages work offline: no remote font, script, style or image. Other URL
 // strings (XML namespaces, library error links) are not loaded and are allowed.
 const fetched = /\.(woff2?|ttf|otf|eot|m?js|css|png|jpe?g|gif|svg|webp|avif|ico|bmp)([?#]|$)/i
 const cdn = /^https?:\/\/(fonts\.(googleapis|gstatic)\.com|cdn\.|unpkg\.com|cdnjs\.|esm\.sh|ga\.jspm\.io)/i
-for (const name of ['desk.js', 'desk.css', 'reader.js', 'reader.css']) {
+for (const name of ['rail.js', 'desk.js', 'desk.css', 'reader.js', 'reader.css']) {
   const text = await read(name)
   const remote = (text.match(/https?:\/\/[^\s"'`)\\<>]+/g) || []).filter(url => fetched.test(url) || cdn.test(url))
   if (name.endsWith('.css') && /(url\(\s*["']?|@import\s+["']?)(https?:)?\/\//i.test(text)) remote.push('css url')

@@ -10,6 +10,11 @@ interface Window {
     registerPage(name: string, view: {element: HTMLElement, shown: (active: boolean) => void}): void
   }
   FundsKnowledgeSaveDraft: () => Promise<boolean | 'held'>
+  // Set by rail.mjs; the desk fills handlers when it loads.
+  FTKB: {window: string, host: HTMLElement, handlers: {
+    shown?: (active: boolean) => void, locate?: (caseId: string, target: object) => void,
+    saveDraft?: () => Promise<boolean | 'held'>, settings?: {mount(seat: HTMLElement): () => void, searchEntries(): string[][]}
+  }}
   FundsKnowledgeSettings: {mount(seat: HTMLElement): () => void, searchEntries(): string[][]}
   FundsAppearance: {openSettings(section: string): void}
   FundsFeedback: {notify(item:{scope:CaseContext,severity:string,title:string,dedupeKey:string}):unknown}

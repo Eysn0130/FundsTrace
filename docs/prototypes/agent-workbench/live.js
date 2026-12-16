@@ -232,6 +232,11 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     }).then(found => { embed = found; });
     if (!connected() || frame.contentDocument?.defaultView?.FundsHarnessEmbed !== embed) throw Error('Superseded');
     guardFocus();
+    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, only while this panel is
+    // still the frame of its case; the page checks the case again. A frame made inert by guardFocus gets no click.
+    frame.contentWindow.addEventListener('click', event => {
+      if (connected() && visible && frame.style.visibility !== 'hidden') window.parent.FundsKnowledgeLocate?.(caseId, event);
+    }, true);
     epoch++;
     workspaceId = await embed.workspace();
     if (!connected()) throw Error('Superseded');

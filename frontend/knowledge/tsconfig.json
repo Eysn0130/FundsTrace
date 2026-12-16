@@ -14,5 +14,5 @@
       "react-dom/*": ["../node_modules/@types/react-dom/*"]
     }
   },
-  "files": ["host.d.ts", "main.jsx", "reader.jsx"]
+  "files": ["host.d.ts", "main.jsx", "reader.jsx", "rail.mjs"]
 }

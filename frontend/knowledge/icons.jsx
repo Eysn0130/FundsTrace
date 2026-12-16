@@ -284,7 +284,7 @@ function DocBadge({label, size, className, rest}) {
     <path d="M4.6 12V4.8a1.6 1.6 0 0 1 1.6-1.6h8l4.8 4.8v4"/>
     <path d="M14 3.4v4.7h4.8"/>
     <text x="12" y="19.6" textAnchor="middle" fill="currentColor" stroke="none"
-      fontFamily="'FTKB Inter', Inter, 'Segoe UI', system-ui, sans-serif"
+      fontFamily="system-ui, 'Segoe UI', 'Microsoft YaHei UI', sans-serif"
       fontWeight="800" fontSize={fs} letterSpacing="-0.15">{label}</text>
   </>)
 }
