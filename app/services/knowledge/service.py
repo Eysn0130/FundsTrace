@@ -386,6 +386,8 @@ class KnowledgeService:
             if task["busy"]:
                 result["seconds"] = int(time.monotonic() - task["started"])
             result.pop("started", None)
+            # The page waits for the embedding model's download and opens adding as soon as it is in.
+            result["embedding"] = bool(self.models.embedding_model_id)
             if task.get("home_id"):
                 # The regular Agent owns this conversation. The knowledge page only needs read/write availability.
                 result = {"busy": task["busy"], "action": "consult", "event": "consulting"}
