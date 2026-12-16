@@ -1,7 +1,11 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {ArrowLeft, ArrowRight, ArrowsOut, ArrowsIn, Books, BookOpen, CaretLineLeft, CaretDown, Code, ClockCounterClockwise, FileText, List,
-  Graph, MagnifyingGlass, SidebarSimple, SlidersHorizontal, Star} from '@phosphor-icons/react'
+import {ArrowLeft, ArrowRight, ArrowsOut, ArrowsIn, CaretDown, Code,
+  MagnifyingGlass, SlidersHorizontal, Star} from '@phosphor-icons/react'
+import {
+  AllItemsIcon, KnowledgeBookIcon, KnowledgeGraphIcon, LibraryVaultIcon,
+  OriginalDocsIcon, PaneListIcon, PanePropsExpandIcon, SourceTraceIcon, VersionHistoryIcon
+} from './icons.jsx'
 import {prepare,Dimensions, Type, Empty, IconButton, Modal, Splitter, panes, defaultWidths, documentPage, DocIcon, composing} from './atoms.jsx'
 import {Directory,ListPane,entries} from './browse.jsx'
 import {Reader,Original} from './reading.jsx'
@@ -19,9 +23,9 @@ for(const view of views)for(const doc of view.documents){
 }
 const names=sample.labels
 const interactive=views.length>1
-/** @type {Array<[string,string,typeof Books]>} */
+/** @type {Array<[string,string,React.ComponentType<any>]>} */
 const sections=[
-  ['nav','导航',Books],['list','条目',List],['read','阅读',BookOpen],['graph','图谱',Graph],['props','属性',SlidersHorizontal]
+  ['nav','导航',LibraryVaultIcon],['list','条目',AllItemsIcon],['read','阅读',KnowledgeBookIcon],['graph','图谱',KnowledgeGraphIcon],['props','属性',SlidersHorizontal]
 ]
 const api=async(path,{id,page})=>{
   const item=sample.sources[id]
@@ -130,9 +134,9 @@ function App(){
     setLookup({page,term:selectionInside(article.current?.querySelector('article')).slice(0,150)||query.trim()})
   }
   const commands=[
-    {name:interactive?'查看提炼批次':'查看导出信息',action:showHistory,icon:ClockCounterClockwise},
-    {name:'查看原始文档',action:()=>filter('docs'),icon:FileText},
-    ...(book.graph.nodes.length?[{name:'展开知识图谱',action:()=>showGraph(0),icon:Graph}]:[]),
+    {name:interactive?'查看提炼批次':'查看导出信息',action:showHistory,icon:VersionHistoryIcon},
+    {name:'查看原始文档',action:()=>filter('docs'),icon:OriginalDocsIcon},
+    ...(book.graph.nodes.length?[{name:'展开知识图谱',action:()=>showGraph(0),icon:KnowledgeGraphIcon}]:[]),
     {name:'在本页查找',action:findHere,icon:MagnifyingGlass,shortcut:'Ctrl F'},
     {name:'全库搜索',action:()=>modal('search'),icon:MagnifyingGlass,shortcut:'Ctrl Shift F'},
     {name:'阅读与布局',action:()=>modal('appearance'),icon:SlidersHorizontal},
@@ -155,7 +159,7 @@ function App(){
   const byFile=d=>filter('doc:'+d.id)
   const jump=n=>{map(false);showRaw(false);activate('read');requestAnimationFrame(()=>article.current?.querySelector('[data-heading="'+n+'"]')?.scrollIntoView())}
   const tools=small?null:<><IconButton label={wide?'退出专注阅读':'专注阅读'} icon={wide?ArrowsIn:ArrowsOut} onClick={()=>focus(!wide)}/>
-    {!wide&&!showPanel&&<IconButton label="显示属性" icon={CaretLineLeft} aria-expanded={false} onClick={()=>right(true)}/>}</>
+    {!wide&&!showPanel&&<IconButton label="显示属性" icon={PanePropsExpandIcon} aria-expanded={false} onClick={()=>right(true)}/>}</>
   /** @type {React.CSSProperties & {'--reading-size':string}} */
   const style={'--reading-size':appearance.font+'px'}
   const version=interactive?(at+1)+' / '+views.length:names[at]
@@ -174,15 +178,17 @@ function App(){
     </div>}
     {(!small||canView)&&<section className="paper">
       {!graph&&<div className="pagebar">
-        {small?<IconButton label="全库搜索" icon={MagnifyingGlass} onClick={()=>modal('search')}/>:!wide&&<IconButton label="切换列表" icon={SidebarSimple} onClick={toggleList}/>}
+        {small?<IconButton label="全库搜索" icon={MagnifyingGlass} onClick={()=>modal('search')}/>:!wide&&<IconButton label="切换列表" icon={PaneListIcon} onClick={toggleList}/>}
         {!!trail.past.length&&<IconButton label="返回上一页　Alt ←" icon={ArrowLeft} onClick={()=>moveHistory('past')}/>}
         {!!trail.future.length&&<IconButton label="前进　Alt →" icon={ArrowRight} onClick={()=>moveHistory('future')}/>}
-        <span className="crumb clip">{file?<><DocIcon doc={file} size={16}/> {file.name}</>:
-          page?<><Type p={page}/> {page.label}</>:'本地阅览'}</span>
+        <span className="crumb clip">
+          {file?<DocIcon doc={file} size={16}/>:page&&<Type p={page}/>}
+          <span className="clip">{file?file.name:page?.label??'本地阅览'}</span>
+        </span>
         <button type="button" className="snapshot-hint" onClick={showHistory} aria-haspopup="dialog"
           aria-label={(interactive?'切换快照，当前':'查看导出信息，当前')+names[at]}
           title={names[at]+' · 只读，点击查看'+(interactive?'其他版本':'导出信息')}>
-          <ClockCounterClockwise size={15} aria-hidden/><span>只读</span>{version}<CaretDown size={11} aria-hidden/>
+          <VersionHistoryIcon size={15} aria-hidden/><span>只读</span>{version}<CaretDown size={11} aria-hidden/>
         </button>
         {page&&<><IconButton label={favorites?'取消本次收藏':'收藏至本次阅览'} icon={Star}
           weight={favorites?'fill':'regular'} className={favorites?'favorite':''} onClick={star}/>
@@ -207,7 +213,7 @@ function App(){
       {sections.filter(([key])=>key!=='graph'||book.graph.nodes.length).map(([key,label,Icon])=><button key={key} type="button" aria-current={section===key?'page':undefined}
         onClick={()=>openSection(key)}><Icon size={19} aria-hidden weight={section===key?'fill':'regular'}/>{label}</button>)}
     </nav>}
-    {dialog==='timeline'&&<Modal title={interactive?'版本快照':'导出信息'} icon={ClockCounterClockwise} wide="timeline" close={close}>
+    {dialog==='timeline'&&<Modal title={interactive?'版本快照':'导出信息'} icon={VersionHistoryIcon} wide="timeline" close={close}>
       <p className="subtle">此文件只读，包含导出时的文档文字和已保存的知识页。离线查看不会写回原库或调用模型。</p>
       <ol>{views.map((view,i)=><li key={i} aria-current={i===at?'step':undefined}><span className="tick">{i+1}</span><div>
         <b>{names[i]}</b><small>{view.documents.length} 份资料 · {view.pages.length} 页 · {view.graph.edges.length} 条关联</small></div>
@@ -217,7 +223,7 @@ function App(){
     {['command','search'].includes(dialog)&&<Palette book={book} desk={desk} commands={commands} searchOnly={dialog==='search'}
       close={close} choose={(p,term)=>{choose(p);if(term)setLookup({page:p,term})}}
       original={(d,term)=>{search('');openFile(d,true,term)}}/>}
-    {enlarged&&<Modal title="原文回查" icon={FileText} close={()=>zoom(null)} wide="original-modal">
+    {enlarged&&<Modal title="原文回查" icon={SourceTraceIcon} close={()=>zoom(null)} wide="original-modal">
       <Original doc={enlarged} page={page} api={api} full/></Modal>}
   </div>
 }

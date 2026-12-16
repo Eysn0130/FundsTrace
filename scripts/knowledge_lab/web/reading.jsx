@@ -3,9 +3,12 @@ import React, {useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
 import {PageFind} from './find.jsx'
 import {selectionInside,passageText,scanBlock} from './find.mjs'
 import {
-  ArrowSquareOut, ArrowUpRight, CaretRight, Code, Eye, Files, MagnifyingGlass, MagnifyingGlassMinus,
-  MagnifyingGlassPlus, NotePencil, Plus, Quotes, ShieldCheck, Sparkle, WarningCircle, X, CheckCircle, ArrowCounterClockwise, TextAlignLeft, FileMagnifyingGlass
+  ArrowSquareOut, ArrowUpRight, CaretRight, Code, Eye, MagnifyingGlass, MagnifyingGlassMinus,
+  MagnifyingGlassPlus, NotePencil, Plus, Sparkle, X, CheckCircle, ArrowCounterClockwise, TextAlignLeft
 } from '@phosphor-icons/react'
+import {
+  OriginalDocsIcon, OriginalHashIcon, QuoteCiteIcon, ReviewPendingIcon, SourceJumpIcon, SourceTraceIcon
+} from './icons.jsx'
 import {DocIcon, IconButton, Mark, Type, Empty, Modal, kind, plain, sourceType, readable, passages, reviewReason, shortDate} from './atoms.jsx'
 
 // Tokenize Wiki links and portable highlights ahead of inline Markdown.
@@ -98,7 +101,7 @@ function Worksheet({blocks,query,inspect}){
                 {cell&&<><small><Mark query={query}>{cell.coordinate}</Mark></small>
                 <span><Mark query={query}>{cell.value}</Mark></span></>}</td>
             })}
-            {inspect&&<td><IconButton icon={Quotes} label={'引用'+title+'第 '+index+' 行到新笔记'} onClick={()=>inspect(row)}/></td>}
+            {inspect&&<td><IconButton icon={QuoteCiteIcon} label={'引用'+title+'第 '+index+' 行到新笔记'} onClick={()=>inspect(row)}/></td>}
           </tr>)}</tbody>
         </table>
       </div>
@@ -201,7 +204,7 @@ export function Markdown({page, book, choose, query='', onTask=null, excerpt=nul
           copy.querySelectorAll('[popover]').forEach(node=>node.remove())
           excerpt(copy.textContent)
         }}>
-        <Plus size={15}/></button></div>:<p key={i}>{contents}</p>
+        <Plus size={15} aria-hidden/></button></div>:<p key={i}>{contents}</p>
   })}</div>
 }
 
@@ -213,9 +216,9 @@ function IndexContent({book,choose}){
       return <section key={type}>
         <h3><Type p={items[0]} size={16}/><small>{items.length}</small></h3>
         {items.map(p=><button type="button" key={p.id} onClick={()=>choose(p)}>
-          <span>{p.label}</span>{p.pending&&<WarningCircle className="warn" size={14} aria-label="待核对"/>}
+          <span>{p.label}</span>{p.pending&&<ReviewPendingIcon className="warn" size={14} role="img" aria-label="待核对"/>}
           <span className="grow"/><small>{p.refs.length?p.refs.length+' 份原文':'人工笔记'}</small>
-          <ArrowUpRight size={13}/></button>)}
+          <ArrowUpRight size={13} aria-hidden/></button>)}
       </section>
     })}
   </div>
@@ -225,7 +228,7 @@ export function SourceRow({doc, open, caption, active=false}){
   return <button type="button" className={'file-row'+(active?' current':'')} onClick={()=>open(doc)} title={doc.name}>
     <DocIcon doc={doc} size={23}/><span><b>{doc.name}</b>
     <small>{caption || (sourceType(doc).toUpperCase()+'　·　'+doc.bytes.toLocaleString()+' B')}</small></span>
-    <ArrowUpRight size={14} aria-hidden/></button>
+    <SourceJumpIcon size={14} aria-hidden/></button>
 }
 
 function Excerpts({page,open,query}){
@@ -233,7 +236,7 @@ function Excerpts({page,open,query}){
   return <div className="excerpts">
     {page.refs.map(doc=><section key={doc.id}>
       {(page.page_type!=='summary'||page.refs.length>1)&&<button type="button" className="origin-name" onClick={()=>open(doc)}>
-        <DocIcon doc={doc} size={17}/><span className="clip">{doc.name}</span><ArrowUpRight size={14}/></button>}
+        <DocIcon doc={doc} size={17}/><span className="clip">{doc.name}</span><SourceJumpIcon size={14} aria-hidden/></button>}
       {passages(page,doc).map((part,i)=><div className="source-block" key={i}>
         <div><b tabIndex={-1} data-heading={count++}>{part.where}</b></div>
         {part.cells?<Cells query={query} cells={part.cells}/>:<pre><Mark query={query}>{passageText(part,query)}</Mark></pre>}
@@ -258,15 +261,15 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
         <h1>{page.label}</h1>
         <div className="byline">
           {page.manual?<><NotePencil size={15} aria-hidden/>人工笔记</>:page.navigation?<><TextAlignLeft size={15} aria-hidden/>本库索引</>:
-            page.excerpt||page.pending?<><Quotes size={15} aria-hidden weight="fill"/>{page.risk==='scan'?'本机识别稿':'原文摘录'}</>:
+            page.excerpt||page.pending?<><QuoteCiteIcon size={15} aria-hidden weight="fill"/>{page.risk==='scan'?'本机识别稿':'原文摘录'}</>:
             <><Sparkle size={15} aria-hidden weight="duotone"/>自动提炼</>}
           {!!page.updated_at&&<time title={page.updated_at}>{shortDate(page.updated_at)}更新</time>}
           {!!page.refs.length&&<button type="button" onClick={()=>page.refs.length===1?open(page.refs[0]):
-            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><FileMagnifyingGlass size={15} aria-hidden/>{page.refs.length} 份来源</button>}
+            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.refs.length} 份来源</button>}
         </div>
       </header>
       {(page.pending||page.reviewed)&&<div className={'review-notice'+(page.reviewed?' resolved':'')}>
-        {page.reviewed?<CheckCircle size={19} aria-hidden weight="duotone"/>:<WarningCircle size={19} weight="duotone" aria-hidden/>}
+        {page.reviewed?<CheckCircle size={19} aria-hidden weight="duotone"/>:<ReviewPendingIcon size={19} weight="duotone" aria-hidden/>}
         <div>
           <b>{page.reviewed?'已处理 · 保留摘录':'待核对'}</b>
           <p>{reviewReason[page.risk]||'生成草稿有待核实，请以原件为准。'}</p>
@@ -288,15 +291,15 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
           return <SourceRow key={d.id} doc={d} open={open} caption={caption}/>
         })}
       </section>}
-      {page.manual && <div className="prose-hint"><NotePencil size={15}/>人工笔记仅供整理，查证时以原件为准。</div>}
+      {page.manual && <div className="prose-hint"><NotePencil size={15} aria-hidden/>人工笔记仅供整理，查证时以原件为准。</div>}
       {edit && page.manual && !page.outgoing.length && <p className="muted">编辑时输入 [[ 即可关联知识页。</p>}
     </article>
     {!!selected && edit && <div className="selection-actions" onMouseDown={e=>e.preventDefault()}>
       {searchOriginals.length>0&&<button type="button" title={searchOriginals[0].name} onClick={()=>{
         open(searchOriginals[0],selected)
         setSelected('');window.getSelection()?.removeAllRanges()
-      }}><FileMagnifyingGlass size={16} aria-hidden/>{searchOriginals.length>1?'定位首份原文':'定位原文'}</button>}
-      <button type="button" onClick={()=>{edit(selected);setSelected('')}}><NotePencil size={16}/>记入笔记</button>
+      }}><SourceTraceIcon size={16} aria-hidden/>{searchOriginals.length>1?'定位首份原文':'定位原文'}</button>}
+      <button type="button" onClick={()=>{edit(selected);setSelected('')}}><NotePencil size={16} aria-hidden/>记入笔记</button>
       <IconButton label="关闭选段操作" icon={X} onClick={()=>setSelected('')}/>
     </div>}
     </div>
@@ -362,11 +365,11 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
   return <div ref={sourceView} className={'original'+(full?' full':'')+(main?' document':'')+(hasScan?' has-scan':'')}>
     <div className="source-info">{!main&&<DocIcon doc={doc} size={26}/>}<div>
       {main?<h1>{doc.name}</h1>:<b>{doc.name}</b>}
-      <small><ShieldCheck size={15} weight="duotone"/>{doc.frozen?'导出时已核对原件':'原件哈希一致'}　·　{doc.bytes.toLocaleString()} B</small></div>
+      <small><OriginalHashIcon size={15} weight="duotone" aria-hidden/>{doc.frozen?'导出时已核对原件':'原件哈希一致'}　·　{doc.bytes.toLocaleString()} B</small></div>
       {enlarge && <IconButton icon={ArrowSquareOut} label="放大对照原文" onClick={()=>enlarge(doc)}/>}</div>
     {doc.index_only&&main&&!doc.frozen&&<p className="subtle index-note"><CheckCircle size={16} weight="duotone" aria-hidden/>
       已建索引，可在主页查证。需要关联条目时，点上方「提炼 Wiki」。</p>}
-    {hasScan&&<p className="scan-note"><WarningCircle size={16} aria-hidden/>{doc.frozen&&!doc.imagePreview?'识别文字仅供定位，此副本未附原图。请在循迹中核对原件。':'识别文字仅供定位，请对照原图。'}</p>}
+    {hasScan&&<p className="scan-note"><ReviewPendingIcon size={16} aria-hidden/>{doc.frozen&&!doc.imagePreview?'识别文字仅供定位，此副本未附原图。请在循迹中核对原件。':'识别文字仅供定位，请对照原图。'}</p>}
     {restrict&&<div className="segment source-scope">
       <button type="button" aria-pressed={onlyCited} onClick={()=>showCited(true)}>本页引用 {positions.length}</button>
       <button type="button" aria-pressed={!onlyCited} onClick={()=>showCited(false)}>全文 {doc.locations.length}</button>
@@ -390,26 +393,26 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
         </details>
       </div></> : <>
       {pinned!==null&&source[pinned]&&<div className="source-jump">
-        <FileMagnifyingGlass size={17} weight="duotone" aria-hidden/>
+        <SourceTraceIcon size={17} weight="duotone" aria-hidden/>
         <span>主页引文　{positionLabel(source[pinned].where)}</span>
         <button type="button" onClick={()=>{pin(null);setFilter('')}}>查看全文</button>
       </div>}
-      <div className="field"><MagnifyingGlass size={15}/><input type="search" placeholder={onlyCited?'在本页引用中查找':'在原文中查找'} aria-label="在原文中查找" value={filter}
+      <div className="field"><MagnifyingGlass size={15} aria-hidden/><input type="search" placeholder={onlyCited?'在本页引用中查找':'在原文中查找'} aria-label="在原文中查找" value={filter}
         onChange={e=>{pin(null);setFilter(e.target.value)}}/><small role="status">{blocks.length}/{shown.length}</small></div>
       {!blocks.length&&<p className="muted">{onlyCited?'本页引用范围内没有匹配内容。':'原文中没有匹配内容。'}
         {onlyCited&&<button type="button" className="text-button" onClick={()=>showCited(false)}>在全文中查找</button>}</p>}
       {sourceType(doc)==='xlsx'&&blocks.length>0&&blocks.every(b=>b.cells?.length)?
         <Worksheet blocks={blocks} query={filter} inspect={inspect}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
         <b>{positionLabel(b.where)}</b><span className="grow"/>
-        {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(b.number)}><Eye size={15}/>{scanBlock(b)?'图文对照':'原页'}</button>}
+        {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(b.number)}><Eye size={15} aria-hidden/>{scanBlock(b)?'图文对照':'原页'}</button>}
         {inspect&&selection?.original===b.where?<button type="button" className="quote-selection" onMouseDown={e=>e.preventDefault()}
-          onClick={()=>inspect(selection.block)}><Quotes size={15} aria-hidden/>引用选段</button>:
-          inspect&&<IconButton icon={Quotes} label="引用此段到新笔记" onClick={()=>inspect(b)}/>}</div>
+          onClick={()=>inspect(selection.block)}><QuoteCiteIcon size={15} aria-hidden/>引用选段</button>:
+          inspect&&<IconButton icon={QuoteCiteIcon} label="引用此段到新笔记" onClick={()=>inspect(b)}/>}</div>
         {b.cells?<Cells cells={b.cells} query={filter}/>:<pre onMouseUp={e=>chooseQuote(e.currentTarget,b)}
           onKeyUp={e=>{if(e.shiftKey)chooseQuote(e.currentTarget,b)}}><Mark query={filter}>{passageText(b,filter)}</Mark></pre>}
       </section>)}
     </>}
-    {goFilter&&!doc.index_only&&<button className="outline" type="button" onClick={()=>goFilter(doc)}><Files size={16}/>查看引用本文件的条目</button>}
+    {goFilter&&!doc.index_only&&<button className="outline" type="button" onClick={()=>goFilter(doc)}><OriginalDocsIcon size={16} aria-hidden/>查看引用本文件的条目</button>}
     <details className="digest"><summary>原件 SHA-256</summary><code>{doc.sha256}</code></details>
   </div>
 }
@@ -430,7 +433,7 @@ export function DraftComparison({page,book,api,close,draft,busy,write,decide}){
       requestAnimationFrame(()=>proposal.current?.querySelector('mark')?.scrollIntoView({block:'center'}))
     }else hit?.scrollIntoView({block:'center'})
   }
-  return <Modal title={page.reviewed?'核对记录':'核对生成草稿'} icon={FileMagnifyingGlass} close={close} wide="review-compare"
+  return <Modal title={page.reviewed?'核对记录':'核对生成草稿'} icon={SourceTraceIcon} close={close} wide="review-compare"
     actions={<><small>{error|| (draft?'请先处理已暂存的笔记。':'只影响本版摘录。整库历史可撤回。')}</small>
       <span className="grow"/><button data-initial className="outline" type="button" onClick={close}>返回阅读</button>
       <button type="button" className="primary" disabled={busy||!!draft||saving} onClick={resolve}>
@@ -442,7 +445,7 @@ export function DraftComparison({page,book,api,close,draft,busy,write,decide}){
           <IconButton label={raw?'返回排版视图':'查看草稿源码'} icon={raw?Eye:Code} active={raw} onClick={()=>setRaw(!raw)}/>
         </header>
         <div className="review-reason">
-          <WarningCircle size={16} aria-hidden weight="duotone"/>
+          <ReviewPendingIcon size={16} aria-hidden weight="duotone"/>
           <span>{reviewReason[page.risk]}草稿不用于问答或导出。</span>
           {page.riskText&&page.draft.includes(page.riskText)&&<button type="button" onClick={locate}
             className="clip" title={'定位到“'+page.riskText+'”'}>定位“{page.riskText}”</button>}

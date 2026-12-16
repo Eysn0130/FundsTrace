@@ -8,8 +8,9 @@ import {autocompletion, startCompletion, completionKeymap} from '@codemirror/aut
 import {markdown} from '@codemirror/lang-markdown'
 import {
   ArrowCounterClockwise, ArrowClockwise, ArrowLeft, CheckSquare, Check, Code, Eye, LinkSimple, ListBullets,
-  NotePencil, Quotes, Table, TextB, TextH, TextItalic, Trash
+  NotePencil, Table, TextB, TextH, TextItalic, Trash
 } from '@phosphor-icons/react'
+import {QuoteCiteIcon} from './icons.jsx'
 import {IconButton, kind, labels, reference, composing} from './atoms.jsx'
 import {Markdown} from './reading.jsx'
 import {RichNote} from './blocks.jsx'
@@ -224,10 +225,10 @@ export function Editor({book, initial, seeded, write, busy:publishing, save, clo
     view.focus()
     if(left==='[[')startCompletion(view)
   }
-  /** @type {[typeof TextH, string, () => void][]} */
+  /** @type {[React.ComponentType<any>, string, () => void][]} */
   const tools=[
     [TextH,'二级标题',()=>insert('## ','','标题')],[TextB,'粗体',()=>insert('**','**','加粗文字')],
-    [TextItalic,'斜体',()=>insert('*','*','斜体文字')],[Quotes,'引用',()=>insert('> ')],
+    [TextItalic,'斜体',()=>insert('*','*','斜体文字')],[QuoteCiteIcon,'引用',()=>insert('> ')],
     [ListBullets,'项目列表',()=>insert('- ')],[CheckSquare,'核对清单',()=>insert('- [ ] ')],
     [Table,'插入表格',()=>insert('\n| 项目 | 原文 | 核对记录 |\n| --- | --- | --- |\n|  |  |  |\n')],
     [LinkSimple,'插入双链',()=>insert('[[')],[ArrowCounterClockwise,'撤销',()=>undo(editor.current)],
@@ -265,7 +266,7 @@ export function Editor({book, initial, seeded, write, busy:publishing, save, clo
       {publishing?<button type="button" className="text-button" onClick={stop}>停止保存</button>:
        sealing?<button type="button" className="text-button" disabled>保存中…</button>:
         <button type="button" title="保存笔记 Ctrl S" className="save-note" onClick={commit} disabled={!title.trim()||!text.trim()}>
-          <Check size={15} weight="bold"/>保存</button>}
+          <Check size={15} weight="bold" aria-hidden/>保存</button>}
       {viewTools}
     </header>
     {confirm&&<div className="confirm-discard"><span>放弃这份草稿？</span><span className="grow"/>

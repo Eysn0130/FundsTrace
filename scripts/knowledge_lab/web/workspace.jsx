@@ -1,10 +1,15 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {
-  Archive, ArrowLeft, ArrowRight, ArrowsIn, ArrowsOut, BookOpenText, Books, CaretLineLeft, CaretRight,
-  CheckCircle, ClockCounterClockwise, Code, Command, DownloadSimple, FileArrowUp,
-  FileText, Files, Graph, MagnifyingGlass, FilePdf, FileDoc, FileXls, NotePencil, PencilSimple, SidebarSimple, SlidersHorizontal,
-  Star, Stop, Tag, WarningCircle, PencilLine, Sparkle
+  Archive, ArrowLeft, ArrowRight, ArrowsIn, ArrowsOut, CaretRight,
+  CheckCircle, Code, Command, DownloadSimple, FileArrowUp,
+  MagnifyingGlass, NotePencil, PencilSimple, SlidersHorizontal,
+  Star, Stop, Tag, PencilLine, Sparkle
 } from '@phosphor-icons/react'
+import {
+  DocPdfIcon, DocSheetIcon, DocWordIcon, KnowledgeBookIcon, KnowledgeGraphIcon,
+  LibraryVaultIcon, OriginalDocsIcon, PaneListIcon, PanePropsExpandIcon,
+  SourceTraceIcon, VersionHistoryIcon
+} from './icons.jsx'
 import {
   Dimensions, Empty, IconButton, Modal, Model, Splitter, Type, panes, defaultWidths, composing, prepare, readable, DocIcon, documentPage
 } from './atoms.jsx'
@@ -29,7 +34,7 @@ function Welcome({general,add,write,busy,restorable,history}){
   return <div className="welcome scroll">
     <div className="welcome-inner">
       <div className="doc-set" aria-hidden>
-        <FileDoc size={50} weight="duotone"/><FilePdf size={55} weight="duotone"/><FileXls size={50} weight="duotone"/>
+        <DocWordIcon size={50} weight="duotone"/><DocPdfIcon size={55} weight="duotone"/><DocSheetIcon size={50} weight="duotone"/>
       </div>
       <h1>{general?'建立通用知识库':'从第一份资料开始'}</h1>
       <p>{general?'集中管理制度、工作方法和模板。通用资料与本案原文分开存放。':'导入本案资料，自动整理成可回查、可撤回的知识页。'}</p>
@@ -40,7 +45,7 @@ function Welcome({general,add,write,busy,restorable,history}){
       <p className="upload-hint">也可将文件拖到这里。支持 PDF、Word、Excel、Markdown、TXT、CSV 和图片。</p>
       <small>本机处理 · 单份不超过 12 MiB，每批最多 12 份</small>
       {restorable>0&&<div><button className="text-button restore-hint" type="button" disabled={busy} onClick={history}>
-        <ClockCounterClockwise size={16} aria-hidden/>有 {restorable} 批已撤回内容，打开历史恢复</button></div>}
+        <VersionHistoryIcon size={16} aria-hidden/>有 {restorable} 批已撤回内容，打开历史恢复</button></div>}
     </div>
   </div>
 }
@@ -51,7 +56,7 @@ function Progress({task,stop}){
     <span role="status">{task.parts>1?'第 '+task.part+' / '+task.parts+' 段　':''}{task.total>1?'第 '+Math.min(task.total,task.finished+1)+' / '+task.total+' 份　':''}
       {task.action==='review'?'正在保存核对决定':task.index_only&&task.event==='processing'?'正在建立原文索引':stages[task.event] || '处理中'}</span>
     {task.seconds>0&&<small>{Math.floor(task.seconds/60)} 分 {task.seconds%60} 秒</small>}
-    {task.run&&<button type="button" onClick={stop}><Stop size={13} weight="fill"/>停止</button>}
+    {task.run&&<button type="button" onClick={stop}><Stop size={13} weight="fill" aria-hidden/>停止</button>}
   </div>
 }
 
@@ -285,7 +290,7 @@ export function Workspace({data,b,api,name,run,task,say}){
       {name:favorite?'取消收藏':'收藏当前条目',icon:Star,action:toggleStar,shortcut:'Ctrl D'},
       {name:desk.organized.includes(id)?'放回收件箱':'标记为已整理',icon:CheckCircle,action:()=>batch('organized',!desk.organized.includes(id),[id]),shortcut:'Ctrl E'},
       {name:archived?'移出归档':'归档此页',icon:Archive,action:archive},
-      {name:'页面历史',icon:ClockCounterClockwise,action:versions,separator:true},
+      {name:'页面历史',icon:VersionHistoryIcon,action:versions,separator:true},
       {name:'管理标签',icon:Tag,action:editTags},
       {name:'在本页查找',icon:MagnifyingGlass,action:findHere,shortcut:'Ctrl F'},
       {name:raw?'返回阅读':'查看 Markdown 源码',icon:Code,action:()=>{setGraph(false);setRaw(!raw)},shortcut:'Ctrl \u005c'},
@@ -294,12 +299,12 @@ export function Workspace({data,b,api,name,run,task,say}){
   const commands=[
     {name:draft?'继续草稿':'新建笔记',icon:NotePencil,action:()=>edit(draft||noteSeed()),shortcut:'Ctrl N'},
     {name:'添加文档',icon:FileArrowUp,action:add,shortcut:'Ctrl O'},
-    {name:'查看原始文档',icon:Files,action:()=>navigate('docs')},
-    {name:'查看知识图谱',icon:Graph,action:()=>openGraph(0)},
-    {name:'整库历史与恢复',icon:ClockCounterClockwise,action:history},
+    {name:'查看原始文档',icon:OriginalDocsIcon,action:()=>navigate('docs')},
+    {name:'查看知识图谱',icon:KnowledgeGraphIcon,action:()=>openGraph(0)},
+    {name:'整库历史与恢复',icon:VersionHistoryIcon,action:history},
     {name:'知识库设置 · 阅读与布局',icon:SlidersHorizontal,action:openReading},
     {name:'搜索整个知识库',icon:MagnifyingGlass,action:()=>modal('search'),shortcut:'Ctrl Shift F'},
-    {name:data.scope==='general'?'切换到本案知识库':'切换到通用知识库',icon:Books,action:()=>{
+    {name:data.scope==='general'?'切换到本案知识库':'切换到通用知识库',icon:LibraryVaultIcon,action:()=>{
       if(busy||draft)return say('请先完成当前任务或保存草稿。','info')
       b.switchLibrary()
     }},
@@ -343,7 +348,7 @@ export function Workspace({data,b,api,name,run,task,say}){
   const title=page?.label
   const viewTools=<><IconButton icon={focused?ArrowsIn:ArrowsOut} label={focused?'退出专注阅读':'专注阅读'} active={focused}
     onClick={()=>setFocused(!focused)}/>
-    {!empty&&!focused&&!showPanel&&<IconButton icon={CaretLineLeft} aria-expanded={false} label="展开属性栏　Ctrl 3"
+    {!empty&&!focused&&!showPanel&&<IconButton icon={PanePropsExpandIcon} aria-expanded={false} label="展开属性栏　Ctrl 3"
       onClick={()=>setPanel(true)}/>}</>
   const resize=(name,value)=>setWidths(current=>({...current,[name]:value}))
   const commitWidth=(key,value)=>{
@@ -379,19 +384,22 @@ export function Workspace({data,b,api,name,run,task,say}){
       {editing?<Editor book={book} binding={b} seq={data.seq} initial={screen.value} seeded={screen.seeded} write={writeDraft} close={close}
         stop={cancel} save={values=>run('note',values)} busy={busy} follow={afterEdit(choose)} viewTools={viewTools}/>:<>
       {!graph&&!empty&&<div className="pagebar">
-        {!focused&&<IconButton label="切换条目列表　Ctrl 2" icon={SidebarSimple} onClick={toggleList}/>}
+        {!focused&&<IconButton label="切换条目列表　Ctrl 2" icon={PaneListIcon} onClick={toggleList}/>}
         {(trail.past.length>0||trail.future.length>0)&&<>
           <IconButton label="后退　Alt ←" icon={ArrowLeft} disabled={!trail.past.length} onClick={()=>travel(true)}/>
           <IconButton label="前进　Alt →" icon={ArrowRight} disabled={!trail.future.length} onClick={()=>travel(false)}/></>}
-        <span className="crumb clip" title={file?.name||title}>{file?<><DocIcon doc={file} size={16}/> 原文 <CaretRight size={11}/>{file.name}</>:
-          page?<><Type p={page}/><CaretRight size={11}/>{title}</>:'知识库'}</span>
+        <span className="crumb clip" title={file?.name||title}>
+          {file?<><DocIcon doc={file} size={16}/><span className="crumb-label">原文</span></>:page&&<Type p={page}/>}
+          {(file||page)&&<CaretRight size={11} aria-hidden/>}
+          <span className="clip">{file?file.name:page?title:'知识库'}</span>
+        </span>
         {page&&<>
           <IconButton icon={Star} active={favorite} className={favorite?'favorite':''} weight={favorite?'fill':'regular'}
             label={favorite?'取消收藏　Ctrl D':'收藏　Ctrl D'} onClick={toggleStar}/>
           <button type="button" data-related="" className="paper-write" aria-label={page.manual?'编辑笔记':'新建关联笔记'} title={page.manual?'编辑这篇笔记':'新建关联笔记'} disabled={busy} onClick={()=>writeNote()}>
             {page.manual?<PencilLine size={16} aria-hidden/>:<NotePencil size={17} aria-hidden/>}
             <span>{page.manual?'编辑':'关联笔记'}</span></button>
-          {raw&&<IconButton icon={BookOpenText} label="返回阅读" active onClick={()=>setRaw(false)}/>}
+          {raw&&<IconButton icon={KnowledgeBookIcon} label="返回阅读" active onClick={()=>setRaw(false)}/>}
           <PageMenu heading={title} commands={[
             ...pageCommands.map(c=>({label:c.name,icon:c.icon,key:c.shortcut,run:c.action,separator:c.separator})),
             {label:'全部操作',icon:Command,key:'Ctrl K',run:()=>modal('command'),separator:true}
@@ -410,13 +418,13 @@ export function Workspace({data,b,api,name,run,task,say}){
       </article></div>:
       page?<Reader page={page} raw={raw} book={book} article={article} query={query} choose={choose} open={open}
         setModal={setScreen} edit={writeNote} showSources={!showPanel} find={find?.page===page?find:null} closeFind={()=>setFind(null)}/>:
-        <Empty title={book.pages.length?'选择其他条目':book.documents.length?'还没有 Wiki 条目':'从第一份资料开始'} icon={BookOpenText}>
+        <Empty title={book.pages.length?'选择其他条目':book.documents.length?'还没有 Wiki 条目':'从第一份资料开始'} icon={KnowledgeBookIcon}>
           {!book.pages.length&&book.documents.length?<><p>已建立原文索引，可直接搜索或选择文档提炼。</p>
             <button type="button" className="outline" onClick={()=>navigate('docs')}>查看原始文档</button></>:
             !book.pages.length?<><p>{data.scope==='general'?'这里保存通用制度、工作方法和模板。':'这里保存本案原件、提炼条目和笔记。'}<br/>
             {data.scope==='general'?'案件资料不会自动进入这里。':'可先搜索原文，也可以自动提炼成相互链接的知识页。'}</p>
-            <div className="pair"><button type="button" onClick={add} disabled={busy} className="primary"><FileArrowUp size={16}/>添加文档</button>
-              <button type="button" disabled={busy} onClick={()=>edit(draft||noteSeed())} className="outline"><NotePencil size={16}/>写笔记</button></div>
+            <div className="pair"><button type="button" onClick={add} disabled={busy} className="primary"><FileArrowUp size={16} aria-hidden/>添加文档</button>
+              <button type="button" disabled={busy} onClick={()=>edit(draft||noteSeed())} className="outline"><NotePencil size={16} aria-hidden/>写笔记</button></div>
             <small>PDF、Word、Excel、Markdown、TXT、CSV、PNG 与 JPEG</small>
             <small>单份 12 MiB 以内，每批最多 12 份。扫描件可在本机识别。</small></>:
             <button type="button" className="outline" onClick={()=>navigate('all')}>查看全部条目</button>}
@@ -435,7 +443,7 @@ export function Workspace({data,b,api,name,run,task,say}){
         organized={desk.organized.includes(id)} onOrganize={afterEdit(()=>batch('organized',!desk.organized.includes(id),[id]))}/>
     </div>}
     {busy&&!(editing&&task.action==='note')&&<Progress task={task} stop={stop}/>}
-    {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone"/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
+    {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone" aria-hidden/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
     {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'} commands={commands} book={book} desk={desk} close={close}
       choose={(p,term)=>{select(p);if(term&&(p.label+' '+p.summary).toLocaleLowerCase().includes(term.toLocaleLowerCase()))setFind({page:p,term})}}
       original={(doc,term)=>{setQuery('');openFile(doc,true,term)}}/>}
@@ -452,7 +460,7 @@ export function Workspace({data,b,api,name,run,task,say}){
       {data.redo&&<p className="caution">确认后将从当前版本继续。</p>}
     </Modal>}
     {versionMode==='upload'&&<Transfer api={api} libraryName={libraryName} files={screen.files} nine={data.nine} model={wiki} setModel={setWiki} close={close} submit={run} redo={data.redo}/>}
-    {versionMode==='source'&&<Modal title="原文回查" icon={FileText} close={close} wide="original-modal">
+    {versionMode==='source'&&<Modal title="原文回查" icon={SourceTraceIcon} close={close} wide="original-modal">
       <Original doc={screen.doc} api={api} page={page} full/></Modal>}
     {versionMode==='export'&&<Export data={data} api={api} close={close}/>}
     {versionMode==='properties'&&<Properties current={desk.properties[id]||{}} close={close} save={values=>organize('properties',{values})}/>}

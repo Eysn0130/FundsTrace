@@ -4,6 +4,8 @@ import React from 'react'
 import {createRoot} from 'react-dom/client'
 import {Editor,noteSeed,quotedNote} from './editor.jsx'
 import {Transfer} from './dialogs.jsx'
+import {DocIcon} from './atoms.jsx'
+import './desk.css'
 
 const root=createRoot(document.getElementById('mount'))
 const tick=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()))
@@ -43,7 +45,7 @@ async function exercise(mode,fail=false){
 // The browser keeps an invalid item visible while the server numbers only
 // files it received. Verify both the displayed selection and the submitted IDs.
 async function mixedFiles(){
-  const files=[new File([],'empty.txt'),new File(['scan'],'image.png'),new File(['page'],'guide.txt')]
+  const files=[new File([],'empty.txt'),new File(['scan'],'image.png'),new File(['page'],'guide.txt'),new File(['sample'],'unknown.rtf')]
   let sent
   const api=async(op,form)=>{
     if(op!=='plan')return
@@ -57,10 +59,13 @@ async function mixedFiles(){
     submit={async(op,data)=>{sent={op,...data}}} api={api} libraryName="合成验收" redo={false}/>)
   const query=selector=>document.querySelector('.intake-modal '+selector)
   await until(()=>query('.intake-file:not(.blocked) input:checked'))
-  check(query('.ack input')&&query('.primary').disabled&&query('footer small').textContent.includes('2 / 3'),'recognition confirmation')
+  const badge=name=>query('[aria-label="导入 '+name+'"]').closest('label').querySelector('.doc-icon svg')
+  check(badge('guide.txt').textContent==='TXT'&&badge('image.png').textContent==='PNG','known file badges')
+  check(query('[aria-label="导入 unknown.rtf"]').disabled&&!badge('unknown.rtf').textContent.trim(),'unsupported file mislabeled')
+  check(query('.ack input')&&query('.primary').disabled&&query('footer small').textContent.includes('2 / 4'),'recognition confirmation')
   query('[aria-label="导入 guide.txt"]').click()
   await tick()
-  check(query('.ack input')&&query('.primary').disabled&&query('footer small').textContent.includes('1 / 3'),'scan only')
+  check(query('.ack input')&&query('.primary').disabled&&query('footer small').textContent.includes('1 / 4'),'scan only')
   query('.ack input').click()
   await tick()
   query('.primary').click()
@@ -68,10 +73,31 @@ async function mixedFiles(){
   check(sent.op==='upload'&&sent.scan_ack===true&&sent.selected.join(',')==='0','wrong original')
   return 'mixed_scan_selection'
 }
+async function fileBadges(){
+  const formats={pdf:'PDF',docx:'DOC',xlsx:'XLS',md:'MD',csv:'CSV',txt:'TXT',png:'PNG',jpg:'JPG',jpeg:'JPG',html:'HTML'}
+  const extensions=Object.keys(formats)
+  root.render(<dl>{extensions.map(ext=>
+    <dd className="filetype" key={ext}><DocIcon doc={{name:'fixture.'+ext}} size={17}/>{ext.toUpperCase()}</dd>
+  )}</dl>)
+  await until(()=>document.querySelectorAll('.filetype').length===extensions.length)
+  const selection=window.getSelection()
+  for(const [i,row] of [...document.querySelectorAll('.filetype')].entries()){
+    const ext=extensions[i],icon=row.querySelector('svg')
+    check(icon.textContent===formats[ext]&&icon.getAttribute('aria-hidden')==='true'&&
+      icon.getAttribute('focusable')==='false','decorative badge '+ext)
+    selection.selectAllChildren(row)
+    const value=selection.toString().trim()
+    check(value===ext.toUpperCase(),'format selection '+ext+': '+JSON.stringify(value))
+    selection.removeAllRanges()
+  }
+  return 'file_badges'
+}
+
 async function run(){
   const checks=[]
   for(const mode of ['source','rich'])for(const broken of [false,true])checks.push(await exercise(mode,broken))
   checks.push(await mixedFiles())
+  checks.push(await fileBadges())
   const page={label:'第[01]卷'+('长文件名'.repeat(28))+' · 摘要',slug:'summary/answer'}
   const book={pages:[page],lookup:()=>page}
   const sample=noteSeed(page,'001','第 1 行',book)

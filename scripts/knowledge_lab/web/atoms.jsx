@@ -2,12 +2,12 @@ import {rewriteWiki} from './wiki-links.mjs'
 import {passageText} from './find.mjs'
 import React, {useLayoutEffect, useId, useRef, useState} from 'react'
 import {
-  Atom, BookOpenText, BracketsCurly, FileCsv, FileDoc, FileImage, FileMd, FilePdf, FileText, FileXls,
-  Lightbulb, ListBullets, NotePencil, Shapes, Stack, X
+  Atom, BracketsCurly, Lightbulb, ListBullets, NotePencil, Shapes, Stack, X
 } from '@phosphor-icons/react'
+import {docIconFor, KnowledgeBookIcon, SummaryEntryIcon} from './icons.jsx'
 
 export const kinds = {
-  concept: ['概念', Lightbulb], entity: ['实体', Shapes], summary: ['摘要', FileText],
+  concept: ['概念', Lightbulb], entity: ['实体', Shapes], summary: ['摘要', SummaryEntryIcon],
   index: ['目录', ListBullets], overview: ['概览', Stack], synthesis: ['笔记', NotePencil],
   comparison: ['对比', BracketsCurly]
 }
@@ -120,8 +120,8 @@ export function Type({p, iconOnly=false, size=15}) {
 }
 
 export function DocIcon({doc, size=21}) {
-  const ext = sourceType(doc)
-  const Icon = {pdf:FilePdf, docx:FileDoc, xlsx:FileXls, md:FileMd, csv:FileCsv, png:FileImage, jpg:FileImage, jpeg:FileImage}[ext] || FileText
+  const ext = doc.name.includes('.') ? sourceType(doc) : ''
+  const Icon = docIconFor(ext)
   return <span className={'doc-icon '+ext}><Icon weight="duotone" size={size} aria-hidden/></span>
 }
 
@@ -184,7 +184,8 @@ export function Splitter({label, value, min, max, reset, reverse=false, change, 
     }}/>
 }
 
-export function Empty({icon: Icon=BookOpenText, title, children=null}) {
+/** @param {{icon?: React.ComponentType<{size: number, weight: 'duotone', 'aria-hidden': boolean}>, title: string, children?: React.ReactNode}} props */
+export function Empty({icon: Icon=KnowledgeBookIcon, title, children=null}) {
   return <div className="empty"><Icon size={35} weight="duotone" aria-hidden/><b>{title}</b>{children}</div>
 }
 

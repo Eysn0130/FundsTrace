@@ -2,9 +2,12 @@ import {snippet,passageText} from './find.mjs'
 import {revisionLines} from './changes.mjs'
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {
-  ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, ClockCounterClockwise, Command,
-  CheckCircle, DownloadSimple, FileArrowUp, FolderOpen, FileHtml, FileMd, MagnifyingGlass, PaintBrush, SlidersHorizontal, Plus, Sparkle, Tag, X, WarningCircle, ShieldCheck
+  ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, Command,
+  CheckCircle, DownloadSimple, FileArrowUp, FolderOpen, MagnifyingGlass, PaintBrush, SlidersHorizontal, Plus, Sparkle, Tag, X
 } from '@phosphor-icons/react'
+import {
+  DocHtmlIcon, DocMdIcon, OriginalHashIcon, ReviewPendingIcon, VersionHistoryIcon
+} from './icons.jsx'
 import {
   Modal, DocIcon, IconButton, Mark, Type, Model, kind, labels, fullDate, composing, mentions, readable
 } from './atoms.jsx'
@@ -37,7 +40,7 @@ export function Palette({book, close, commands, desk, choose, original, searchOn
     if(delta){e.preventDefault();setIndex(i=>(i+rows.length+delta)%rows.length)}
   }
   return <Modal title={searchOnly?'搜索整个知识库':'快速打开'} icon={searchOnly?MagnifyingGlass:Command} wide="palette" close={close} initial="input">
-    <div className="command-field"><MagnifyingGlass size={20}/><input value={query} onKeyDown={onKey}
+    <div className="command-field"><MagnifyingGlass size={20} aria-hidden/><input value={query} onKeyDown={onKey}
       onChange={e=>{setIndex(0);setQuery(e.target.value)}} placeholder={searchOnly?'查找标题、正文、原文或标签…':'输入操作、知识页、原文或标签…'}
       role="combobox" aria-label="搜索知识库和操作" aria-expanded="true" aria-controls="commands" aria-autocomplete="list"
       aria-activedescendant={rows.length?'command-'+index:undefined}/><kbd>Esc</kbd></div>
@@ -45,11 +48,11 @@ export function Palette({book, close, commands, desk, choose, original, searchOn
       {!rows.length&&<p className="muted">找不到匹配内容</p>}
       {rows.map((row,i)=><button type="button" tabIndex={-1} key={i} id={'command-'+i}
         aria-selected={i===index} role="option" onClick={()=>run(row)} onMouseMove={()=>setIndex(i)}>
-        {row.entry?<Type p={row.entry} iconOnly size={17}/>:row.doc?<DocIcon doc={row.doc} size={17}/>:<row.icon size={17}/>}
+        {row.entry?<Type p={row.entry} iconOnly size={17}/>:row.doc?<DocIcon doc={row.doc} size={17}/>:<row.icon size={17} aria-hidden/>}
         <span className="result-title"><span className="clip"><Mark query={query}>{row.name}</Mark></span>
           {row.detail&&<small className="clip"><Mark query={query}>{row.detail}</Mark></small>}</span><span className="grow"/>
         {row.shortcut&&<kbd>{row.shortcut}</kbd>}</button>)}
-    </div><div className="keys">{searchOnly&&<small role="status">{pages.length} 页 · {rows.length-pages.length} 份原文</small>}<ArrowUp size={13}/><ArrowDown size={13}/>选择　<kbd>Enter</kbd> 打开　<kbd>Esc</kbd> 关闭</div>
+    </div><div className="keys">{searchOnly&&<small role="status">{pages.length} 页 · {rows.length-pages.length} 份原文</small>}<ArrowUp size={13} aria-hidden/><ArrowDown size={13} aria-hidden/>选择　<kbd>Enter</kbd> 打开　<kbd>Esc</kbd> 关闭</div>
   </Modal>
 }
 
@@ -85,14 +88,14 @@ export function Timeline({data, run, close, busy, draft, api}) {
     try{await run(branch?'branch':redo?'restore':'rollback',branch?{number:branch.number}:{steps});close()}
     catch(e){setError(e.message)}
   }
-  return <Modal title="整库历史" icon={ClockCounterClockwise} wide="timeline" close={close}
+  return <Modal title="整库历史" icon={VersionHistoryIcon} wide="timeline" close={close}
     actions={<>
       {branch||redo||steps>0 ? <>
         <button className="outline" type="button" disabled={busy} onClick={()=>{setError('');selectBranch(null);setRedo(false);setSteps(0)}}>返回</button><span className="grow"/>
         <button className="primary" type="button" onClick={submit} disabled={busy||!!draft}>{busy?'核验中…':branch?'确认切换':redo?'确认恢复':'确认撤回'}</button></> :
       <>
         {data.redo && <button type="button" className="outline" disabled={busy||!!draft} onClick={()=>setRedo(true)}>
-          <ArrowCounterClockwise size={16}/>恢复上次撤回 ({data.restorable})</button>}
+          <ArrowCounterClockwise size={16} aria-hidden/>恢复上次撤回 ({data.restorable})</button>}
         <span className="grow"/><button type="button" className="outline" onClick={close}>关闭</button>
         {!!history.length && <button type="button" disabled={busy||!!draft} className="primary" onClick={()=>setSteps(1)}>撤回最近一次</button>}
       </>}
@@ -119,9 +122,9 @@ export function Timeline({data, run, close, busy, draft, api}) {
       {!!data.branches?.length&&<details className="history-choices">
         <summary>保留的历史 · {data.branches.length}</summary>
         {data.branches.map(item=>item.unavailable?
-          <button type="button" disabled key={item.number}><WarningCircle size={16} aria-hidden/>v{item.number}　此份历史无法读取</button>:
+          <button type="button" disabled key={item.number}><ReviewPendingIcon size={16} aria-hidden/>v{item.number}　此份历史无法读取</button>:
           <button type="button" disabled={busy||!!draft} key={item.number} onClick={()=>selectBranch(item)}>
-          <ClockCounterClockwise size={16} aria-hidden/><span className="clip">v{item.number}　{item.title||item.names.at(-1)||'空库'}</span>
+          <VersionHistoryIcon size={16} aria-hidden/><span className="clip">v{item.number}　{item.title||item.names.at(-1)||'空库'}</span>
           <small>{item.names.length} 份原文 · {item.pages} 个条目</small><ArrowUpRight size={14} aria-hidden/></button>)}
       </details>}
       {!history.length&&<p className="muted">暂无已发布的内容。</p>}
@@ -168,7 +171,7 @@ export function Revisions({page,book,api,run,close,busy,draft,copy}){
       <pre>{lines.map((line,i)=><span key={i} className={changes.has(i)?'changed':''}>{line+'\n'}</span>)}</pre>
     </section>
   }
-  return <Modal title="页面历史" icon={ClockCounterClockwise} wide="revision" close={close} actions={<>
+  return <Modal title="页面历史" icon={VersionHistoryIcon} wide="revision" close={close} actions={<>
     <span className="muted">{draft?'请先处理笔记草稿':confirm?'将新建一版，保留当前内容的历史记录。':!comparison?'':comparison.coarse?'变动范围较大，已标出两端相同内容之间的整段。':
         comparison.removed.size||comparison.added.size?'正文移除 '+comparison.removed.size+' 行，新增 '+comparison.added.size+' 行。':'正文一致，标题与别名单独对照。'}</span>
     <span className="grow"/>
@@ -247,7 +250,7 @@ export function Transfer({files,nine,model,setModel,close,submit,redo,api,librar
         <span><b title={f.name}>{f.name}</b><small>{f.error||(!plan?'检查中…':
           f.characters.toLocaleString()+' 字　·　'+f.sections+' 处原文'+(f.parts>1?'　·　分 '+f.parts+' 段提炼':'')+
           (f.recognized?'　·　'+f.recognized+' 页识别稿':''))}</small></span>
-        {plan&&(f.error?<WarningCircle size={18} aria-label="无法导入"/>:<CheckCircle size={18} weight="duotone" aria-label="通过检查"/>)}
+        {plan&&(f.error?<ReviewPendingIcon size={18} role="img" aria-label="无法导入"/>:<CheckCircle size={18} weight="duotone" role="img" aria-label="通过检查"/>)}
       </label>)}</div>
     <div className="pair"><b>处理方式</b><div className="segment method" role="group" aria-label="处理方式">
       <button type="button" aria-pressed={!indexOnly} disabled={posting} onClick={()=>setIndexOnly(false)}>自动提炼 Wiki</button>
@@ -256,7 +259,7 @@ export function Transfer({files,nine,model,setModel,close,submit,redo,api,librar
     {indexOnly?<p className="subtle">可搜索原文、在主页查证。之后从「原始文档」选择要提炼的文件。</p>:
       <div className="pair"><b>提炼模型</b><Model model={model} nine={nine} change={setModel} disabled={posting} label="Wiki 提炼模型"/></div>}
     {!indexOnly&&parts>1&&<p className="batch-advice">本机将逐段提炼，长文可能需要几十分钟。急用时可先建索引。</p>}
-    <p className="subtle"><ShieldCheck size={16} aria-hidden/>原件和索引保留在本机。选中的文档全部核对通过后才会更新知识库。</p>
+    <p className="subtle"><OriginalHashIcon size={16} aria-hidden/>原件和索引保留在本机。选中的文档全部核对通过后才会更新知识库。</p>
     {scanned&&<label className="ack"><input type="checkbox" checked={ack} onChange={e=>confirm(e.target.checked)}/>
       <span>我会对照原图核实。识别文字仅用于检索和定位，不能替代原件。</span></label>}
     {redo&&<p className="caution">从这里继续添加后，原来的后续内容会保留在整库历史中。</p>}
@@ -278,7 +281,7 @@ export function Export({close,api,data}){
     result?<><button type="button" className="outline" onClick={()=>api('show-export').catch(e=>setError(e.message))}>
       <FolderOpen size={17} aria-hidden/>打开文件夹</button><button type="button" onClick={close} className="primary">完成</button></>:
     <>{data.tolaria&&!reader&&<button type="button" disabled={waiting} className="outline" onClick={()=>start(true)}>
-      <ArrowUpRight size={16}/>在 Tolaria 打开副本</button>}<span className="grow"/>
+      <ArrowUpRight size={16} aria-hidden/>在 Tolaria 打开副本</button>}<span className="grow"/>
       <button type="button" disabled={waiting} className="primary" onClick={()=>start(false)}>{waiting?'正在校验…':'导出到本机'}</button></>}>
     {result ? <>
       <p>{result.reader?<b>已导出 {result.count?result.count+' 篇知识页和 ':''}{result.files} 份文档的文字。</b>:
@@ -291,10 +294,10 @@ export function Export({close,api,data}){
     </> : <>
       <div className="format-choice" role="group" aria-label="选择导出格式">
         <button type="button" aria-pressed={!reader} disabled={waiting||!data.view.pages.length} onClick={()=>asReader(false)}>
-          <FileMd size={28} weight="duotone" aria-hidden/><span><b>Markdown 文件夹</b>
+          <DocMdIcon size={28} weight="duotone" aria-hidden/><span><b>Markdown 文件夹</b>
           <small>{data.view.pages.length?'双链、属性与来源摘要可在其他编辑器中使用。':'仅建索引的文件还没有可导出的知识页。'}</small></span></button>
         <button type="button" aria-pressed={reader} disabled={waiting} onClick={()=>asReader(true)}>
-          <FileHtml size={28} weight="duotone" aria-hidden/><span><b>离线阅览文件</b>
+          <DocHtmlIcon size={28} weight="duotone" aria-hidden/><span><b>离线阅览文件</b>
           <small>双击 HTML 可搜索、看图谱、查阅原文，无需安装模型。</small></span></button>
       </div>
       {reader&&hasImages&&<label className="ack preview-choice"><input type="checkbox" disabled={waiting} checked={previews}
@@ -365,7 +368,7 @@ export function Properties({current,save,close}){
       <input value={k} maxLength={24} className="line-input" placeholder="如 资料批次" aria-label={'属性名 '+(i+1)} onChange={e=>update(i,0,e.target.value)}/>
       <input value={v} maxLength={200} className="line-input" placeholder="属性值" aria-label={'属性值 '+(i+1)} onChange={e=>update(i,1,e.target.value)}/>
       <IconButton label="移除此属性" icon={X} onClick={()=>setPairs(old=>old.filter((_,n)=>n!==i))}/></div>)}
-    {pairs.length<12&&<button className="text-button" type="button" onClick={()=>setPairs([...pairs,['','']])}><Plus size={14}/>添加一项</button>}
+    {pairs.length<12&&<button className="text-button" type="button" onClick={()=>setPairs([...pairs,['','']])}><Plus size={14} aria-hidden/>添加一项</button>}
     {error&&<div role="alert" className="error">{error}</div>}
   </Modal>
 }

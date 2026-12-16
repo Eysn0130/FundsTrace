@@ -1,9 +1,10 @@
 import React, {useId, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY} from 'd3-force'
 import {
-  ArrowSquareOut, ArrowUpRight, Crosshair, Graph, MagnifyingGlass, Minus, Plus,
+  ArrowSquareOut, ArrowUpRight, Crosshair, MagnifyingGlass, Minus, Plus,
   ArrowRight, ArrowLeft, ArrowsLeftRight, Path, X, LinkSimple
 } from '@phosphor-icons/react'
+import {KnowledgeGraphIcon} from './icons.jsx'
 import {Dimensions, Empty, IconButton, clamp, kinds, mentions, composing, Type, Mark} from './atoms.jsx'
 
 import {citationPath, graphScope, graphCaptions} from './changes.mjs'
@@ -114,7 +115,7 @@ function MapView({data,focus,mini=false,select,open,query='',locate=null,route=[
   return <div className={'map-view'+(mini?' mini':'')} ref={box}
     onWheel={e=>{if(!mini){const r=e.currentTarget.getBoundingClientRect()
       zoom(k*(e.deltaY<0?1.12:1/1.12),e.clientX-r.x,e.clientY-r.y)}}}>
-    {!points.length ? <Empty icon={Graph} title="当前范围暂无关联节点"/> :
+    {!points.length ? <Empty icon={KnowledgeGraphIcon} title="当前范围暂无关联节点"/> :
       <svg width="100%" height="100%" role="group" aria-label={mini?'本页的一度关系':'知识图谱，可用方向键移动，加减号缩放，Home 复位'}
         tabIndex={mini?-1:0} onPointerDown={e=>start(e,null)} onPointerMove={move}
         onLostPointerCapture={()=>{gesture.current=null}} onKeyDown={mini?undefined:key}>
@@ -259,7 +260,7 @@ export function GraphView({book, page, depth, setDepth, inspect, open, tools=nul
       <MapView key={String(depth)+hidden.join(',')} data={data} route={route} focus={pair?.from||focus}
         select={p=>{setLocation(null);if(pair)choose(p);else{setQuery('');inspect(p)}}}
         open={open} query={query.trim()} locate={locate?.slug===focus?locate:null}/>
-      <div className="field map-search" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setQuery('')}}><MagnifyingGlass size={16}/><input value={query} type="search" placeholder="定位节点"
+      <div className="field map-search" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setQuery('')}}><MagnifyingGlass size={16} aria-hidden/><input value={query} type="search" placeholder="定位节点"
         role="combobox" aria-label="查找图谱节点" aria-expanded={matching} aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={active>=0?listId+'-'+active:undefined}
         onChange={e=>{setQuery(e.target.value);setCursor(0)}} onKeyDown={findKey}/>

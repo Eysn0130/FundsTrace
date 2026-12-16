@@ -1,8 +1,9 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {flushSync} from 'react-dom'
-import {BookOpen, LockSimple} from '@phosphor-icons/react'
+import {LockSimple} from '@phosphor-icons/react'
 import {Empty} from './atoms.jsx'
+import {KnowledgeRailGlyph} from './icons.jsx'
 import {Workspace} from './workspace.jsx'
 import {sourceLink} from './citation.mjs'
 import {installSettings} from './settings.jsx'
@@ -22,7 +23,7 @@ rail.setAttribute('aria-label','知识库')
 rail.dataset.navPage='knowledge'
 rail.onclick=()=>nav.show('knowledge')
 document.querySelector('#navAnalysis').after(rail)
-createRoot(rail).render(<BookOpen aria-hidden size={20}/>)
+createRoot(rail).render(<KnowledgeRailGlyph/>)
 const face = new FontFace('FTKB Inter', 'url(/static/knowledge/inter.woff2) format("woff2")', {weight:'100 900',display:'swap'})
 document.fonts.add(face)
 const shadow=host.attachShadow({mode:'open'})

@@ -1,6 +1,6 @@
 import React, {useId, useLayoutEffect, useRef, useState} from 'react'
-import {Books, CaretDown, ClockCounterClockwise, DownloadSimple, FileArrowUp, ArrowsLeftRight, DotsThree,
-  SidebarSimple, SlidersHorizontal} from '@phosphor-icons/react'
+import {CaretDown, DownloadSimple, FileArrowUp, ArrowsLeftRight, DotsThree, SlidersHorizontal} from '@phosphor-icons/react'
+import {LibraryVaultIcon, PaneSidebarCollapseIcon, VersionHistoryIcon} from './icons.jsx'
 
 // Both scroll panes keep their full native scroll width. The thumb floats in
 // the trailing text inset and has no role in the width of the selected row.
@@ -58,12 +58,12 @@ export function LibraryMenu({name,toggle,modal,add,disabled,locked,version,scope
       icon:ArrowsLeftRight,run:switchLibrary,disabled:locked}]:[]),
     ...(add?[{label:'导入文档…',icon:FileArrowUp,run:add,disabled:locked,key:'Ctrl O'},
       {label:'导出知识库…',icon:DownloadSimple,run:()=>modal('export'),disabled}]:[]),
-    {label:add?'整库历史':'版本与导出信息',icon:ClockCounterClockwise,run:()=>modal('timeline'),key:version},
+    {label:add?'整库历史':'版本与导出信息',icon:VersionHistoryIcon,run:()=>modal('timeline'),key:version},
     ...(!add?[{label:'阅读与布局',icon:SlidersHorizontal,run:()=>modal('appearance')}]:[]),
-    {label:'收起侧栏',icon:SidebarSimple,run:toggle,key:'Ctrl 1',separator:true}
+    {label:'收起侧栏',icon:PaneSidebarCollapseIcon,run:toggle,key:'Ctrl 1',separator:true}
   ]
   return <ActionMenu title={name+' · 知识库菜单'} heading={name} commands={commands}>
-    <Books size={18} weight="duotone" aria-hidden/><b>{scope==='general'?'通用知识库':scope==='case'?'本案知识库':'知识库'}</b>
+    <LibraryVaultIcon size={18} weight="duotone" aria-hidden/><b>{scope==='general'?'通用知识库':scope==='case'?'本案知识库':'知识库'}</b>
     <CaretDown size={11} aria-hidden/>
   </ActionMenu>
 }
