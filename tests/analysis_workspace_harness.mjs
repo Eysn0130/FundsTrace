@@ -663,6 +663,17 @@ test('nonempty algorithm fields preserve exact multi-currency values and explici
   await h.element('resultTab-outliers').click(); assert.match(h.element('results').textContent, /10,000,000,000,000,000\.01/); assert.match(h.element('results').textContent, /3\.125/); assert.match(h.element('results').textContent, /近似/);
   assert.match(h.element('results').textContent, /<合成>/); assert.equal(!!h.element('results').querySelector('script'), false);
   await h.element('resultTab-cycles').click(); assert.match(h.element('results').textContent, /合成环路/); assert.equal(h.element('analysisScopeNote').textContent, '');
+  for (const name of ['cycles','fast_flows','paths']) {
+    await h.element('resultTab-' + name).click();
+    const table = h.element('results').querySelector('table');
+    const headings = table.querySelectorAll('th').map(th=>th.textContent);
+    const comparisons = table.querySelectorAll('.analysis-comparison');
+    assert.equal(comparisons.length, name === 'paths' ? 2 : 1);
+    for (const row of comparisons) {
+      assert.deepEqual(row.querySelectorAll('td').map(td=>td.dataset.caption),headings);
+    }
+  }
+  assert.equal(posts(h).length,1,'checking the same comparisons at different widths must not request a new analysis');
 });
 
 test('real shared horizontal controls clamp scrolling and are disposed when result tables are replaced', async () => {
@@ -982,4 +993,81 @@ test('report task completes only after the file download is initiated and retain
   const retry = h.run('generateAnalysisReport()'); await h.accept(); await retry;
   assert.equal(h.feedbackEvents.at(-1).status, 'error');
   assert.notEqual(h.feedbackEvents.at(-1).id, started.id);
+});
+
+test('preview follows selected methods without a run, and collapsed validation returns focus to the first missing field', async () => {
+  const h = harness(); await h.ready();
+  assert.equal(h.element('analysisPlan').hidden, false);
+  assert.equal(h.element('resultTabs').hidden, true);
+  await h.algorithms(['fast_flows']); await h.edit('ffWin','47'); await h.edit('ffTol','0');
+  assert.match(h.element('planFast').textContent,/47.*0%/);
+  assert.equal(h.document.querySelector('[data-plan="cycles"]').hidden, true);
+  await h.algorithms(['paths']); await h.element('btnAnalysisConfig').click();
+  assert.equal(h.element('panel').hidden, true);
+  assert.equal(h.element('btnAnalysisConfig').getAttribute('aria-expanded'), 'false');
+  await h.element('btnRun').click();
+  assert.equal(h.element('panel').hidden, false);
+  assert.equal(h.element('panel').inert, false);
+  assert.equal(h.document.activeElement.id,'pSrc');
+  assert.equal(h.element('pSrc').getAttribute('aria-invalid'),'true');
+  await h.algorithms(['fast_flows']);
+  assert.equal(h.element('analysisError').hidden, true);
+  assert.equal(h.element('pSrc').getAttribute('aria-invalid'), null);
+  assert.equal(h.element('ffWin').value,'47');
+  assert.equal(posts(h).length,0);
+});
+
+test('a syntactically incomplete numeric input cannot silently run using the empty-field default', async () => {
+  const h = harness(); await h.ready(); await h.algorithms(['fast_flows']);
+  for (const field of ['ffWin','ffTol']) {
+    await h.edit(field,''); h.element(field).validity = {badInput:true};
+    await h.element('btnRun').click();
+    assert.equal(h.document.activeElement.id,field);
+    assert.equal(h.element(field).getAttribute('aria-invalid'),'true');
+    h.element(field).validity = {badInput:false};
+  }
+  assert.equal(posts(h).length,0);
+});
+
+test('successful results and report notices stay attached to the submitted selection while editing a new draft', async () => {
+  const h = harness(); await h.ready();
+  await finishedRun(h, emptyResult(['cycles','outliers']));
+  assert.equal(h.element('analysisPlan').hidden, true);
+  assert.equal(h.element('resultTabs').hidden, false);
+  assert.equal(h.element('resultTabs').querySelectorAll('[role="tab"]').map(tab=>tab.dataset.algorithm).join(','),
+    h.document.querySelectorAll('.alg').map(input=>input.value).join(','));
+  await h.edit('cycDays', '23');
+  assert.match(h.element('reportHint').textContent,/修改尚未运行.*上次参数/);
+  assert.equal(h.run('lastRun.params.cycle_window_days'),7);
+  assert.equal(h.element('btnReport').disabled,false); assert.equal(posts(h).length,1);
+});
+
+test('near-integers must not round into valid day, minute, or hop limits', async () => {
+  const h = harness(); await h.ready(); await h.edit('pSrc','000-A'); await h.edit('pDst','000-B');
+  for (const [algorithm,id] of [['cycles','cycDays'],['fast_flows','ffWin'],['paths','pHops']]) {
+    await h.algorithms([algorithm]); await h.edit(id,'4.9999999999999999');
+    await h.run('run()');
+    assert.equal(h.document.activeElement.id,id);
+    assert.equal(posts(h).length,0);
+    assert.match(h.element('analysisError').textContent,/整数/);
+  }
+});
+
+test('a fast-flow pair without a sender name retains the display account or complete source account', async () => {
+  const h = harness(); await h.ready();
+  for (const displayed of [null,'000FT<显示卡>']) {
+    const pair = { account:'SYN-B', in_flow:{id:'31', amount:'0.01', currency:'CNY', from:'',
+      from_acct:'00090071992547409931', from_acct_display_account:displayed, time:'2026-01-10 10:00:00'},
+      out_flows:[{id:'32', amount:'0.01', currency:'CNY', to:'', to_acct:'000SYN-C'}],
+      out_total:'0.01', diff:null, currency:'CNY', max_delay_min:0 };
+    const input = {fast_flows:{count:1, window_minutes:30, tolerance:0, pairs:[pair]}};
+    h.run("render(" + JSON.stringify(input) + ",['fast_flows'])");
+    const cells=h.element('results').querySelector('.analysis-pair').querySelectorAll('td');
+    assert.ok(cells[1].textContent.includes(displayed || pair.in_flow.from_acct));
+    if (displayed) assert.ok(!cells[1].textContent.includes(pair.in_flow.from_acct));
+    assert.ok(cells[2].textContent.includes('000SYN-C'));
+    assert.match(cells[3].textContent,/差额待核/);
+    assert.match(cells[4].textContent,/0 分钟/);
+    assert.equal(cells[5].querySelector('.btn-detail').getAttribute('aria-expanded'),'false');
+  }
 });
