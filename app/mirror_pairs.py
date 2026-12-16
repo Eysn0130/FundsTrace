@@ -1991,17 +1991,21 @@ def _card_proofs(case_id, pairs):
     return {key: "、".join(sorted(values)) for key, values in proofs.items() if key not in contradicted}
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None):
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None, waiting=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
     why no proof held, for measuring the dots a reason costs. With ``census`` (a list), each folded pair
     adds (proof kind, payer, payee, group size, whether only the order counterpart may meet), for measuring
     what each proof carries (diagnostic, 2026-12-11). With ``withheld`` (a set), the class of every record a
-    window group leaves waiting is added: the three-day rule does not take it up (v21, M6)."""
+    window group leaves waiting is added: the three-day rule does not take it up (v21, M6). With ``waiting``
+    (a list), each such group also adds (reason, its records, the precision map), so a census can count the
+    complete assignments the clocks allow (diagnostic, 2026-12-16)."""
     def wait(reason, rows):
         if reasons is not None:
             reasons.append((reason, sorted(row["id"] for row in rows)))
+        if waiting is not None:
+            waiting.append((reason, list(rows), dated))
         if withheld is not None:
             withheld.update(row["cls"] for row in rows)
     classes = classes or _Classes(case_id)
