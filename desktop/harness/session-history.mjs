@@ -61,6 +61,16 @@ export function createSessionHistory(host,root){
     }
     return data;
   }
+  const removedDir = owner => path.join(root, 'fundstrace-removed-chats', owner);
+  async function removedMarkers(owner) {
+    try { return await readdir(removedDir(owner)); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  }
+  async function markRemoved(owner, marker) {
+    await mkdir(removedDir(owner), {recursive:true, mode:0o700});
+    try { await writeFile(path.join(removedDir(owner), marker), '', {flag:'wx', mode:0o600}); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   async function readLink(id){
     try{return await readFile(path.join(links,digest(id)),'utf8')}
     catch(error){if(error.code==='ENOENT')return null;throw error}
@@ -73,6 +83,16 @@ export function createSessionHistory(host,root){
       owners.set(digest(scope.id+'\n'+scope.created),scope.id);
     }
     const owner=[...owners].find(([,id])=>id===action.caseId)?.[0];
+    // Live case Hosts own their journals. FundsTrace records only the user's
+    // decision to omit a Session, scoped to the backend's case incarnation.
+    if(action.op==='removedLive'||action.op==='removeLive'){
+      if(!owner||!scopes.some(s=>s.id===action.caseId&&s.created===action.created))denied();
+      const idPattern=/^session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+      if(action.op==='removedLive')return {ids:(await removedMarkers(owner)).filter(id=>idPattern.test(id))};
+      if(!text(action.sessionId)||!idPattern.test(action.sessionId))invalid();
+      await markRemoved(owner,action.sessionId);
+      return {};
+    }
     const caseRoot=path.join(root,'fundstrace-workspaces');
     function directoryOwner(cwd){
       if(!cwd||path.dirname(cwd)!==caseRoot)return undefined;
@@ -117,11 +137,8 @@ export function createSessionHistory(host,root){
     }
     // Removing a conversation from FundsTrace is scoped to this case incarnation.
     // The upstream DSH journal (including an explicitly linked workspace) stays intact.
-    const removed=new Map(await Promise.all([...owners].map(async ([key,id])=>{
-      const dir=path.join(root,'fundstrace-removed-chats',key);
-      try{return [id,new Set(await readdir(dir))]}catch(e){if(e.code==='ENOENT')return [id,new Set()];throw e}
-    })));
-    const hidden=(id,caseId)=>removed.get(caseId)?.has(digest(id));
+    const removed=new Map(await Promise.all([...owners].map(async ([key,id])=>[id,new Set(await removedMarkers(key))])));
+    const hidden=(id,caseId)=>removed.get(caseId)?.has(digest(id))||removed.get(caseId)?.has(id);
     if(action.op==='archived'){
       const items=[];
       for(const id of registry.archivedSessionIds){
@@ -144,10 +161,7 @@ export function createSessionHistory(host,root){
         if(hidden(id,action.caseId))denied();
         await registry.unarchiveSession(id);
       }else{
-        const dir=path.join(root,'fundstrace-removed-chats',owner);
-        await mkdir(dir,{recursive:true,mode:0o700});
-        try{await writeFile(path.join(dir,digest(id)),'',{flag:'wx',mode:0o600})}
-        catch(e){if(e.code!=='EEXIST')throw e}
+        await markRemoved(owner,digest(id));
       }
       return {};
     }

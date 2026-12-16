@@ -662,9 +662,589 @@
         "title": "CleanupResult",
         "type": "object"
       },
+      "ColumnApplyRequest": {
+        "additionalProperties": false,
+        "description": "Use late 2+1 suggestions of an imported preview: the source is read again with them.",
+        "properties": {
+          "column_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnDecisionChoice"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Column Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "column_decisions"
+        ],
+        "title": "ColumnApplyRequest",
+        "type": "object"
+      },
+      "ColumnApplyResult": {
+        "additionalProperties": false,
+        "description": "The session that replaces the source. `committed`: its import started at\nonce (only the user's own confirmations); otherwise `preview` waits for the\nuser's \"导入\", and `changed` says how its rows differ from the import's\n(rows_changed).",
+        "properties": {
+          "changed": {
+            "items": {
+              "const": "rows_changed",
+              "type": "string"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "committed": {
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "import_id": {
+            "title": "Import Id",
+            "type": "string"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ImportPreview"
+          }
+        },
+        "required": [
+          "import_id",
+          "committed",
+          "preview",
+          "changed"
+        ],
+        "title": "ColumnApplyResult",
+        "type": "object"
+      },
+      "ColumnDecisionChoice": {
+        "additionalProperties": false,
+        "description": "Use one staged 2+1 column choice of this preview (`receipt_id` is its\nposition). An unproved choice needs the user's confirmation in its mapping\ncell and is then the user's own choice. A choice staged with `admission`\n\"auto\" enters without it; `rejected_by_user` withdraws such a choice\ninstead (it is then only suggested again).",
+        "properties": {
+          "confirmed_by_user": {
+            "default": false,
+            "title": "Confirmed By User",
+            "type": "boolean"
+          },
+          "receipt_id": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "rejected_by_user": {
+            "default": false,
+            "title": "Rejected By User",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "receipt_id"
+        ],
+        "title": "ColumnDecisionChoice",
+        "type": "object"
+      },
+      "ColumnMemory": {
+        "additionalProperties": false,
+        "description": "Column uses the user confirmed on this machine, by whole heading row (digests only).",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMemoryEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "ColumnMemory",
+        "type": "object"
+      },
+      "ColumnMemoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "confirmed_at": {
+            "title": "Confirmed At",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Header Sha256",
+            "type": "string"
+          },
+          "heading_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Heading Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "header_sha256",
+          "field",
+          "column",
+          "heading_sha256",
+          "confirmed_at"
+        ],
+        "title": "ColumnMemoryEntry",
+        "type": "object"
+      },
+      "ColumnQuestionState": {
+        "additionalProperties": false,
+        "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). An undecided cell stays a\nred choice for the user and carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`) and cannot be asked again in\n0.2.1; cells offered from the user's confirmed memory are not listed. A\nquestion that failed or went stale while queued is `undecided` until the\ncell asks again; any other undecided cell is the user's own choice.",
+        "properties": {
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reason_class": {
+            "anyOf": [
+              {
+                "enum": [
+                  "improvable",
+                  "undecidable",
+                  "unfinished"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Class"
+          },
+          "state": {
+            "enum": [
+              "deciding",
+              "decided",
+              "undecided"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position",
+          "member_path",
+          "header_row",
+          "field",
+          "state"
+        ],
+        "title": "ColumnQuestionState",
+        "type": "object"
+      },
+      "ColumnUseAskRequest": {
+        "additionalProperties": false,
+        "description": "The original mapping cell asks the background models again, first in line.",
+        "properties": {
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_row": {
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "revision": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "member_path",
+          "header_row",
+          "field"
+        ],
+        "title": "ColumnUseAskRequest",
+        "type": "object"
+      },
+      "ColumnUseAsked": {
+        "additionalProperties": false,
+        "description": "`queued` is false when the question is already queued or running, or\nalready answered for this preview; the status route shows progress.",
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "ColumnUseAsked",
+        "type": "object"
+      },
+      "ColumnUseDecision": {
+        "additionalProperties": false,
+        "description": "One staged background 2+1 answer for an import column (v0): the column\nboth first models named for a field the rules left open, before any program\nproof. `admission` is `auto` only where the three models named the column\nindependently in a field opened for it (or a program proof exists);\notherwise `confirm_required`. It is never a mapping by itself. Codes, positions,\ncounts and digests only.",
+        "properties": {
+          "admission": {
+            "enum": [
+              "auto",
+              "confirm_required"
+            ],
+            "title": "Admission",
+            "type": "string"
+          },
+          "agreement": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement"
+          },
+          "basis": {
+            "enum": [
+              "model_header_choice",
+              "remembered_confirmation"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_card",
+              "self_name",
+              "counter_account",
+              "counter_card",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "first": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnUseFirst"
+            },
+            "title": "First",
+            "type": "array"
+          },
+          "gate": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Gate",
+            "type": "object"
+          },
+          "header_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Sha256"
+          },
+          "heading_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Heading Sha256",
+            "type": "string"
+          },
+          "kind": {
+            "const": "column_use_decision",
+            "title": "Kind",
+            "type": "string"
+          },
+          "material_counts": {
+            "additionalProperties": true,
+            "title": "Material Counts",
+            "type": "object"
+          },
+          "material_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Material Sha256",
+            "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "position": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Position",
+            "type": "string"
+          },
+          "proof": {
+            "additionalProperties": true,
+            "title": "Proof",
+            "type": "object"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review"
+          },
+          "runtime_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Revision"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ColumnUseScope"
+          },
+          "status": {
+            "default": "suggested",
+            "enum": [
+              "suggested",
+              "frozen",
+              "superseded",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position",
+          "kind",
+          "version",
+          "scope",
+          "field",
+          "column",
+          "heading_sha256",
+          "basis",
+          "proof",
+          "admission",
+          "first",
+          "review",
+          "material_sha256",
+          "material_counts",
+          "runtime_revision",
+          "gate"
+        ],
+        "title": "ColumnUseDecision",
+        "type": "object"
+      },
+      "ColumnUseDecisions": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnUseDecision"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "pending": {
+            "default": 0,
+            "title": "Pending",
+            "type": "integer"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnQuestionState"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "decisions"
+        ],
+        "title": "ColumnUseDecisions",
+        "type": "object"
+      },
+      "ColumnUseFirst": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "title": "Choice",
+            "type": "string"
+          },
+          "confidence_bucket": {
+            "enum": [
+              "ge_0_95",
+              "0_90_0_95",
+              "0_75_0_90",
+              "lt_0_75"
+            ],
+            "title": "Confidence Bucket",
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "d1-2b",
+              "d3-nano"
+            ],
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "choice",
+          "confidence_bucket"
+        ],
+        "title": "ColumnUseFirst",
+        "type": "object"
+      },
+      "ColumnUseScope": {
+        "additionalProperties": false,
+        "properties": {
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "preview_revision": {
+            "title": "Preview Revision",
+            "type": "string"
+          },
+          "region_last_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Last Row"
+          },
+          "source_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_sha256",
+          "member_path",
+          "header_row",
+          "region_last_row",
+          "preview_revision"
+        ],
+        "title": "ColumnUseScope",
+        "type": "object"
+      },
       "CommitRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -803,6 +1383,100 @@
           "amount"
         ],
         "title": "CurrencyAmount",
+        "type": "object"
+      },
+      "DecisionModels": {
+        "additionalProperties": false,
+        "description": "The local models behind background 2+1 decisions. `reason` explains why\nthey are unavailable; the decisions then stay with rules and the user.",
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime_absent",
+                  "models_missing",
+                  "insufficient_memory",
+                  "runtime_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DecisionModels",
+        "type": "object"
+      },
+      "DecisionPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "import",
+              "pair",
+              "trace"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "position": {
+            "pattern": "^[a-z0-9][a-z0-9_.:/-]{0,199}$",
+            "title": "Position",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "position"
+        ],
+        "title": "DecisionPosition",
+        "type": "object"
+      },
+      "DecisionStatus": {
+        "additionalProperties": false,
+        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order.",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "busy": {
+            "title": "Busy",
+            "type": "boolean"
+          },
+          "models": {
+            "$ref": "#/components/schemas/DecisionModels"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionPosition"
+            },
+            "title": "Pending",
+            "type": "array"
+          }
+        },
+        "required": [
+          "analysis_revision",
+          "models",
+          "busy",
+          "pending"
+        ],
+        "title": "DecisionStatus",
         "type": "object"
       },
       "DetectedMainAccount": {
@@ -3397,6 +4071,71 @@
         "title": "ImportMemberResult",
         "type": "object"
       },
+      "ImportModelMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "enum": [
+              "model_verified",
+              "model_agreed",
+              "manual_override"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "decided_by": {
+            "enum": [
+              "two_plus_one",
+              "user_memory"
+            ],
+            "title": "Decided By",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "direction",
+              "self_account",
+              "self_name",
+              "counter_account",
+              "counter_name"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "model_suggested": {
+            "title": "Model Suggested",
+            "type": "boolean"
+          },
+          "proof_kind": {
+            "title": "Proof Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "member_path",
+          "header_row",
+          "column",
+          "basis",
+          "model_suggested",
+          "decided_by",
+          "proof_kind"
+        ],
+        "title": "ImportModelMapping",
+        "type": "object"
+      },
       "ImportOriginalCell": {
         "additionalProperties": false,
         "properties": {
@@ -3546,6 +4285,12 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "column_questions": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Column Questions",
+            "type": "integer"
           },
           "columns": {
             "items": {
@@ -6012,6 +6757,13 @@
             "title": "Member Readings",
             "type": "object"
           },
+          "model_mapping": {
+            "items": {
+              "$ref": "#/components/schemas/ImportModelMapping"
+            },
+            "title": "Model Mapping",
+            "type": "array"
+          },
           "ok": {
             "title": "Ok",
             "type": "integer"
@@ -7272,6 +8024,22 @@
       "ImportSavedRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -7514,6 +8282,16 @@
             ],
             "title": "Surface",
             "type": "string"
+          },
+          "upgrade_reread": {
+            "default": false,
+            "title": "Upgrade Reread",
+            "type": "boolean"
+          },
+          "upgrade_reverted": {
+            "default": false,
+            "title": "Upgrade Reverted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -9398,6 +10176,22 @@
       "RepreviewRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_decisions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnDecisionChoice"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Decisions"
+          },
           "column_edits": {
             "anyOf": [
               {
@@ -9458,6 +10252,471 @@
           "mapping"
         ],
         "title": "RepreviewRequest",
+        "type": "object"
+      },
+      "RereadApplyRequest": {
+        "additionalProperties": false,
+        "description": "``force_large``: re-read a case too large for one package member now; its package\ncannot be exported until case packages split large tables.",
+        "properties": {
+          "force_large": {
+            "default": false,
+            "title": "Force Large",
+            "type": "boolean"
+          }
+        },
+        "title": "RereadApplyRequest",
+        "type": "object"
+      },
+      "RereadCurrency": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "title": "Added",
+            "type": "integer"
+          },
+          "added_amount": {
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Added Amount",
+            "type": "string"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "removed_amount": {
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Removed Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "added",
+          "removed",
+          "changed",
+          "added_amount",
+          "removed_amount"
+        ],
+        "title": "RereadCurrency",
+        "type": "object"
+      },
+      "RereadFact": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "balance": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "payee_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payee Account"
+          },
+          "payer_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Account"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
+          }
+        },
+        "required": [
+          "amount",
+          "currency",
+          "payer_account",
+          "payee_account",
+          "trade_time",
+          "balance"
+        ],
+        "title": "RereadFact",
+        "type": "object"
+      },
+      "RereadProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "total"
+        ],
+        "title": "RereadProgress",
+        "type": "object"
+      },
+      "RereadRow": {
+        "additionalProperties": false,
+        "description": "One original row the re-read changed, named by its original (file, member, digest prefix, row).",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RereadFact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RereadFact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "change": {
+            "enum": [
+              "added",
+              "removed",
+              "changed",
+              "display",
+              "other"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "original": {
+            "title": "Original",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "member_path",
+          "original",
+          "source_row",
+          "change",
+          "before",
+          "after"
+        ],
+        "title": "RereadRow",
+        "type": "object"
+      },
+      "RereadSkippedSource": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "filename",
+          "reason"
+        ],
+        "title": "RereadSkippedSource",
+        "type": "object"
+      },
+      "RereadStatus": {
+        "additionalProperties": false,
+        "description": "Re-reading retained originals after an interpretation upgrade (P5).",
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "large": {
+            "default": false,
+            "title": "Large",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "needs_review": {
+            "items": {
+              "$ref": "#/components/schemas/RereadSkippedSource"
+            },
+            "title": "Needs Review",
+            "type": "array"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RereadProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queued"
+          },
+          "rereadable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rereadable"
+          },
+          "restoring": {
+            "default": false,
+            "title": "Restoring",
+            "type": "boolean"
+          },
+          "revert_available": {
+            "title": "Revert Available",
+            "type": "boolean"
+          },
+          "revert_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revert Blocked"
+          },
+          "state": {
+            "enum": [
+              "none",
+              "pending",
+              "running",
+              "current",
+              "reverted",
+              "failed",
+              "waiting",
+              "review",
+              "deferred"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RereadSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "case_id",
+          "generation",
+          "state",
+          "progress",
+          "summary",
+          "message",
+          "revert_available",
+          "revert_blocked",
+          "needs_review"
+        ],
+        "title": "RereadStatus",
+        "type": "object"
+      },
+      "RereadSummary": {
+        "additionalProperties": false,
+        "description": "``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency\nlines do; ``display`` and ``other`` count original rows; ``sources`` counts originals.",
+        "properties": {
+          "added": {
+            "title": "Added",
+            "type": "integer"
+          },
+          "by_currency": {
+            "items": {
+              "$ref": "#/components/schemas/RereadCurrency"
+            },
+            "title": "By Currency",
+            "type": "array"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "integer"
+          },
+          "completed_at_utc": {
+            "title": "Completed At Utc",
+            "type": "string"
+          },
+          "display": {
+            "default": 0,
+            "title": "Display",
+            "type": "integer"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "other": {
+            "title": "Other",
+            "type": "integer"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "restored": {
+            "default": false,
+            "title": "Restored",
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RereadRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "skipped_sources": {
+            "items": {
+              "$ref": "#/components/schemas/RereadSkippedSource"
+            },
+            "title": "Skipped Sources",
+            "type": "array"
+          },
+          "sources": {
+            "default": 0,
+            "title": "Sources",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "verdicts_to_confirm": {
+            "title": "Verdicts To Confirm",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "removed",
+          "changed",
+          "other",
+          "total",
+          "verdicts_to_confirm",
+          "by_currency",
+          "rows",
+          "skipped_sources",
+          "generation",
+          "completed_at_utc"
+        ],
+        "title": "RereadSummary",
         "type": "object"
       },
       "ResolutionEntity": {
@@ -9874,7 +11133,8 @@
           "kind": {
             "enum": [
               "issued",
-              "ordinal"
+              "ordinal",
+              "unnamed"
             ],
             "title": "Kind",
             "type": "string"
@@ -9896,6 +11156,18 @@
       "SameSidePairCandidate": {
         "additionalProperties": false,
         "properties": {
+          "amount_difference": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Difference"
+          },
           "judged": {
             "anyOf": [
               {
@@ -9912,15 +11184,30 @@
             ],
             "title": "Judged"
           },
+          "kept": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept"
+          },
           "left": {
             "$ref": "#/components/schemas/SameSideRecord"
           },
           "relation": {
             "enum": [
               "possible",
-              "same_number",
-              "ordinal",
-              "historical"
+              "related",
+              "unproved"
             ],
             "title": "Relation",
             "type": "string"
@@ -11564,6 +12851,110 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/decisions/status": {
+      "get": {
+        "description": "Background 2+1 decisions of one case: whether models can answer, what is\nstill being decided and the analysis revision to reload the graph on.",
+        "operationId": "v1_decision_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Decision Status",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/flows": {
       "get": {
         "operationId": "v1_list_flows",
@@ -12441,6 +13832,376 @@
           }
         },
         "summary": "Progress",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions": {
+      "get": {
+        "description": "Background 2+1 column answers staged for this preview revision, awaiting proof or the user's\nconfirmation, and where each planned question stands.",
+        "operationId": "v1_column_use_decisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Revision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnUseDecisions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Use Decisions",
+        "tags": [
+          "v1"
+        ]
+      },
+      "post": {
+        "operationId": "v1_ask_column_use",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ColumnUseAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnUseAsked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Ask Column Use",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions/apply": {
+      "post": {
+        "description": "Use late 2+1 suggestions the user confirmed on an imported source: it is read again with them.",
+        "operationId": "v1_apply_column_use",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ColumnApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnApplyResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Apply Column Use",
         "tags": [
           "v1"
         ]
@@ -16907,6 +18668,446 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/reread": {
+      "get": {
+        "operationId": "v1_reread_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RereadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Reread Status",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/reread/apply": {
+      "post": {
+        "operationId": "v1_reread_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RereadApplyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RereadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Reread Apply",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/reread/revert": {
+      "post": {
+        "operationId": "v1_reread_revert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RereadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Reread Revert",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/reread/sources/{source_id}/preview": {
+      "post": {
+        "description": "Preview an original the re-read left for review; confirming it replaces its old registration.",
+        "operationId": "v1_reread_review_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Reread Review Preview",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/resolution": {
       "get": {
         "operationId": "v1_resolution",
@@ -18441,6 +20642,210 @@
           }
         },
         "summary": "Trace Ledgers",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/import-column-memory": {
+      "get": {
+        "description": "Column uses the user confirmed on this machine, offered again under the same heading row.",
+        "operationId": "v1_column_memory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnMemory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Memory",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/import-column-memory/{header_sha256}/{field}": {
+      "delete": {
+        "operationId": "v1_forget_column_memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "header_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Header Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "enum": [
+                "direction",
+                "self_account",
+                "self_name",
+                "counter_account",
+                "counter_name"
+              ],
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Forget Column Memory",
         "tags": [
           "v1"
         ]

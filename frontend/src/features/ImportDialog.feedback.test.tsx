@@ -238,6 +238,18 @@ describe('bank feedback ZIP import dialog', () => {
     expect(within(article).queryByText(/跳过|待复核|需复核/)).toBeNull();
   });
 
+  it('shows the upgrade re-read above the records and marks the receipts it wrote', async () => {
+    const record: ImportSession = { case_id: '1', import_id: 'SYN-REREAD', filename: 'synthetic.csv', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 1, upgrade_reread: true, request: null, result: result() };
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record] }));
+    client.reread = vi.fn(async () => ({ case_id: '1', generation: 1, state: 'reverted' as const, progress: null, summary: null, message: null,
+      revert_available: false, revert_blocked: null, needs_review: [] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    expect(await screen.findByText(/已退回升级前的修订/)).toBeTruthy();
+    expect(await screen.findByText(/升级重读/, { selector: 'p' })).toBeTruthy();
+  });
+
   it('says in one line that an import interrupted by the last stop completed at startup', async () => {
     const record: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
       stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,

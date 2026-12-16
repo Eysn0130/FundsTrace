@@ -73,11 +73,22 @@ def test_only_the_exact35_signature_inherits_reference_roles(client, make_case, 
 # D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
 # a sign conflict, still not admitted.
 @pytest.mark.parametrize("changes", [{"交易金额": "-12.34", "借贷标志": "进"}, {"交易金额": "12.345"}, {"币种": "unknown"},
-    {"借贷标志": "unknown"}, {"交易时间": "unknown"}, {"交易是否成功": "unknown"},
-    {"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY"}])
-def test_35_reference_roles_do_not_relax_core_values_or_promote_queries(client, make_case, changes):
+    {"借贷标志": "unknown"}, {"交易时间": "unknown"}, {"交易是否成功": "unknown"}])
+def test_35_reference_roles_do_not_relax_core_values(client, make_case, changes):
     _, result = accepted(client, make_case("Synthetic workbook admission controls"), [("rows.xlsx", workbook([row(**changes)], stale=True))], scope_bank=None)
     assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
+
+
+def test_35_query_columns_stand_for_blank_own_columns_only_under_the_identity_reading(client, make_case):
+    """Coordinator ruling of 2026-12-10 (I1): a blank own account takes the same
+    row's query account; the former reading never promoted a query."""
+    from app import identity_complement
+    raw = workbook([row(**{"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY"})], stale=True)
+    with identity_complement.reading(False):
+        _, former = accepted(client, make_case("Synthetic former query promotion"), [("rows.xlsx", raw)], scope_bank=None)
+    assert former["ok"] == 0 and former["table_summary"]["unresolved"] == 1
+    _, result = accepted(client, make_case("Synthetic query promotion"), [("rows.xlsx", raw)], scope_bank=None)
+    assert result["ok"] == 1
 
 
 def test_legacy_profile_does_not_inherit35_reference_roles():

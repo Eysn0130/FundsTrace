@@ -31,6 +31,16 @@ function isStartingReport(value) {
     && Object.keys(value).length === 2;
 }
 
+// The backend reads one line of at most 4096 characters, its newline included. The models' paths come from the user's
+// profile, so a very long profile could exceed it: then the backend starts without local models (runtime_absent).
+const BOOTSTRAP_LIMIT = 4096;
+function bootstrapLine(bootstrap, modelRuntime) {
+  const line = JSON.stringify(bootstrap);
+  if (modelRuntime === undefined) return line;
+  const withModels = JSON.stringify({ ...bootstrap, modelRuntime });
+  return [...withModels].length + 1 <= BOOTSTRAP_LIMIT ? withModels : line;
+}
+
 function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, startupLimit = 1200000, stopTimeout = 12000, onExit = () => {}, onStarting = () => {} } = {}) {
   const token = randomBytes(32).toString('hex');
   const child = spawnProcess(config.command, config.args, { cwd: config.cwd, env: config.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -96,9 +106,9 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
     const bootstrap = { protocol: 1, token, dataDir: config.dataDir, synthetic: config.synthetic };
     if (Object.hasOwn(config, 'modelTrial')) bootstrap.modelTrial = config.modelTrial;
     if (Object.hasOwn(config, 'referenceReviewScopeFile')) bootstrap.referenceReviewScopeFile = config.referenceReviewScopeFile;
-    child.stdin.write(`${JSON.stringify(bootstrap)}\n`);
+    child.stdin.write(`${bootstrapLine(bootstrap, config.modelRuntime)}\n`);
   });
   return { ready, stop };
 }
 
-module.exports = { startBackend, verifyHealth };
+module.exports = { BOOTSTRAP_LIMIT, bootstrapLine, startBackend, verifyHealth };

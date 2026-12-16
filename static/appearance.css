@@ -245,3 +245,33 @@ html[data-ft-theme] .funds-update-capsule:is([data-phase="available"],[data-phas
 
 .fta-main button.fta-archives-link{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:10px 4px;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;text-align:start}
 .fta-archives-link::after{content:"";height:6px;width:6px;margin-inline-end:6px;border-inline-end:1.5px solid currentColor;border-block-start:1.5px solid currentColor;transform:rotate(45deg)}
+
+/* The mark occupies the loading surface only. Its text remains a live status. */
+.ft-loading-mark:not([hidden]) {
+  position:absolute;inset:0;margin:auto;width:44px;height:44px;padding:0;
+  pointer-events:none;color:var(--text-primary);
+}
+.ft-loading-mark > span {
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+.ft-loading-mark::before {
+  content:"";display:block;width:100%;height:100%;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 150 144' fill='currentColor'%3E%3Cpath d='M105 144H30C13 144 0 131 0 114V30C0 13 13 0 30 0H120C137 0 150 13 150 30V81Q150 84 147 84H126Q123 84 123 81V42Q123 25 106 25H44Q26 25 26 43V98Q26 116 44 116H102Q105 116 105 119Z'/%3E%3Cpath d='M126 88H147Q150 88 150 91V114C150 131 137 144 120 144H112Q109 144 109 141V119Q109 116 112 115C119 113 123 107 123 99V91Q123 88 126 88Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  --glint:currentColor;
+  --base-ink:color-mix(in srgb,currentColor 60%,transparent);
+  background:linear-gradient(112deg,var(--base-ink) 39%,var(--glint) 49%,var(--glint) 51%,var(--base-ink) 61%) 100% 50% / 320% 100% no-repeat;
+  animation:ft-loading-light 2.1s cubic-bezier(.32,0,.46,1) infinite;
+}
+html[data-ft-theme=light] .ft-loading-mark::before {
+  --glint:color-mix(in srgb,currentColor 32%,var(--surface-raised));
+}
+@keyframes ft-loading-light {
+  from {background-position-x:100%}
+  78%,to {background-position-x:0%}
+}
+@media (prefers-reduced-motion:reduce) {
+  .ft-loading-mark::before {animation:none}
+}
+@media (forced-colors:active) {
+  .ft-loading-mark::before {forced-color-adjust:none;background:CanvasText;animation:none}
+}

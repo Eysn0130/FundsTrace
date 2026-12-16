@@ -4,8 +4,10 @@ from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import json
 import re
 import secrets
+from time import monotonic
 from threading import Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire
@@ -37,8 +39,30 @@ def _digest(value):
     return sha256(value).hexdigest()
 
 
+_FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+
+
+def _string_keys(value, depth=0):
+    """Whether every mapping inside `value` has string keys only, within a fixed depth."""
+    if depth > 16:
+        return False
+    if isinstance(value, dict):
+        return all(type(key) is str and _string_keys(item, depth + 1) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_string_keys(item, depth + 1) for item in value)
+    return True
+
+
 class _VersionRejected(ValueError):
     """An MCP request after the handshake that does not name the settled revision."""
+
+
+# The pinned host's model client keeps this many estimated tokens free of the
+# declared window before it lowers the answer allowance (pi-ai 1.8.0, 3.5 characters
+# a token; for a window with 32768 or more tokens to spare it keeps 15 % instead).
+_CLIENT_RESERVE = 4096
+# Tokens the chat template and the tool definition add around the counted texts.
+_TEMPLATE_ALLOWANCE = 512
 
 
 class _ReviewExchange:
@@ -46,11 +70,14 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None):
-        # Unless the calling domain grants otherwise, the total number of reads
-        # is the number of registered pages plus one, with no limit per page.
+                 answer_schema=None, tools=()):
+        # The product evidence tools the calling domain lends this review, in offering order.
+        self.tools = wire.check_tools(tools)
+        self.product = {wire.offered_name(tool): tool for tool in self.tools}
+        # Unless the calling domain grants otherwise, the total number of reads and
+        # tool calls is the number of registered pages and lent tools plus one.
         if tool_budget is None:
-            tool_budget = len(offers) + 1
+            tool_budget = len(offers) + len(self.tools) + 1
         if type(tool_budget) is not int or tool_budget < 1:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
@@ -81,11 +108,15 @@ class _ReviewExchange:
         self.answer = None
         self.failed = False
         self.terminal_failure = None
+        # The failing lent tool's code, when a tool failed the review.
+        self.tool_failure = None
+        # Set once the host has returned: a request handler still running reads nothing more.
+        self.closed = False
 
     def approved_request(self, payload, protocol, prompt, pages, call, witness):
         """The body this review expects in place of `payload`, or None when they differ."""
         return wire.approved_request(payload, protocol, prompt, pages, call, witness, tool=self.tool,
-                                     earlier=[done[:2] for done in self.rounds])
+                                     earlier=[done[:2] for done in self.rounds], tools=self.tools)
 
     def _refuse(self, stage, message):
         # The first failure of a review keeps its stage.
@@ -95,7 +126,7 @@ class _ReviewExchange:
 
     def accept(self, path, raw, versions=()):
         """`versions` holds every MCP-Protocol-Version header line of the request."""
-        if self.failed or self.answer is not None:
+        if self.failed or self.answer is not None or self.closed:
             raise ValueError("Review is closed")
         if path == _MCP_PATH:
             # The header is checked before the body is read, so a wrong revision
@@ -128,13 +159,23 @@ class _ReviewExchange:
             raise ValueError("Unapproved native review body")
         # The host's bytes end here. The model receives the gate's own
         # serialization of the approved body with the registered fields appended.
+        # With lent tools, the turn after the last call the budget allows carries
+        # no tool: the model can only answer, within the answer schema if any.
+        withdrawn = bool(self.tools and approved.get("tools") and self.call is not None
+                         and len(self.rounds) + 1 >= self.tool_budget)
+        if withdrawn:
+            approved = {key: value for key, value in approved.items() if key != "tools"}
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None)
         self.before_request()
+        if self.closed:
+            raise ValueError("Review is closed")
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
+        if withdrawn:
+            self.requests[-1]["tools_withdrawn"] = True
         self.answer_constrained = self.answer_constrained or constrain
         body = self.provider._forward(self.path, forwarded)
         self.requests[-1]["response_sha256"] = _digest(body)
@@ -147,12 +188,20 @@ class _ReviewExchange:
             self.terminal_failure = "native_stream_rejected"
             raise
         if isinstance(result, wire.WitnessCall):
-            if self.pages and result.name != self.tool:
-                self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
-            # Scope first: a page outside the registered ones is refused as such
-            # even when the call is also beyond the budget.
-            if result.page not in self.pages or self.read is None:
-                raise ValueError("Review tool outside its original scope")
+            if result.target is not None:
+                # A product tool: lent to this review, and a target it was lent for.
+                tool = self.product.get(result.name)
+                if tool is None:
+                    self._refuse("native_stream_rejected", "Review tool this review did not lend")
+                if not wire.fits(result.target, tool.input_schema):
+                    raise ValueError("Review tool outside its original scope")
+            else:
+                if self.pages and result.name != self.tool:
+                    self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
+                # Scope first: a page outside the registered ones is refused as such
+                # even when the call is also beyond the budget.
+                if result.page not in self.pages or self.read is None:
+                    raise ValueError("Review tool outside its original scope")
             if len(self.rounds) + (self.call is not None) >= self.tool_budget:
                 self._refuse("tool_budget_exceeded", "Review tool outside its budget")
             if self.call is not None:
@@ -222,14 +271,29 @@ class _ReviewExchange:
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": [wire.mcp_tool(self.pages)] if offered else []}
-        if (method != "tools/call" or not offered or params.keys() - {"name", "arguments", "_meta"}
-                or params.get("name") != wire.TOOL):
+            # In the order the host sends them on, by name (see `wire.offered_tools`).
+            return {"tools": sorted(([wire.mcp_tool(self.pages)] if offered else [])
+                                    + [wire.mcp_product_tool(tool) for tool in self.tools],
+                                    key=lambda tool: tool["name"])}
+        lent = {tool.name: tool for tool in self.tools}
+        name = params.get("name")
+        if (method != "tools/call" or params.keys() - {"name", "arguments", "_meta"} or type(name) is not str
+                or not (offered and name == wire.TOOL or name in lent)):
             self._refuse("mcp_request_unregistered", "Unregistered MCP method or tool")
+        if name in lent:
+            tool = lent[name]
+            # The call answers the model's open call of this tool, with exactly its arguments.
+            arguments = params.get("arguments", {})
+            if (self.call is None or self.call.target is None or self.call.name != wire.offered_name(tool)
+                    or not wire.fits(arguments, tool.input_schema) or arguments != self.call.target):
+                raise ValueError("No matching native tool call")
+            text = self._run(tool)
+            self.tool_receipt["mcp_method"] = method
+            return {"content": [{"type": "text", "text": text}], "isError": False}
         # A read answers the model's open call over the transport of its name.
         # The budget was applied when that call was admitted, so a call beyond
         # it never opens and finds no match here.
-        if (self.call is None or self.call.name != wire.MCP_TOOL
+        if (self.call is None or self.call.target is not None or self.call.name != wire.MCP_TOOL
                 or params.get("arguments") != {"page": self.call.page}):
             raise ValueError("No matching native witness call")
         self._read()
@@ -238,7 +302,7 @@ class _ReviewExchange:
 
     def _witness(self, payload):
         # The plugin tool posts the identifiers of the native call it answers.
-        if (self.call is None or self.call.name != wire.TOOL
+        if (self.call is None or self.call.target is not None or self.call.name != wire.TOOL
                 or payload != {"page": self.call.page, "tool_call_id": self.call.tool_id}):
             raise ValueError("No matching native witness call")
         return self._read()
@@ -248,6 +312,8 @@ class _ReviewExchange:
             raise ValueError("No matching native witness call")
         self.read_attempted = True
         self.before_request()
+        if self.closed:
+            raise ValueError("Review is closed")
         answer = self.read(self.call.page)
         scope = answer["范围"]
         if (answer["列页"] != self.call.page or self.binding is None
@@ -261,12 +327,96 @@ class _ReviewExchange:
         data = self.witness.encode()
         if len(data) > 64 * 1024:
             raise ValueError("Witness page exceeds its output allowance")
+        self.fit()
         self.tool_receipt = {"tool": self.call.name, "page": self.call.page,
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "headers": len(columns),
                              "data_cells": sum(cell is not None for row in rows.values() for cell in row.values()),
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
         return data
+
+    def _run_shape_failure(self):
+        self.tool_failure = "result_shape"
+        self._refuse("tool_failed", "Review tool answered outside its shape")
+
+    def _run(self, tool):
+        """Run the lent tool for the open call, once. Its failure ends the review: nothing is made up."""
+        if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
+            raise ValueError("No matching native tool call")
+        self.read_attempted = True
+        self.before_request()
+        if self.closed:
+            raise ValueError("Review is closed")
+        started = monotonic()
+        try:
+            outcome = tool.run(dict(self.call.target))
+        except Exception as error:  # A domain tool's own failure, of any kind, is this review's tool failure.
+            # The domain's fixed failure code, when it gives one; never its message.
+            code = getattr(error, "code", None)
+            self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
+            self._refuse("tool_failed", "Review tool failed")
+        seconds = round(monotonic() - started, 3)
+        if type(outcome) not in (tuple, list) or len(outcome) != 2:
+            self._run_shape_failure()
+        text, summary = outcome
+        try:
+            # A JSON object of string keys at every level, without NaN or infinities; tuples read as
+            # lists. The receipt keeps this normalized copy.
+            if type(summary) is not dict or not _string_keys(summary):
+                self._run_shape_failure()
+            summary_text = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            kept = json.loads(summary_text)
+            data = text.encode() if type(text) is str else None
+            summary_text.encode()
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            self._run_shape_failure()
+        if type(text) is not str or not text or len(summary_text.encode()) > 1024:
+            self._run_shape_failure()
+        if len(data) > 64 * 1024:
+            self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
+        self.witness = text
+        self.fit()
+        self.tool_receipt = {"tool": tool.name, "target": dict(self.call.target),
+                             "call_id_sha256": _digest(self.call.call_id.encode()),
+                             "result_sha256": _digest(data), "result_chars": len(text),
+                             "summary": kept, "seconds": seconds,
+                             # Its place among all the review's calls, page reads included.
+                             "sequence": len(self.rounds) + 1}
+        return text
+
+    def fit(self):
+        """Refuse a prompt or a page the review cannot carry, before the host or the model meets it.
+
+        A host that declares a context window gives two limits. Its model client
+        estimates the conversation from character counts (the prompt, the tool
+        definition, every call and every page) and lowers the answer allowance
+        once that estimate nears the window; the gate would refuse the lowered
+        request, so the text is refused here under its own stage. The model's
+        real token count is measured by the model server itself, against the
+        model's own context.
+        """
+        window = getattr(self.provider.host, "context_window", None)
+        if window is None:
+            return
+        stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
+        texts = [self.prompt]
+        rounds = [done[:2] for done in self.rounds] + ([] if self.call is None else [(self.call, self.witness)])
+        for call, result in rounds:
+            texts += [call.name + models._json(call.arguments), result]
+        offered = []
+        if self.pages or self.tools:
+            name = self.tool or wire.MCP_TOOL
+            offered = [models._json([item["function"] for item in
+                                     wire.offered_tools(wire.CHAT, self.pages, self.tools, name=name)])]
+        estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in (*texts, *offered))
+        if estimate > window - models._PREDICT - _CLIENT_RESERVE:
+            self._refuse(stage, "Review text exceeds the conversation allowance of its host")
+        # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
+        counted = texts + offered if self.tools else texts
+        tokens = self.provider._request(models._RECHECK, "/tokenize", {
+            "content": "\n".join(counted), "add_special": False, "parse_special": False}).get("tokens")
+        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
+            self._refuse(stage, "Review text exceeds the model's context")
 
     def receipt(self, result):
         self.before_request()
@@ -290,14 +440,23 @@ class _ReviewExchange:
                  "native_response_sha256": self.requests[-1]["response_sha256"], "native_turns": self.requests,
                  "native_and_host_proposal_identical": True, "tool_count": len(receipts),
                  "tool_budget": self.tool_budget, "firsts": self.provider.first_transport}
-        if receipts:
-            proof["witness"] = receipts[0]
-        if len(receipts) > 1:
-            proof["witnesses"] = receipts
+        # Page reads keep their own fields; the lent tools' calls are listed apart, in call order.
+        reads = [item for item in receipts if "target" not in item]
+        if reads:
+            proof["witness"] = reads[0]
+        if len(reads) > 1:
+            proof["witnesses"] = reads
+        if self.tools:
+            proof["tools_lent"] = [tool.name for tool in self.tools]
+            proof["tool_calls"] = [item for item in receipts if "target" in item]
         if self.mcp_methods:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
             proof["mcp_versions"] = self.mcp_versions
+        # What isolated this run travels with its result; a host shared by two
+        # reviews may already hold the next run's facts.
+        if isolation := getattr(result, "facts", None) or getattr(self.provider.host, "facts", None):
+            proof["isolation"] = dict(isolation)
         return proof
 
 
@@ -313,6 +472,10 @@ class _ReviewExchange:
                       if self.provider.answer_format == "none" else "tools_offered"}
         return {"serialization": wire.SERIALIZATION, "fixed_fields": deepcopy(wire.FIXED_FIELDS),
                 "answer_format": answer}
+
+
+def _unbound():
+    pass
 
 
 class OfficialReviewProvider(models._LoopbackProvider):
@@ -331,6 +494,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.first_transport = {}
         self.official_review_receipt = None
         self.last_review_stage = None
+        # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
+        self.last_tool_failure = None
+        self._forwarding = None
 
     def _request(self, tag, route, payload):
         result = super()._request(tag, route, payload)
@@ -345,26 +511,43 @@ class OfficialReviewProvider(models._LoopbackProvider):
             self.first_transport[tag] = proof
         return result
 
-    def _completion(self, material, schema, *, before_request):
-        return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
-                            answer_schema=schema)
+    def _completion(self, material, schema, *, on_generation=None, before_request=None):
+        answer = self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
+                              answer_schema=schema)
+        # Reached only at terminal_matched: the stream named the recheck model and
+        # the host returned exactly the text that model generated.
+        if on_generation is not None:
+            on_generation()
+        return answer
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
-        """`tool_budget` is the calling domain's grant of source reads for this one review,
-        by default the number of registered pages plus one.
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                            tools=()):
+        """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
+        review, by default the number of registered pages and lent tools plus one.
 
-        `answer_schema`, when the domain has one, constrains the answer of a review that offers no tool.
+        `answer_schema`, when the domain has one, constrains the answer of a review that offers no
+        tool, and the turn after a review with lent `tools` used its whole budget.
+        `tools` are `official_review_wire.ReviewTool`s (or objects with the same four attributes):
+        read-only evidence tools of the domain, each with an input schema closed for this question,
+        run in this process (never in the review container). Without them the review is the same
+        as before, byte for byte.
         """
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema)
+                            answer_schema=answer_schema, tools=tools)
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=()):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
+        self.last_tool_failure = None
+        if fresh is None:
+            # Only a review that binds no changeable source has nothing to check again.
+            if offers or read is not None or binding is not None or tools:
+                raise ValueError("A review of a bound source needs its freshness check")
+            fresh = _unbound
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
-                                     answer_schema=answer_schema)
+                                     answer_schema=answer_schema, tools=tools)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
@@ -419,15 +602,50 @@ class OfficialReviewProvider(models._LoopbackProvider):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
+            ended = None
             try:
+                # Nothing of the prompt reaches the model server before the host can
+                # run and the source is still current.
+                if (available := getattr(self.host, "available", None)) is not None and (reason := available()):
+                    ended = reason
+                    raise models.ProviderError("official review unavailable")
+                fresh()
+                try:
+                    session.fit()
+                except ValueError:
+                    raise models.ProviderError("official review unavailable") from None
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
-                                       client_key=secret, page_choices=session.pages, before_request=fresh)
+                                       client_key=secret, page_choices=session.pages, before_request=fresh,
+                                       deadline=self.deadline)
+            except models.ProviderError as exc:
+                # The host names why a review did not run to its end, unless the gate
+                # already recorded the first failure.
+                if session.terminal_failure is None and ended is None:
+                    ended = getattr(exc, "stage", None)
+                raise
             finally:
+                # The host is gone: nothing more is read, and a model turn still in flight has no reader.
+                session.closed = True
+                if (abandoned := self._forwarding) is not None:
+                    models._shutdown(abandoned)
                 server.shutdown()
                 thread.join()
-                with guard:
-                    if session.terminal_failure is not None:
+                # A handler forwarding that abandoned turn holds the guard until the turn's own
+                # deadline: on Windows a shutdown does not wake its receive. The session is
+                # closed, so the review's stage is set without waiting for that handler.
+                held = guard.acquire(timeout=1) if abandoned is not None else guard.acquire()
+                try:
+                    if ended is not None:
+                        self.last_review_stage = ended
+                    elif session.terminal_failure is not None:
                         self.last_review_stage = session.terminal_failure
+                    self.last_tool_failure = session.tool_failure
+                finally:
+                    if held:
+                        guard.release()
+        if not held:
+            # The host ended while a model turn was still on its way: the review is unfinished.
+            raise models.ProviderError("official review unavailable")
         with guard:
             try:
                 self.official_review_receipt = session.receipt(result)
@@ -435,6 +653,10 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 self.last_review_stage = exc.stage
                 raise models.ProviderError("official review unavailable") from None
             except (UnicodeError, ValueError, RecursionError):
+                # The Harness may end on its own once its model turn ran out of time,
+                # just before the host would have ended it: the review was interrupted.
+                if session.terminal_failure is None and monotonic() >= self.deadline:
+                    self.last_review_stage = "review_interrupted"
                 raise models.ProviderError("official review unavailable") from None
         self.last_review_stage = "terminal_matched"
         return session.answer
@@ -449,6 +671,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
+            self._forwarding = forwarding = conn.sock
             timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
             timer.daemon = True
             timer.start()
@@ -463,4 +686,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             finally:
                 timer.cancel()
         finally:
+            # Only this turn's socket: a later review may already have its own.
+            if self._forwarding is locals().get("forwarding"):
+                self._forwarding = None
             conn.close()

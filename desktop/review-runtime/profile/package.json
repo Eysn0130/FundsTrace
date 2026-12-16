@@ -1,0 +1,10 @@
+{
+  "name": "dsh-profile-fundstrace-review",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": []
+    }
+  }
+}

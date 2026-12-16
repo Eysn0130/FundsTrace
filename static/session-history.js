@@ -22,7 +22,7 @@ export async function historyRequest(action,signal){
     if(!r.ok)throw Error('会话历史不可用');
     result=await r.json();
   }
-  if(['link','unlink','archive','restoreArchived','remove','removeArchived'].includes(action.op)){
+  if(['link','unlink','archive','restoreArchived','remove','removeArchived','removeLive'].includes(action.op)){
     bindingChanged(action.caseId);bindingEvents?.postMessage(action.caseId);
   }
   return result;

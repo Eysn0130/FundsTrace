@@ -58,3 +58,26 @@ test('business preload forwards only fixed readiness states and no event data', 
   notify({ detail: 'ready' }); notify({ detail: 'failed' });
   assert.deepEqual(calls, [['funds-trace:workbench', 'ready'], ['funds-trace:workbench', 'failed']]);
 });
+
+test('business preload publishes its fixed shell offset and updates page zoom on resize', () => {
+  const listeners = new Map(), css = new Map();
+  let zoom = 1;
+  const root = { dataset: {}, style: { setProperty: (name, value) => css.set(name, value) } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../preload.cjs'), 'utf8'), {
+    process: { argv: ['--funds-trace-content-offset=44'], isMainFrame: true },
+    document: { documentElement: root },
+    window: { addEventListener: (name, callback) => listeners.set(name, callback) },
+    require: name => {
+      assert.equal(name, 'electron');
+      return { contextBridge: { exposeInMainWorld() {} }, ipcRenderer: { on() {} },
+        webFrame: { getZoomFactor: () => zoom } };
+    },
+  });
+  listeners.get('DOMContentLoaded')();
+  assert.equal(css.get('--funds-window-content-offset'), '44px');
+  assert.equal(css.get('--funds-window-page-zoom'), '1');
+  zoom = 1.44;
+  listeners.get('resize')();
+  assert.equal(css.get('--funds-window-content-offset'), '44px');
+  assert.equal(css.get('--funds-window-page-zoom'), '1.44');
+});

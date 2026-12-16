@@ -1,12 +1,14 @@
 # Agent 面板的 Harness 组成
 
-适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 的 `web` profile。维护者 2026-12-10 决定：前台 Agent 面板按上游 DeepSeek Harness 原样运行，不另加我们自己的禁用、确认或隐形拦截。受管启动用运行包自带的 YAML 解析器读 `--dump-default-config`，校验官方组成的 SHA-256（证明运行包没被替换），再生成下面这层很薄的覆盖。
+适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 的 `web` profile。前台 Agent 面板沿用上游 DeepSeek Harness，下表记录嵌入适配和维护者确认的差异。受管启动用运行包自带的 YAML 解析器读 `--dump-default-config`，校验官方组成的 SHA-256，再生成宿主配置覆盖。
 
 ## 与上游的差别（只有这些）
 
 | 项 | 做法 | 原因 |
 | --- | --- | --- |
 | 上游自带侧栏 `ui-sidebar` | 关，由 FundsTrace 的面板（embed）替代 | 嵌入集成 |
+| 会话轨迹 `ui-trajectory` | 关闭官方插件；工具调用和模型重试的「查看」入口随视图注销，历史轨迹视图偏好回落到聊天 | 在原会话展开过程和阅读输出（维护者 2026-12-11） |
+| 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，可展开行悬停或键盘聚焦时，左侧动作图形原位换成下箭头，展开后显示上箭头。仅最外层分组保留一条细竖线，组内明细与工作行左边缘对齐。原控件继续处理键盘、点击和内容 | 标题位置固定，轻染当前主题色 |
 | `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
 | 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
 | 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |
@@ -14,12 +16,15 @@
 | 自动审查 `dsh-experimental-auto-review` | 用它自带的补丁开启 | 用户要求权限菜单四项与上游一致 |
 | 新会话默认权限 | 设置档首次启动时写为完全权限（seed v2），之后以用户选择为准 | 用户要求 |
 | 「工作区内修改」 | 显示为「案件内修改」，功能不变 | 用户要求（案件即项目） |
+| 白板插件 `fundstrace-canvas`（`client/canvas`） | 多插一个客户端插件：经上游公开的 `documentPreviews.register` 和 `sidebar.right.tab.document` 槽位，让 `.canvas`（JSON Canvas）在上游文档标签里以白板打开；React 取上游模块表 | 用户要求 0.2.1 带白板；上游没有这个文件类型 |
+| 网关多两条路由 `outputs/save`、`outputs/read`（及 `outputs/create`） | 只对案件目录里已有的 `.canvas` 整份替换或读取，保存带基线哈希，别处改过就不覆盖；新建只建带编号的空白板 | 白板的保存；不是上游接口 |
+| 工具角色的 Host（`role:'tools'`） | 每个窗口一个，承载「···」里的浏览器、终端；工作区不属于任何案件，换案件不关；只复制设置，不复制凭据和 agents；Host 停止后其 home 与关闭的案件一样清理 | 用户要求浏览器、终端不受案件限制 |
 
 其余能力全部按上游默认，包括 Agent 命令行、上网、插件与插件市场、创造模式、账号登录、远程连接、MCP、子智能体选模型、Office（LibreOffice 随运行包）、文件访问和联网。
 
 ## 各案件怎样拿到用户设置
 
-设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。
+设置页连到一个设置角色的 Host（多插 `settings-host` 桥）。它的 profile（`dsh/profiles/web`：上游的用户层，含插件、模型提供商、权限等全部设置）就是用户设置；每个案件 Host 启动时整份复制过去（连同旁边保存的凭据 `.credentials.yaml`、`.env` 和用户的 agents 目录；取不到设置就不启动），所以设置改动对之后打开的案件对话生效。默认模型：用户没在设置里选过时用本机模型，选过就用用户的。会话和工作区仍按案件分开（每个案件独立的 `DSH_HOME`）。例外是工具角色：浏览器和终端挂在窗口自己的工具 Host 上，不属于任何案件，看不到案件的会话。
 
 ## 保留的底线
 
@@ -27,11 +32,14 @@
 2. 后台 2+1 复核用的 Harness（`app/services/official_review_host.py`）照旧本机隔离、只放本机模型端口，与本目录无关。
 3. Main 的引导令牌和 `x-ft-*` 请求头只发往 FundsTrace 自己的服务：不进 Host 的环境变量和参数，不随外部请求，网页也不能借应用源（含 ws:、localhost 写法）发请求、开窗或导航应用窗口（`desktop/host-policy.cjs`）。这条防的是网页和外发请求；前台 Agent 与用户同权限、无沙箱，本机文件和进程本来就在它的能力范围内。
 4. 案件之间互相隔离：会话、工作区、数据接口按案件分开；完全权限下的文件访问不另加路径拦截，与上游一致。
-5. 全产品一个 Harness 版本：目前只在 Agent 工作台模式内成立（设置 Host 与案件 Host 共用 0.2.3-alpha.4 运行包，回执 `runtime/reviewed.json`）；安装版的设置运行时仍是 0.2.2-rc.5（`managed-runtime.mjs`），在打包统一（第⑦步）时收敛；后台 2+1 用 `official_review_host.py` 里另行固定的版本。
+5. 全产品一个 Harness 版本：Agent 面板的设置 Host、案件 Host 和工具 Host，在开发版和安装版里都用同一个 0.2.3-alpha.4 运行包（回执见 `runtime/reviewed.json`，安装版放在 `resources/harness-runtime`），rc.5 已移除。后台 2+1 仍用 `official_review_host.py` 里另行固定的版本，由 Windows 运行环境线收敛到同一份运行包。
 
 ## 读回与检查
 
+升级前台 Harness 时，在隔离的候选运行树上运行 `node desktop/harness/tests/icons.mjs` 和 `node desktop/harness/tests/workbench.mjs`（环境见 icons.mjs 文件头）。对照新增或变更的过程摘要、组合调用、触发来源、工具专用行和原生控件，先从普通入口核实其行为，再在 work-icons.js 补充语义映射、图形和相应回归。多个动作用同一上游图形时优先按活动或工具名区分。新工作行未识别时先显示循迹线通用工具图形。工作明细中的代码工具栏使用同笔画的复制、换行、取消换行三枚补充图形，已复制和命令成功共用 D 稿对勾。核对深浅色、悬停、键盘展开、重开以及独立资源阻断后的显示，完成后再更新 [桌面回归中的锁文件摘要](../../tests/agent-work-icons.test.cjs)。宿主保留图形源。打包检查会核对[运行树中的工作行与图形清单](../runtime/verify-work-icons.mjs)，并将组装后的 SVG 模块、会话入口和网关逐个与本版源码比对。缺件、旧文件或未核对的清单变化会让检查失败。
+
 - 读回（`readback.mjs`，Host 启动后执行）：上报服务和上游侧栏未挂载；聊天、设置、工作区和浏览器标签都在；本机模型提供商在；权限菜单四项、默认候选三项。
+- 升级复核轨迹时，保持官方运行树、锁文件和通知完整。检查 `sessionToolResults` 服务和 `ui-trajectory` 客户端均未挂载；用合成命令走查工具输出仍可展开、旧轨迹偏好重开后仍能在聊天继续。开发者工具的其他选项保留。
 - 离线组成检查：`node desktop/harness/policy/check.mjs <stage>`（沿用旧名，检查的是组成，不再是断网）。
 - 回归：`desktop/harness/tests/settings.mjs`（默认值、重启保留、案件读回默认权限、令牌不在进程里）、`workbench.mjs`（完全权限真能写到案件外、令牌不在任何进程的参数与环境里）、`browser.mjs`（上游浏览流程、网页碰不到应用、请求头不外流、外链走系统浏览器）、`tests/test_official_review_isolation.py`（后台 2+1 断网）。
 

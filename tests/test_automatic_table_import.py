@@ -139,7 +139,9 @@ def test_document_number_columns_cannot_map_to_account_or_card_in_public_import(
     content = ("交易时间,本端账号,本端卡号,证件号,证件号,本端身份证件号码,证件编号,对方账号,交易金额,收付标志,交易币种\n"
                "2026-01-01 10:00:00,000SYN-A,SYN-CARD,SYN-ID1,SYN-ID2,SYN-ID3,SYN-ID4,SYN-B,100.00,出,CNY\n").encode()
     view = preview(client, cid, content)
-    assert view["table_summary"]["accepted"] == 0
+    # 本端账号 is an own account since the same-class identity reading (I1,
+    # ruling of 2026-12-10); before it the row had no own column.
+    assert view["table_summary"]["accepted"] == 1
     column = "证件号 [列4]"
     assert column in view["columns"]
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
@@ -516,7 +518,9 @@ def test_manual_mapping_provenance_is_preserved_through_public_commit(client, ma
     content = ("交易时间,本端账号,开户名称,对方账号,交易金额,收付标志,交易币种\n"
                "2026-01-01 10:00:00,000SYN-A,合成户名,SYN-B,100.00,出,CNY\n").encode()
     view = preview(client, cid, content)
-    assert view["table_summary"]["accepted"] == 0
+    # 本端账号 is read as the own account (I1); the manual choice below still
+    # records its own provenance.
+    assert view["table_summary"]["accepted"] == 1
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     mapping = {**view["mapping"], "self_account": "本端账号", "self_name": "开户名称"}
     recheck = client.post(path + "/preview", json={"mode": "B", "mapping": mapping})
@@ -527,7 +531,9 @@ def test_manual_mapping_provenance_is_preserved_through_public_commit(client, ma
     def basis(summary):
         return {(entry["field"], entry["column"]): entry["basis"] for entry in summary["mapping_evidence"]}
 
-    expected = {("self_account", "本端账号"): "manual_override",
+    # A manual choice equal to the automatic one keeps the automatic basis;
+    # 本端账号 is now chosen automatically (I1).
+    expected = {("self_account", "本端账号"): "same_class_identity",
                 ("self_name", "开户名称"): "manual_override",
                 ("counter_account", "对方账号"): "exact_header_alias",
                 ("amount", "交易金额"): "exact_header_alias"}
@@ -609,10 +615,10 @@ def test_adding_nested_container_cannot_downgrade_old_feedback_reversal_policy(c
     assert any(item["member_path"] == "extra.zip/unknown.csv" and item["disposition"] == "unresolved" for item in records)
 
 
-def test_a_table_in_an_envelope_folds_identical_rows_as_the_table_alone_does(client, make_case):
-    """A member of an archive is a file (same-side review of 4720ea7, item 3; formerly an envelope kept
-    each physical row as its own source event): two rows equal cell for cell are one payment in either
-    carrier."""
+def test_a_table_in_an_envelope_counts_identical_rows_as_the_table_alone_does(client, make_case):
+    """A member of an archive is a file (same-side review of 4720ea7, item 3): its rows read as the table's
+    alone. Ruling D3 (2026-12-04): two rows equal cell for cell, without an issuer number or a balance,
+    are two payments, no dot, in either carrier (formerly one payment in either carrier)."""
     content = (b"date,payer_account,payee_account,amount\n"
                b"2026-01-01,SYN-A,SYN-B,1.00\n2026-01-01,SYN-A,SYN-B,1.00\n")
     leaf = io.BytesIO()
@@ -623,19 +629,20 @@ def test_a_table_in_an_envelope_folds_identical_rows_as_the_table_alone_does(cli
         package.writestr("nested.zip", leaf.getvalue())
     cid = make_case("Synthetic physical bank events")
     first = complete(client, cid, preview(client, cid, envelope.getvalue(), "synthetic.zip"))
-    assert first["stage"] == "done" and (first["result"]["ok"], first["result"]["rows_dup"]) == (1, 1)
+    assert first["stage"] == "done" and (first["result"]["ok"], first["result"]["rows_dup"]) == (2, 0)
     repeated = complete(client, cid, preview(client, cid, envelope.getvalue(), "renamed.zip"))
     assert repeated["result"]["ok"] == 0 and repeated["result"]["rows_dup"] == 2
     normal = make_case("Synthetic original table dedup")
     ordinary = complete(client, normal, preview(client, normal, content))
-    assert ordinary["result"]["ok"] == 1 and ordinary["result"]["rows_dup"] == 1
+    assert ordinary["result"]["ok"] == 2 and ordinary["result"]["rows_dup"] == 0
 
 
 @pytest.mark.parametrize("prior", ["ordinary", "envelope", "other_csv"])
 def test_same_physical_csv_in_envelope_reads_as_the_table_without_double_counting(client, make_case, prior):
-    """A member of an archive is a file (same-side review of 4720ea7, item 3; formerly the envelope
-    promoted a folded physical row to a flow of its own): the table's two equal rows are one payment
-    whichever carrier came first."""
+    """A member of an archive is a file (same-side review of 4720ea7, item 3): the table's two equal rows
+    read alike whichever carrier came first. Ruling D3 (2026-12-04): without an issuer number or a
+    balance they are two payments, each physical row replayed onto its own flow by the other carrier
+    (formerly one payment); a third export of the same rows aligns with them as a multiset."""
     content = (b"date,payer_account,payee_account,amount\n"
                b"2026-01-01,SYN-A,SYN-B,1.00\n2026-01-01,SYN-A,SYN-B,1.00\n")
     nested = io.BytesIO()
@@ -648,24 +655,24 @@ def test_same_physical_csv_in_envelope_reads_as_the_table_without_double_countin
     cid = make_case("Synthetic physical-source promotion")
     if prior == "other_csv":
         other = content.replace(b",amount\n", b",amount(yuan)\n")
-        assert complete(client, cid, preview(client, cid, other))["result"]["ok"] == 1
+        assert complete(client, cid, preview(client, cid, other))["result"]["ok"] == 2
     if prior != "envelope":
         ordinary = complete(client, cid, preview(client, cid, content))
-        assert ordinary["result"]["ok"] == (0 if prior == "other_csv" else 1)
-        assert ordinary["result"]["rows_dup"] == (2 if prior == "other_csv" else 1)
+        assert ordinary["result"]["ok"] == (0 if prior == "other_csv" else 2)
+        assert ordinary["result"]["rows_dup"] == (2 if prior == "other_csv" else 0)
     view = preview(client, cid, envelope.getvalue(), "synthetic.zip")
     result = complete(client, cid, view)
     assert result["stage"] == "done"
-    assert result["result"]["ok"] == (1 if prior == "envelope" else 0)
+    assert result["result"]["ok"] == (2 if prior == "envelope" else 0)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     physical = [row for row in records if row["member_path"] == "table.csv"]
-    assert len(physical) == 2 and len({row["flow_id"] for row in physical}) == 1
+    assert len(physical) == 2 and len({row["flow_id"] for row in physical}) == 2
     for data, name in ((content, "synthetic.csv"), (envelope.getvalue(), "repeated.zip")):
         repeated = complete(client, cid, preview(client, cid, data, name))
         assert repeated["stage"] == "done" and repeated["result"]["ok"] == 0
         assert repeated["result"]["rows_dup"] == 2
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert len(flows) == 1 and sum(Decimal(row["amount"]) for row in flows) == Decimal("1.00")
+    assert len(flows) == 2 and sum(Decimal(row["amount"]) for row in flows) == Decimal("2.00")
 
 
 @pytest.mark.parametrize("archive_profile", ["funds-trace-table-archive-v3", "funds-trace-table-archive-v4", "funds-trace-table-archive-v15", "funds-trace-table-archive-v18"],

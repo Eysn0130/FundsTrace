@@ -1,6 +1,7 @@
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { RereadStatus } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
@@ -47,6 +48,13 @@ export interface FundsCaseClientV1 {
   importReportAccounts?(sourceId: string, query: FundsReportAccountQueryV1, signal?: AbortSignal): Promise<ImportReportAccountOptions>;
   sources(flowId: string, page?: number, signal?: AbortSignal): Promise<FlowSourceList>;
   cleanup(dryRun: boolean, signal?: AbortSignal): Promise<CleanupResult>;
+  /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
+  reread?(signal?: AbortSignal): Promise<RereadStatus>;
+  revertReread?(signal?: AbortSignal): Promise<RereadStatus>;
+  /** ``forceLarge``: re-read a case too large for one package member now (its package cannot be exported until then). */
+  applyReread?(signal?: AbortSignal, options?: { forceLarge?: boolean }): Promise<RereadStatus>;
+  /** A preview of an original the re-read left for review; confirming it replaces its old registration. */
+  reviewRereadSource?(sourceId: string, signal?: AbortSignal): Promise<ImportPreview>;
 }
 
 export interface FundsHostActionsV1 {

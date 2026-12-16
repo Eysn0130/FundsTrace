@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { syntheticProvider, localProvider } from './policy.mjs';
 
-// Kept off on 2026-12-10: nothing goes to third parties without the user acting.
-const keptOffServices = ['productTelemetry', 'productAnalytics'];
-const keptOffClients = ['product-analytics', 'ui-sidebar'].map(name => '@deepseek-ai/dsh-client-' + name);
+// The inspector's live tool-result service and its client view belong to the same optional plugin.
+const keptOffServices = ['productTelemetry', 'productAnalytics', 'sessionToolResults'];
+const keptOffClients = ['product-analytics', 'ui-sidebar', 'ui-trajectory'].map(name => '@deepseek-ai/dsh-client-' + name);
 
 /** Call after appReady, outside plugin activation. Inspects live host state without creating sessions or making requests. */
 export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) {
@@ -13,7 +13,7 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
     return value;
   };
   const observedServices = Object.fromEntries(keptOffServices.map(name => [name, Boolean(ctx.get(name))]));
-  assert.deepEqual(Object.keys(observedServices).filter(name => observedServices[name]), [], 'A kept-off reporting service is mounted');
+  assert.deepEqual(Object.keys(observedServices).filter(name => observedServices[name]), [], 'A kept-off Harness service is mounted');
   const graph = required('clientModules').graph().entries.map(row => row.id);
   // Upstream's panels, the built-in browser tab included.
   for (const id of ['ui-chat', 'ui-settings', 'ui-workspace', 'ui-sidebar-browser']) {

@@ -3,6 +3,8 @@ name: Pull request checks
 on:
   pull_request:
     branches: [main, codex/decision-evidence-integration-20261121]
+    # labeled: adding full-ci reruns with the full Python regressions.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -19,6 +21,7 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       react: ${{ steps.plan.outputs.react }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      full: ${{ steps.plan.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -39,18 +42,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA"
+          # Integration trains (train/...) and PRs labelled full-ci run every Python shard.
+          FULL: ${{ startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA" --full "$FULL"
 
   python:
     needs: plan
-    if: needs.plan.outputs.python == 'true'
+    if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
@@ -64,6 +69,12 @@ jobs:
       shard_10: ${{ steps.complete.outputs.shard_10 }}
       shard_11: ${{ steps.complete.outputs.shard_11 }}
       shard_12: ${{ steps.complete.outputs.shard_12 }}
+      shard_13: ${{ steps.complete.outputs.shard_13 }}
+      shard_14: ${{ steps.complete.outputs.shard_14 }}
+      shard_15: ${{ steps.complete.outputs.shard_15 }}
+      shard_16: ${{ steps.complete.outputs.shard_16 }}
+      shard_17: ${{ steps.complete.outputs.shard_17 }}
+      shard_18: ${{ steps.complete.outputs.shard_18 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

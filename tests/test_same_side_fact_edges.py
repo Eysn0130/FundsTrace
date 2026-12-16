@@ -296,10 +296,13 @@ def test_a_verdict_on_a_table_applies_to_the_same_bytes_in_another_container(cli
 
 
 # Review of e1ad329, follow-up C blocker: one ZIP holds byte-identical SYN-A.csv and SYN-B.csv, each with
-# two rows that differ only in their ordinals 1 and 2: four payments of 100 in one group of six pairs. A
-# verdict names the rows it was given on; their byte copies in the other member are other rows, never the
-# same ones, so an answer applies to the rows named and is refused when it cannot apply.
-def _copies(client, make_case, label):
+# two rows that differ only in their ordinals 1 and 2. Before ruling D3 these were four payments of 100 in
+# one group of six pairs, and a verdict had to name its rows, never their byte copies in the other member.
+# Merged into ft-cx1 (ruling D3 and the Codex recheck of 99d0198, item 3): one number of the record's own
+# makes each member's two rows one payment, and a member byte-identical to another member of the upload is
+# that original uploaded again, replaying its physical rows. So the ZIP is one payment, no pending group:
+# no verdict can be asked of the copies, and the blocker's state cannot form.
+def test_byte_copies_of_one_archive_are_one_payment_and_ask_no_verdict(client, make_case):
     from test_identity_dedup_p0 import _import
     from test_same_side_pending import _listed, _state
     blob = _listed([("SYN-P1", "1"), ("SYN-P1", "2")])
@@ -307,39 +310,55 @@ def _copies(client, make_case, label):
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr("SYN-A.csv", blob)
         archive.writestr("SYN-B.csv", blob)
-    cid = make_case(f"Synthetic byte copies {label}")
+    cid = make_case("Synthetic byte copies")
     _import(client, cid, "both.zip", out.getvalue())
     count, total, rows, pending = _state(client, cid)
-    assert (count, total, [len(group) for group in pending]) == (4, "400.00", [6])
-    named = {f"{member[0].split('/')[-1][4]}{member[1]}": flow for flow, member in
-             ((flow, rows_[0]) for flow, rows_ in _row_names(client, cid).items())}
-    return cid, named
+    assert (count, total, pending) == (1, "100.00", [])
+    # The one flow states all four original rows (two physical rows of each member).
+    assert [len(names) for names in rows] == [4]
 
 
-def _row_names(client, cid):
-    from test_identity_dedup_p0 import _flows, _sources
-    from test_same_side_pending import _named
-    return {str(item["id"]): sorted(_named(source) for source in _sources(client, cid, item["id"])) for item in _flows(client, cid)}
+# Review of ad0732e, M2: the e1ad329 blocker's coverage under ruling D3. One ZIP holds byte-identical
+# SYN-A.csv and SYN-B.csv, each with two rows of one payment's facts numbered SYN-1-23 and SYN123 (which
+# may be one number): two payments of 100 and one pending pair, the members being copies of one original.
+# An answer names the rows it was given on; the copies' rows are those rows again, so a second answer on
+# them is the same pair: refused, and the first stands, before and after a package round trip.
+def _copies_of_two_numbers(client, make_case, label):
+    from test_identity_dedup_p0 import _import
+    from test_same_side_pending import _numbered, _state
+    blob = _numbered(("SYN-1-23", "SYN123"))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("SYN-A.csv", blob)
+        archive.writestr("SYN-B.csv", blob)
+    cid = make_case(f"Synthetic byte copies of two numbers {label}")
+    _import(client, cid, "both.zip", out.getvalue())
+    count, total, _, pending = _state(client, cid)
+    assert (count, total, [len(group) for group in pending]) == (2, "200.00", [1])
+    return cid
 
 
-def _answer(client, cid, left, right, verdict):
-    from test_same_side_pending import _group
+def _answer_rows(client, cid, member, verdict):
+    from test_same_side_pending import _flow_of, _group
+    left, right = (_flow_of(client, cid, (f"both.zip/{member}", row)) for row in (2, 3))
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     return client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
         "group_key": _group(client, cid, left)["group_key"], "verdict": verdict,
         "analysis_revision": graph["analysis_revision"], "member_ids": [left, right]})
 
 
-@pytest.mark.parametrize("answers,expected", [
-    ([("A2", "A3", "separate"), ("A2", "B2", "same"), ("A3", "B3", "same")], ([200, 200, 200], "200.00")),
-    ([("A2", "B2", "same")], ([200], "300.00")),
-    ([("A2", "B2", "separate"), ("A2", "A3", "same")], ([200, 200], "300.00")),
-    ([("A2", "B2", "separate"), ("A2", "B2", "separate")], ([200, 409], "400.00")),
-], ids=["two-pairs", "one-pair", "separate-then-same", "twice"])
-def test_a_verdict_names_its_rows_not_their_byte_copies(client, make_case, answers, expected):
-    """On e1ad329 a verdict also matched the byte copies of its rows: (a) stayed 400, (b) 400, (c) merged
-    the rows told apart into 100, (d) accepted the same answer twice."""
+@pytest.mark.parametrize("first,second,code,total", [
+    ("separate", "same", "same_side_conflict", "200.00"),
+    ("same", "same", "same_side_pair_already_judged", "100.00"),
+    ("separate", "separate", "same_side_pair_already_judged", "200.00"),
+], ids=["a-apart-then-b-one", "a-one-then-b-one", "a-apart-then-b-apart"])
+def test_an_answer_on_byte_copies_is_the_answer_on_their_rows(client, make_case, first, second, code, total):
+    from test_mirror_pending_groups import export_import
     from test_same_side_pending import _state
-    cid, named = _copies(client, make_case, "-".join(verdict for *_, verdict in answers))
-    statuses = [_answer(client, cid, named[left], named[right], verdict).status_code for left, right, verdict in answers]
-    assert (statuses, _state(client, cid)[1]) == expected
+    cid = _copies_of_two_numbers(client, make_case, f"{first}-{second}")
+    assert _answer_rows(client, cid, "SYN-A.csv", first).status_code == 200
+    refused = _answer_rows(client, cid, "SYN-B.csv", second)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, code), refused.text
+    assert _state(client, cid)[1] == total
+    _, restored = export_import(client, cid)
+    assert _state(client, restored)[1] == total

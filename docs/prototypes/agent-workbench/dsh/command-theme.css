@@ -23,3 +23,16 @@
  --dsw-alias-label-primary:var(--text-primary);--dsw-alias-menu-icon:var(--accent-link);
  --dsw-alias-label-tertiary:var(--text-subtle);color:var(--text-primary)
 }
+
+html[data-ft-theme=light] #commandOverlay {
+  --dsw-menu-surface-fill:var(--surface-raised);
+  --dsw-specific-menu:var(--surface-raised);
+  --dsw-alias-label-primary:var(--text-primary);
+  --dsw-alias-label-tertiary:var(--muted);
+  --dsw-alias-menu-icon:var(--text-primary);
+  --dsw-alias-scrollbar-bg-l2:var(--border);
+  --dsw-alias-scrollbar-hover-l2:var(--border-strong);
+  --dsw-alias-border-l1:var(--border);
+  --dsw-alias-bg-skeleton:var(--surface-control-hover);
+  --dsw-elevation-prominent:var(--menu-shadow);
+}

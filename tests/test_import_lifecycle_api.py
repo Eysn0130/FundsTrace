@@ -123,7 +123,9 @@ def test_public_main_marking_reuses_first_writer_declarations_without_source_rea
         receipt = job['result']
         assert receipt['self_accounts'] == declarations and receipt['self_accounts_count'] == 3
         assert receipt['main_detected'] == [{'account': account, 'name': name} for account, name in selected]
-        assert (receipt['ok'], receipt['rows_dup']) == ((0, 6) if attempt else (6, 0) if occurrence else (5, 1))
+        # Ruling D3 (S1): the repeated row states the same transaction number as the first, so it is
+        # one payment in either writer (an evidence table's records carrying one number are one).
+        assert (receipt['ok'], receipt['rows_dup']) == ((0, 6) if attempt else (5, 1))
     assert writer_receipts == mark_calls == [declarations, declarations]
     assert len(staged_calls) == (2 if occurrence else 0)
     assert database.q_raw('select account,name,source from main_accounts where case_id=? order by account', [cid]) == [
@@ -145,9 +147,13 @@ def test_nonempty_session_discovery_and_paginated_sources_are_case_bound(client,
     assert client.get(f"/api/v1/cases/{other}/imports").json()["items"] == []
     assert preview["stats"]["bad_examples"][0]["source_row"] == 7
     complete(client, cid, preview)
-    fid = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["id"]
+    # Ruling D3 (S1): the two equal rows of one file state no own number, so they are two
+    # payments, each flow with its own source row (formerly one flow with two source links).
+    fids = sorted((item["id"] for item in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]), key=int)
+    assert len(fids) == 2
+    fid = fids[0]
     base = f"/api/v1/cases/{cid}/flows/{fid}/sources"
-    pages = [client.get(base, params={"page": page, "page_size": 1}) for page in (1, 2)]
+    pages = [client.get(f"/api/v1/cases/{cid}/flows/{flow}/sources", params={"page": 1, "page_size": 1}) for flow in fids]
     assert all(response.status_code == 200 for response in pages)
     records = [response.json()["items"][0] for response in pages]
     # Flow links use the journal sequence; member_row remains the physical CSV
@@ -160,18 +166,18 @@ def test_nonempty_session_discovery_and_paginated_sources_are_case_bound(client,
         (1, 1), (2, 2), (3, 4), (4, 5), (5, 6), (6, 7)]
     assert journal["items"][-1]["disposition"] == "unresolved"
     assert journal["items"][-1]["reason_code"] == "invalid_time"
-    assert {record["disposition"] for record in records} == {"imported", "duplicate"}
-    for record in records:
+    assert {record["disposition"] for record in records} == {"imported"}
+    for flow, record in zip(fids, records):
         assert record["sha256"] == hashlib.sha256(CSV).hexdigest()
         assert record["source_available"] and record["row_kind"] == "table_record" and record["sheet"] == ""
         assert record["member_path"] == "table.csv"
         matched = journal["items"][record["source_row"] - 1]
         assert matched["member_path"] == record["member_path"] and matched["source_row"] == record["member_row"]
-        assert matched["flow_id"] == fid and matched["disposition"] == record["disposition"]
+        assert matched["flow_id"] == flow and matched["disposition"] == record["disposition"]
         assert matched["details"] == record["record_details"]
         elapsed = datetime.fromisoformat(record["imported_at"]) - datetime.fromisoformat(item["created_at"])
         assert 0 <= elapsed.total_seconds() < 60
-    assert pages[0].json()["total"] == 2
+    assert [page.json()["total"] for page in pages] == [1, 1]
     assert client.get(base, params={"page_size": 201}).status_code == 422
     assert client.get(f"/api/v1/cases/{other}/flows/{fid}/sources").status_code == 404
     source_url = f"/api/v1/cases/{cid}/sources/{preview['import_id']}/file"
@@ -198,8 +204,13 @@ def test_package_sources_remain_metadata_and_cleanup_respects_retained_evidence(
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     restored_id = restored.json()["case_id"]
-    fid = client.get(f"/api/v1/cases/{restored_id}/flows").json()["items"][0]["id"]
-    origins = client.get(f"/api/v1/cases/{restored_id}/flows/{fid}/sources").json()["items"]
+    # Ruling D3 (S1): the v1 writer reads the two equal rows of one file as two payments, one
+    # source row each; the legacy profile still links both rows to one flow.
+    payments = 1 if legacy_without_journal else 2
+    flows = client.get(f"/api/v1/cases/{restored_id}/flows").json()["items"]
+    assert len(flows) == payments
+    origins = [item for flow in flows
+               for item in client.get(f"/api/v1/cases/{restored_id}/flows/{flow['id']}/sources").json()["items"]]
     assert len(origins) == 2
     assert all(item["origin"] == "package" and not item["source_available"] for item in origins)
     assert all(item["source_id"] != preview["import_id"] for item in origins)
@@ -235,7 +246,7 @@ def test_package_sources_remain_metadata_and_cleanup_respects_retained_evidence(
     receipt = client.get(f"/api/v1/cases/{cid}/imports/{preview['import_id']}").json()
     assert receipt["stage"] == "done" and receipt["result"] == job["result"]
     assert receipt["source_available"] is (not legacy_without_journal)
-    assert client.get(f"/api/v1/cases/{restored_id}/flows").json()["total"] == 1
+    assert client.get(f"/api/v1/cases/{restored_id}/flows").json()["total"] == payments
 
 
 def test_additive_import_schema_preserves_an_existing_synthetic_database(database, make_case, flow_row):

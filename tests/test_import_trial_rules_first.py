@@ -29,8 +29,16 @@ def commit_body(view):
 def test_trial_prepares_explicit_side_alias_and_checks_split_time(client, make_case, monkeypatch, clock_heading, expected_time):
     header = f"交易日期,{clock_heading},本端账号,对方账号,收付标志,交易金额,交易币种,证件号码"
     rows = ["2026-11-07,12:34:56,000SYN-A,000SYN-B,出,20.35,CNY,TEST-ID"]
-    normal = make_case("Normal attached table")
-    old, _, _ = upload(client, normal, header, rows)
+    # 本端账号 is an own account under the same-class identity reading (I1,
+    # ruling of 2026-12-10); the trial rule below is checked under the former
+    # reading, where only the scoped alias reads it.
+    current, _, _ = upload(client, make_case("Identity reading attached table"), header, rows)
+    assert current["table_summary"]["accepted"] == 1
+    from app import identity_complement
+    with monkeypatch.context() as former:
+        former.setattr(identity_complement, "active", lambda: False)
+        normal = make_case("Normal attached table")
+        old, _, _ = upload(client, normal, header, rows)
     assert old["table_summary"]["accepted"] == 0 and not old["layout_applied"]
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)

@@ -104,7 +104,10 @@ test('shell keeps the real business WebContents separate from the local caption 
   assert.equal(HEIGHT, 44);
   assert.notEqual(contents, win.webContents);
   assert.equal(fake.views[0].webContents, contents);
-  assert.deepEqual(fake.views[0].options.webPreferences, shell.preferences);
+  assert.deepEqual(fake.views[0].options.webPreferences, {
+    ...shell.preferences,
+    additionalArguments: ['--funds-trace-content-offset=44'],
+  });
   assert.equal(fake.views[0].options.webPreferences.session, shell.preferences.session);
   assert.equal(win.options.webPreferences.session, fake.sessions[0]);
   assert.notEqual(win.options.webPreferences.session, shell.preferences.session);

@@ -224,3 +224,62 @@ def test_inspector_rejects_non_fixed_public_packages(tmp_path, defect, evidence)
                 archive.writestr('flows.parquet', b'duplicate')
     with pytest.raises(ValueError):
         fixtures.inspect_package(file)
+
+
+def _journal_counts(client, cid, source_id):
+    from collections import Counter
+    items = client.get(f'/api/v1/cases/{cid}/sources/{source_id}/report').json()['items']
+    return dict(Counter(f"{row['disposition']}/{row['reason_code']}" for row in items))
+
+
+@pytest.mark.parametrize('conflict', [False, True], ids=['cancellation-chain', 'late-conflict'])
+def test_public_chain_under_the_current_amount_sign_reading(client, make_case, fixture_dir, tmp_path, conflict):
+    """The installed formats smoke's cancellation-chain and late-conflict stages, read by the
+    amount-sign reading new sessions use (a negative with its stated direction is a reversal);
+    the former-reading oracle above stays. Expected values measured on main 6ba46197."""
+    cid = make_case('SYN Windows public cancellation, current reading')
+    prefix = 'chain-conflict' if conflict else 'chain'
+    view = preview(client, cid, (fixture_dir / (prefix + '.csv')).read_bytes(), 'ordinary.csv')
+    if conflict:
+        result = client.post(f'/api/v1/cases/{cid}/imports/{view["import_id"]}/preview',
+                             json={'mode': view['mode'], 'mapping': {**view['mapping'], 'summary': '商户名称'}})
+        assert result.status_code == 200, result.text
+        view = result.json()
+    else:
+        assert complete(client, cid, view)['stage'] == 'done'
+    zipped, _ = upload(client, cid, fixture_dir, prefix + '.zip', 'nested.zip')
+    assert zipped['table_summary']['cancelled'] == 6
+    before = client.get(f'/api/v1/cases/{cid}/sources/{zipped["import_id"]}/report').json()
+    if conflict:
+        assert complete(client, cid, view)['stage'] == 'done'
+    assert client.get(f'/api/v1/cases/{cid}/sources/{zipped["import_id"]}/report').json() == before
+    stats = client.get(f'/api/v1/cases/{cid}/stats').json()
+    assert stats['flows'] == 2
+    assert stats['amount_totals'] == [{'currency': 'CNY', 'amount': '3.00'}]
+    coverage = stats['import_coverage']
+    if conflict:
+        assert stats['accounts'] == 3
+        assert (coverage['unresolved_records'], coverage['cancelled_records'], coverage['excluded_flows']) == (5, 2, 3)
+        assert coverage['financial_interpretation_complete'] is False
+        assert _journal_counts(client, cid, view['import_id']) == {
+            'unresolved/conflicting_field': 1, 'non_transaction/reversal_pair': 6, 'duplicate/transaction_valid': 1}
+        assert _journal_counts(client, cid, zipped['import_id']) == {
+            'imported/transaction_valid': 2, 'cancelled/matched_cancellation': 6}
+    else:
+        assert (coverage['cancelled_records'], coverage['excluded_flows']) == (6, 3)
+        assert _journal_counts(client, cid, view['import_id']) == {
+            'imported/transaction_valid': 2, 'non_transaction/reversal_pair': 6}
+        assert _journal_counts(client, cid, zipped['import_id']) == {
+            'duplicate/transaction_valid': 2, 'cancelled/matched_cancellation': 6}
+    # As the smoke reads them: the financial flows, not the reversal-pair source observations.
+    effective = [row for row in client.get(f'/api/v1/cases/{cid}/flows', params={'page_size': 200}).json()['items']
+                 if not row['source_ledger']]
+    assert sorted((row['trade_no'], row['amount']) for row in effective) == [('SYN-W', '1.00'), ('SYN-XW', '2.00')]
+    if conflict:
+        package = public_package(client, cid, tmp_path)
+        assert package['rawFlows'] == 8
+        assert package['rawAmountTotals'] == [{'currency': 'CNY', 'amount': '3.00'}]
+        restored = client.post('/api/cases/import', files={'file': ('chain.fundcase', (tmp_path / 'synthetic.fundcase').read_bytes())})
+        assert restored.status_code == 200, restored.text
+        restored_stats = client.get(f"/api/v1/cases/{restored.json()['case_id']}/stats").json()
+        assert restored_stats['import_coverage']['unresolved_records'] == 5

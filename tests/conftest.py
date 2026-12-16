@@ -67,7 +67,16 @@ def database(tmp_path, monkeypatch):
         monkeypatch.setattr(db, "_start_ckpt", lambda: None)
         monkeypatch.setattr(licensing, "LICENSE_PATH", str(data_dir / "license.dat"))
         db.con()
+    from app.services import imports
+    # The startup redo's worker is process state: a test (or a stand-in it
+    # installed) never leaves one behind for the next test's re-read.
+    monkeypatch.setattr(imports, "_resume_worker", None)
     yield db
+    from app.services import upgrade_reread
+    upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database
+    worker = upgrade_reread._worker
+    assert upgrade_reread._running is None and (worker is None or not worker.is_alive()), (
+        "a background re-read outlived its test")
     # Background tracing refreshes finish on this database, never on the next test's.
     import threading
     for thread in threading.enumerate():
@@ -93,6 +102,11 @@ def database(tmp_path, monkeypatch):
 def client(database):
     # Exercise normal startup without writing a product license.
     with TestClient(app) as test_client:
+        # The start's background re-read (P5) has nothing to read in a new
+        # database; it ends before the test begins, never during it.
+        from app.services import upgrade_reread
+        upgrade_reread.wait_idle(30)
+        assert upgrade_reread._running is None, "the start's background re-read did not end"
         yield test_client
 
 

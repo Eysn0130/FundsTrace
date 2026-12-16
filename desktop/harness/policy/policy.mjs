@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 // The Agent panel runs upstream DeepSeek Harness as upstream ships it (web profile). FundsTrace changes only what
-// embedding needs and what the maintainer kept on 2026-12-10:
+// embedding needs and the following product choices:
 //  - its own panel replaces upstream's stock sidebar (ui-sidebar); the Host is embedded, so it never opens a browser;
+//  - keep tool and command output in Chat; the separate trajectory inspector is not part of FundsTrace;
 //  - nothing is sent to third parties without the user acting: desktop product telemetry, product analytics and the
 //    installed-plugin inventory report stay off (session logs keep their setting, default off);
 //  - the built-in browser tab and upstream's optional 自动审查 preset are on, as in upstream's desktop app.
@@ -17,7 +18,7 @@ const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed232024
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 
-export const disabledRows = Object.freeze(['ui-sidebar', 'desktop-product-telemetry', 'product-analytics', 'plugin-package-inventory-deepseek']);
+export const disabledRows = Object.freeze(['ui-sidebar', 'ui-trajectory', 'desktop-product-telemetry', 'product-analytics', 'plugin-package-inventory-deepseek']);
 const enabledRows = ['ui-sidebar-browser'];
 const AUTO_REVIEW = "- insert:\n    - id: auto-review\n      name: '@deepseek-ai/dsh-experimental-auto-review'\n";
 

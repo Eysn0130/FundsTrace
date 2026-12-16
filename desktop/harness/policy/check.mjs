@@ -65,7 +65,9 @@ try {
   // FundsTrace's settings profile writes session logs off once (workbench/settings.mjs seed v3); the user may turn them
   // on there. Applied here as that user layer would be.
   const userDefault = path.join(scratch, 'user-default.patch.yml');
-  writeFileSync(userDefault, "- id: session-log-deepseek\n  name: '@deepseek-ai/dsh-session-log-deepseek'\n  config:\n    enabled: false\n", {mode:0o600});
+  // A saved user-layer choice to enable trajectory must yield to the embedding policy.
+  writeFileSync(userDefault, "- id: session-log-deepseek\n  name: '@deepseek-ai/dsh-session-log-deepseek'\n  config:\n    enabled: false\n" +
+    "- id: ui-trajectory\n  name: '@deepseek-ai/dsh-client-ui-trajectory'\n  disabled: false\n", {mode:0o600});
   const args = ['--patch', userDefault, '--patch', policyFile];
   const dump = invoke([...args, '--dump-config']);
   await verifyHarnessPolicy({runtimeDir, dump});

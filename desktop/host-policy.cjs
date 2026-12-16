@@ -72,7 +72,38 @@ function foreignFrame(frameOrigin, origin) {
 function downloadAllowed(url, origin) {
   return sameOrigin(url, origin) || url.startsWith(`blob:${origin}/`);
 }
-function launchConfig({ packaged, platform = process.platform, arch = process.arch, resourcesPath, repoRoot, python, dataDir, synthetic = false, modelTrial = false, env = process.env }) {
+// The installed Windows app's local review models (llama.cpp in resources/llama, weights in the model directory).
+// Either a well-formed description or nothing: a problem here leaves the models off (runtime_absent), never the app.
+const LLAMA_SERVER = 'funds-trace-llama-server.exe';
+const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-4b'];
+// Fully qualified: a drive (C:\) or UNC (\\server\share\) root, as the backend's PureWindowsPath.is_absolute() requires.
+const fullyQualified = value => typeof value === 'string' && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/])/.test(value);
+// The background review. The installer ships its tree as one archive (files/, profile/ and the support files) and its
+// Node under the file name excluded from Windows Error Reporting. The backend unpacks the archive into the `r` folder
+// beside the model folder, checks every file before each review and lets the review container read it.
+const REVIEW_NODE = 'fundstrace-review-node.exe';
+const REVIEW_ARCHIVE = 'review-runtime.tar';
+function reviewRuntime(resourcesPath, modelDirectory) {
+  const win = path.win32;
+  return { archive: win.join(resourcesPath, REVIEW_ARCHIVE), unpackRoot: win.join(win.dirname(modelDirectory), 'r'),
+    node: win.join(resourcesPath, 'review-runtime', REVIEW_NODE) };
+}
+function modelRuntimeConfig({ resourcesPath, localModels }) {
+  try {
+    const { directory, totalMemory, manifestFile } = localModels;
+    const { belowMemoryFloor, loadManifest } = require('./models.cjs');
+    const server = path.win32.join(resourcesPath, 'llama', LLAMA_SERVER);
+    if (!fullyQualified(server) || !fullyQualified(directory)) return undefined;
+    const files = new Map(loadManifest(manifestFile).files.map(file => [file.id, file]));
+    if (!MODEL_ROLES.every(role => files.has(role))) return undefined;
+    const weights = Object.fromEntries(MODEL_ROLES.map(role => {
+      const { name, bytes, sha256 } = files.get(role);
+      return [role, { path: path.win32.join(directory, name), bytes, sha256 }];
+    }));
+    return { server, lowMemory: belowMemoryFloor(totalMemory), weights, review: reviewRuntime(resourcesPath, directory) };
+  } catch { return undefined; }
+}
+function launchConfig({ packaged, platform = process.platform, arch = process.arch, resourcesPath, repoRoot, python, dataDir, synthetic = false, modelTrial = false, localModels, env = process.env }) {
   if (!path.isAbsolute(dataDir)) throw new Error('Data directory must be absolute');
   if (packaged && synthetic) throw new Error('Synthetic mode is not available in packaged applications');
   if (modelTrial && (packaged || path.basename(dataDir) !== 'data' || !path.basename(path.dirname(dataDir)).startsWith('funds-trace-model-trial-')))
@@ -118,9 +149,12 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     cleanEnv.FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE = env.FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE;
   }
   cleanEnv.PYTHONNOUSERSITE = '1'; cleanEnv.PYTHONDONTWRITEBYTECODE = '1'; cleanEnv.PYTHONUNBUFFERED = '1'; cleanEnv.PYTHONUTF8 = '1';
+  const modelRuntime = packaged && platform === 'win32' && !synthetic && !modelTrial && localModels
+    ? modelRuntimeConfig({ resourcesPath, localModels }) : undefined;
   return { command, args, cwd, env: cleanEnv, dataDir, synthetic,
     ...(modelTrial ? { modelTrial: modelEndpoints } : {}),
+    ...(modelRuntime ? { modelRuntime } : {}),
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };

@@ -1,4 +1,5 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import re
@@ -25,6 +26,13 @@ FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False, "chat_te
 ANSWER_FORMATS = ("json_schema", "none")
 SERIALIZATION = "fundstrace-compact-v1"
 _DESCRIPTION = "Read one registered column page of the active source when more evidence is needed."
+# A product evidence tool: lower-case name, served over MCP only. The host's MCP client keeps a
+# presented name (`mcp__fundstrace__` plus this) whole only up to 64 characters, so 47 is the limit.
+_PRODUCT_NAME = re.compile(r"[a-z][a-z0-9_]{0,46}")
+_KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_PRODUCT_PREFIX = f"mcp__{MCP_SERVER}__"
+PRODUCT_DESCRIPTION_LIMIT = 400
+PRODUCT_TARGET_LIMIT = 96
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
 _FENCE = re.compile(r"\x60\x60\x60(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60", re.I)
 _PROGRESS = {
@@ -65,11 +73,93 @@ def proposal(text):
 
 
 @dataclass(frozen=True)
+class ReviewTool:
+    """A read-only evidence tool the calling domain lends one review.
+
+    `input_schema` is closed by the caller for this one question: an object whose every
+    property is required and is an integer or a string from its own `enum`; a tool without
+    arguments has no properties. `run(arguments)` returns `(text, summary)`: the text goes to
+    the model, the small summary into the receipt; the summary and the arguments are recorded,
+    so neither may carry an original value. `run` is called synchronously on the gate's request
+    thread, outside the review container: it must return well before the review's deadline and
+    must not wait for a lock its caller holds while the review runs. Any object with these four
+    attributes serves.
+    """
+    name: str
+    description: str
+    input_schema: dict
+    run: Callable = field(compare=False, repr=False)
+
+
+def offered_name(tool):
+    """The name the host's MCP client gives the model."""
+    return _PRODUCT_PREFIX + tool.name
+
+
+def _closed_schema(schema):
+    """Whether `schema` is a closed object of enumerated integers and strings, every key required."""
+    if (type(schema) is not dict or schema.keys() != {"type", "additionalProperties", "required", "properties"}
+            or schema["type"] != "object" or schema["additionalProperties"] is not False
+            or type(schema["properties"]) is not dict or type(schema["required"]) is not list
+            or len(set(schema["required"])) != len(schema["required"])
+            or set(schema["required"]) != schema["properties"].keys()):
+        return False
+    for key, rule in schema["properties"].items():
+        if (type(key) is not str or not _KEY_NAME.fullmatch(key) or type(rule) is not dict
+                or rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
+                or type(rule["enum"]) is not list or not rule["enum"]):
+            return False
+        kind = int if rule["type"] == "integer" else str
+        values = rule["enum"]
+        # A boolean is not an integer here.
+        if (not all(type(value) is kind for value in values) or len(set(values)) != len(values)
+                or kind is str and not all(1 <= len(value) <= PRODUCT_TARGET_LIMIT for value in values)):
+            return False
+    return True
+
+
+def fits(arguments, schema):
+    """Whether a call's arguments are exactly one choice of the closed schema."""
+    if type(arguments) is not dict or arguments.keys() != set(schema["required"]):
+        return False
+    for key, value in arguments.items():
+        rule = schema["properties"][key]
+        if type(value) is not (int if rule["type"] == "integer" else str) or value not in rule["enum"]:
+            return False
+    return True
+
+
+def check_tools(tools):
+    """The tools of one review, in their offering order. Refuses any that cannot be served exactly."""
+    tools = tuple(tools)
+    try:
+        names = [tool.name for tool in tools]
+        for tool in tools:
+            if (type(tool.name) is not str or not _PRODUCT_NAME.fullmatch(tool.name) or tool.name == TOOL
+                    or not callable(tool.run) or type(tool.description) is not str
+                    or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT
+                    or not _closed_schema(tool.input_schema)):
+                raise ValueError("Invalid review tool")
+    except AttributeError:
+        raise ValueError("Invalid review tool") from None
+    if len(set(names)) != len(names):
+        raise ValueError("Invalid review tools")
+    return tools
+
+
+@dataclass(frozen=True)
 class WitnessCall:
+    """One tool call of the model: a witness page read (`page`) or a product tool (`target`)."""
     call_id: str
-    page: str
+    page: str | None
     item_id: str | None = None
     name: str = field(kw_only=True)
+    # A product tool's arguments, as the model gave them. The gate checks them against the lent schema.
+    target: dict | None = field(default=None, kw_only=True)
+
+    @property
+    def arguments(self):
+        return {"page": self.page} if self.target is None else self.target
 
     @property
     def tool_id(self):
@@ -78,11 +168,17 @@ class WitnessCall:
 
 def _witness_call(name, call_id, arguments, item_id=None):
     args = decode(arguments)
-    if (name not in TOOL_NAMES or not isinstance(call_id, str) or not _ID.fullmatch(call_id)
+    if (not isinstance(name, str) or not isinstance(call_id, str) or not _ID.fullmatch(call_id)
             or item_id is not None and (not isinstance(item_id, str) or not _ID.fullmatch(item_id))
-            or type(args) is not dict or args.keys() != {"page"} or type(args["page"]) is not str):
+            or type(args) is not dict):
         raise ValueError("Unexpected review tool call")
-    return WitnessCall(call_id, args["page"], item_id, name=name)
+    if name in TOOL_NAMES and args.keys() == {"page"} and type(args["page"]) is str:
+        return WitnessCall(call_id, args["page"], item_id, name=name)
+    # A product tool: whether this review lent it, and the target, the gate decides.
+    if (name.startswith(_PRODUCT_PREFIX) and _PRODUCT_NAME.fullmatch(name[len(_PRODUCT_PREFIX):])
+            and name[len(_PRODUCT_PREFIX):] != TOOL):
+        return WitnessCall(call_id, None, item_id, name=name, target=args)
+    raise ValueError("Unexpected review tool call")
 
 
 def _parameters(pages):
@@ -100,7 +196,32 @@ def _tool(protocol, pages, *, name):
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
 
 
-def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
+def mcp_product_tool(tool):
+    """The tools/list entry of a product tool. The native request must offer the same text and schema."""
+    return {"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema}
+
+
+def _product_tool(protocol, tool):
+    function = {"name": offered_name(tool), "description": tool.description, "parameters": tool.input_schema}
+    return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
+
+
+def _visible(definition):
+    return definition["function"]["name"] if "function" in definition else definition["name"]
+
+
+def offered_tools(protocol, pages, tools, *, name):
+    """Every tool definition a request of this review carries, in the order the host sends them.
+
+    The pinned host (dsh-system-prompt `orderTools`, no `toolOrder` in the review profile)
+    sorts the tools by the name the model sees, comparing code units. The names are ASCII,
+    so Python's string order is the same.
+    """
+    offered = ([_tool(protocol, pages, name=name)] if pages else []) + [_product_tool(protocol, tool) for tool in tools]
+    return sorted(offered, key=_visible)
+
+
+def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=(), tools=()):
     """The only body this review may send, or None unless the native request equals it.
 
     `earlier` holds the (call, result) pairs of tool rounds already sent back;
@@ -126,22 +247,24 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
     expected = {"model": _RECHECK, "stream": True, "store": False, budget: 256, slot: [turns[0]]}
     if is_chat:
         expected["stream_options"] = {"include_usage": True}
-    if pages:
-        expected["tools"] = [_tool(protocol, pages, name=tool)]
+    if pages or tools:
+        expected["tools"] = offered_tools(protocol, pages, tools, name=tool)
     rounds = [] if call is None else [*earlier, (call, witness)]
     for done, result in rounds:
         if result is None:
             return None
-        arguments = _json({"page": done.page})
+        arguments = _json(done.arguments)
+        # A page read keeps the one name the review settled on; a product tool its offered name.
+        name = tool if done.target is None else done.name
         if is_chat:
             expected[slot].extend([
                 {"role": "assistant", "content": None, "tool_calls": [{"id": done.call_id, "type": "function",
-                    "function": {"name": tool, "arguments": arguments}}]},
+                    "function": {"name": name, "arguments": arguments}}]},
                 {"role": "tool", "content": result, "tool_call_id": done.call_id},
             ])
         else:
             expected[slot].extend([
-                {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": tool, "arguments": arguments},
+                {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": name, "arguments": arguments},
                 {"type": "function_call_output", "call_id": done.call_id, "output": result},
             ])
     return expected if payload == expected else None

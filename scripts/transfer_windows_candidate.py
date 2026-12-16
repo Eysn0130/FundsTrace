@@ -319,6 +319,10 @@ def verify_host_report(host, version, package, source_file):
         )
         if re.search(pattern, main_source):
             expected.update(modules)
+    # The Harness archive unpacker (Windows, 0.2.x): Main loads it inside a try so earlier packages without it start.
+    if re.search(rb"(?m)^[ \t]*try[ \t]*\{[ \t]*unpack[ \t]*=[ \t]*require\('\./runtime-unpack\.cjs'\);[ \t]*\}[ \t]*\r?$",
+                 main_source):
+        expected.add("runtime-unpack.cjs")
     assert set(host["hostFiles"]) == expected
     for name, sha in host["hostFiles"].items():
         content = main_source if name == "main.cjs" else source_file(name)

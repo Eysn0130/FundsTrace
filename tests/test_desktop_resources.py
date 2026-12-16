@@ -66,7 +66,7 @@ def test_feedback_modules_override_non_javascript_system_mime(tmp_path):
         from app.main import app
         from fastapi.testclient import TestClient
         client = TestClient(app)
-        for name in ('feedback-ui.mjs', 'feedback-core.mjs'):
+        for name in ('feedback-ui.mjs', 'feedback-core.mjs', 'feedback-viewport.mjs'):
             response = client.get('/static/' + name)
             assert response.status_code == 200
             assert 'javascript' in response.headers['content-type'], response.headers['content-type']
@@ -147,11 +147,13 @@ def test_all_retained_html_dependencies_are_packaged():
     assert "graph-selection.js" in required
     # This worker is launched from app.js rather than an HTML script element.
     required.add("graph-layout-worker.js")
-    # The shared feedback renderer imports its store as an ES module; the core
-    # is not named by HTML and must remain present in distributed backends.
+    # HTML only names the entry point. Check its local module dependencies
+    # against the frozen backend's allowlist as well.
+    import re
     feedback_ui = (builder.ROOT / "static" / "feedback-ui.mjs").read_text(encoding="utf-8")
     assert "from './feedback-core.mjs'" in feedback_ui
-    required.add("feedback-core.mjs")
+    assert "from './feedback-viewport.mjs'" in feedback_ui
+    required.update(re.findall(r"""from\s+['"]\./([^'"]+\.mjs)['"]""", feedback_ui))
     worker = (builder.ROOT / "static" / "graph-layout-worker.js").read_text(encoding="utf-8")
     for kernel in ("graph-layout.js", "graph-layout-quality.js", "graph-routing.js"):
         assert f"/static/{kernel}?v=" in worker

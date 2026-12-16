@@ -266,13 +266,14 @@ def interrupted_batch(client, database, make_case, monkeypatch):
     """Batch 1 of a noted upload, its commit frozen and left by a stopped process."""
     from types import SimpleNamespace
     from app.services import imports
+    from test_import_auto_resume import idle_thread
     for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
         monkeypatch.setattr(table_archive, name, 2)
     cid = make_case("SYN interrupted batch")
     first = batches(upload(client, cid, "noted.zip", zipped(NOTED)).json())[0]
     assert summaries([first]) == [(0, 6)]
     with monkeypatch.context() as patch:
-        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        patch.setattr(imports.threading, "Thread", idle_thread)
         submitted = SimpleNamespace(mode=first["mode"], mapping=first["mapping"], self_accounts=[], mark_accounts=None)
         assert imports.commit(str(cid), first["import_id"], submitted)["started"]
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [first["import_id"]])

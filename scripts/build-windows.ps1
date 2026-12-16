@@ -1,6 +1,8 @@
 #Requires -Version 7.0
 param([switch]$Installer, [switch]$VerifyInstallerLifecycle, [switch]$VerifyInAppUpdate,
-    [string]$PriorVersion = '')
+    [string]$PriorVersion = '',
+    # The Visual C++ runtime collected by scripts/harvest-vc-runtime.ps1 (on a Visual Studio 2026 machine).
+    [string]$VcRuntime = '')
 if ($VerifyInstallerLifecycle -and -not $Installer) { throw "Installer lifecycle verification requires -Installer." }
 if ($VerifyInAppUpdate -and -not $VerifyInstallerLifecycle) { throw 'In-app update verification requires installer lifecycle verification.' }
 $ErrorActionPreference = "Stop"
@@ -30,6 +32,51 @@ try {
     Push-Location frontend
     try { Invoke-Checked { npm.cmd ci }; Invoke-Checked { npm.cmd run build } } finally { Pop-Location }
     Invoke-Checked { & $PythonExe scripts/build_desktop_backend.py }
+    # The Agent panel's Harness: official Node 24.22.3 (checked against the release's SHA-256) and the reviewed
+    # npm stage built from desktop/harness/runtime's lock for win32-x64. electron-builder packs both beside app.asar.
+    $HarnessRoot = Join-Path $ProjectRoot "build/desktop/harness"
+    if (Test-Path -LiteralPath $HarnessRoot) { Remove-Item -LiteralPath $HarnessRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $HarnessRoot | Out-Null
+    $NodeZip = Join-Path $HarnessRoot "node-v24.22.3-win-x64.zip"
+    Invoke-WebRequest -Uri "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip" -OutFile $NodeZip -UseBasicParsing
+    if ((Get-Sha256 $NodeZip) -ne "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f") { throw "Unexpected Node 24.22.3 archive." }
+    Expand-Archive -LiteralPath $NodeZip -DestinationPath (Join-Path $HarnessRoot "node-src")
+    $NodeSrc = Join-Path $HarnessRoot "node-src/node-v24.22.3-win-x64"
+    New-Item -ItemType Directory -Path (Join-Path $HarnessRoot "node/bin") | Out-Null
+    Copy-Item -LiteralPath (Join-Path $NodeSrc "node.exe") -Destination (Join-Path $HarnessRoot "node/bin/node.exe")
+    Copy-Item -LiteralPath (Join-Path $NodeSrc "LICENSE") -Destination (Join-Path $HarnessRoot "node/LICENSE")
+    # stage.py runs npm ci with the npm bundled beside node.exe in the official distribution, so it is given the
+    # extracted distribution; only node.exe and its LICENSE are packed.
+    $HarnessNode = (Resolve-Path (Join-Path $NodeSrc "node.exe")).Path
+    $StageOut = (& $PythonExe desktop/harness/runtime/stage.py --node $HarnessNode --target win32-x64)
+    if ($LASTEXITCODE -ne 0) { throw "The Harness stage did not build." }
+    # The stage is built in a temporary folder (often another volume): copy it, then remove it.
+    $StageDir = ($StageOut | Select-Object -Last 1).Trim()
+    Copy-Item -LiteralPath $StageDir -Destination (Join-Path $HarnessRoot "stage") -Recurse
+    Remove-Item -LiteralPath $StageDir -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $HarnessRoot "node-src"), $NodeZip -Recurse -Force
+    # The background review reads only its subset of the same stage, with its profile and support files, and runs
+    # the same Node under a file name of its own (excluded from Windows Error Reporting). electron-builder's
+    # It ships as an archive (below).
+    $ReviewRoot = Join-Path $ProjectRoot "build/desktop/review-runtime"
+    if (Test-Path -LiteralPath $ReviewRoot) { Remove-Item -LiteralPath $ReviewRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $ReviewRoot | Out-Null
+    Invoke-Checked { & $PythonExe -m app.services.official_review_runtime (Join-Path $HarnessRoot "stage") (Join-Path $ReviewRoot "files") win32-x64 }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/profile") -Destination (Join-Path $ReviewRoot "profile") -Recurse
+    foreach ($Support in @("relay.mjs", "realpath.mjs")) { Copy-Item -LiteralPath (Join-Path $ProjectRoot "desktop/review-runtime/$Support") -Destination $ReviewRoot }
+    Copy-Item -LiteralPath (Join-Path $HarnessRoot "node/bin/node.exe") -Destination (Join-Path $ReviewRoot "fundstrace-review-node.exe")
+    # Both trees ship as archives (NSIS writes ~42k files in about 4 minutes; the app unpacks an archive in under
+    # one): the Agent panel's in Main (desktop/runtime-unpack.cjs), the review's in the backend. Packed here with
+    # their receipt and unpacked once with the system tar.exe the app uses, compared file by file with the trees.
+    $ArchiveRoot = Join-Path $ProjectRoot "build/desktop/runtime-archives"
+    if (Test-Path -LiteralPath $ArchiveRoot) { Remove-Item -LiteralPath $ArchiveRoot -Recurse -Force }
+    Invoke-Checked { & $PythonExe scripts/runtime_archive.py $ArchiveRoot --harness (Join-Path $HarnessRoot "stage") --review $ReviewRoot --target win32-x64 --tar (Join-Path $env:SystemRoot "System32/tar.exe") }
+    # The local review models' llama.cpp server: the pinned upstream files (desktop/llama-runtime.json) and the
+    # Visual C++ runtime they import, app-local beside them. electron-builder packs build/desktop/llama; afterPack and
+    # the installed-app check verify it against the pin and build/desktop/llama-receipt.json.
+    if (-not $VcRuntime) { $VcRuntime = Join-Path $ProjectRoot 'build/desktop/vc-runtime' }
+    if (-not (Test-Path -LiteralPath (Join-Path $VcRuntime 'crt-receipt.json') -PathType Leaf)) { throw 'Collect the Visual C++ runtime first (scripts/harvest-vc-runtime.ps1).' }
+    Invoke-Checked { & $PythonExe scripts/llama_runtime.py stage build/desktop/llama --crt $VcRuntime --receipt build/desktop/llama-receipt.json }
     Push-Location desktop
     try {
         Invoke-Checked { npm.cmd ci }
@@ -140,6 +187,7 @@ try {
         lockSha256 = $Locks
         nativeManifestSha256 = Get-Sha256 $NativeManifest
         hostResourcesReportSha256 = Get-Sha256 $HostResourceReport
+        llamaRuntimeReceiptSha256 = Get-Sha256 (Join-Path $EvidenceRoot 'llama-receipt.json')
         iconResourcesReportSha256 = Get-Sha256 $IconReportPath
         smokeReportSha256 = Get-Sha256 $SmokeReport
         checks = [ordered]@{ desktopNodeTests = "passed"; nativeBackendSmoke = "passed"; nativeIconResources = 'passed'; installerLifecycle = $(if ($VerifyInstallerLifecycle) { "passed" } else { "not-run" }) }
@@ -158,7 +206,7 @@ try {
     $ManifestPath = Join-Path $EvidenceRoot "windows-candidate.json"
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ManifestPath -Encoding utf8
     $Sums = @($Files | ForEach-Object { "$($_.sha256)  $($_.path)" })
-    foreach ($File in @($NativeManifest, $HostResourceReport, $IconReportPath, $SmokeReport, $ManifestPath)) {
+    foreach ($File in @($NativeManifest, $HostResourceReport, $IconReportPath, $SmokeReport, (Join-Path $EvidenceRoot 'llama-receipt.json'), $ManifestPath)) {
         $Relative = [System.IO.Path]::GetRelativePath($ProjectRoot, $File).Replace('\', '/')
         $Sums += "$(Get-Sha256 $File)  $Relative"
     }

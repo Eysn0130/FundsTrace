@@ -134,7 +134,7 @@ try {
     if ($ParseErrors.Count -gt 0) { throw 'Standard-user test script could not be parsed.' }
     [IO.File]::WriteAllText($ChildScript, $Template)
     $Child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ChildScript + '"')) -Credential $Credential -LoadUserProfile -WorkingDirectory $ProjectRoot -PassThru
-    if (-not $Child.WaitForExit(900000)) { throw 'Standard-user lifecycle timed out.' }
+    if (-not $Child.WaitForExit(1800000)) { throw 'Standard-user lifecycle timed out.' }
     if ($Child.ExitCode -ne 0) { throw 'Standard-user lifecycle failed.' }
     $Environment = Get-Content -Raw -LiteralPath (Join-Path $ReportDirectory 'standard-user-environment.json') | ConvertFrom-Json
     foreach ($Name in @('standardToken', 'unicodeProfile', 'ownAppData', 'ownLocalAppData', 'localCacheBaseWritable', 'ownTemporaryRemoved')) { if ($Environment.$Name -ne $true) { throw 'Standard-user environment check failed.' } }

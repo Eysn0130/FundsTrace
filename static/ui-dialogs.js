@@ -27,7 +27,7 @@
       if (next === top) return;
       top = next;
       for (const child of document.body.children) {
-        if (['SCRIPT', 'STYLE', 'LINK'].includes(child.tagName) || child.id === 'watermark' || child.id === 'toasts') continue;
+        if (['SCRIPT', 'STYLE', 'LINK'].includes(child.tagName) || child.id === 'watermark') continue;
         if (top) {
           if (!background.has(child)) background.set(child, child.inert);
           child.inert = child !== top;

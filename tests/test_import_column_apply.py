@@ -1,0 +1,192 @@
+"""Using late 2+1 suggestions on an imported source: one click reads it again
+with the confirmed columns, replacing the registration. Synthetic originals only."""
+import json
+import threading
+import time
+
+from app import db
+from app.services.decisions import import_queue
+from test_automatic_table_import import preview
+from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged  # noqa: F401
+from test_folder_evidence import complete
+from test_import_column_decision import OPEN_DIRECTION, repreview
+
+
+def imported_with_a_late_answer(client, case, rule):
+    gate = threading.Event()
+    answer = by_field({DIRECTION: ("C3", 0.9)})
+
+    def late(role, text):
+        gate.wait(10)
+        return answer(role, text)
+
+    rule["answer"] = late
+    view = preview(client, case, OPEN_DIRECTION)
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    params = {"revision": view["ready_evidence"]["revision"]}
+    for _ in range(1000):
+        if client.get(url, params=params).raise_for_status().json()["pending"] == 3:
+            break
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 0
+    gate.set()
+    assert import_queue.settle(client.app, 10)
+    after = client.get(url, params=params).raise_for_status().json()
+    [decision] = after["decisions"]
+    assert (decision["field"], decision["status"]) == ("direction", "suggested")
+    return view, decision
+
+
+def apply(client, case, view, *choices):
+    return client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply",
+                       json={"column_decisions": list(choices)})
+
+
+def finished(client, case, import_id, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get(f"/api/v1/cases/{case}/imports/{import_id}").raise_for_status().json()
+        if job["stage"] in {"done", "error"}:
+            return job
+        time.sleep(.01)
+    raise AssertionError("synthetic task timed out")
+
+
+def active_sources(case):
+    return [row["source_id"] for row in db.q_raw(
+        "select source_id from import_source_operations where case_id=? and active order by source_id", [case])]
+
+
+def test_one_click_reads_the_source_again_with_the_confirmed_column(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    assert active_sources(case) == [view["import_id"]]
+    result = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True})
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["committed"] is True and body["changed"] == []
+    job = finished(client, case, body["import_id"])
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    # The new reading replaced the old registration in the import's own write.
+    assert active_sources(case) == [body["import_id"]]
+    [used] = job["result"]["model_mapping"]
+    assert (used["field"], used["column"], used["basis"], used["model_suggested"]) == (
+        "direction", 3, "manual_override", True)
+    flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert len(flows) == 3
+    # The replaced source takes and shows no more late answers.
+    gone = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                      params={"revision": view["ready_evidence"]["revision"]})
+    assert gone.status_code == 409
+
+
+def test_an_unconfirmed_or_unknown_suggestion_changes_nothing(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    sessions = db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"]
+    refused = apply(client, case, view, {"receipt_id": decision["position"]})
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
+    stale = apply(client, case, view, {"receipt_id": "0" * 12 + ":0:1:direction", "confirmed_by_user": True})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "column_apply_stale"
+    # Nothing written, no session left behind.
+    assert active_sources(case) == [view["import_id"]]
+    assert db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"] == sessions
+
+
+def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    batch = db.q_raw("select batch_id from import_source_operations where case_id=? and source_id=? and active",
+                     [case, view["import_id"]])[0]["batch_id"]
+    client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
+                  params={"expected_batch_id": str(batch)}).raise_for_status()
+    refused = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True})
+    assert refused.status_code == 404 and refused.json()["error"]["code"] == "column_apply_source_missing"
+
+
+def sessions(case):
+    return db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"]
+
+
+def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models):
+    case = make_case()
+    models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
+    view = preview(client, case, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    found = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
+    confirmed = repreview(client, case, view, column_decisions=[
+        {"receipt_id": found["direction"]["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    # The counterparty account is asked again on the confirmed preview and answered.
+    assert import_queue.settle(client.app, 10)
+    late = [item for item in staged(client, case, confirmed).json()["decisions"]
+            if item["field"] == "counter_account" and item["status"] == "suggested"]
+    assert late, "the original must leave the counterparty column to the models"
+    job = complete(client, case, confirmed, ready=True)
+    assert job["stage"] == "done"
+    result = apply(client, case, confirmed, {"receipt_id": late[0]["position"], "confirmed_by_user": True})
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["committed"] is True
+    done = finished(client, case, body["import_id"])
+    assert done["stage"] == "done"
+    assert sorted((item["field"], item["basis"]) for item in done["result"]["model_mapping"]) == [
+        ("counter_account", "manual_override"), ("direction", "manual_override")]
+
+
+def test_a_user_decision_the_entry_cannot_replay_or_a_running_replacement_refuses(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    before = sessions(case)
+    row = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]
+    request = json.loads(row["request_json"])
+    db.x("update import_sessions set request_json=? where import_id=?",
+         [json.dumps({**request, "_source_column_edits_v1": [{"column": 2, "use": "keep"}]}), view["import_id"]])
+    refused = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "column_apply_needs_review"
+    assert sessions(case) == before and active_sources(case) == [view["import_id"]]
+    db.x("update import_sessions set request_json=? where import_id=?", [row["request_json"], view["import_id"]])
+    # A replacement of this source already running: a second click starts nothing.
+    db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
+              columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
+            select ?,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,columns_json,?,'parsing',
+              created_at,updated_at,expires_at,source_state from import_sessions where import_id=?""",
+         ["f" * 32, json.dumps({"_reread_replaces": view["import_id"]}), view["import_id"]])
+    busy = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True})
+    assert busy.status_code == 409 and busy.json()["error"]["code"] == "column_apply_in_progress"
+    db.x("delete from import_sessions where import_id=?", ["f" * 32])
+
+
+def test_other_rows_than_the_import_wait_for_the_user(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    row = db.q_raw("select result_json from import_sessions where import_id=?", [view["import_id"]])[0]
+    result = json.loads(row["result_json"])
+    result["table_summary"]["accepted"] = 99
+    db.x("update import_sessions set result_json=? where import_id=?", [json.dumps(result), view["import_id"]])
+    body = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True}).raise_for_status().json()
+    assert body["committed"] is False and body["changed"] == ["rows_changed"]
+    assert body["preview"]["automatic"] is False
+    assert active_sources(case) == [view["import_id"]]
+
+
+def test_the_import_s_own_accounts_carry_over(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    row = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]
+    request = json.loads(row["request_json"])
+    db.x("update import_sessions set request_json=? where import_id=?",
+         [json.dumps({**request, "self_accounts": ["SYN-A"], "mark_accounts": ["SYN-A"]}), view["import_id"]])
+    body = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True}).raise_for_status().json()
+    finished(client, case, body["import_id"])
+    stored = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                 [body["import_id"]])[0]["request_json"])
+    assert (stored["self_accounts"], stored["mark_accounts"]) == (["SYN-A"], ["SYN-A"])
+
+
+def test_another_case_cannot_apply(client, make_case, models):
+    case = make_case()
+    view, decision = imported_with_a_late_answer(client, case, models[1])
+    other = make_case("Synthetic other")
+    refused = client.post(f"/api/v1/cases/{other}/imports/{view['import_id']}/column-decisions/apply",
+                          json={"column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": True}]})
+    assert refused.status_code == 404

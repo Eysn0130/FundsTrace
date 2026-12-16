@@ -64,7 +64,8 @@ try {
     $Stage = 'automaticRelaunch'
     $Executable = [IO.Path]::GetFullPath((Join-Path $InstallRoot 'FundsTrace.exe'))
     $QueryPath = $Executable.Replace('\','\\').Replace("'","\'")
-    $Deadline = [DateTime]::UtcNow.AddSeconds(90)
+    # A full silent replacement takes ~4 minutes on GitHub machines until the runtime ships archived.
+    $Deadline = [DateTime]::UtcNow.AddSeconds(600)
     do {
         $Registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\b56dd6f8-a8a1-5427-b970-3e6cc301a2c0' -ErrorAction SilentlyContinue
         $InstalledVersion = $(if ($null -ne $Registration) { [string]$Registration.DisplayVersion } else { '' })

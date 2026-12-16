@@ -51,7 +51,10 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
   const root = win.webContents;
   // Native window getters are invalid by the time Electron emits `closed`.
   const contentView = win.contentView;
-  const businessView = new WebContentsView({ webPreferences: { ...webPreferences } });
+  const businessView = new WebContentsView({ webPreferences: {
+    ...webPreferences,
+    additionalArguments: [...(webPreferences.additionalArguments ?? []), `--funds-trace-content-offset=${HEIGHT}`],
+  } });
   const contents = businessView.webContents;
   let disposed = false, failed = false;
 

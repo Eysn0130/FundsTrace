@@ -80,13 +80,17 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
     assert client.post(base + "/review-model-trial", json=current).status_code == 409
 
 
+# The installed application (model runtime) and the source trial read the same product cards.
+@pytest.mark.parametrize("startup", ["model_runtime", "desktop_model_trial"])
 def test_unallocated_later_target_original_explains_the_principal_boundary(
-        client, make_case, monkeypatch):
+        client, make_case, monkeypatch, startup):
     from app.services import imports
     from test_event_graph import graph, track
     from test_event_import import csv_rows
 
-    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", None, raising=False)
+    monkeypatch.setattr(client.app.state, "model_runtime", None, raising=False)
+    monkeypatch.setattr(client.app.state, startup, (None,) if startup == "desktop_model_trial" else object())
     cid = make_case("Synthetic limited target principal review")
     canvas = client.post("/api/canvases/save", json={
         "case_id": cid, "name": "Synthetic principal canvas", "snapshot": {},
@@ -145,7 +149,7 @@ def test_unallocated_later_target_original_explains_the_principal_boundary(
 
     # The default view and the unanchored edge do not issue this finding.
     with monkeypatch.context() as normal:
-        normal.setattr(client.app.state, "desktop_model_trial", None)
+        normal.setattr(client.app.state, startup, None)
         default_token = review(client, cid, anchor["id"], canvas=canvas, x=50)["review"]["token"]
         assert message not in original(pending).raise_for_status().json()["message"]
     assert message not in original(pending, default_token).raise_for_status().json()["message"]

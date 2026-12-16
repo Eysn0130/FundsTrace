@@ -176,3 +176,41 @@ test('explicit revoke is idempotent and restores a still-valid trigger once', as
   assert.equal(h.focuses.filter(entry => entry.node === h.trigger).length, before + 1);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('file close supports a distinct discard decision without changing normal confirmations', async () => {
+  const h = harness();
+  const ask = () => h.confirm({ title: '关闭前保存所选版本？', discard: '不保存', accept: '保存', danger: false });
+  const buttons = () => h.opened().dialog.children.find(node => node.tagName === 'FOOTER').children;
+  const discarded = ask();
+  const [cancel,discard,save] = buttons();
+  assert.deepEqual(buttons().map(node => node.textContent), ['取消','不保存','保存']);
+  assert.equal(h.document.activeElement,cancel);
+  discard.click();
+  assert.equal(await discarded,'discard');
+  const saved = ask();
+  save.click();
+  assert.ok(h.opened().dialog.open);
+  buttons()[2].click();
+  assert.equal(await saved,true);
+  const changed = ask();
+  h.scope({...initialScope(),generation:7});
+  buttons()[1].click();
+  assert.equal(await changed,false);
+});
+
+test('a conflicted preview cannot be accepted and a scripted click cannot replace a file', async () => {
+  const h = harness();
+  const pending = h.confirm({discard:'不保存',acceptDisabled:true,trusted:true});
+  const [cancel,discard,save] = h.opened().dialog.children.find(node=>node.tagName==='FOOTER').children;
+  assert.equal(save.disabled,true);
+  save.onclick({isTrusted:true});
+  discard.click();
+  assert.ok(h.opened().dialog.open);
+  cancel.click();
+  assert.equal(await pending,false);
+  const request=h.confirm({trusted:true});
+  h.opened().accept.click();
+  assert.ok(h.opened().dialog.open);
+  h.press(h.opened().dialog,'Escape');
+  assert.equal(await request,false);
+});

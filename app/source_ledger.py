@@ -238,6 +238,13 @@ def install_source_views(connection):
             select case_id,card,account from card_account_bindings
             union all select case_id,card,account from mirror_card_aliases)
         group by case_id,card having count(distinct account)=1""")
+    # A card stated beside two or more accounts names none of them (above); it
+    # waits for review rather than silently staying its own node (I1). Read only.
+    connection.execute("""create or replace view card_account_conflicts as
+        select case_id,card,list(distinct account order by account) accounts from (
+            select case_id,card,account from card_account_bindings
+            union all select case_id,card,account from mirror_card_aliases)
+        group by case_id,card having count(distinct account)>1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.
     connection.execute("""create or replace view flow_source_card_projection as

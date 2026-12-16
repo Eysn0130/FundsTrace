@@ -1135,7 +1135,7 @@ async function locateGraphFields(fields, { binding, flowId, quiet = false } = {}
   if (!visible.length) result = { ok: false, reason: matches.size ? '匹配账户不在当前显示范围；查询结果已保留，可调整图内显示条件后定位' : '当前追踪图中没有匹配账户；查询结果已保留' };
   else if (visible.length > 100) result = { ok: false, reason: `当前画布匹配 ${fmtCount(visible.length)} 个账户，请补全账号或户名后定位` };
   else result = await focusGraphItems(visible.map(id => state.graph.findById(id)), { binding, flowId, preferredZoom: Math.max(.85, state.graph.getZoom?.() || 1) });
-  if (!quiet && !result.ok && (!binding || currentGraphLocation(binding, false))) toast(result.reason);
+  if (!quiet && !result.ok && (!binding || currentGraphLocation(binding, false))) toast(result.reason, 'info');
   return result;
 }
 window.FundsGraphLocator = Object.freeze({ capture: captureGraphLocation, availability: graphAccountAvailability,
@@ -4954,7 +4954,7 @@ function bindEdgeWorkspaceUI() {
       const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
       const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
       if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
-        toast('该关系超过单次核对上限，请先缩小画布筛选范围。');
+        toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);
@@ -5358,12 +5358,16 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
-const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number: '同一编号分列于两份清单', ordinal: '同号只差逐行编号',
-  historical: '旧版导入时各自成笔、编号原格相同' };
+/* same-side-pending-v8: rows of one number are one payment or align as
+ * multisets by rule and never reach the user (ruling D3); a related number
+ * naming another row's own number with the other facts matching only in part
+ * is left to the user (F47). */
+const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符',
+  unproved: '编号相同、原件比对未能证明是同一行' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
- * payment or two (one number listed twice, or two spellings that may be one
- * number). Each pair names both original rows and their number cells; the
+ * payment or two (two spellings that may be one number, or a row beside one
+ * whose cells can no longer be read). Each pair names both original rows and their number cells; the
  * user answers 同一笔 (counted once), 不是同一笔, or withdraws an answer the
  * pair itself carries (an answer reached through other answers, or through
  * the whole group's, is withdrawn there). The pairs come a page at a time;
@@ -5414,8 +5418,16 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
       const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
         ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
       const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
+      /* F47 item 3: a pair whose amounts differ says which record's amount
+       * counts once it is judged one payment (the kept record, by the stable
+       * content key) and the exact difference left uncounted. */
+      const keptRow = item.kept === 'left' ? item.left : item.kept === 'right' ? item.right : null;
+      const difference = item.amount_difference ? `相差 ${moneyLabel(item.amount_difference, item.left.currency)}；` : '';
+      const kept = !item.kept ? '' : `<span class="sg-pair-amounts">${esc(`两条金额不同，${difference}${
+        keptRow ? `认定同一笔时计“${item.kept === 'left' ? '一' : '二'}”的 ${moneyLabel(keptRow.amount, keptRow.currency)}（按原行稳定顺序保留），另一条不计`
+          : '已认定同一笔，计组内另一条保留记录的金额，这两条均不计'}`)}</span>`;
       return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
-        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${actions}</li>`;
+        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${kept}${actions}</li>`;
     }).join('');
     const dormant = (group.dormant || []).map(note => `<p class="sg-judgment">${esc(
       `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');
@@ -5431,7 +5443,10 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
       + (latest ? whole('open', '撤回整组认定') : '');
     const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
-    return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、同时同额同对手的 ${
+    /* A related pair matches the other facts only in part (F47): its amounts
+     * or times may differ, so the group is not one of equal time and amount. */
+    const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
+    return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、${facts}的 ${
       fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
       group.open ? '' : ' · 均已认定'}</p>
       ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}
@@ -7416,6 +7431,8 @@ async function openManagedCase(id, context, options = {}) {
   if ([...accountDataWrites].some(write => String(write.caseId) === String(context.caseId)) || nodeWrites.size || pcState.binding || window.FundsCanvasEditor?.history?.status?.().busy) { toast('当前编辑正在保存，请稍后切换案件', 'err'); return false; }
   if (window.FundsCanvasActions?.blocked()) { toast('画布操作尚未确认，请先在画布管理中核对', 'err'); return false; }
   if (String(id) === String(state.caseId)) return true;
+  if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
+  if (!isCurrentCase(context)) return false;
   selectCase(id);
   if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) window.FundsWorkspaceSession?.removeCase(context.caseId);
   const opened = caseContext();
@@ -7497,6 +7514,7 @@ function installCaseWorkspace() {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsDataToolsActions?.blocked(context)) throw new Error('本案件资料更新尚未确认，请先完成数据工具中的操作');
       if (window.FundsMainAccountsActions?.blocked(context)) throw new Error('主账号标记尚未确认，请先在主账号管理中核对');
+      if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
       return isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context);
     },
     download: downloadBlob, notify: toast,

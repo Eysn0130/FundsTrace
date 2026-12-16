@@ -12,9 +12,14 @@ import time
 _CREATE_SUSPENDED = 0x00000004
 _KILL_ON_JOB_CLOSE = 0x00002000
 _BASIC_ACCOUNTING_INFORMATION = 1
+_BASIC_PROCESS_ID_LIST = 3
 _EXTENDED_LIMIT_INFORMATION = 9
 _RESUME_FAILED = 0xFFFFFFFF
 _TERMINATED_EXIT_CODE = 1
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_ACCESS_DENIED = 5
+_ERROR_INVALID_PARAMETER = 87
+_ERROR_MORE_DATA = 234
 _STOP_SECONDS = 2.0
 
 if sys.platform == "win32":
@@ -72,6 +77,8 @@ if sys.platform == "win32":
     _kernel.ResumeThread.restype = wintypes.DWORD
     _kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel.TerminateJobObject.restype = wintypes.BOOL
+    _kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+    _kernel.IsProcessInJob.restype = wintypes.BOOL
 
 
 def _check(result):
@@ -85,6 +92,49 @@ def _active_processes(job):
     _check(_kernel.QueryInformationJobObject(job, _BASIC_ACCOUNTING_INFORMATION,
                                             ctypes.byref(accounting), ctypes.sizeof(accounting), None))
     return accounting.ActiveProcesses
+
+
+def _process_ids(job):
+    capacity = _active_processes(job) + 8
+    while True:
+        class _ProcessIdList(ctypes.Structure):
+            _fields_ = [
+                ("NumberOfAssignedProcesses", wintypes.DWORD),
+                ("NumberOfProcessIdsInList", wintypes.DWORD),
+                ("ProcessIdList", ctypes.c_size_t * capacity),
+            ]
+
+        listing = _ProcessIdList()
+        if _kernel.QueryInformationJobObject(job, _BASIC_PROCESS_ID_LIST, ctypes.byref(listing),
+                                             ctypes.sizeof(listing), None):
+            return listing.ProcessIdList[:listing.NumberOfProcessIdsInList]
+        error = ctypes.get_last_error()
+        if error != _ERROR_MORE_DATA:
+            raise ctypes.WinError(error)
+        capacity = max(capacity * 2, listing.NumberOfAssignedProcesses + 8)
+
+
+def _track_members(job, members):
+    """Hold a wait handle for every process the Job still lists."""
+    for pid in _process_ids(job):
+        if pid in members:
+            continue
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        except OSError as error:
+            if error.winerror in (_ERROR_INVALID_PARAMETER, _ERROR_ACCESS_DENIED):
+                continue  # Gone, or cannot be confirmed as a member.
+            raise
+        member = wintypes.BOOL()
+        try:
+            _check(_kernel.IsProcessInJob(handle, job, ctypes.byref(member)))
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        if member:
+            members[pid] = handle
+        else:
+            _winapi.CloseHandle(handle)
 
 
 class _ImportJob:
@@ -117,22 +167,38 @@ class _ImportJob:
             return
         job = self._job
         deadline = time.monotonic() + timeout
+        members = {}
         try:
             if _active_processes(job):
+                # Job accounting can drop a process before Windows closes its
+                # handles and signals it, so a zero count alone does not mean
+                # the tree has released its files. Wait on each member too.
+                try:
+                    _track_members(job, members)
+                except Exception:
+                    pass  # Never let listing block termination; it is retried below.
                 _check(_kernel.TerminateJobObject(job, _TERMINATED_EXIT_CODE))
-                while _active_processes(job):
+                while True:
+                    _track_members(job, members)
+                    if not _active_processes(job):
+                        break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(self._command, timeout)
                     time.sleep(min(0.01, remaining))
+                for handle in members.values():
+                    milliseconds = min(_winapi.INFINITE - 1, math.ceil(max(0, deadline - time.monotonic()) * 1000))
+                    if _winapi.WaitForSingleObject(handle, milliseconds) != _winapi.WAIT_OBJECT_0:
+                        raise subprocess.TimeoutExpired(self._command, timeout)
             self.wait(max(0, deadline - time.monotonic()))
         finally:
             process = self._process
             self._job = self._process = None
-            try:
-                _winapi.CloseHandle(job)
-            finally:
-                _winapi.CloseHandle(process)
+            with ExitStack() as release:
+                release.callback(_winapi.CloseHandle, process)
+                release.callback(_winapi.CloseHandle, job)
+                for handle in members.values():
+                    release.callback(_winapi.CloseHandle, handle)
 
 
 def _abort_start(job, process):

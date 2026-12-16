@@ -13,6 +13,8 @@ const { startBackend } = require('../backend.cjs');
 
 const UNIQUE_ROWS = 20000, DUPLICATE_ROWS = 3, EXPECTED_TOTAL = '1240000.00';
 const REQUEST_TIMEOUT_MS = 15000, RECOVERY_TIMEOUT_MS = 180000, POLL_INTERVAL_MS = 200;
+const RESUMED_NOTICE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
+const FIRST_SCREEN = ['/', '/api/cases', '/api/stats'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function syntheticCsv() {
@@ -21,14 +23,23 @@ function syntheticCsv() {
   return Buffer.from(['流水号,交易时间,付款账号,收款账号,交易金额,币种,摘要', ...rows, rows[0], rows[1], rows[0], ''].join('\n'), 'utf8');
 }
 
-function assertInterrupted(job) {
-  // A completed import does not establish interruption/recovery coverage.
-  assert.equal(job.stage, 'error');
-  assert.equal(job.error_code, 'import_interrupted');
-  assert.equal(job.recoverable, true);
+function assertResuming(job) {
+  // P6: the reopened backend redoes the interrupted commit once from the
+  // retained original. Until the workbench's first screen is answered the
+  // redo writes nothing, so a done or failed task cannot pass this check.
+  assert.ok(job.stage === 'parsing' || job.stage === 'importing');
+  assert.equal(job.error_code, null);
+  assert.equal(job.recoverable, false);
   assert.equal(job.source_available, true);
   assert.equal(job.result, null);
-  assert.equal(job.done, 0);
+  assert.equal(job.resumed_after_restart, true);
+  assert.equal(job.resumed_notice, null);
+}
+
+function assertResumedReceipt(job) {
+  assertReceipt(job);
+  assert.equal(job.resumed_after_restart, true);
+  assert.equal(job.resumed_notice, RESUMED_NOTICE);
 }
 
 function assertReceipt(job) {
@@ -59,7 +70,7 @@ async function waitForRecoveredImport(read, { now = () => performance.now(), wai
     }
     if (now() > deadline) throw recoveryTimeout();
     if (!timedOut) {
-      if (value.stage === 'done') { assertReceipt(value); return value.result; }
+      if (value.stage === 'done') { assertResumedReceipt(value); return value.result; }
       assert.notEqual(value.stage, 'error');
     }
     const left = deadline - now();
@@ -104,7 +115,7 @@ async function main() {
     synthetic: { inputRows: UNIQUE_ROWS + DUPLICATE_ROWS, uniqueRows: UNIQUE_ROWS,
       duplicateRows: DUPLICATE_ROWS, expectedAmount: EXPECTED_TOTAL },
     limits: { windowsActionsNativeBackendOnly: true, installedBackendPublicHttp: true,
-      recoveryUiInteraction: false, defaultUserDataTouched: false,
+      recoveryUiInteraction: false, defaultUserDataTouched: false, automaticResumeAfterRestart: true,
       recoveredImportRequestMaxMs: REQUEST_TIMEOUT_MS, recoveredImportTimeoutMs: RECOVERY_TIMEOUT_MS } };
   const owned = [];
   let stage = 'ciSyntheticRuntime', reportPath, reportOwned = false, runtime;
@@ -169,6 +180,9 @@ async function main() {
     const created = await check('syntheticCaseCreated', () =>
       json(ready, '/api/v1/cases', post({ name: 'SYN native interruption recovery' }), 201));
     assert.match(created.id, /^[1-9]\d*$/);
+    const peer = await check('syntheticPeerCaseCreated', () =>
+      json(ready, '/api/v1/cases', post({ name: 'SYN native recovery isolation peer' }), 201));
+    assert.match(peer.id, /^[1-9]\d*$/); assert.notEqual(peer.id, created.id);
     const base = `/api/v1/cases/${created.id}`, csv = syntheticCsv();
     const preview = await check('syntheticUploadPreviewed', async () => {
       const body = new FormData(); body.append('file', new Blob([csv], { type: 'text/csv' }), '合成 恢复流水.csv');
@@ -195,33 +209,49 @@ async function main() {
     });
     const reopened = boot(config);
     ready = await check('interruptedBackendReopened', () => reopened.backend.ready);
-    await check('interruptedReceiptRecovered', async () => {
-      assertInterrupted(await json(ready, importBase));
+    await check('interruptedImportQueuedForAutomaticRedo', async () => {
+      assertResuming(await json(ready, importBase));
       const sessions = await json(ready, `${base}/imports`);
       assert.equal(sessions.items.length, 1);
       assert.equal(sessions.items[0].import_id, preview.import_id);
-      assert.equal(sessions.items[0].stage, 'error');
-      assert.equal(sessions.items[0].error_code, 'import_interrupted');
-      assert.equal(sessions.items[0].attempt, 1);
+      assert.ok(sessions.items[0].stage === 'parsing' || sessions.items[0].stage === 'importing');
+      assert.equal(sessions.items[0].error_code, null);
+      assert.equal(sessions.items[0].resumed_after_restart, true);
+      // The redo of the same build is the session's second attempt.
+      assert.equal(sessions.items[0].attempt, 2);
     });
     await check('interruptionLeftNoPartialBatchFlowOrSource', async () => {
+      // The killed attempt rolled back as a whole, and the redo waits for the
+      // workbench's first screen (desktop host), so nothing is written yet.
       const stats = await json(ready, `${base}/stats`), flows = await json(ready, `${base}/flows`);
       assert.equal(stats.flows, 0); assert.equal(stats.accounts, 0); assert.equal(stats.batches, 0);
       assert.equal(stats.amount_total, '0.00'); assert.deepEqual(stats.amount_totals, []);
       assert.equal(flows.total, 0); assert.deepEqual(flows.items, []);
       assert.deepEqual(await json(ready, `/api/batches?case_id=${created.id}`), []);
       // This public route resolves committed import_sources, independently of
-      // the retained upload/session needed for an explicit recovery attempt.
+      // the retained upload the redo reads.
       const source = await request(ready, `${base}/sources/${preview.import_id}/file`);
       assert.equal(source.status, 404); await source.arrayBuffer();
     });
-    await check('explicitRepreviewAndCommit', async () => {
-      const value = await json(ready, `${importBase}/preview`, post({ mode: preview.mode, mapping: preview.mapping }), 200, 120000);
-      assert.equal(value.import_id, preview.import_id); assert.equal(value.stats.ok, UNIQUE_ROWS + DUPLICATE_ROWS);
-      // Repreview alone must retain the no-write state; this next request is the
-      // explicit equivalent of the human Confirm import action.
-      assert.equal((await json(ready, `${base}/stats`)).flows, 0);
-      assert.equal((await json(ready, `${importBase}/commit`, post(commitRequest))).started, true);
+    await check('resumedImportBoundToCaseAndToken', async () => {
+      // Another case cannot see or commit the session; requests without the
+      // desktop token are refused.
+      const hidden = await request(ready, `/api/v1/cases/${peer.id}/imports/${preview.import_id}`);
+      assert.equal(hidden.status, 404); await hidden.arrayBuffer();
+      const foreign = await request(ready, `/api/v1/cases/${peer.id}/imports/${preview.import_id}/commit`, post(commitRequest));
+      assert.equal(foreign.status, 404); await foreign.arrayBuffer();
+      assert.deepEqual((await json(ready, `/api/v1/cases/${peer.id}/imports`)).items, []);
+      for (const headers of [{}, { [HEADER]: '0'.repeat(64) }]) {
+        const denied = await fetch(`${ready.origin}${importBase}`, { headers, redirect: 'manual',
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        assert.equal(denied.status, 403); await denied.arrayBuffer();
+      }
+    });
+    await check('workbenchFirstScreenAnswered', async () => {
+      // What the desktop window requests first; the redo writes only after it.
+      for (const endpoint of FIRST_SCREEN) {
+        const response = await request(ready, endpoint); assert.equal(response.status, 200); await response.arrayBuffer();
+      }
     });
     const receipt = await check('recoveredImportCompleted', () =>
       waitForRecoveredImport(timeout => json(ready, importBase, undefined, 200, timeout), {
@@ -247,14 +277,17 @@ async function main() {
       assert.equal(source.status, 200); assert.ok(Buffer.from(await source.arrayBuffer()).equals(csv));
       const sessions = await json(ready, `${base}/imports`);
       assert.equal(sessions.items.length, 1); assert.equal(sessions.items[0].attempt, 2);
+      assert.equal(sessions.items[0].resumed_after_restart, true);
       assert.deepEqual(sessions.items[0].result, receipt);
+      const peerStats = await json(ready, `/api/v1/cases/${peer.id}/stats`);
+      assert.equal(peerStats.flows, 0); assert.equal(peerStats.batches, 0); assert.deepEqual(peerStats.amount_totals, []);
     }
     await check('exactMoneyDedupAndProvenance', verifyCommitted);
     await check('completedBackendClosed', () => stop(reopened));
     const completed = boot(config);
     ready = await check('completedReceiptReopened', () => completed.backend.ready);
     await check('doneReceiptNeverReplayed', async () => {
-      const job = await json(ready, importBase); assertReceipt(job); assert.deepEqual(job.result, receipt);
+      const job = await json(ready, importBase); assertResumedReceipt(job); assert.deepEqual(job.result, receipt);
       assert.equal((await json(ready, `${importBase}/commit`, post(commitRequest))).started, false);
       await verifyCommitted();
       assert.deepEqual((await json(ready, importBase)).result, receipt);
@@ -287,5 +320,5 @@ async function main() {
 }
 
 if (require.main === module) void main();
-module.exports = { syntheticCsv, assertInterrupted, assertReceipt, argumentsOf,
+module.exports = { syntheticCsv, assertResuming, assertReceipt, assertResumedReceipt, argumentsOf,
   waitForRecoveredImport, failureDetails, REQUEST_TIMEOUT_MS, RECOVERY_TIMEOUT_MS };

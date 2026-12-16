@@ -1,16 +1,14 @@
 """Same-side pending relations: rows of one ledger side no rule proves one payment or two.
 
-The import folds two rows only on what proves them one posting: the same
-physical row, or equal canonical spellings of every issued number both state
-(``import_posting_overlap.number_relation`` "same"). Some rows keep flows of
-their own without proof that they are two payments:
-
-* rows of one list told apart by their row ordinal alone, under one issued
-  number or none (review item 8, ruling 2026-12-02 counts each);
-* rows of another file under a number such a list repeats (ruling
-  2026-12-03, R1: no cross-file one-to-one reuse);
-* numbers that may be one: ``PAY123`` beside ``PAY-1-23`` or ``PAY-12-3``,
-  ``PAY-01-23`` beside ``PAY-1-23`` (``number_relation`` "possible").
+The import decides what the rules prove (ruling D3, 2026-12-04): two rows
+of one file are two payments unless one issued number or a balance proves
+them one, and files of one account align as multisets of equal rows (equal
+facts and equal canonical spellings of every issued number,
+``import_posting_overlap.number_relation`` "same"). Only one kind of row
+keeps a flow of its own without proof that it is another payment: numbers
+that may be one, ``PAY123`` beside ``PAY-1-23`` or ``PAY-12-3``,
+``PAY-01-23`` beside ``PAY-1-23`` (``number_relation`` "possible"), and a
+row beside one whose cells can no longer be read.
 
 This module reads every active source row of the case with the number cells
 registered for it, never the order the rows came in nor why an import kept
@@ -24,6 +22,16 @@ pending group. Each flow counts as its rows state;
 a canvas edge holding an open pair of a group carries the small yellow dot,
 as for two-ledger groups.
 
+Numbers are read by role (F47, coordinator ruling 2026-12-04): a row's own
+numbers, parent numbers and related numbers
+(``import_posting_overlap.number_role``). Two flows of other facts are
+linked when a row of one states a related number that is an own number of a
+row of the other, on the same ends, currency and own account (``_links``):
+with equal amounts and times at most ``LINK_SECONDS`` apart, one to one,
+they are two observations of one payment, joined by rule (``rule``, folded
+like a "same" answer, never asked); a partial match is a pending pair
+(``"related"``).
+
 A user verdict is a fact about two flows, stored by the original rows each
 held (source digest and size, member path and digest, physical row) and
 applied to the rows of the same member bytes (member digest, physical row):
@@ -36,6 +44,7 @@ apply in the order given; every one is kept.
 """
 from bisect import bisect_right
 from collections import defaultdict
+from decimal import Decimal
 import hashlib
 import heapq
 from itertools import islice
@@ -45,15 +54,29 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v5"
+POLICY = "same-side-pending-v9"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
-NUMBERS_VERSION = "2"
+NUMBERS_VERSION = "3"
 GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
-RELATIONS = {"possible": "编号写法可能相同", "same_number": "同一编号只差逐行编号或分列于两份清单",
-             "ordinal": "只差逐行编号", "historical": "旧版导入时各自成笔、编号原格相同"}
+# v6 (ruling D3): "ordinal", "same_number" and "historical" are gone; rows
+# of one number are one payment or align as multisets, never a dot. v7
+# (F47): numbers read by role, and "related": a row's related number names
+# another row's own number while the other facts match only in part.
+# v8 (coordinator ruling 2026-12-04, item 1): sources read through their
+# originals and trial tables take part; "unproved": the same numbers on rows
+# of two files that such a source's originals do not prove one row. v9 (F77,
+# H1 of the review of 97af85f): the mapped transaction number is read beside
+# the number cells, a placeholder as a blank: flows apart only by it group, a
+# blank or placeholder beside a stated number is "possible", two stated
+# numbers that differ are "distinct".
+RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+             "unproved": "编号相同、原件比对未能证明是同一行"}
+# F47 ruling item 4: two observations a related number links are one payment
+# when the times are at most this many seconds apart (and the rest equal).
+LINK_SECONDS = 120
 
 _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
                 "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
@@ -73,8 +96,40 @@ def _candidates(case_id):
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
-        groups[(importer._posting_key(row, default_currency="CNY"), row["self_account"] or "", row["self_name"] or "")].append(row["id"])
-    return [ids for ids in groups.values() if len(ids) > 1]
+        # The transaction number aside: it is read with the number cells (``_rows``).
+        groups[(importer._posting_key(row, default_currency="CNY")[1:], row["self_account"] or "",
+                row["self_name"] or "")].append(row["id"])
+    found = [ids for ids in groups.values() if len(ids) > 1]
+    # A source read through its originals, or a trial table, meets another
+    # file's rows by time, amount, currency and both ends, its own reading of
+    # the other columns aside (``import_posting_overlap.held_rows``): a row it
+    # leaves pending there is pending here too, so such flows group by those
+    # fields alone (ruling 2026-12-04, item 1).
+    special = db.q_raw("""with coarse as materialized (
+            select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
+                   coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
+            from flows where case_id=? and id in (select id from source_effective_flows where case_id=?)
+            qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
+        flagged as (select distinct fs.flow_id from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            where fs.case_id=? and s.parser_version in (select unnest(?::varchar[])))
+        select c.id,c.utc,c.moment,c.amount,c.currency,c.payer,c.payee,c.id in (select flow_id from flagged) as special
+        from coarse c order by c.id""", [case_id, case_id, case_id, sorted(import_posting_overlap.SPECIAL_PROFILES)])
+    coarse = defaultdict(list)
+    for row in special:
+        coarse[row["utc"], row["moment"], row["amount"], row["currency"], row["payer"], row["payee"]].append(row)
+    extra = [[row["id"] for row in members] for members in coarse.values() if any(row["special"] for row in members)]
+    if not extra:
+        return found
+    joined = _Classes()
+    for ids in (*found, *extra):
+        for flow_id in ids:
+            joined.union(ids[0], flow_id)
+    merged = defaultdict(set)
+    for flow_id in {flow_id for ids in (*found, *extra) for flow_id in ids}:
+        merged[joined.find(flow_id)].add(flow_id)
+    return [sorted(ids) for ids in merged.values() if len(ids) > 1]
 
 
 def _rows(case_id, flow_ids):
@@ -82,6 +137,7 @@ def _rows(case_id, flow_ids):
     found = defaultdict(list)
     for row in db.q_raw(f"""
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
+                   fl.trade_no flow_trade_no,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
@@ -90,11 +146,12 @@ def _rows(case_id, flow_ids):
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            join flows fl on fl.case_id=fs.case_id and fl.id=fs.flow_id
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
             order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
                            int(row["source_row"]))
-        row["kind"] = import_posting_overlap.pending_kind(row["parser_version"])
+        row["kind"] = import_posting_overlap.same_side_kind(row["parser_version"])
         row["verified"] = bool(row["verified"])
         row["scope"] = row["scope"] if import_posting_overlap._declared(row["scope"]) else None
         found[row["flow_id"]].append(row)
@@ -116,7 +173,7 @@ def _rows(case_id, flow_ids):
             entry = target.setdefault(key, {"header": cell["header_row"], "cells": {}})
             # The kind is read from the heading, never from what was stored.
             entry["cells"][cell["heading"]] = (
-                "issued" if import_posting_overlap._issued(cell["heading"]) else "ordinal", cell["literal"], cell["column_index"])
+                import_posting_overlap.cell_kind(cell["heading"]), cell["literal"], cell["column_index"])
     shas = sorted({sha for sha, _ in wanted})
     complete, complete_bytes = set(), set()
     for row in db.q_raw("""select n.source_id,n.member_path,m.sha256 from source_number_members n
@@ -124,6 +181,20 @@ def _rows(case_id, flow_ids):
             where n.case_id=? and m.sha256 in (select unnest(?::varchar[]))""", [case_id, shas]):
         complete.add((row["source_id"], row["member_path"]))
         complete_bytes.add(row["sha256"])
+    # Members whose unnamed cells were read (H1, review of df74368): a member a
+    # former build marked complete unread states unknown unnamed text.
+    read_unnamed, read_unnamed_bytes = set(), set()
+    readers = sorted(import_posting_overlap.unnamed_read_sources(case_id))
+    for row in db.q_raw("""select u.source_id,u.member_path,m.sha256 from (
+                select source_id,member_path from source_number_unnamed where case_id=?
+                union select distinct source_id,member_path from source_number_cells where case_id=? and kind=?
+                union select source_id,member_path from source_number_members
+                where case_id=? and source_id in (select unnest(?::varchar[]))) u
+            join import_members m on m.case_id=? and m.source_id=u.source_id and m.member_path=u.member_path
+            where m.sha256 in (select unnest(?::varchar[]))""",
+                        [case_id, case_id, import_posting_overlap.UNNAMED, case_id, readers, case_id, shas]):
+        read_unnamed.add((row["source_id"], row["member_path"]))
+        read_unnamed_bytes.add(row["sha256"])
     for rows in found.values():
         for row in rows:
             entry = (by_source.get((row["source_id"], row["member_path"], row["source_row"]))
@@ -131,42 +202,205 @@ def _rows(case_id, flow_ids):
             known = entry is not None or (row["source_id"], row["member_path"]) in complete or row["member_sha256"] in complete_bytes
             row["cells"] = (entry or {"cells": {}})["cells"] if known else None
             row["region"] = (row["member_sha256"], entry["header"]) if entry else None
-            row["issued"] = None if row["cells"] is None else {
+            # Keyed by heading and role (F47): a generic 交易单号 takes the
+            # role of the column of its row stating the same number.
+            row["issued"] = None if row["cells"] is None else import_posting_overlap.issued_readings({
                 name: import_posting_overlap._number_reading(literal)
-                for name, (kind, literal, _) in row["cells"].items() if kind == "issued"}
+                for name, (kind, literal, _) in row["cells"].items() if kind == "issued"})
+            # The flow's mapped transaction number (F77): one value of the
+            # vector, a placeholder or blank stating none. Read for the pair
+            # relation only (``_row_relation``, ``_bucket``).
+            trade = import_posting_overlap.stated_trade_no({"trade_no": row.pop("flow_trade_no")})
+            row["trade"] = import_posting_overlap._number_reading(trade) if trade else ()
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
+            # What the cells no heading names state, in column order (H-b);
+            # None when unknown: unread cells, or a member completed before its
+            # unnamed cells were read (H1, review of df74368).
+            unnamed_known = ((row["source_id"], row["member_path"]) in read_unnamed
+                             or row["member_sha256"] in read_unnamed_bytes)
+            row["unnamed"] = None if row["cells"] is None or not unnamed_known else tuple(
+                literal for _, literal in sorted((column, literal) for kind, literal, column in row["cells"].values()
+                                                 if kind == import_posting_overlap.UNNAMED))
     return found
 
 
-def _row_relation(left, right):
-    """``"distinct"``, a pending relation, or ``None`` when nothing links the two rows.
+def _link_number(reading):
+    """Whether a number reading is long enough to link two materials: four letters or digits at least."""
+    return sum(len(text) for _, text in reading) >= 4
 
-    Read from the two rows' registered cells and table regions only, so the
-    answer does not depend on which arrived first: numbers that differ part
-    by part are ``"distinct"``; numbers that may be one are ``"possible"``;
-    one number on two rows of one table region (a list told apart by its row
-    ordinal) is ``"ordinal"``, on rows of two regions or files
-    ``"same_number"``. A member of an archive is a file: its rows relate as
-    a standalone table's (review of 4720ea7, item 3). Rows a rule keeps
-    apart on other grounds link nothing (M4): a source ``pending_kind``
-    leaves out, a verified voucher, institutions declared apart.
+
+def _links(case_id):
+    """``(full, partial, rows)``: pairs of flows one row's related number links (F47 ruling item 4).
+
+    A row of one flow states a related number (业务单号, 业务凭证号, 原交易号
+    ..., ``import_posting_overlap.number_role``) that reads the same as an own
+    number of a row of another flow (an own-role cell, or the transaction
+    number when it plays that role), and the two flows share both ends, the
+    currency and the own account. ``full``: the amounts are equal and the
+    times, on one clock basis, at most ``LINK_SECONDS`` apart, and neither
+    flow is so linked to a third: two observations of one payment, counted
+    once without asking. ``partial``: any other such pair, or a full one that
+    is not one to one: counted as the rows state, a pending pair (the dot).
+    A fee to another account shares no end and links nothing. Rows of
+    sources that keep their own rules, rows carrying a verified voucher and
+    confirmed event members link nothing (M4), as for same-side pairs.
+    ``rows``: ``_rows`` of every flow read.
     """
-    if left["issued"] is None or right["issued"] is None:
+    headings = [row["heading"] for row in db.q_raw(
+        "select distinct heading from source_number_cells where case_id=?", [case_id])
+                if import_posting_overlap._issued(row["heading"])
+                and (import_posting_overlap.number_role(row["heading"]) == import_posting_overlap.RELATED
+                     or row["heading"] in import_posting_overlap._GENERIC_NUMBER)]
+    if not headings:
+        return set(), set(), {}
+    # Flows holding an active row with such a cell, registered under the
+    # row's own source or under another source of the same member bytes.
+    linked = [row["flow_id"] for row in db.q_raw("""
+            select distinct fs.flow_id from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            join import_members cm on cm.case_id=m.case_id and cm.sha256=m.sha256
+            join source_number_cells c on c.case_id=cm.case_id and c.source_id=cm.source_id
+              and c.member_path=cm.member_path and c.source_row=r.source_row
+            where fs.case_id=? and r.disposition in ('imported','duplicate')
+              and c.heading in (select unnest(?::varchar[]))
+              and fs.flow_id in (select id from source_effective_flows where case_id=?)""",
+                                                              [case_id, headings, case_id])]
+    if not linked:
+        return set(), set(), {}
+    flows = {row["id"]: row for row in db.q_raw("""
+            with linked as materialized (
+              select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+            select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
+                   coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,coalesce(f.self_account,'') own
+            from flows f join linked l on f.case_id=l.case_id and f.currency=l.currency
+              and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
+              and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
+              and coalesce(f.self_account,'')=coalesce(l.self_account,'')
+            where f.id in (select id from source_effective_flows where case_id=?)""", [case_id, linked, case_id])}
+    rows = _rows(case_id, list(flows))
+    confirmed = _confirmed(case_id, list(flows))
+    own, related, scopes = defaultdict(set), defaultdict(set), defaultdict(set)
+    for flow_id, found in rows.items():
+        if flow_id in confirmed:
+            continue
+        flow = flows[flow_id]
+        for row in found:
+            if row["issued"] is None or not row["kind"] or row["verified"]:
+                continue
+            if row["scope"]:
+                scopes[flow_id].add(row["scope"])
+            for key, reading in row["issued"].items():
+                role = import_posting_overlap.key_role(key)
+                if _link_number(reading) and role in (import_posting_overlap.OWN, import_posting_overlap.RELATED):
+                    (own if role == import_posting_overlap.OWN else related)[flow_id].add(reading)
+            if import_posting_overlap.trade_role(flow["trade_no"], row["issued"]) == import_posting_overlap.OWN:
+                reading = import_posting_overlap._number_reading(flow["trade_no"])
+                if _link_number(reading):
+                    own[flow_id].add(reading)
+    side = {flow_id: (flow["payer"], flow["payee"], flow["currency"], flow["own"]) for flow_id, flow in flows.items()}
+    owners = defaultdict(set)
+    for flow_id, readings in own.items():
+        for reading in readings:
+            owners[side[flow_id], reading].add(flow_id)
+    pairs = set()
+    for flow_id, readings in related.items():
+        for reading in readings:
+            for other in owners.get((side[flow_id], reading), ()):
+                # Institutions declared apart keep their own books (M4).
+                if other != flow_id and not (scopes[flow_id] and scopes[other] and not scopes[flow_id] & scopes[other]):
+                    pairs.add((min(flow_id, other), max(flow_id, other)))
+
+    def close(left, right):
+        first, second = flows[left], flows[right]
+        if first["amount"] != second["amount"] or (first["trade_time_utc"] is None) != (second["trade_time_utc"] is None):
+            return False
+        moments = (first["trade_time_utc"], second["trade_time_utc"]) if first["trade_time_utc"] is not None else (
+            first["trade_time"], second["trade_time"])
+        return None not in moments and abs((moments[0] - moments[1]).total_seconds()) <= LINK_SECONDS
+
+    near = {pair for pair in pairs if close(*pair)}
+    partners = defaultdict(set)
+    for left, right in near:
+        partners[left].add(right)
+        partners[right].add(left)
+    # One to one only: a payment two others may both observe is left to the user.
+    full = {(left, right) for left, right in near if len(partners[left]) == 1 and len(partners[right]) == 1}
+    return full, pairs - full, rows
+
+
+# The key the mapped transaction number takes in a row's number vector (F77):
+# an own number, as an unmapped 交易流水号 cell of another file would be.
+TRADE_KEY = "交易流水号"
+
+
+def _vector(row):
+    """A row's issued numbers with its mapped transaction number, None when its cells are unknown."""
+    if row["issued"] is None:
         return None
-    relation = vector_relation(left["issued"], right["issued"])
-    if relation == "distinct":
+    if not row.get("trade") or TRADE_KEY in row["issued"]:
+        return row["issued"]
+    return {**row["issued"], TRADE_KEY: row["trade"]}
+
+
+def _row_relation(left, right):
+    """``"distinct"``, ``"possible"``, or ``None`` when nothing links the two rows.
+
+    Read from the two rows' registered cells only, so the answer does not
+    depend on which arrived first: numbers that differ part by part are
+    ``"distinct"``; numbers that may be one, or a row beside one whose cells
+    can no longer be read, are ``"possible"``. One number on two rows (or
+    none) links nothing (ruling D3): in one file such rows are one payment or
+    two by rule, across files the multiset alignment decides. A member of an
+    archive is a file: its rows relate as a standalone table's (review of
+    4720ea7, item 3). A source read through its originals or a trial table
+    (``same_side_kind`` "special") takes part (ruling 2026-12-04, item 1):
+    beside a row of another file under the same numbers it is ``"unproved"``,
+    its originals having not proved that row a copy (a proved copy is on the
+    same flow). Rows a rule keeps apart on other grounds link nothing (M4): a
+    verified voucher, institutions declared apart.
+    """
+    if left["issued"] is None and right["issued"] is None:
+        return None
+    left_numbers, right_numbers = _vector(left), _vector(right)
+    if left.get("trade") and right.get("trade") and left["trade"] != right["trade"]:
+        # Two stated transaction numbers that differ (F77): the stored facts
+        # decide, whatever cells are unknown, as before they were grouped.
         return "distinct"
+    if left["issued"] is None or right["issued"] is None:
+        # Cells that cannot be read are unknown, never the same: beside a row
+        # whose cells are read they may be one number (ruling 2026-12-04,
+        # Codex recheck of 99d0198 items 6 and 11). Two unread rows link
+        # nothing (a format-6 restore, a known limit).
+        relation = "possible"
+    else:
+        relation = vector_relation(left_numbers, right_numbers)
+        if relation == "distinct":
+            return "distinct"
+        if (relation == "same" and left["unnamed"] != right["unnamed"]
+                and not import_posting_overlap.own_readings(left_numbers)):
+            # Cells no heading names state different text (review of 3beacb1,
+            # H-b): in one file two payments by rule (H3), across files rows
+            # that may hold one number. A number of their own decides (M-b).
+            # Unknown text (None, H1 of df74368) beside known text may be any
+            # text: possible, never the same.
+            if left["member_sha256"] == right["member_sha256"]:
+                return None
+            relation = "possible"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
     if relation == "possible":
         return "possible"
-    return "ordinal" if left["region"] is not None and left["region"] == right["region"] else "same_number"
+    if "special" in (left["kind"], right["kind"]) and left["member_sha256"] != right["member_sha256"]:
+        return "unproved"
+    return None
 
 
-_RANK = {"possible": 3, "same_number": 2, "ordinal": 1}
+_RANK = {"possible": 1, "unproved": 2}
 
 
 def _flow_relation(left_rows, right_rows):
@@ -186,8 +420,9 @@ def _bucket(row):
     """Rows of one bucket relate alike to every other row: everything ``_row_relation`` reads."""
     if row["issued"] is None:
         return ("unread", row["identity"])
-    return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
-            row["verified"], row["scope"])
+    return ("cells", row["region"], tuple(sorted(_vector(row).items())), row["kind"],
+            row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" or row["unnamed"] else None,
+            row["unnamed"])
 
 
 def _number_key(reading):
@@ -248,6 +483,9 @@ class _Classes:
         self.parent = {}
         self.sets = {}
         self.joined = []
+        # Pairs a related number links (F47): two materials' own numbers
+        # differ by nature, so their numbers never tell such a pair apart.
+        self.linked = set()
 
     def find(self, item):
         if item not in self.parent:
@@ -273,9 +511,17 @@ class _Classes:
 
 
 def _groups(case_id):
-    """``(groups, rows)``: linked flows of equal facts with their pair relations."""
+    """``(groups, rows)``: linked flows of equal facts with their pair relations.
+
+    Flows a related number links (``_links``, F47) join the groups of either
+    side: a partial match is a pending pair (``links``), a full one a rule
+    that counts the two as one payment (``rule``, applied by ``_resolve``).
+    """
     candidates = _candidates(case_id)
+    full, partial, link_rows = _links(case_id)
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
+    for flow_id, found in link_rows.items():
+        rows.setdefault(flow_id, found)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
@@ -286,10 +532,17 @@ def _groups(case_id):
                 signature[flow_id] = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
                 by_signature[signature[flow_id]].append(flow_id)
         keys = list(by_signature)
-        entries = [(index, row["issued"]) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
+        entries = [(index, _vector(row)) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
                    if row["issued"] is not None and row["kind"]]
+        # A signature with an unread row may meet any signature with a read
+        # one (``_row_relation``): its numbers are unknown.
+        unread = {index for index, key in enumerate(keys)
+                  if any(row["issued"] is None and row["kind"] for row in rows[by_signature[key][0]])}
+        read = {index for index, _ in entries}
+        pairs = _candidate_pairs(entries) | {(min(left, right), max(left, right))
+                                             for left in unread for right in read if left != right}
         relation, linked, alone = {}, _Classes(), set()
-        for left, right in _candidate_pairs(entries):
+        for left, right in sorted(pairs):
             if left == right and len(by_signature[keys[left]]) < 2:
                 continue
             found = _flow_relation(rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]])
@@ -307,26 +560,58 @@ def _groups(case_id):
             identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
             groups.append({"members": members, "signature": {flow_id: signature[flow_id] for flow_id in members},
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
-                           "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32]})
+                           "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
+                           "links": {}, "rule": set()})
+    if full or partial:
+        groups = _with_links(groups, full, partial, rows)
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
-def _pair_relation(group, left, right, rows=None):
-    """The pending relation of two members, or None.
+def _with_links(groups, full, partial, rows):
+    """Groups joined by related-number links (F47): each connected set of flows is one group.
 
-    With ``rows``, two rows of one region that differ in no number cell,
-    their row ordinal included, read ``historical``: the import of today
-    would fold them, so a former import kept them apart (final review of
-    d95b76e, low 3).
+    Signatures keep the fact group they came from, so two flows of two fact
+    groups never relate by their signatures; a flow only a link brings has a
+    signature of its own. ``links``: the partial pairs, pending as
+    ``"related"``; ``rule``: the full pairs, one payment by rule.
     """
-    found = group["relation"].get((group["signature"][left], group["signature"][right]))
-    if found == "ordinal" and rows is not None and any(
-            first["region"] is not None and first["region"] == second["region"]
-            and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
-            for first in rows[left] for second in rows[right]):
-        return "historical"
-    return found
+    joined = _Classes()
+    for group in groups:
+        for flow_id in group["members"]:
+            joined.union(group["members"][0], flow_id)
+    for left, right in full | partial:
+        joined.union(left, right)
+    parts = defaultdict(list)
+    for index, group in enumerate(groups):
+        parts[joined.find(group["members"][0])].append((index, group))
+    linked, ruled = defaultdict(dict), defaultdict(set)
+    for pair in partial:
+        linked[joined.find(pair[0])][frozenset(pair)] = "related"
+    for pair in full:
+        ruled[joined.find(pair[0])].add(pair)
+    for root in (*linked, *ruled):
+        parts.setdefault(root, [])
+    merged = []
+    for root, found in parts.items():
+        members = sorted(joined.members(root))
+        signature, relation = {}, {}
+        for index, group in found:
+            signature.update({flow_id: (index, value) for flow_id, value in group["signature"].items()})
+            relation.update({((index, left), (index, right)): value for (left, right), value in group["relation"].items()})
+        for flow_id in members:
+            signature.setdefault(flow_id, ("link", flow_id))
+        identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
+        merged.append({"members": members, "signature": signature, "relation": relation,
+                       "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
+                       "links": linked.get(root, {}), "rule": ruled.get(root, set())})
+    return merged
+
+
+def _pair_relation(group, left, right, rows=None):
+    """The pending relation of two members, or None. ``rows`` is no longer read (v6 has no ``historical``)."""
+    return group["links"].get(frozenset((left, right))) or group["relation"].get(
+        (group["signature"][left], group["signature"][right]))
 
 
 def _decisions(case_id):
@@ -487,7 +772,7 @@ def _conflicts(rows, classes, left, right, apart):
         for y in classes.members(right):
             if decision_id := apart.between(x, y):
                 return "separate", [decision_id]
-            if _flow_relation(rows[x], rows[y]) == "distinct":
+            if frozenset((x, y)) not in classes.linked and _flow_relation(rows[x], rows[y]) == "distinct":
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
     return None
@@ -505,6 +790,12 @@ def _resolve(case_id, groups, rows):
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
+    # Two observations of one payment a related number links (F47 ruling
+    # item 4) are one by rule, before any answer: no answer is asked of them.
+    for group in groups:
+        classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
+        for left, right in sorted(group.get("rule", ())):
+            classes.union(left, right)
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
                    + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
                    key=lambda item: item[0])
@@ -561,6 +852,8 @@ def _open_left(group, rows, classes, apart):
         single = [next(iter(found)) for found in seen if len(found) == 1]
         if all(seen) and len(set(single)) == len(single):
             return False
+    if any(_judged(rows, classes, *sorted(pair), apart) is None for pair in group.get("links", ())):
+        return True
     signatures = defaultdict(set)
     for root, members in roots.items():
         for flow_id in members:
@@ -622,7 +915,6 @@ def rebuild(case_id):
     folds, members, pairs, stored = [], [], [], []
     for group in groups:
         oversize = len(group["members"]) > GROUP_LIMIT
-        members += [(group["key"], flow_id) for flow_id in group["members"]]
         roots = defaultdict(list)
         for flow_id in group["members"]:
             roots[classes.find(flow_id)].append(flow_id)
@@ -631,6 +923,11 @@ def rebuild(case_id):
                 # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
                 kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
+        if not group["relation"] and not group["links"]:
+            # Only observations a related number links by rule (F47): counted
+            # once, nothing to ask, no group stored.
+            continue
+        members += [(group["key"], flow_id) for flow_id in group["members"]]
         if oversize:
             stored.append((group["key"], True, not _open_left(group, rows, classes, apart)))
             continue
@@ -688,11 +985,27 @@ def backfill(case_id):
     candidates = _candidates(case_id)
     if candidates:
         rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids])
-        wanted = defaultdict(dict)
+        wanted, unknown = defaultdict(dict), defaultdict(set)
         for found in rows.values():
             for row in found:
                 if row["cells"] is None:
                     wanted[row["source_id"]][row["member_path"]] = row["member_sha256"]
+                elif row["unnamed"] is None:
+                    unknown[row["source_id"]].add(row["member_path"])
+        # Version 3 (H1, review of df74368): a member a former build marked
+        # complete unread is known to state no unnamed text when its receipt's
+        # header names every column once; otherwise its unnamed text stays
+        # unknown (possible beside known text) until the original is read again.
+        for source_id, members in sorted(unknown.items()):
+            saved = db.q_raw("select result_json from import_sessions where case_id=? and import_id=? and stage='done'",
+                             [case_id, source_id])
+            receipt = json.loads(saved[0]["result_json"] or "{}") if saved else {}
+            documents = {d["member_path"]: d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+            named = sorted(path for path in members if path in documents
+                           and not import_posting_overlap.may_hold_unnamed(documents[path].get("columns") or ()))
+            if named:
+                db.x("""insert or ignore into source_number_unnamed(case_id,source_id,member_path)
+                        select ?,?,unnest(?::varchar[])""", [case_id, source_id, named])
         for source_id, members in sorted(wanted.items()):
             saved = db.q_raw("""select s.*,p.parser_version from import_sessions s
                 join import_sources p on p.case_id=s.case_id and p.source_id=s.import_id
@@ -710,10 +1023,10 @@ def backfill(case_id):
                                                           saved[0]["parser_version"], imports._source)
             cells, counted = {}, defaultdict(int)
             for (path, number), original in found.items():
-                if (read := import_posting_overlap._unmapped_cells(original, frozenset())) is None:
+                if (read := import_posting_overlap._named_cells(original, frozenset())) is None:
                     continue
                 counted[path] += 1
-                if numbers := import_posting_overlap.number_cells(read):
+                if numbers := import_posting_overlap.number_cells(*read):
                     cells[import_posting_overlap.number_key(source_id, path, number)] = [
                         original[0], len(original[2][0]), [list(cell) for cell in numbers]]
             import_posting_overlap.record_number_cells(case_id, source_id, {
@@ -864,7 +1177,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（同一编号重列、编号写法可能相同或旧版导入时各自成笔），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，或编号相同而原件比对未能证明是同一行），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
@@ -890,7 +1203,8 @@ def _records(case_id, flow_ids, rows=None):
             "balance": format(flow["balance"], ".2f") if flow["balance"] is not None else None,
             "source_file": first["filename"] if first else None, "source_sheet": (first["sheet"] or None) if first else None,
             "source_row": int(first["source_row"]) if first else None,
-            "number_cells": [{"heading": name, "column": column, "value": literal, "kind": kind}
+            "number_cells": [{"heading": "无列名" if kind == import_posting_overlap.UNNAMED else name, "column": column,
+                              "value": literal, "kind": kind}
                              for name, (kind, literal, column) in cells]}
     return records
 
@@ -958,11 +1272,46 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None
         for item in page:
             item["withdrawable"] = _withdrawable(standing, item["left_id"], item["right_id"], item["judged"])
     records = _records(case_id, sorted({flow_id for item in page for flow_id in (item["left_id"], item["right_id"])}), rows)
+    kept = _kept_amounts(case_id, page, records)
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor), "total": total,
             "offset": offset, "limit": limit,
             "items": [{"left": records[item["left_id"]], "right": records[item["right_id"]],
-                       "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"]}
+                       "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"],
+                       **kept.get((item["left_id"], item["right_id"]), {"kept": None, "amount_difference": None})}
                       for item in page]}
+
+
+def _kept_amounts(case_id, page, records):
+    """``{(left, right): {kept, amount_difference}}`` for listed pairs whose amounts differ (F47, item 3).
+
+    A related pair may differ in amount. Judged one payment, the record kept
+    (the class member of the smallest stable key, as the rebuild chooses it,
+    or the kept record of a standing fold) is counted with its own amount and
+    the other's is not: "left" or "right", or "other" when a standing fold
+    keeps a third record of the class. The difference is exact, per currency.
+    """
+    differing = [item for item in page if Decimal(records[item["left_id"]]["amount"])
+                 != Decimal(records[item["right_id"]]["amount"])]
+    if not differing:
+        return {}
+    ids = sorted({flow_id for item in differing for flow_id in (item["left_id"], item["right_id"])})
+    keys = stable_keys(case_id, ids)
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        [case_id, ids])}
+    found = {}
+    for item in differing:
+        left, right = item["left_id"], item["right_id"]
+        if item["judged"] == "same" and left in folds:
+            chosen = folds[left]
+        else:
+            chosen = min((left, right), key=lambda flow_id: (keys.get(flow_id, ()), flow_id))
+        first, second = records[left], records[right]
+        found[left, right] = {
+            "kept": "left" if chosen == left else "right" if chosen == right else "other",
+            "amount_difference": (format(abs(Decimal(first["amount"]) - Decimal(second["amount"])), ".2f")
+                                  if first["currency"] == second["currency"] else None)}
+    return found
 
 
 def _group_verdicts(case_id, rows, members):
@@ -1113,7 +1462,8 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
             if verdict == "separate" and joined and current[0] != "same":
                 chain = [decision_id for decision_id, first, _ in classes.joined if classes.find(first) == classes.find(left)]
                 raise ServiceError(409, "same_side_conflict",
-                                   f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定")
+                                   f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定" if chain else
+                                   "这两条按关联编号规则是同一笔的两条观察（编号对应、两端与金额相同），不能认定为两笔")
             if verdict == "same" and joined or verdict == "separate" and current[0] == "separate":
                 raise ServiceError(409, "same_side_pair_already_judged",
                                    "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")

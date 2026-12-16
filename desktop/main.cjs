@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell, webFrameMain } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -11,7 +11,7 @@ const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigi
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
-const { createStartup, waitForWorkbench } = require('./startup.cjs');
+const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs');
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
@@ -19,10 +19,20 @@ const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const synthetic = process.argv.includes('--synthetic');
-const agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
+// The Agent panel ships with the installed app and has no off switch in settings (it collapses; maintainer 12-10).
+// AGENT_PANEL_DEFAULT stays false only until Windows process clean-up and installer evidence are in place
+// (docs/desktop-delivery.md); --agent / --no-agent decide for one start (testing and recovery).
+// Synthetic development runs opt in with --agent-workbench.
+const AGENT_PANEL_DEFAULT = false;
+function agentPanelWanted() {
+  if (process.argv.includes('--no-agent')) return false;
+  if (process.argv.includes('--agent')) return true;
+  return AGENT_PANEL_DEFAULT;
+}
+let agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
-const isolatedRoot = trialRoot || (agentWorkbench ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
+const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
 if (isolatedRoot) {
   const profile = path.join(isolatedRoot, 'profile');
   const storage = path.join(isolatedRoot, 'session');
@@ -32,14 +42,60 @@ if (isolatedRoot) {
   app.setPath('sessionData', storage);
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
+// Decided once the app's name is set (startup flags only; there is no settings switch).
+if (app.isPackaged) agentWorkbench = agentPanelWanted();
 app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
 let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon;
+// The Harness tree's unpacking (runtime-unpack.cjs), stopped first on quit so its tar never outlives the app.
+let harnessUnpack;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
+// Ask the owning document while its gateway is still live. A normal close
+// without a document frame stays synchronous, including startup and recovery.
+const checkingFiles = new WeakMap();
+let checkingQuit = false, quitApproved = false;
+function previewFrame(win) {
+  const contents = shells.get(win)?.contents;
+  if (!agentGateway || !contents || contents.isDestroyed()) return;
+  return contents.mainFrame.frames?.find(frame =>
+    frame.url.startsWith(agentGateway.origin + '/__agent/') && frame.url.includes('#ft-preview=') &&
+    !frame.isDestroyed() && frame.name === 'fundstrace-case-preview');
+}
+function confirmFiles(win,frame) {
+  if (!checkingFiles.has(win)) {
+    const pending = frame.executeJavaScript('window.FundsConfirmFileClose?.() ?? true')
+      .catch(() => frame.isDestroyed() || !previewFrame(win))
+      .finally(() => checkingFiles.delete(win));
+    checkingFiles.set(win,pending);
+  }
+  return checkingFiles.get(win);
+}
+
+async function confirmAllFileWindows() {
+  if (checkingQuit) return false;
+  checkingQuit = true;
+  try {
+    for (const win of windows) {
+      const frame = previewFrame(win);
+      if (frame && !await confirmFiles(win,frame)) return false;
+    }
+    // Another window could have selected an earlier revision while the
+    // user was deciding in the last window. Never discard it on this quit.
+    if (windows.size > 1) {
+      const pending = await Promise.all([...windows].map(win => {
+        const frame = previewFrame(win);
+        return frame?.executeJavaScript('window.FundsPendingFileVersion?.() ?? false').catch(() => !frame.isDestroyed());
+      }));
+      if (pending.some(Boolean)) return false;
+    }
+    quitApproved = true;
+    return true;
+  } finally { checkingQuit = false; }
+}
 
 async function fail(message) {
   if (quitting || fatalShown) return;
@@ -55,9 +111,17 @@ else {
   });
   app.on('before-quit', event => {
     if (shutdownComplete) return;
-    event.preventDefault(); if (quitting) return; quitting = true;
+    event.preventDefault();
+    if (quitting || checkingQuit) return;
+    if (!quitApproved && [...windows].some(previewFrame)) {
+      void confirmAllFileWindows().then(ok => { if (ok) app.quit(); });
+      return;
+    }
+    quitting = true;
     clearInterval(updateTimer);
     void (async () => {
+      // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
+      try { harnessUnpack?.close?.(); } catch (error) { console.error('[agent-workbench] unpack stop failed:', error?.message); }
       try {
         await preparation?.catch(() => {});
         await agentGateway?.dispose();
@@ -163,12 +227,18 @@ else {
       const windowContents = win => shells.get(win)?.contents;
       const menuWindow = fallback => process.platform === 'darwin'
         ? [...windows].find(win => !win.isDestroyed() && win.isFocused()) || fallback : fallback;
+      async function reloadWorkspace(win) {
+        if (checkingFiles.has(win) || checkingQuit || quitting) return;
+        const frame = previewFrame(win);
+        if (frame && !await confirmFiles(win,frame)) return;
+        if (!win.isDestroyed() && !quitting) windowContents(win)?.reload();
+      }
       const menuTemplate = win => [
         ...(process.platform === 'darwin' ? [{ label: 'FundsTrace', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
         { label: '文件', submenu: [{ label: '资金图谱', click: () => void navigateWorkspace(menuWindow(win), 'home') }, { label: '案件与导入', click: () => void navigateWorkspace(menuWindow(win), 'cases') }, { type: 'separator' }, { role: 'quit' }] },
         { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
         { label: '显示', submenu: [...(agentWorkbench ? [{ label: '案件助手', accelerator: 'CmdOrCtrl+Alt+A',
-          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
+          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => void reloadWorkspace(menuWindow(win)) },
           { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => windowContents(menuWindow(win))?.setZoomLevel(0) },
           { label: '放大', accelerator: 'CmdOrCtrl+Plus', click: () => zoom(menuWindow(win), .5) },
           { label: '缩小', accelerator: 'CmdOrCtrl+-', click: () => zoom(menuWindow(win), -.5) },
@@ -220,8 +290,20 @@ else {
         contents.on('did-finish-load', () => sendBusinessAppearance(contents));
         const contentsId = contents.id;
         if (agentWorkbench) {
+          // A focused remote page cannot bubble its shortcut to the toolbar.
+          // Route only the physical key to the owning, same-origin tools frame.
+          contents.on('before-input-event', (event, input) => {
+            if (input.type !== 'keyDown' || input.code !== 'Period' || !input.shift || input.alt
+                || input.isComposing || !(process.platform === 'darwin' ? input.meta : input.control)) return;
+            const target = agentGateway?.focusedBrowserHost(contents);
+            if (!target) return;
+            event.preventDefault();
+            if (!input.isAutoRepeat) void target.executeJavaScript(
+              "window.dispatchEvent(new Event('fundstrace:picker-shortcut'))"
+            ).catch(() => { /* Tab closed during the key event. */ });
+          });
           contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
-            if (mainFrame && !sameDocument) agentGateway?.close(contentsId);
+            if (mainFrame && !sameDocument) agentGateway?.closeAll(contentsId);
           });
           contents.once('destroyed', () => agentGateway?.forget(contentsId));
         }
@@ -261,7 +343,18 @@ else {
         };
         const rememberMaximized = () => { maximized = true; saveWindow(); };
         const rememberRestored = () => { maximized = false; saveWindow(); };
-        const closeWindow = () => { rememberBounds(); saveWindow(); };
+        let approved = false;
+        const closeWindow = event => {
+          const frame = !quitting && !approved && previewFrame(win);
+          if (frame) {
+            event.preventDefault();
+            if (!checkingFiles.has(win) && !checkingQuit) void confirmFiles(win,frame).then(ok => {
+              if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); }
+            });
+            return;
+          }
+          rememberBounds(); saveWindow();
+        };
         win.on('will-move', beginMove); win.on('will-resize', beginResize);
         win.on('resized', rememberBounds); win.on('moved', rememberBounds);
         win.on('maximize', rememberMaximized); win.on('unmaximize', rememberRestored);
@@ -342,7 +435,7 @@ else {
           if (input.alt || input.meta) return;
           let action;
           if (key === 'f11') action = () => win.setFullScreen(!win.isFullScreen());
-          else if (key === 'f5' || input.control && key === 'r') action = () => contents.reload();
+          else if (key === 'f5' || input.control && key === 'r') action = () => void reloadWorkspace(win);
           else if (input.control && key === '0') action = () => contents.setZoomLevel(0);
           else if (input.control && ['+', '=', 'add'].includes(key)) action = () => zoom(win, .5);
           else if (input.control && ['-', 'subtract'].includes(key)) action = () => zoom(win, -.5);
@@ -400,13 +493,41 @@ else {
       // A slow start (an upgraded case library can take minutes) must stay closable and movable.
       const controlsTimer = setTimeout(() => shells.get(primary)?.revealControls(), 3000);
       controlsTimer.unref?.();
+      // Read once: the download service and the backend's model runtime use the same folder.
+      const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
+        userData: app.getPath('userData'), appData: app.getPath('appData') });
+      // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
+      let harnessRuntimes = null, hostsFailure = null;
+      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
+      let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
+      // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
+      // and the startup page waits for the first window's conversation to take input (or a reason it cannot).
+      let dataLineDone = false, lastAgentView = null;
+      const agentStart = agentWorkbench ? agentStartup({ send: view => {
+        lastAgentView = view;
+        if (dataLineDone) startup.agent(view);
+      } }) : null;
+      const agentRuntime = state => {
+        if (!agentStart) return;
+        agentStart.runtime(state);
+        if (agentStart.scale === 'first') startup.scale('first');
+      };
+      // The page keeps running while the window is minimized or covered, so the conversation can get ready behind it.
+      primaryContents.setBackgroundThrottling?.(false);
+      if (agentWorkbench) {
+        // The tree starts unpacking (first start) or being checked now, alongside the data service.
+        harnessRuntimes = harnessRuntime();
+        harnessRuntimes.start?.('harness');
+        agentRuntime(harnessRuntimes.state?.()?.harness);
+      }
       preparation = (async () => {
         const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
-        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial });
+        const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
+          localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
           onStarting: () => startup.stage('database') });
         startup.stage('backend');
@@ -418,32 +539,131 @@ else {
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {
-        const { createGateway } = await import('./harness/workbench/gateway.mjs');
-        const { prepareHosts, homeFor } = await import('./harness/workbench/host.mjs');
-        const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
-        // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
-        let workbenchSettingsService;
-        const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
-        await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
-        const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
-          settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
-          nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
-          localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
-          fixture:process.argv.includes('--agent-workbench-acceptance') ? {
+        // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
+        // antivirus), the panel is unavailable and everything else carries on.
+        try {
+          const paths = await runtimePaths();
+          // The data service's port, before the windows' origin becomes the gateway's.
+          const dataPort = Number(new URL(origin).port);
+          const { createGateway } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'gateway.mjs')).href);
+          const { prepareHosts, homeFor } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'host.mjs')).href);
+          const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
+          // Each case Host starts from the settings Host's profile (the user's whole upstream configuration).
+          let workbenchSettingsService;
+          const settingsRoot = path.join(app.getPath('userData'), 'agent-workbench-settings');
+          await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
+          // The Harness tree may still be unpacking (installed app, first use): the gateway and windows start now, and
+          // only the Hosts wait for it. Its progress and failures reach the panel through funds-trace:runtime-state.
+          const caseOptions = app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', 'cases'),
+            dataDir:await fs.realpath(path.join(app.getPath('userData'), 'data')), trash:file => shell.trashItem(file)} : {};
+          const fixture = !app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
             model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
             entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
-          } : undefined});
-        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
-        // Main's own requests keep going to the data service; the windows load through the gateway.
-        backendOrigin = origin;
-        workbenchStartHost = startHost;
-        const { workbenchSettings, SETTINGS_IDENTITY } = await import('./harness/workbench/settings.mjs');
-        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
-          settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
-        origin = agentGateway.origin;
+          } : undefined;
+          const runtimes = harnessRuntimes ??= harnessRuntime();
+          // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
+          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
+            verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
+            settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+            nodePath:paths.executable, temporaryRoot,
+            // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
+            // Recycle Bin. Development runs keep them in the run's temporary folder.
+            ...caseOptions,
+            // Installed app: the data service's foreground relay to the local model, asked at each Host start (its key
+            // changes with each data-service start). Development: a llama server named by FT_AGENT_LOCAL_MODEL_PORT.
+            localModel: app.isPackaged ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
+              : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
+            fixture}));
+          // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
+          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
+          const startHost = async options => (await hostsReady)(options);
+          startHost.purge = async cases => (await hostsReady).purge?.(cases);
+          agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
+            async confirmVersion(id, file, backup, closing, editing) {
+              const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
+              const contents = owner && windowContents(owner);
+              if (!contents || quitting || !pageAllowed(contents.getURL(),origin)) return false;
+              const options = {
+                title: editing ? (closing ? '关闭前保存修改？' : '保存修改？')
+                  : closing ? '关闭前保存所选版本？' : '保存所选版本？',
+                message: backup ? '将替换「' + file + '」，原文件会备份到同一文件夹。'
+                  : '无法安全保存「' + file + '」。可取消并核对文件，或不保存直接关闭。',
+                accept: closing ? '保存' : '替换并保存', discard: closing ? '不保存' : null,
+                acceptDisabled: !backup, trusted: true,
+              };
+              if (owner.isMinimized()) owner.restore();
+              owner.focus();
+              // Use the workbench's modal, including its current case scope and
+              // focus restoration. File names only enter as JSON string values.
+              const result = await contents.executeJavaScript(
+                'window.FundsFeedbackDialogs?.confirm({...'+JSON.stringify(options)+',scope:window.caseContext()}) ?? false'
+              );
+              if (quitting || owner.isDestroyed() || contents.isDestroyed()) return false;
+              if (closing && result === 'discard') return 'discard';
+              return !!backup && result === true;
+            },
+            onHostPhase: name => agentStart?.hostPhase(name)});
+          // Main's own requests keep going to the data service; the windows load through the gateway.
+          backendOrigin = origin;
+          workbenchStartHost = startHost;
+          const { workbenchSettings, SETTINGS_IDENTITY, migrateLegacySettings } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'settings.mjs')).href);
+          // Settings, keys and agents of installed versions before 0.2.1 (userData/agent-harness) are carried over once.
+          if (app.isPackaged) await migrateLegacySettings({legacyHome:path.join(app.getPath('userData'), 'agent-harness'),
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)})
+            .catch(error => console.warn('[agent-workbench] earlier settings not carried over:', error?.message));
+          harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
+            settingsHome:homeFor(await fs.realpath(settingsRoot), SETTINGS_IDENTITY)});
+          origin = agentGateway.origin;
+          // While the workbench loads: a first install's settings Host writes its defaults, then the case the first
+          // window will open (its saved case, or the first one, as the page chooses) gets its Host. Only the startup
+          // page waits on these; any failure is its reason there, and the panel retries on its own later.
+          const gateway = agentGateway, settingsService = workbenchSettingsService;
+          void (async () => {
+            try { await hostsReady; }
+            catch { agentStart?.fail(runtimeState().state === 'failed' ? runtimeState().reason : 'harness_start_failed'); return; }
+            agentStart?.hostStarting();
+            if (!await settingsService.seeded()) {
+              agentStart?.settings('start');
+              await settingsService.profile();
+              agentStart?.settings('ready');
+              agentStart?.hostStarting();
+            }
+            const listed = await fetch(backendOrigin + '/api/cases', {headers:{[HEADER]:token}, redirect:'error', signal:AbortSignal.timeout(30000)});
+            if (!listed.ok) throw Error('Case unavailable');
+            const cases = await listed.json(), saved = preferences.getItem('fund_case');
+            const chosen = (/^[1-9][0-9]*$/.test(saved || '') && cases.some(c => String(c.id) === saved)) ? saved : cases[0] && String(cases[0].id);
+            if (chosen && !quitting) await gateway.prewarm(chosen);
+          })().catch(error => {
+            // Starting ahead is only a head start: the first window's panel opens the case itself.
+            console.warn('[agent-workbench] Host not started ahead:', error?.message);
+          });
+        } catch (error) {
+          console.error('[agent-workbench] unavailable:', error?.message);
+          await agentGateway?.dispose().catch(() => {});
+          agentGateway = null; workbenchStartHost = null; harnessSettings = null; agentWorkbench = false;
+          harnessUnpack?.close?.();
+          agentStart?.fail('harness_start_failed');
+        }
+      }
+      // No tree is prepared this run (panel off or unavailable), but older versions' unpacked trees still go.
+      if (!agentWorkbench) {
+        try { Promise.resolve((harnessUnpack ?? harnessRuntime()).clean?.()).catch(() => {}); }
+        catch (error) { console.error('[agent-workbench] old runtime clean-up failed:', error?.message); }
+      }
+      if (agentGateway) {
+        ipcMain.handle('fundstrace:browser-point', (event, request) => {
+          if (quitting || !updates.allowed(event, origin, owned)) return null;
+          return agentGateway.browserPoint(event.sender, request);
+        });
+        ipcMain.handle('fundstrace:agent-tools', event => {
+          if (!updates.allowed(event, origin, owned) || quitting) throw Error('不可用');
+          if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
+          return agentGateway.openTools(event.sender.id).catch(error => { console.error('[agent-workbench] tools failed:', error?.message); throw Error('工具未能启动'); });
+        });
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
+          if (runtimeState().state !== 'ready') throw Error(runtimeState().state === 'failed' ? 'UNAVAILABLE' : 'PREPARING');
           return agentGateway.open(event.sender.id, caseId).catch(error => { console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动'); });
         });
         ipcMain.on('fundstrace:agent-revoke', event => {
@@ -485,6 +705,8 @@ else {
             buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true };
           const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
           if (result.response !== 1 || quitting) return false;
+          // A cancelled document close must leave the updater in its ready state.
+          if (!await confirmAllFileWindows()) return false;
           installUpdate = true;
           setImmediate(() => app.quit());
           return true;
@@ -500,8 +722,7 @@ else {
       let modelSession;
       modelService = models.modelService({
         enabled: app.isPackaged && !synthetic && !modelTrial,
-        directory: models.modelDirectory({ platform: process.platform, env: process.env,
-          userData: app.getPath('userData'), appData: app.getPath('appData') }),
+        directory: modelDirectory,
         totalMemory: os.totalmem(), preferences,
         fetch: (url, init) => (modelSession ||= models.downloadSession(session)).fetch(url, init),
         chooseFiles: async owner => {
@@ -523,23 +744,78 @@ else {
         return modelService.action(action, owner);
       });
       const harnessChannel = 'funds-trace:harness-settings';
-      const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
-      let harnessPaths;
+      // The Harness tree. The installed app carries it as an archive unpacked once in the background
+      // (runtime-unpack.cjs: ready, state, start); without that module (development, earlier packages) it is ready at once.
+      function harnessRuntime() {
+        let unpack = null;
+        // Only a missing module means an earlier layout; any other failure is the panel's to report.
+        if (app.isPackaged) {
+          try { unpack = require('./runtime-unpack.cjs'); }
+          catch (error) {
+            if (error?.code !== 'MODULE_NOT_FOUND' || !String(error.message).split('\n')[0].includes('runtime-unpack.cjs')) {
+              console.error('[agent-workbench] runtime unpack unavailable:', error?.message);
+              const failed = { state: 'failed', done: 0, total: 0, reason: 'unpack_failed' };
+              return { ready: () => Promise.reject(Error('unpack_failed')), state: () => ({ harness: failed }) };
+            }
+          }
+        }
+        // Synthetic acceptance only: a stand-in that prepares slowly, or fails (harness/tests/unpack-fixture.cjs).
+        else if (synthetic && process.env.FT_HARNESS_UNPACK_FIXTURE) unpack = require(path.join(__dirname, 'harness', 'tests', 'unpack-fixture.cjs'));
+        // The same Local folder the models use (models.cjs modelDirectory: LocalAppData\FundsTrace\models), so the
+        // uninstaller's clean-up of LocalAppData\FundsTrace\r finds it and nothing roams.
+        if (unpack) return harnessUnpack = unpack.runtimeUnpack({ resourcesPath: process.resourcesPath,
+          localAppData: path.dirname(path.dirname(modelDirectory)), notify: state => { agentRuntime(state ?? harnessRuntimes?.state?.()?.harness); broadcastRuntimeStateSoon(); } });
+        return { ready: async () => ({ runtimeDir: app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE }),
+          state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
+      }
+      // What a window may see: state, progress and a reason code; never a path.
+      // Ready only once the Hosts can start on the tree (hostsReady settled), so a failure there still shows its reason.
+      function runtimeState() {
+        if (!agentWorkbench || !harnessRuntimes) return { state: 'off' };
+        if (hostsFailure) return { state: 'failed', reason: hostsFailure };
+        const harness = harnessRuntimes.state()?.harness || {};
+        let state = ['idle', 'preparing', 'ready', 'failed'].includes(harness.state) ? harness.state : 'preparing';
+        if (state === 'ready' && !hostsPrepared) state = 'preparing';
+        const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+        return { state, done: count(harness.done), total: count(harness.total),
+          // The full check after a fresh unpack counts its files (runtime-unpack.cjs); none otherwise.
+          ...(count(harness.checkTotal) > 0 ? { checked: Math.min(count(harness.checked), count(harness.checkTotal)), checkTotal: count(harness.checkTotal) } : {}),
+          ...(state === 'failed' ? { reason: REASONS.includes(harness.reason) ? harness.reason : 'unpack_failed' } : {}) };
+      }
+      function broadcastRuntimeState() {
+        clearTimeout(runtimeStateTimer); runtimeStateTimer = null;
+        // Quitting stops an unpack, which then reports a failure: the closing windows do not show it. Before the
+        // workbench has an origin there is no page to tell.
+        if (quitting || !origin) return;
+        const snapshot = runtimeState();
+        for (const win of windows) {
+          const contents = shells.get(win)?.contents;
+          if (contents && !contents.isDestroyed() && owned.has(contents.id) && pageAllowed(contents.getURL(), origin)) contents.send('funds-trace:runtime-state', snapshot);
+        }
+      }
+      // Progress at most four times a second; a change of state goes at once.
+      function broadcastRuntimeStateSoon() {
+        const now = runtimeState().state;
+        if (now !== lastRuntimeState) { lastRuntimeState = now; broadcastRuntimeState(); return; }
+        runtimeStateTimer ??= setTimeout(broadcastRuntimeState, 250);
+      }
+      ipcMain.handle('funds-trace:runtime-state', event => {
+        if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');
+        return runtimeState();
+      });
+      // One Harness for the whole product (npm @deepseek-ai/dsh 0.2.3-alpha.4, receipts in harness/runtime/reviewed.json):
+      // the installed app carries it beside app.asar; development runs name a verified stage and Node.
       async function runtimePaths() {
+        const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
         if (app.isPackaged) return {
           runtimeDir:path.join(process.resourcesPath, 'harness-runtime'),
           executable:path.join(process.resourcesPath, 'harness-node', 'bin', nodeBinary),
+          adapterRoot:path.join(process.resourcesPath, 'harness-adapter'),
+          uiRoot:path.join(process.resourcesPath, 'harness-adapter', 'ui'),
         };
-        if (process.env.FUNDS_TRACE_HARNESS_RUNTIME && process.env.FUNDS_TRACE_HARNESS_NODE) {
-          const { verifyRuntime, verifyNode } = require('./harness/verify-runtime.cjs');
-          const runtimeDir = process.env.FUNDS_TRACE_HARNESS_RUNTIME;
-          const nodeDir = path.resolve(path.dirname(process.env.FUNDS_TRACE_HARNESS_NODE), '..');
-          await verifyRuntime(runtimeDir, process.platform, process.arch);
-          await verifyNode(nodeDir, process.platform, process.arch);
-          return {runtimeDir, executable:path.join(nodeDir, 'bin', nodeBinary)};
-        }
-        const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
-        return require('./harness/stage-runtime.cjs').stageRuntime(stage);
+        if (!process.env.FT_HARNESS_STAGE || !process.env.FT_HARNESS_NODE) throw Error('Set FT_HARNESS_STAGE and FT_HARNESS_NODE (see desktop/harness/runtime/README.md)');
+        return {runtimeDir:process.env.FT_HARNESS_STAGE, executable:process.env.FT_HARNESS_NODE,
+          adapterRoot:path.join(__dirname, 'harness'), uiRoot:path.resolve(__dirname, '../docs/prototypes/agent-workbench')};
       }
       notifyHarnessChangeSoon = () => notifyHarnessChange();
       function notifyHarnessChange() {
@@ -562,20 +838,15 @@ else {
         const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
         if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
         try {
-          const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
-          const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
-          if (!isCurrent()) throw Error('设置不可用');
-          // With the Agent workbench, settings run on the workbench's own Harness (one version for the whole product).
-          if (!harnessSettings) {
-            harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
-            const paths = await harnessPaths;
-            if (!isCurrent()) throw Error('设置不可用');
-            harnessSettings ??= managedSettings({...paths,
-              profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
-          }
+          // Settings run on the Agent workbench's settings Host (one Harness version for the whole product); with the
+          // panel off or unavailable there are none.
+          // Still unpacking: the page says so and refills when ready. Failed: unavailable, like no Harness at all.
+          if (agentWorkbench && ['idle', 'preparing'].includes(runtimeState().state)) throw Object.assign(Error('DSH_PREPARING'), {code:'DSH_PREPARING'});
+          if (agentWorkbench && runtimeState().state === 'failed') throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
+          if (!harnessSettings) throw Object.assign(Error('DSH_UNAVAILABLE'), {code:'DSH_UNAVAILABLE'});
           if(action==='history'){
             // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
-            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived','removedLive','removeLive']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
             if(!ops.includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
               const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
@@ -593,11 +864,27 @@ else {
           if (!isCurrent()) throw Error('设置不可用');
           return result;
         } catch (error) {
-          const publicCodes = ['DSH_INVALID', 'DSH_CONFIRMATION_REQUIRED', 'DSH_UNAVAILABLE', 'DSH_CONFLICT',
+          const publicCodes = ['DSH_PREPARING', 'DSH_INVALID', 'DSH_CONFIRMATION_REQUIRED', 'DSH_UNAVAILABLE', 'DSH_CONFLICT',
             'DSH_CREDENTIAL_WRITE_FAILED', 'DSH_CREDENTIAL_CLEANUP_FAILED', 'DSH_CREDENTIAL_REQUIRED', 'DSH_REJECTED', 'DSH_TIMEOUT', 'DSH_DISCONNECTED'];
           throw Error(publicCodes.includes(error?.code) ? error.code : 'DSH_UNAVAILABLE');
         }
       });
+      // The first window's conversation, for the startup page: its page loading Main sees itself; its Session bound and
+      // its own input showing the page reports, once each, from its main frame only.
+      if (agentStart) {
+        primaryContents.on('did-frame-finish-load', (_event, isMainFrame, frameProcessId, frameRoutingId) => {
+          if (isMainFrame) return;
+          try {
+            const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+            if (frame && /^\/__agent\/[0-9a-f-]{36}\/$/.test(new URL(frame.url).pathname) && pageAllowed(frame.url, origin)) agentStart.session('page-loaded');
+          } catch { /* Not a conversation page. */ }
+        });
+        ipcMain.on('funds-trace:startup-agent', (event, name, reason) => {
+          if (event.sender !== primaryContents || event.senderFrame !== primaryContents.mainFrame || !pageAllowed(primaryContents.getURL(), origin)) return;
+          if (name === 'failed') agentStart.fail(typeof reason === 'string' ? reason : 'session_failed');
+          else if (name === 'session-bound' || name === 'input-ready') agentStart.session(name);
+        });
+      }
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {
         await Promise.all([
@@ -613,10 +900,24 @@ else {
         throw error;
       }
       if (quitting || primary.isDestroyed()) return;
+      // The data line is done: the startup page now shows the Agent's step and waits for the conversation to take input,
+      // or shows why it cannot (two seconds) and enters anyway.
+      dataLineDone = true;
+      if (agentStart) {
+        agentStart.dataLineDone();
+        if (lastAgentView) startup.agent(lastAgentView);
+        const result = await agentStart.done;
+        if (!result.ok) await new Promise(resolve => setTimeout(resolve, 2000));
+        if (quitting || primary.isDestroyed()) return;
+      }
       // Buttons must not appear midway through the reveal.
       clearTimeout(controlsTimer);
       startup.finish();
       const finishedStartup = await startup.finished;
+      agentStart?.dispose();
+      primaryContents.setBackgroundThrottling?.(true);
+      // A Host started ahead that no window took within ten seconds goes.
+      setTimeout(() => agentGateway?.releaseWarm?.(), 10_000).unref?.();
       if (!finishedStartup || quitting || primary.isDestroyed()) return;
       shells.get(primary)?.setChromeVisible(true);
       menuReady = true;

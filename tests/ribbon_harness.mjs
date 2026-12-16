@@ -122,7 +122,8 @@ test('the ribbon follows its slot without scaling text, the rail, caption or con
   layout.value = 'dagre';
   for (const [viewportWidth, availableWidth, logicalWidth, expectedScale] of [
     [1512, 1456, 1456, 1], [1336, 1280, 1280, 1], [1920, 1864, 1864, 1],
-    [1024, 968, 968, 1], [960, 904, 904, 1], [775, 719, 719, 1], [776, 720, 720, 1],
+    [1024, 968, 968, 1], [960, 904, 904, 1], [615, 559, 559, 1], [616, 560, 560, 1],
+    [775, 719, 719, 1], [776, 720, 720, 1],
     [1255, 1199, 1199, 1], [1256, 1200, 1200, 1], [1336, 1280, 1280, 1]
   ]) {
     h.window.innerWidth = viewportWidth;
@@ -136,7 +137,7 @@ test('the ribbon follows its slot without scaling text, the rail, caption or con
       assert.equal(scale, expectedScale);
       assert.equal(h.node(id).getBoundingClientRect().right, viewportWidth, 'the complete toolbar fits beside the 56px rail');
       assert.equal(h.node(id).getBoundingClientRect().width, availableWidth);
-      assert.equal(h.node(id).getAttribute('data-ribbon-layout'), availableWidth < 720 ? 'stacked' : availableWidth < 1200 ? 'narrow' : 'wide');
+      assert.equal(h.node(id).getAttribute('data-ribbon-layout'), availableWidth < 560 ? 'stacked' : availableWidth < 1200 ? 'narrow' : 'wide');
     }
     assert.equal(h.doc.body.style.getPropertyValue('--toolbar-fit-scale'), '');
     assert.equal(h.node('appRail').style.getPropertyValue('--toolbar-fit-scale'), '');

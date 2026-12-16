@@ -20,10 +20,23 @@
   const pending = [];
   function current() { return temporary || Object.assign({}, saved, ...pending); }
   function stateMessage() { return { channel: CHANNEL, version: 1, type: 'state', preference: copy(current()), preview: temporary !== null }; }
+  function sendAppearance(frame, message) {
+    // The desktop feature page hosts another document. Apply the same-origin
+    // snapshot in this paint rather than waiting for a second message turn.
+    if (frame.id === 'agentDesignPage') {
+      const child = frame.contentWindow?.FundsAppearance;
+      if (child) {
+        if (message.preview) child.preview(message.preference);
+        else child.apply(message.preference);
+        return;
+      }
+    }
+    frame.contentWindow?.postMessage(message, root.location.origin);
+  }
   function children(message) {
     for (const frame of doc.querySelectorAll('iframe')) {
       if (frame.src && frame.src !== 'about:blank' && new URL(frame.src, doc.baseURI).origin !== root.location.origin) continue;
-      try { frame.contentWindow?.postMessage(message, root.location.origin); } catch (_) { /* A foreign frame cannot receive the same-origin snapshot. */ }
+      try { sendAppearance(frame, message); } catch (_) { /* A foreign frame cannot receive the same-origin snapshot. */ }
     }
   }
   function render() {
@@ -319,7 +332,7 @@
     if (event.origin !== root.location.origin || !data || data.channel !== CHANNEL || data.version !== 1) return;
     if (data.type === 'ready') {
       const frame = Array.from(doc.querySelectorAll('iframe')).find(item => item.contentWindow === event.source);
-      if (frame) frame.contentWindow.postMessage(stateMessage(), root.location.origin);
+      if (frame) sendAppearance(frame, stateMessage());
     } else if (data.type === 'state' && root.parent !== root && event.source === root.parent && valid(data.preference) && typeof data.preview === 'boolean') {
       if (data.preview) preview(data.preference); else apply(data.preference);
     }
