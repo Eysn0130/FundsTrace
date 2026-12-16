@@ -1177,17 +1177,38 @@ def con():
                 # Resolve card-to-account competition once per statement;
                 # retaining three copies of the underlying million-row
                 # joins can exhaust the import transaction's memory.
-                effective_projection = f"""
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                # The three account keys of a record, read by the typed endpoints, the card map, the
+                # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
+                account_keys_sql = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
                         else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
                       case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
                           or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
                         else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account,
+                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account"""
+                endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
+                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
+                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'"""
+                key_joins = """left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
+                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
+                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
+                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
+                      and pp.raw=f.payer_account
+                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
+                      and qp.raw=f.payee_account
+                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
+                      and sp.raw=f.self_account
+                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
+                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
+                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                effective_projection = f"""
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
+                      {account_keys_sql},
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -1207,27 +1228,22 @@ def con():
                       case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy
                     from source_effective_flows f
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
-                    left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
-                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
-                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
+                    {endpoint_joins}
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
-                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
-                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
-                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
-                      and pp.raw=f.payer_account
-                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
-                      and qp.raw=f.payee_account
-                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
-                      and sp.raw=f.self_account
-                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
-                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
-                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
-                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
-                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
-                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                    {key_joins}"""
+                # The keys alone, for a reader that needs no number to show (account_identity): the card
+                # projection and the entities are not joined, which a case of millions of typed rows
+                # cannot afford to do twice under the interactive budget.
+                candidate.execute(f"""create or replace view ledger_key_flows as
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.* exclude(payer_account,payee_account,self_account),
+                      {account_keys_sql},
+                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                    from source_effective_flows f
+                    {endpoint_joins}
+                    {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as

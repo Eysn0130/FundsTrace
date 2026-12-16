@@ -493,7 +493,7 @@ _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no
              when payer_account=self_account and payee_account<>self_account then -1 end dir,
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
         trim(coalesce(self_name,'')) own_name
-    from effective_flows where case_id=? and coalesce(self_account,'')<>''"""
+    from ledger_key_flows where case_id=? and coalesce(self_account,'')<>''"""
 # What makes two records one leg, and a compact key of it for the first pass over a case.
 _LEG = "serial,trade_time,trade_time_utc,amount,currency,balance,dir,counter"
 _COUNTED = "trade_time is not null and balance is not null and amount>0 and dir is not null"
@@ -600,12 +600,14 @@ def _coinciding(case_id):
     """
     from . import db
     pairs = Counter()
-    for row in db.q_raw(f"""with own as not materialized (select * from ({_OWN}) where {_COUNTED}),
-            twice as (select hash({_LEG}) h from own group by h having min(hash(k))<>max(hash(k)))
-        select ks,count(*) shared from (
-            select list(distinct k order by k) ks from own where hash({_LEG}) in (select h from twice)
+    # Two statements: one that reads the records twice builds every join of the view twice at once.
+    twice = [row["h"] for row in db.q_raw(f"""select hash({_LEG}) h from ({_OWN}) where {_COUNTED}
+        group by h having min(hash(k))<>max(hash(k))""", [case_id])]
+    for row in twice and db.q_raw(f"""select ks,count(*) shared from (
+            select list(distinct k order by k) ks from ({_OWN})
+            where {_COUNTED} and hash({_LEG}) in (select unnest(?::ubigint[]))
             group by {_LEG} having count(distinct k)>1)
-        group by ks""", [case_id]):
+        group by ks""", [case_id, twice]):
         if len(row["ks"]) <= PAIR_FAN:
             for position, left in enumerate(row["ks"]):
                 for right in row["ks"][position + 1:]:
@@ -639,7 +641,7 @@ def _joined(case_id):
     between = {}
     for row in db.q_raw(
             """select payer_account,payee_account,self_account,trade_time,trade_time_utc,amount,balance,
-                 case when payee_account=self_account then 1 else -1 end dir from effective_flows where case_id=?
+                 case when payee_account=self_account then 1 else -1 end dir from ledger_key_flows where case_id=?
                  and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
                  and payer_account<>payee_account""", [case_id, keys, keys]):
         between.setdefault(frozenset((row["payer_account"], row["payee_account"])), []).append((
@@ -655,7 +657,7 @@ def _joined(case_id):
         from (select coalesce(trim(trade_no),'') serial,self_account k,trade_time,amount,balance,
                 case when payee_account=self_account then payer_account else payee_account end other,
                 payee_account=self_account credit
-            from effective_flows where case_id=? and coalesce(trim(trade_no),'')<>''
+            from ledger_key_flows where case_id=? and coalesce(trim(trade_no),'')<>''
                 and payer_account<>payee_account and self_account in (payer_account,payee_account))
         where other in (select unnest(?::varchar[]))
         group by serial,k,credit having min(other)<>max(other)""", [case_id, keys]):
