@@ -396,3 +396,13 @@ def test_unmarked_members_release_records_but_validate_the_tail(damaged):
             policy.validate_evidence(journal())
     else:
         assert policy.validate_evidence(journal()) == []
+
+
+@pytest.mark.parametrize("placeholder", ["-", "N/A", "无", "/"])
+def test_two_placeholder_numbers_never_pair_a_cancellation(placeholder):
+    """Every other condition holds: the placeholder alone is no reference (generation 23)."""
+    rows = round_trip()
+    rows[1]["交易流水号"] = rows[2]["交易流水号"] = placeholder
+    plan = parse(rows)
+    assert plan["cancellations"] == [] and plan["stats"]["cancelled"] == 0
+    assert plan["records"][2]["disposition"] == "unresolved"

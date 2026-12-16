@@ -5916,20 +5916,18 @@ def _reference_field(row, candidates, issues):
     references = candidates.get("trade_no", [])
     primary = [item for item in references if item.get("reference_role") == "source_transaction_id"]
     vouchers = [item for item in references if item.get("reference_role") == "independent_voucher_reference"]
-    closed_missing = any(item.get("reference_profile") in {BANK_FEEDBACK_28_REFERENCE_PROFILE, OPTIONAL_FEEDBACK_REFERENCE_PROFILE, FEEDBACK_31_REFERENCE_PROFILE, BANK_FEEDBACK_31_REFERENCE_PROFILE,
-                                                          UNIFORM_FEEDBACK_37_REFERENCE_PROFILE,
-                                                          UNIFORM_FEEDBACK_35_REFERENCE_PROFILE} for item in references)
     blank_indices = {index for item in references for index in item.get("reference_blank_indices", ())}
     has_extension = any(_cell_present(_value(row, {"index": index})) for index in blank_indices)
     if has_extension:
         issues.append("conflicting_field")
+    from .services.import_posting_overlap import is_placeholder
+
     def value(items):
-        if closed_missing:
-            # Interpret an explicit missing marker in its own reference role;
-            # never edit the retained source cell or suppress its other role.
-            items = [item for item in items if (text := _text(_value(row, item)))
-                     and text.casefold() not in {"null", "none", "nan", "n/a"}
-                     and any(character.isalnum() for character in text)]
+        # A placeholder ("-", 无, N/A ...) states no number in its own reference
+        # role (import_posting_overlap.is_placeholder, the one test the number
+        # reading, cancellations and trade_no_basis share; generation 23). The
+        # retained source cell is never edited and its other role is kept.
+        items = [item for item in items if not is_placeholder(_text(_value(row, item)))]
         return _field(row, {"trade_no": items}, "trade_no", issues)
     transaction, voucher = value(primary), value(vouchers)
     if any(item.get("reference_profile") in {BANK_FEEDBACK_28_REFERENCE_PROFILE, VERIFIED_REFERENCE_POLICY}
@@ -12068,7 +12066,9 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
         # The closed adapter owns the reference even when generic inference
         # could not interpret this row. Cancellation package verification must
         # bind to the actual source transaction ID, never a voucher fallback.
-        notes["trade_no_basis"] = "source_transaction_id" if source["交易流水号"] else "none"
+        # A placeholder states no number (import_posting_overlap.is_placeholder).
+        from .services.import_posting_overlap import is_placeholder
+        notes["trade_no_basis"] = "none" if is_placeholder(source["交易流水号"]) else "source_transaction_id"
     if row is not None:
         notes.update(financial_effect="source_reported", flow_sha256=flow_digest(row))
         return row, "accepted", "transaction_valid", notes
