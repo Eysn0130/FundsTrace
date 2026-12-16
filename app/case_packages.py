@@ -150,6 +150,16 @@ def _require_export_budget(within_limit, detail):
         raise HTTPException(409, f"{detail}，无法生成可导入的案件包")
 
 
+def _unverified_history(con, case_id, sources):
+    """Name the registrations a package could not carry and how to clear them."""
+    names = [row[0] for row in con.execute("""select filename from import_sources
+            where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at, source_id""",
+                                           [case_id, list(sources)]).fetchall()]
+    return (f"「{'」「'.join(names)}」这{'次' if len(names) == 1 else f' {len(names)} 次'}导入是早期测试版写下的重复导入，"
+            "留存原件已缺失或改动，无法核实，因此不能放进案件包。请在导入记录里撤回后再导出："
+            "其中与更早导入重复的流水仍由更早的导入保留；如撤回后少了流水，请再上传一次该文件。")
+
+
 def export_package(case_id):
     # The lock spans every table and photo read, so writers cannot split the snapshot.
     with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.transaction() as con:
@@ -176,6 +186,8 @@ def export_package(case_id):
             from .services.cases import ServiceError
             try:
                 revised_records = legacy_posting_support.export_records(case_id)
+            except legacy_posting_support.Unverified as exc:
+                raise HTTPException(409, _unverified_history(con, case_id, exc.sources)) from exc
             except (ServiceError, ValueError, KeyError, TypeError) as exc:
                 raise HTTPException(409, "早期重复导入的来源与流水不一致，无法核实原件，请核对后再导出。") from exc
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
