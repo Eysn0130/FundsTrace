@@ -4081,8 +4081,10 @@ function syncLabelMark(item, names, prefix, spot, attrs, kinds) {
 function syncTraceNodeDot(item) {
   const model=item.getModel(), view=state.graphView, marks=labelLineMarks(item);
   const others=view.cardMarkNodes?.has(model.id)?otherCards(model.data):[];
+  const style=effectiveGraphLabelStyle('node',model.id), ink=style.fill;
   const card=marks&&others.length?marks.place(1,12):null;
-  const ink=effectiveGraphLabelStyle('node',model.id).fill;
+  // Top right of the number: lift the circle so its top meets the digits' top (measured at 100% and 150%).
+  if(card)card.y-=(Number(style.fontSize)||12)*.16;
   syncLabelMark(item,CARD_MARK_SHAPES,'node-card:',card,card&&[
     {x:card.x,y:card.y,r:8,fill:'rgba(0,0,0,0)',cursor:'help'},
     {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},

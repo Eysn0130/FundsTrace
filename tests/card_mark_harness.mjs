@@ -47,7 +47,7 @@ test('the circled ! sits after the number line, the subtotal dot keeps its place
   assert.deepEqual(names(item), ['funds-card-mark-target', 'funds-card-mark', 'funds-card-mark-text', 'funds-trace-node-dot-target', 'funds-trace-node-dot']);
   const mark = item.children.find(shape => shape.name === 'funds-card-mark').attrs, dot = item.children.find(shape => shape.name === 'funds-trace-node-dot').attrs;
   // Line 1 is "6222-NEW" (8 characters, 48 wide): its right end is at 24.
-  assert.equal(mark.y, 20 + 15 * 1.5); assert.ok(mark.x - mark.r >= 24, 'right of the number');
+  assert.ok(mark.y < 20 + 15 * 1.5 && mark.y >= 20 + 15 * 1.5 - 5, 'raised to the top right of the number'); assert.ok(mark.x - mark.r >= 24, 'right of the number');
   assert.equal(item.children.find(shape => shape.name === 'funds-card-mark-text').attrs.text, '!');
   assert.equal(dot.y, 20 + 15 * 2.5); assert.equal(dot.x, ('现金收入 1笔·1.00'.length * 6) / 2 + 5, 'the subtotal dot keeps its former place');
   h.state.graphView.exportDepth = 1; h.syncTraceNodeDot(item);
