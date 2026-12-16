@@ -153,3 +153,106 @@ def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_tur
         worker.join(30)
         agent_model.close(app)
         runtime.close()
+
+
+def test_the_shipped_server_frees_its_slot_when_a_review_takes_qwen_from_batch_work(tmp_path):
+    # Batch work (the knowledge base's Wiki extraction) generating on Qwen through its own forwarder, cut when a
+    # 2+1 review takes Qwen: the batch request ends without a normal end, the review's turn is served at once,
+    # and a new batch request is told to come back while the review holds its lease.
+    from http.client import HTTPConnection, HTTPException
+    from threading import Event, Thread
+    from types import SimpleNamespace
+    import time
+
+    from app.services import agent_model
+
+    weights = _weights(tmp_path)
+    runtime = mr.ModelRuntime({"server": str(Path(LLAMA) / "funds-trace-llama-server.exe"), "lowMemory": False,
+                               "weights": weights}, total_memory=64 * 1024 ** 3)
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    batch = agent_model.route(app, "batch")
+    assert batch["available"]
+    port = int(batch["baseUrl"].rsplit(":", 1)[1].split("/")[0])
+    headers = {"Authorization": f"Bearer {batch['apiKey']}", "Content-Type": "application/json"}
+    long_turn = {"model": batch["model"], "stream": True, "max_tokens": 7000, "ignore_eos": True, "temperature": 0,
+                 "messages": [{"role": "user", "content": "Once upon a time"}]}
+    streaming, seen = Event(), {}
+
+    def extract():
+        connection = HTTPConnection("127.0.0.1", port, timeout=300)
+        try:
+            connection.request("POST", "/v1/chat/completions", body=json.dumps(long_turn), headers=headers)
+            response = connection.getresponse()
+            seen["status"] = response.status
+            text = b""
+            while chunk := response.read1(4096):
+                text += chunk
+                streaming.set()
+            seen["batch"] = "finished" if b"[DONE]" in text else "cut"
+        except (OSError, HTTPException):
+            seen["batch"] = "cut"
+        finally:
+            streaming.set()
+            connection.close()
+
+    worker = Thread(target=extract, daemon=True)
+    try:
+        worker.start()
+        assert streaming.wait(180) and seen.get("status") == 200
+        time.sleep(2)  # the batch turn is generating
+        started = time.perf_counter()
+        with runtime.lease(("qwen35-9b",)) as provider:
+            answer = provider._request("qwen35-9b", "/completion", {
+                "prompt": "Once upon a time", "n_predict": 4, "temperature": 0})
+            served = time.perf_counter() - started
+            worker.join(30)
+            refused = HTTPConnection("127.0.0.1", port, timeout=30)
+            refused.request("POST", "/v1/chat/completions", body=json.dumps({**long_turn, "max_tokens": 4}),
+                            headers=headers)
+            again = refused.getresponse()
+            again.read()
+        print(json.dumps({"review_served_s": round(served, 3), **seen}))
+        assert answer.get("content") is not None and served < 20
+        assert seen["batch"] == "cut" and not worker.is_alive()
+        assert again.status == 429 and again.getheader("Retry-After")
+    finally:
+        worker.join(30)
+        agent_model.close(app)
+        runtime.close()
+
+
+def test_the_shipped_server_serves_the_embedding_role(tmp_path):
+    # The knowledge base's embedding model as its own role, through the knowledge forwarder's /v1/embeddings.
+    from http.client import HTTPConnection
+    from types import SimpleNamespace
+
+    from app.services import agent_model
+
+    weights = _weights(tmp_path)
+    data = Path(GGUF).read_bytes()
+    embed = Path(weights["d1-2b"]["path"]).with_name(f"{mr.EMBED}.gguf")
+    embed.write_bytes(data)
+    verified = json.loads((embed.parent / "verified.json").read_text())
+    verified["files"][embed.name] = {"sha256": sha256(data).hexdigest(), "bytes": len(data),
+                                     "mtimeMs": embed.stat().st_mtime_ns / 1e6}
+    (embed.parent / "verified.json").write_text(json.dumps(verified))
+    weights[mr.EMBED] = {"path": str(embed), "bytes": len(data), "sha256": sha256(data).hexdigest()}
+    runtime = mr.ModelRuntime({"server": str(Path(LLAMA) / "funds-trace-llama-server.exe"), "lowMemory": False,
+                               "weights": weights}, total_memory=16 * 1024 ** 3)
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    try:
+        chat = agent_model.route(app, "chat")
+        assert chat["embedding"] == mr.EMBED
+        port = int(chat["baseUrl"].rsplit(":", 1)[1].split("/")[0])
+        connection = HTTPConnection("127.0.0.1", port, timeout=180)
+        connection.request("POST", "/v1/embeddings", body=json.dumps({"model": mr.EMBED, "input": ["合成 资料 一", "合成 资料 二"]}),
+                           headers={"Authorization": f"Bearer {chat['apiKey']}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        reply = json.loads(response.read())
+        assert response.status == 200 and len(reply["data"]) == 2
+        assert all(len(item["embedding"]) > 0 for item in reply["data"])
+        # It loaded alone: no review model came with it.
+        assert set(runtime._processes) == {mr.EMBED}
+    finally:
+        agent_model.close(app)
+        runtime.close()
