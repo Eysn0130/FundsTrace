@@ -104,12 +104,18 @@ from .cases import ServiceError
 #      placeholder read as blank for keys (counterparty.is_placeholder); an
 #      endpoint whose account cell is blank or a placeholder keyed by its
 #      card (P1); blank own cells the balance chain carries filled (S8); each
-#      row's identity cells registered (import_identity_cells).
+#      row's identity cells registered (import_identity_cells); one plainly
+#      labelled account and one plainly labelled card stated in full above
+#      the header are the owner's account and its card (H1); a bank's query
+#      feedback without query annotations is told by its branch and voucher
+#      fields beside a query account and read by the same-class reading.
 #  23  cancellation-reference-v2: a placeholder transaction number ("-",
 #      N/A, 无 ...; import_posting_overlap.is_placeholder) is no reference, so it
 #      no longer pairs a strict cancellation; such a row reads as having no
 #      number (trade_no_basis "none", an empty trade_no) in every reference role.
-#      posting-identity-v10: "nan" alone is such a placeholder too.
+#      posting-identity-v10: "nan" alone is such a placeholder too. Also covers
+#      the two readings added to generation 22 after it reached main (the
+#      account and card above the header; a bank's query feedback).
 REREAD_GENERATION = 23
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
