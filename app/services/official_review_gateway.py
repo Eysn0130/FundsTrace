@@ -187,7 +187,7 @@ class _ReviewExchange:
         # Neither a late page nor a late product tool result may leave the gate.
         self._check_active()
         self.witness = text
-        self.fit()
+        self.measure(self.estimate())
         self._check_active()
 
     def accept(self, path, raw, versions=()):
@@ -456,8 +456,8 @@ class _ReviewExchange:
                              "sequence": len(self.rounds) + 1}
         return text
 
-    def fit(self):
-        """Refuse a prompt or a page the review cannot carry, before the host or the model meets it.
+    def estimate(self):
+        """Check the host's character budget locally and return the text the tokenizer must count.
 
         A host that declares a context window gives two limits. Its model client
         estimates the conversation from character counts (the prompt, the tool
@@ -487,8 +487,14 @@ class _ReviewExchange:
             self._refuse(stage, "Review text exceeds the conversation allowance of its host")
         # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
         counted = texts + offered if self.tools else texts
+        return "\n".join(counted)
+
+    def measure(self, text):
+        if text is None:
+            return
+        stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
-            "content": "\n".join(counted), "add_special": False, "parse_special": False},
+            "content": text, "add_special": False, "parse_special": False},
             sending=self._sending).get("tokens")
         if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
             self._refuse(stage, "Review text exceeds the model's context")
@@ -722,12 +728,26 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     raise models.ProviderError("official review unavailable")
                 check_grant()
                 try:
-                    session.fit()
+                    content = session.estimate()
                 except ValueError:
                     raise models.ProviderError("official review unavailable") from None
+
+                def check_prompt():
+                    try:
+                        session.measure(content)
+                    except ValueError:
+                        raise models.ProviderError("official review unavailable") from None
+
+                # /tokenize receives the whole prompt. On Windows even this first
+                # request must wait for the relay and the local dump policy check.
+                options = {}
+                if getattr(self.host, "defer_tokenization", False):
+                    options["check_prompt"] = check_prompt
+                else:
+                    check_prompt()
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
                                        client_key=secret, page_choices=session.pages, before_request=check_grant,
-                                       deadline=self.deadline)
+                                       deadline=self.deadline, **options)
                 # A well-formed final answer may still arrive too late. Check
                 # when the host returns, before our own HTTP teardown adds time.
                 if monotonic() >= self.deadline:

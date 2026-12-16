@@ -201,6 +201,10 @@ class ReviewHost:
     def _switched_on(self):
         return not self._cancelled and (sys.platform == "darwin" or sys.platform == "win32" and WINDOWS_REVIEW)
 
+    @property
+    def defer_tokenization(self):
+        return self._container is not None
+
     def _verified(self):
         """The entry point. The files are checked once for this host; the profile before every review."""
         if not self._switched_on():
@@ -371,7 +375,7 @@ class ReviewHost:
             self._container.cancel()
 
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
-            inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
+            check_prompt=None, inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
         if protocol != wire.CHAT or not 1 <= gate_port <= 65535:
             raise ProviderError("unapproved official review transport")
         payload = material.encode()
@@ -391,7 +395,7 @@ class ReviewHost:
                 shutil.copyfile(self._profile / name, profile / name)
                 Artifact(profile / name, digest).verify()
             if self._container is not None:
-                result = self._contained(workspace, cli, payload, gate_port, client_key, end, before_request)
+                result = self._contained(workspace, cli, payload, gate_port, client_key, end, before_request, check_prompt)
                 if inspect_session is not None:
                     inspect_session(workspace, result)
                 return result
@@ -445,7 +449,7 @@ class ReviewHost:
             return result
 
 
-    def _contained(self, workspace, cli, payload, gate_port, client_key, end, before_request):
+    def _contained(self, workspace, cli, payload, gate_port, client_key, end, before_request, check_prompt):
         """The same review inside the Windows container. The support files run from the review's own folder."""
         support = workspace / "support"
         support.mkdir()
@@ -476,7 +480,7 @@ class ReviewHost:
                 relay=[*start, str(support / "relay.mjs")],
                 harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
-                gate_port=gate_port, deadline=end, before_request=before_request)
+                gate_port=gate_port, deadline=end, before_request=before_request, check_prompt=check_prompt)
         except isolation.Unavailable as stopped:
             # The receipt of a review that never ran is not written; the facts say why, without paths or values.
             self.facts = {**stopped.facts, "stopped": stopped.reason}
