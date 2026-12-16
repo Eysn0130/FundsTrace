@@ -39,10 +39,10 @@ def _exported(client, cid):
     return sorted(tuple(row[index] for index in columns) for row in rows)
 
 
-def _two_exports(client, cid, rows=None):
+def _two_exports(client, cid, rows=None, *, serial=True):
     rows = rows or _busy()
-    return (register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows)),
-            register(client, cid, _book("card.csv", "本方卡号", CARD, rows)))
+    return (register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows, serial=serial)),
+            register(client, cid, _book("card.csv", "本方卡号", CARD, rows, serial=serial)))
 
 
 def test_two_exports_of_one_ledger_are_one_node_and_each_posting_one_payment(client, make_case):
@@ -143,10 +143,10 @@ def test_a_posting_one_export_writes_in_full_is_shown_as_that_export_writes_it(c
 
 
 def test_exports_that_coincide_without_being_joined_are_marked_on_both_nodes(client, make_case):
-    """Thirty rows alike are too few for the rule: two nodes, every record counted where it is written,
+    """Thirty rows alike without serials are too few for the rule: two nodes, every record counted where it is written,
     and each node says which other number may be the same ledger and how many records coincide."""
     cid = make_case("readers short")
-    _two_exports(client, cid, _busy(30))
+    _two_exports(client, cid, _busy(30), serial=False)
     canvas = _canvas(client, cid)
     assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 60
     assert canvas["marks"] == {ACCOUNT: {"accounts": [{"account": CARD, "records": 30}], "legs": 0},

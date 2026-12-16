@@ -123,9 +123,9 @@ def test_two_exports_of_a_busy_ledger_are_one_ledger():
 
 
 def test_the_bar_is_met_with_or_without_serials():
-    """A serial does not lower the bar and its absence does not raise it."""
+    """Without issued serials alike on both, the bar stands; their absence does not raise it."""
     assert _twice(_busy(), serial=None) == ("same", None, 60, 0, 0)
-    assert _twice(_busy(49)) == ("open", "copy_short_rows", 49, 0, 0)
+    assert _twice(_busy(49), serial=None) == ("open", "copy_short_rows", 49, 0, 0)
 
 
 def test_a_number_the_ledger_repeats_is_no_reason_against():
@@ -150,7 +150,7 @@ def test_a_break_both_exports_share_does_not_keep_them_apart():
 def test_shared_rows_do_not_add_up_across_a_break():
     """Thirty rows that close, a break both exports share, twenty-nine more: no stretch holds fifty."""
     broken = [row if number != 30 else None for number, row in enumerate(_busy())]
-    assert _twice(broken) == ("open", "copy_short_rows", 59, 0, 0)
+    assert _twice(broken, serial=None) == ("open", "copy_short_rows", 59, 0, 0)
 
 
 def test_one_closed_stretch_is_enough_beside_stretches_of_shared_breaks():
@@ -172,7 +172,7 @@ def test_equal_rows_that_no_link_joins_are_two_ledgers():
     credits = [(str(1000 + 37 * period), str(1000 + 37 * period)) for period in range(60)]
     assert _twice(credits, serial="SYN-BATCH-{:03d}") == ("open", "copy_short_each_way", 60, 0, 0)
     loose = [(movement, str(1000 * number + 7)) for number, (movement, _) in enumerate(_busy())]
-    assert _twice(loose) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(loose, serial=None) == ("open", "copy_short_rows", 60, 0, 0)
 
 
 def test_two_accounts_that_only_collect_from_one_payer_are_two_ledgers():
@@ -194,24 +194,25 @@ def test_two_scripted_accounts_with_one_source_and_one_sink_are_two_ledgers():
 def test_legs_not_written_to_the_second_need_twice_the_count_and_one_place_each():
     """A leg stating its date or its minute counts where the balances leave it one place in its day,
     and then a hundred are needed."""
-    assert _twice(_busy(), to_second=False) == ("open", "copy_short_rows", 60, 0, 0)
-    assert _twice(_busy(), date_only=True) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(_busy(), to_second=False, serial=None) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(_busy(), date_only=True, serial=None) == ("open", "copy_short_rows", 60, 0, 0)
     assert _twice(_busy(120), date_only=True) == ("same", None, 120, 0, 0)
     # Four a day, in and out twice over: each leg has two places in its day, and none is counted.
     twice_a_day = [(str(sign * (50 + day)), str(20000 + (50 + day if sign > 0 else 0)))
                    for day in range(30) for sign in (1, -1, 1, -1)]
-    assert _twice(twice_a_day, date_only=True, step=timedelta(hours=6)) == ("open", "copy_short_rows", 120, 0, 0)
+    assert _twice(twice_a_day, date_only=True, step=timedelta(hours=6), serial=None) == ("open", "copy_short_rows", 120, 0, 0)
 
 
 def test_rows_of_a_zero_amount_are_not_counted():
     """Balance enquiries and fee notes move nothing."""
     rows = _busy(49)
-    assert _twice(rows + [("0", rows[-1][1])] * 5) == ("open", "copy_short_rows", 54, 0, 0)
+    assert _twice(rows + [("0", rows[-1][1])] * 5, serial=None) == ("open", "copy_short_rows", 54, 0, 0)
 
 
 def test_sixty_equal_legs_on_one_balance_are_not_joined():
     """A balance column that never moves is no running balance."""
-    assert _twice([(movement, "0") for movement, _ in _busy()]) == ("open", "copy_short_balances", 60, 0, 0)
+    assert _twice([(movement, "0") for movement, _ in _busy()], serial=None) == (
+        "open", "copy_short_balances", 60, 0, 0)
 
 
 def test_equal_dealings_on_balances_a_fixed_sum_apart_share_no_leg():
@@ -222,13 +223,13 @@ def test_equal_dealings_on_balances_a_fixed_sum_apart_share_no_leg():
 
 def test_the_bar_counts_each_direction_days_and_amounts():
     credits = [("50", str(20000 + 50 * number)) for number in range(1, 61)]
-    assert _twice(credits)[1] == "copy_short_each_way"
-    assert _twice(_busy(), step=timedelta(seconds=61))[1] == "copy_short_days"
+    assert _twice(credits, serial=None)[1] == "copy_short_each_way"
+    assert _twice(_busy(), step=timedelta(seconds=61), serial=None)[1] == "copy_short_days"
     swing, balance = [], Decimal(20000)
     for number in range(60):
         balance += (movement := Decimal(-50 if number % 3 == 2 else 50))
         swing.append((str(movement), str(balance)))
-    assert _twice(swing)[1] == "copy_short_amounts"
+    assert _twice(swing, serial=None)[1] == "copy_short_amounts"
 
 
 def test_the_two_legs_of_one_transfer_are_not_one_ledger():
@@ -428,3 +429,36 @@ def test_legs_that_can_stand_as_two_postings_are_not_taken_as_one():
     verdict = account_identity.copies([*_export(rows), first, back, last], [*_export(rows), back, again, last])
     # Taken as one posting the pair would leave no debit before the last credit; as two the chain closes.
     assert verdict[:5] == ("same", None, 62, 0, 0) and "shifted=1" in verdict.detail
+
+
+def test_the_same_rows_with_issued_serials_on_their_debits_are_one_ledger_without_the_bar():
+    """Advisor ruling of 2026-12-16: both exports state the same rows, balances included, and at least
+    three debits carry a serial each export writes once and both alike."""
+    joined = account_identity.copies(_export(_busy(12)), _export(_busy(12)))
+    assert joined[:5] == ("same", None, 12, 0, 0) and joined.detail.endswith(" bar=issued")
+
+
+def test_two_ledgers_paid_alike_whose_debits_differ_are_not_joined():
+    """One payer credits two accounts alike, row for row; each pays out under its own serials."""
+    rows = _busy(12)
+    theirs = [leg._replace(serial="SYN-M-" + leg.serial) if leg.direction < 0 else leg for leg in _export(rows)]
+    assert account_identity.copies(_export(rows), theirs)[0] == "open"
+
+
+def test_the_same_rows_without_serials_or_numbered_by_row_are_not_joined_without_the_bar():
+    rows = _busy(12)
+    assert _twice(rows, serial=None)[:2] == ("open", "copy_short_rows")
+    assert _twice(rows, serial="{}")[:2] == ("open", "copy_short_rows")
+    assert _twice(rows, serial="{:05d}")[:2] == ("open", "copy_short_rows")
+
+
+def test_two_issued_debits_or_a_row_apart_do_not_join_without_the_bar():
+    rows = _busy(12)
+    legs = _export(rows)
+    few = [leg if leg.direction > 0 or int(leg.serial[-3:]) < 4 else leg._replace(serial=None) for leg in legs]
+    assert account_identity.copies(few, few)[:2] == ("open", "copy_short_rows")
+    assert account_identity.copies(legs, legs[:-1] + [legs[-1]._replace(balance=None)])[0] == "open"
+    assert account_identity.copies(legs, legs[1:])[:2] == ("same", None)
+    extra = legs + [legs[-1]._replace(serial="SYN-X", clock=balance_chain.clock(START + timedelta(days=11, hours=1)),
+                                      balance=legs[-1].balance - legs[-1].direction * legs[-1].amount)]
+    assert account_identity.copies(legs, extra)[0] == "open"

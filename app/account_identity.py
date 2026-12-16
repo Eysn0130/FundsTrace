@@ -65,6 +65,11 @@ BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7,
 # Equal legs under two numbers, as a share of the legs the two exports can be compared on, above which
 # they are no stray difference of writing but two numberings of two ledgers.
 TWIN_SHARE = Decimal("0.01")
+# Advisor ruling of 2026-12-16 (evening): two exports that state the same rows, balances included,
+# over the days both cover, are one ledger without the bar where at least this many debits carry a
+# serial the bank issued, each written once in its export and alike in both. Two accounts paid alike
+# by one payer differ in what they pay out; a batch number stands on many rows of its export.
+ISSUED_DEBITS = 3
 # The days by which two exports may date one posting apart (a value date and a booking date).
 DATE_SHIFT = 1
 # Choices tried beyond one per row when legs of one instant can be ordered in
@@ -241,6 +246,16 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
+def _row_numbers(legs):
+    """Whether an export's serials count its rows (every one an integer, together a run with no
+    gap) rather than being numbers the bank issued."""
+    numbers = {_serial(leg) for leg in legs} - {""}
+    if not numbers or not all(number.isdigit() for number in numbers):
+        return False
+    values = sorted(int(number) for number in numbers)
+    return values[-1] - values[0] + 1 == len(values)
+
+
 def _shown(legs):
     """What legs of an amount show of each thing a ``Bar`` asks."""
     legs = [leg for leg in legs if leg.amount]
@@ -328,6 +343,13 @@ def copies(left, right, *, bar=BAR):
       exports are two numberings, left to a later judgement
       (``copy_two_numberings``).
 
+    Without the bar (``ISSUED_DEBITS``): over the days both cover, both
+    exports state the same rows and nothing else, balance included (no row
+    without one, none written or dated two ways), and at least that many
+    debits carry a serial each export writes once and both alike, where
+    the serials are not row numbers (``_row_numbers``). The detail ends
+    with ``bar=issued``.
+
     The caller still applies what no pair of exports can show: names,
     members paying each other and another ledger that posts to each of the
     two. An ``open`` reason names what stood against the
@@ -340,6 +362,7 @@ def copies(left, right, *, bar=BAR):
         return Copies("open", "copy_clock_basis", 0, len(left), len(right))
     alone = [{leg for leg in side if _serial(leg) and written[_serial(leg)] == 1}
              for side in (left, right) for written in [Counter(map(_serial, side))]]
+    issued = all(not _row_numbers(side) for side in (left, right))
     ours = {_serial(leg): leg for leg in alone[0]}
     differing = [(ours[_serial(leg)], leg) for leg in alone[1] if _serial(leg) in ours
                  and ours[_serial(leg)] != leg and ours[_serial(leg)].direction == leg.direction
@@ -431,6 +454,10 @@ def copies(left, right, *, bar=BAR):
     if any(leg.balance is None for leg in (*left, *right)):
         return verdict("open", "copy_balance_missing")
     alike = [*held.elements(), *twins]
+    if issued and not (only[0] or only[1] or twins or written or shifted) and sum(
+            1 for leg in held if leg.direction < 0 and leg in alone[0] and leg in alone[1]) >= ISSUED_DEBITS:
+        joined = verdict("same", legs=alike, placed=set(alike))
+        return joined._replace(detail=joined.detail + " bar=issued")
     if reason := short(alike, set(alike)):
         return verdict("open", reason, alike)
     rest = [(leg, 2) for leg in alike] + [(leg, 0) for side in only for leg in side]

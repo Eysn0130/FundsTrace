@@ -75,9 +75,10 @@ def test_exports_without_serials_meet_the_same_bar(client, make_case):
 
 
 def test_too_short_a_coincidence_is_stored_open_with_its_reason(client, make_case):
+    """Without a serial column the short coincidence stays open."""
     cid = make_case("identity short")
-    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12)))
-    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12)))
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12), serial=False))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12), serial=False))
     joined, held, legs = _read(cid)
     assert joined == {} and set(held.values()) == {"copy_short_rows"} and legs["records"] == 0
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
@@ -353,3 +354,32 @@ def test_a_case_written_before_the_policy_is_read_after_start(client, make_case)
         for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state"):
             db.x(f"delete from {table} where case_id=?", [cid])
     assert _read(cid) == before and len(before[0]) == 1
+
+
+def test_the_same_rows_with_issued_debit_serials_are_one_ledger_without_the_bar(client, make_case):
+    """Advisor ruling of 2026-12-16: twelve rows alike, balances included, and the debits carry the
+    serials the bank issued, once each and alike in both exports."""
+    cid = make_case("identity issued")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12)))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12)))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 24, "legs": 12, "held": 0}
+    [row] = db.q_raw("select detail from ledger_identity_pairs where case_id=?", [cid])
+    assert row["detail"].endswith(" bar=issued")
+
+
+@pytest.mark.parametrize("how", ["debits_differ", "no_serials", "row_numbers"])
+def test_two_ledgers_paid_alike_are_not_joined_without_issued_debit_serials(client, make_case, how):
+    """Counterexamples of the ruling: one payer credits two accounts alike, row for row. Their
+    debits carry serials of their own; or the tables have no serial column; or the serial column
+    counts the rows."""
+    cid = make_case(f"identity alike {how}")
+    rows = _busy(12)
+    if how == "row_numbers":
+        rows = [(*row[:5], str(number + 1)) for number, row in enumerate(rows)]
+    theirs = [(*row[:5], "SYN-M-" + row[5]) if row[2] == "借" else row
+              for row in rows] if how == "debits_differ" else rows
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows, serial=how != "no_serials"))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, theirs, serial=how != "no_serials"))
+    joined, held, _ = _read(cid)
+    assert joined == {} and len(held) == 1
