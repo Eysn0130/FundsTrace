@@ -81,6 +81,19 @@ READING_SYNONYMS = {
     "direction": ["资金流向", "进出标志", "dr_cr"],
 }
 
+# 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
+# 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
+# 前面带“对方、对端、对手”的写法不在此列；查询条件仍按原规则（F48）；
+# 本端、查询、交易与不带角色的账号、卡号由同类身份列读法（I1）按档读取，不在此重复。
+OWN_IDENTITY_SYNONYMS = {
+    "self_account": ["调单账号", "调单帐号", "本人账号", "本人帐号", "主端账号", "主端帐号",
+                     "客户帐号", "公司账号", "公司帐号",
+                     # 账号与卡号写在一个表头里：同一性质的本方号码，记在账号字段。
+                     "交易账卡号", "交易帐卡号", "账/卡号", "帐/卡号", "账号/卡号", "帐号/卡号", "卡号/账号", "卡号/帐号",
+                     "账（卡）号", "帐（卡）号", "交易账/卡号", "交易帐/卡号", "查询涉及账（卡）号", "查询涉及帐（卡）号"],
+    "self_card": ["已调单卡号", "调单卡号", "主端卡号", "本人卡号"],
+}
+
 # 模式 B 中，带收支标志的流水常把收/付款人列当作交易对手
 B_EXTRA = {
     "counter_name": ["收款人名称", "付款人名称", "收款人", "付款人", "收款户名", "付款户名"],
@@ -799,7 +812,7 @@ def _ledger_key(books, r, default_currency=""):
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
-# v4 for holder names, v5 for summary descriptions). "cell_reading": the cell
+# v4 for holder names, v5 for summary descriptions, v6 for further own identity headings). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -808,7 +821,7 @@ def _ledger_key(books, r, default_currency=""):
 # table_import.source_readings.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
                                             "table-structure-reading-v3", "table-structure-reading-v4",
-                                            "table-structure-reading-v5"}),
+                                            "table-structure-reading-v5", "table-structure-reading-v6"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
