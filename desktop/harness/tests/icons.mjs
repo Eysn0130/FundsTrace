@@ -390,7 +390,7 @@ try {
   // Finish turn 1 cleanly
   await writeFile(gate1Open + '.release', '', {flag: 'wx'});
   const gate1Tool = await waitGate(msg1 + '.tool-result');
-  await conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').first().waitFor({state:'visible'});
+  await conv.locator('[data-chat-call-id="todo-' + msg1 + '"] [data-tool="todo_write"] [data-ft-glyph="checklist"]').waitFor({state:'visible'});
   await writeFile(gate1Tool + '.release', '', {flag: 'wx'});
   await until(() => conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 1 ended', 25000);
   await delay(200);
@@ -677,8 +677,8 @@ try {
   await writeFile(gate2Open + '.release', '', {flag: 'wx'});
   const gate2Tool = await waitGate(msg2 + '.tool-result');
   assert.ok(blockedWorkIcons > 0, 'the independent D icon module was blocked');
-  // Earlier turns of the reopened session keep their work rows folded; check this turn's own row.
-  await blocked.conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').last().waitFor({state:'visible'});
+  // Bind to this turn's own call: an earlier turn's work row stays mounted but folded.
+  await blocked.conv.locator('[data-chat-call-id="todo-' + msg2 + '"] [data-tool="todo_write"] [data-ft-glyph="checklist"]').waitFor({state:'visible'});
   await writeFile(gate2Tool + '.release', '', {flag: 'wx'});
   await until(() => blocked.conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 2 ended', 25000);
 
