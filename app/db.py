@@ -290,6 +290,32 @@ def import_transaction(*, single_thread=False):
 
 
 @contextmanager
+def single_thread_transaction():
+    """One atomic operation whose queries run on one DuckDB thread.
+
+    For wide reads that cannot fit the budget once every thread holds its own
+    vectors of long strings (the budget may not spill). Set and restored like
+    ``import_transaction``'s thread count, outside any SQL transaction.
+    """
+    _require_writable()
+    with _lock:
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("thread count is set outside a transaction")
+        c = con()
+        with _read_admission:
+            threads = c.execute("select current_setting('threads')").fetchone()[0]
+            if threads > 1:
+                c.execute("set threads=1")
+        try:
+            with transaction() as c:
+                yield c
+        finally:
+            if threads > 1:
+                with _read_admission:
+                    c.execute("set threads=?", [threads])
+
+
+@contextmanager
 def transaction():
     """Hold the shared connection lock for one atomic, reentrant operation.
 
