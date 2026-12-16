@@ -3955,17 +3955,34 @@ async function loadGraph(retry = true, context = caseContext()) {
   awaitLedgerJoin(g, context);
 }
 
-/* Exports of one ledger are joined in the background; the canvas reads again every 10 seconds
- * until the case says it is done, so the "checking" note goes away on its own. */
+/* Exports of one ledger are joined in the background. While the case says so, the canvas asks the
+ * small status endpoint every 10 seconds (every 30 after the first 90) and reads the graph again only
+ * once the status or the analysis revision has changed, so the "checking" note goes away on its own. */
+const LEDGER_JOIN_POLL = { first: 10000, later: 30000, laterAfter: 90000 };
 function awaitLedgerJoin(graph, context) {
-  if (graph?.ledgers_unread !== 'pending' || graph?.trace_stale) return;
   const key = `${context.caseId}:${context.generation}`;
-  if (state.ledgerJoinWait === key) return;
+  if (graph?.ledgers_unread !== 'pending') { if (state.ledgerJoinSince?.key === key) state.ledgerJoinSince = null; return; }
+  if (graph.trace_stale || state.ledgerJoinWait === key) return;
   state.ledgerJoinWait = key;
-  setTimeout(() => {
-    if (state.ledgerJoinWait === key) state.ledgerJoinWait = null;
-    if (isCurrentCase(context)) void loadGraph(true, context);
-  }, 10000);
+  if (state.ledgerJoinSince?.key !== key) state.ledgerJoinSince = { key, at: Date.now() };
+  const revision = graph.analysis_revision;
+  const ask = () => {
+    const waited = Date.now() - state.ledgerJoinSince.at;
+    setTimeout(async () => {
+      if (state.ledgerJoinWait !== key) return;
+      if (!isCurrentCase(context)) { state.ledgerJoinWait = null; return; }
+      let status = null;
+      try { status = await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); }
+      catch { /* asked again at the next interval */ }
+      if (state.ledgerJoinWait !== key) return;
+      if (!isCurrentCase(context)) { state.ledgerJoinWait = null; return; }
+      if (status && (status.ledgers_unread !== 'pending' || status.analysis_revision !== revision)) {
+        state.ledgerJoinWait = null;
+        void loadGraph(true, context);
+      } else ask();
+    }, waited < LEDGER_JOIN_POLL.laterAfter ? LEDGER_JOIN_POLL.first : LEDGER_JOIN_POLL.later);
+  };
+  ask();
 }
 
 /* A case whose traced steps wait for a re-decision (a new rule, or a failed
