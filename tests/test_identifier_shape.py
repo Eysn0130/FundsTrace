@@ -28,3 +28,10 @@ def test_identifier_shape(value, shape):
                                             ("4111111111111111", False)])
 def test_only_blank_masked_zero_or_scientific_values_identify_no_one(value, unusable):
     assert unusable_identifier(value) is unusable
+
+
+def test_a_scientific_notation_number_still_reads_as_a_damaged_partial():
+    # The shape check must not replace the partial-number reading's own pattern.
+    from app.account_keys import partial_number
+    kind, prefixes, fits, _ = partial_number("6.22848E+18")
+    assert kind == "damaged" and "622848" in prefixes and fits("6228480000000000000")

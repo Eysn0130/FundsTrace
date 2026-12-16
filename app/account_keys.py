@@ -334,7 +334,7 @@ def _refresh_partials(case_id):
 
 _CARD_DIGITS = re.compile(r"[0-9]{16,19}")
 ACCOUNT_DIGITS = 8
-_SCIENTIFIC = re.compile(r"[+-]?[0-9](?:\.[0-9]+)?[eE][+-]?[0-9]+")
+_EXPONENT = re.compile(r"[+-]?[0-9](?:\.[0-9]+)?[eE][+-]?[0-9]+")
 
 
 def luhn(digits):
@@ -352,7 +352,7 @@ def unusable_identifier(value):
         return True
     text = unicodedata.normalize("NFKC", value).strip()
     key = spelling_key(text)
-    return (not text or "*" in text or bool(_SCIENTIFIC.fullmatch(text))
+    return (not text or "*" in text or bool(_EXPONENT.fullmatch(text))
             or (key is not None and bool(re.fullmatch(r"0+", key))))
 
 
