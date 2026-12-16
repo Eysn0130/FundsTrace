@@ -1273,9 +1273,9 @@ def read_later(case_id):
         db.x("update ledger_identity_state set recheck='pending' where case_id=?", [case_id])
     else:
         db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    with _guard:
+        _tried.discard(case_id)
     if enabled():
-        with _guard:
-            _tried.discard(case_id)
         _queue([case_id])
 
 
@@ -1415,6 +1415,8 @@ def stop(timeout=None):
     (it stays unread) and wait for the worker; True when none is left running."""
     with _guard:
         _pending.clear()
+        _tried.clear()
+        _retried.clear()
         if _worker is not None:
             _cancel.set()
     return wait_idle(timeout)
