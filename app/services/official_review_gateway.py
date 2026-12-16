@@ -592,6 +592,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self._initial_deadline = self.deadline
         self.decision = False
         self.decision_deadline = None
+        # The deadline this provider last set itself, to tell a stage's end from a cancellation.
+        self._granted = None
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
@@ -613,16 +615,18 @@ class OfficialReviewProvider(models._LoopbackProvider):
         if not self.decision and self.deadline == self._initial_deadline and monotonic() < self.deadline:
             start = self._initial_deadline - models._SECONDS
             self.decision_deadline = start + wire.DECISION_SECONDS
-            self.deadline = start + wire.FIRST_SECONDS
+            self.deadline = self._granted = start + wire.FIRST_SECONDS
             self.decision = True
 
     def _stage(self, tools):
         """Grant the review stage that begins now: the blind answer its own allowance, an investigation
         the rest of the decision (the gate keeps the final answer's share, see `_native`)."""
-        if self.preempted or monotonic() >= self.deadline:
+        # A review begins only after both first answers are in, so their allowance having run out by
+        # then is no reason to refuse it. A deadline someone else shortened is a cancellation: it stays.
+        if self.preempted or self.deadline != self._granted or monotonic() >= self.decision_deadline:
             return
         limit = self.decision_deadline
-        self.deadline = limit if tools else min(limit, monotonic() + wire.REVIEW_SECONDS)
+        self.deadline = self._granted = limit if tools else min(limit, monotonic() + wire.REVIEW_SECONDS)
 
     def _request(self, tag, route, payload, **options):
         result = super()._request(tag, route, payload, **options)

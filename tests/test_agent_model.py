@@ -223,7 +223,8 @@ def test_a_review_does_not_take_qwen_from_a_conversation(channel, lab):
     with channel.runtime.lease(("d1-2b",)) as provider:
         with pytest.raises(mr.ProviderError, match="lease ended"):
             provider.endpoints["qwen35-9b"]
-    assert channel.runtime.take_preempted()
+        # The mark belongs to the lease that gave way.
+        assert channel.runtime.take_preempted()
     assert b"[DONE]" in response.read()
     assert not list(lab.bin.glob("cut-*.json"))
 

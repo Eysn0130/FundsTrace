@@ -575,7 +575,9 @@ class ModelRuntime:
                             self._idle.cancel()
                             self._idle = None
                         token = object()
-                        self._lease, self._preempted = token, None
+                        # A mark the last item left unread is not about this one: a conversation that came
+                        # after its last model call must not turn this item's own timeout into "gave way".
+                        self._lease, self._preempted, self._was_preempted = token, None, False
                         break
                 sleep(0.2)
             try:
@@ -668,6 +670,10 @@ class ModelRuntime:
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
+                if role != RECHECK and self._lease is not None and self._preempted is self._lease:
+                    # The lease gave way while it waited for the launcher: it must not stop the model
+                    # the conversation has just loaded to start one nobody will use.
+                    raise ProviderError("model lease ended")
                 process = self._processes.get(role)
             if process is not None and process.alive():
                 return process.port
@@ -767,15 +773,21 @@ class ModelRuntime:
         if not self._lease_lock.acquire(blocking=False):
             return
         try:
-            with self._state:
-                # Taken in the same step as the foreground check, so no foreground request gets a port
-                # that is about to be stopped.
-                if self._front_active or self._front_loading is not None:
-                    return
-                processes = list(self._processes.values())
-                self._processes.clear()
-            for process in processes:
-                process.stop()
+            # The launcher too: a model that is starting never overlaps the ones being stopped.
+            if not self._start_lock.acquire(blocking=False):
+                return
+            try:
+                with self._state:
+                    # Taken in the same step as the foreground check, so no foreground request gets a port
+                    # that is about to be stopped.
+                    if self._front_active or self._front_loading is not None:
+                        return
+                    processes = list(self._processes.values())
+                    self._processes.clear()
+                for process in processes:
+                    process.stop()
+            finally:
+                self._start_lock.release()
         finally:
             self._lease_lock.release()
 

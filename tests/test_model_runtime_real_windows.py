@@ -66,7 +66,8 @@ def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
     kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
     assert kernel.SetDllDirectoryW(str(older))
     try:
-        runtime = mr.ModelRuntime({"server": str(server), "lowMemory": False, "weights": weights})
+        runtime = mr.ModelRuntime({"server": str(server), "lowMemory": False, "weights": weights},
+                                  total_memory=64 * 1024 ** 3)
         try:
             assert runtime.status()["state"] == "ready"
             with runtime.lease(("d1-2b",)) as provider:
@@ -90,54 +91,65 @@ def test_the_shipped_server_answers_and_loads_only_its_own_runtime(tmp_path):
     print(json.dumps({"modules": sorted(str(path) for path in modules)}, ensure_ascii=False, indent=1))
 
 
-def test_the_shipped_server_stops_a_foreground_stream_the_background_cuts(tmp_path):
-    # The foreground agent's stream through app.services.agent_model, cut when a lease takes Qwen: the
-    # client sees no normal end, and the server's single slot is free for the background at once.
-    from http.client import HTTPConnection, HTTPException
+def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_turn(tmp_path):
+    # A review turn in flight on Qwen, cut when the foreground agent asks through app.services.agent_model:
+    # the review's request ends without an answer, and the server's single slot serves the conversation at once.
+    from http.client import HTTPConnection
+    from threading import Event, Thread
     from types import SimpleNamespace
     import time
 
     from app.services import agent_model
+    from app.services.desktop_model_trial import ProviderError
 
     weights = _weights(tmp_path)
+    # The memory tier is stated: the three models may stay together, so only the slot is at stake here.
     runtime = mr.ModelRuntime({"server": str(Path(LLAMA) / "funds-trace-llama-server.exe"), "lowMemory": False,
-                               "weights": weights})
+                               "weights": weights}, total_memory=64 * 1024 ** 3)
     app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    leased, ended, release, seen = Event(), Event(), Event(), {}
+
+    def review():
+        with runtime.lease(("qwen35-9b",)) as provider:
+            leased.set()
+            started = time.perf_counter()
+            try:
+                provider._request("qwen35-9b", "/completion", {
+                    "prompt": "Once upon a time", "n_predict": 7000, "ignore_eos": True, "temperature": 0})
+                seen["review"] = "answered"
+            except ProviderError as error:
+                seen["review"] = error.args[0]
+            seen["review_s"] = round(time.perf_counter() - started, 3)
+            seen["preempted"] = provider.preempted
+            ended.set()
+            release.wait(120)
+
+    worker = Thread(target=review, daemon=True)
     try:
         described = agent_model.describe(app)
         assert described["available"]
+        worker.start()
+        assert leased.wait(120)
+        time.sleep(3)  # the review turn is generating
+        assert not ended.is_set()
+        started = time.perf_counter()
         connection = HTTPConnection("127.0.0.1", app.state.agent_model.port, timeout=120)
-        body = {"model": described["model"], "stream": True, "max_tokens": 7000, "ignore_eos": True,
-                "temperature": 0, "messages": [{"role": "user", "content": "Once upon a time"}]}
+        body = {"model": described["model"], "stream": False, "max_tokens": 4, "temperature": 0,
+                "messages": [{"role": "user", "content": "Once upon a time"}]}
         connection.request("POST", "/v1/chat/completions", body=json.dumps(body), headers={
             "Authorization": f"Bearer {described['apiKey']}", "Content-Type": "application/json"})
         response = connection.getresponse()
-        assert response.status == 200
-        received = response.read1(65536)
-        while received.count(b"data:") < 3:
-            received += response.read1(65536)
-        started = time.perf_counter()
-        with runtime.lease(("qwen35-9b",)) as provider:
-            claimed = time.perf_counter() - started
-            try:
-                while chunk := response.read1(65536):
-                    received += chunk
-            except (HTTPException, OSError):
-                pass
-            cut = time.perf_counter() - started
-            host, port = provider.endpoints["qwen35-9b"]
-            served = time.perf_counter()
-            background = HTTPConnection(host, port, timeout=60)
-            background.request("POST", "/completion", body=json.dumps({"prompt": "Once", "n_predict": 4}),
-                               headers={"Content-Type": "application/json"})
-            answer = background.getresponse()
-            assert answer.status == 200 and json.loads(answer.read())["content"] is not None
-            served = time.perf_counter() - served
-        tokens = received.count(b"data:")
-        print(json.dumps({"tokens_before_cut": tokens, "claim_s": round(claimed, 3), "cut_s": round(cut, 3),
-                          "background_served_s": round(served, 3)}))
-        assert b"[DONE]" not in received and tokens < 7000
-        assert served < 2
+        answer = json.loads(response.read())
+        served = time.perf_counter() - started
+        assert ended.wait(30)
+        print(json.dumps({"conversation_served_s": round(served, 3), **seen}))
+        assert response.status == 200 and answer["choices"][0]["message"] is not None
+        # The review's turn was cut, not left to finish its 7000 tokens, and the lease knows why.
+        assert seen["review"] == "model transport or response failed" and seen["preempted"] is True
+        assert served < 20
+        assert runtime.take_preempted() and runtime.background_blocked()
     finally:
+        release.set()
+        worker.join(30)
         agent_model.close(app)
         runtime.close()
