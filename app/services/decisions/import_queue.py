@@ -34,6 +34,7 @@ _IDENTITY_HEADING = re.compile(
     r"[账帐](?:户|卡)?号|[账帐]户(?:名称|中文名|名|$)|卡号|户名|姓名|户主|持卡人"
     r"|(?:查询对象|企业|客户|对方客户|对手方客户|对手)(?:名称|名字|名)"
     r"|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
+    r"|商户(?:编号|号|名称)|merchant(?:id|no|number|name)$"
     r"|account(?:no|number|name)?$|card(?:no|number|holder)?$|(?:payer|payee|customer)name$")
 _IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_account", "payee_account",
                                     "payer_name", "payee_name"}

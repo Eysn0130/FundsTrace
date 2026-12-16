@@ -712,7 +712,8 @@ def test_first_answer_cannot_authorize_another_call_after_a_preview_ends(client,
     assert not db.q_raw("select 1 from model_attempts where case_id=? and outcome='adopted'", [cid])
     assert not db.q_raw("select 1 from flows where case_id=?", [cid])
 
-@pytest.mark.parametrize("heading", ["查询涉及账（卡）号", "查询对象名称", "企业名称(查询条件)", "对方客户名备注", "账/卡号"])
+@pytest.mark.parametrize("heading", ["查询涉及账（卡）号", "查询对象名称", "企业名称(查询条件)", "对方客户名备注", "账/卡号",
+                                     "商户编号", "商户号", "商户名称", "Merchant ID"])
 def test_unresolved_identity_is_neither_target_nor_context(client, make_case, models, heading):
     seen, rule = models
     rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
