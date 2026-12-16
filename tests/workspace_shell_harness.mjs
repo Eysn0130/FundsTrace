@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('../static/workspace-shell.js', import.meta.url), 'utf8');
 
-function harness(width = 1440, preferences = {}, height = 800) {
+function harness(width = 1440, preferences = {}, height = 800, scrollbar = 0) {
   const nodes = new Map();
   const events = [];
   let doc;
@@ -37,15 +37,18 @@ function harness(width = 1440, preferences = {}, height = 800) {
     const workspace = nodes.get('workspace');
     const preferred = Number.parseInt(workspace.style.getPropertyValue('--sidebar-width')) || (window.innerWidth <= 700 ? window.innerWidth - 44 : 560);
     const maximum = Number.parseInt(workspace.style.getPropertyValue('--sidebar-maximum-width')) || Infinity;
+    const minimum = Number.parseInt(workspace.style.getPropertyValue('--sidebar-minimum-width')) || 0;
     const collapsed = workspace.classList.contains('sidebar-collapsed');
     const split = workspace.getAttribute('data-workspace-view') === 'split';
     return {
-      width: collapsed ? 0 : split ? workspace.width : Math.min(preferred, maximum),
+      width: collapsed ? 0 : split ? workspace.width : Math.min(Math.max(preferred, minimum), maximum),
       height: collapsed ? 0 : split ? Number.parseInt(workspace.style.getPropertyValue('--workspace-bottom-height')) : workspace.height,
     };
   };
   const documentEvents = node('document');
   doc = { readyState: 'complete', body: nodes.get('body'), activeElement: null, getElementById: id => nodes.get(id), addEventListener: documentEvents.addEventListener.bind(documentEvents) };
+  doc.createElement = () => ({ style: {}, offsetWidth: 48, clientWidth: 48 - scrollbar, remove() {} });
+  doc.body.appendChild = () => {};
   const windowEvents = node('window');
   const window = { document: doc, innerWidth: width, innerHeight: height, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } }, dispatchEvent(event) { events.push(event); }, addEventListener: windowEvents.addEventListener.bind(windowEvents) };
   Object.defineProperties(window, Object.getOwnPropertyDescriptors(preferences));
@@ -161,7 +164,7 @@ test('narrow windows retain a readable sidebar width and a canvas edge', () => {
   const handle = h.nodes.get('workspaceSidebarResize');
   handle.fire('keydown', { key: 'ArrowRight' });
   assert.equal(h.nodes.get('workspace').style.getPropertyValue('--sidebar-width'), '346px');
-  assert.equal(handle.getAttribute('aria-valuemin'), '288');
+  assert.equal(handle.getAttribute('aria-valuemin'), '300');
   assert.equal(handle.getAttribute('aria-valuemax'), '346');
 });
 
@@ -174,13 +177,13 @@ test('expanding after a collapsed window resize clamps the actual width and rest
   handle.fire('pointerup', { pointerId: 1 });
   assert.equal(h.nodes.get('left').getBoundingClientRect().width, 663);
   h.shell.setSidebarCollapsed(true);
-  workspace.width = h.window.innerWidth = 599;
+  workspace.width = h.window.innerWidth = 600;
   h.windowEvents.fire('resize');
   h.shell.setSidebarCollapsed(false);
-  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 399);
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 400);
   assert.equal(workspace.style.getPropertyValue('--sidebar-width'), '663px');
-  assert.equal(handle.getAttribute('aria-valuenow'), '399');
-  assert.equal(handle.getAttribute('aria-valuemax'), '399');
+  assert.equal(handle.getAttribute('aria-valuenow'), '400');
+  assert.equal(handle.getAttribute('aria-valuemax'), '400');
   assert.equal(workspace.width - h.nodes.get('left').getBoundingClientRect().width, 200);
   workspace.width = h.window.innerWidth = 1440;
   h.windowEvents.fire('resize');
@@ -191,9 +194,9 @@ test('expanding after a collapsed window resize clamps the actual width and rest
 test('unmodified sidebar width keeps CSS responsive defaults while respecting available space', () => {
   const h = harness();
   const workspace = h.nodes.get('workspace');
-  workspace.width = h.window.innerWidth = 599;
+  workspace.width = h.window.innerWidth = 600;
   h.windowEvents.fire('resize');
-  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 399);
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 400);
   assert.equal(workspace.style.getPropertyValue('--sidebar-width'), '');
   workspace.width = h.window.innerWidth = 1440;
   h.windowEvents.fire('resize');
@@ -223,10 +226,10 @@ test('desktop sidebar preference survives a new mount and writes only after user
 
 test('restoring on a narrow viewport preserves the preferred width when it grows again', () => {
   const preferences = storage({ fund_sidebar_width: '663' });
-  const h = harness(599, { localStorage: preferences });
+  const h = harness(600, { localStorage: preferences });
   const workspace = h.nodes.get('workspace'), handle = h.nodes.get('workspaceSidebarResize');
-  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 399);
-  assert.equal(handle.getAttribute('aria-valuenow'), '399');
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 400);
+  assert.equal(handle.getAttribute('aria-valuenow'), '400');
   workspace.width = h.window.innerWidth = 1440;
   h.windowEvents.fire('resize');
   assert.equal(h.nodes.get('left').getBoundingClientRect().width, 663);
@@ -245,21 +248,24 @@ test('a width chosen in a tiny viewport stays readable when restored on a larger
   assert.equal(preferences.writes.length, 0);
 });
 
-test('keyboard resizing reaches the compact 288px floor and preserves it across viewport changes', () => {
-  const preferences = storage(), h = harness(1440, { localStorage: preferences });
+test('the 288px emergency width survives in a tiny host, but a larger host applies the readable floor', () => {
+  const preferences = storage(), h = harness(338, { localStorage: preferences });
   const handle = h.nodes.get('workspaceSidebarResize');
   for (let index = 0; index < 8; index++) handle.fire('keydown', { key: 'ArrowLeft', shiftKey: true });
   assert.equal(h.nodes.get('left').getBoundingClientRect().width, 288);
   assert.equal(handle.getAttribute('aria-valuemin'), '288');
   assert.equal(handle.getAttribute('aria-valuenow'), '288');
   assert.equal(preferences.getItem('fund_sidebar_width'), '288');
-  h.nodes.get('workspace').width = h.window.innerWidth = 390;
+  h.nodes.get('workspace').width = h.window.innerWidth = 338;
   h.windowEvents.fire('resize');
   assert.equal(h.nodes.get('left').getBoundingClientRect().width, 288);
   h.nodes.get('workspace').width = h.window.innerWidth = 1440;
   h.windowEvents.fire('resize');
-  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 288);
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 300);
   assert.equal(preferences.getItem('fund_sidebar_width'), '288');
+  h.nodes.get('workspace').width = h.window.innerWidth = 338;
+  h.windowEvents.fire('resize');
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width, 288);
 });
 
 test('invalid saved widths and unavailable storage leave resizing usable', () => {
@@ -584,4 +590,152 @@ test('rapid mode changes keep the temporary transition suppression until the new
   assert.equal(workspace.classList.contains('workspace-view-changing'), true);
   frames[1]();
   assert.equal(workspace.classList.contains('workspace-view-changing'), false);
+});
+
+test('Escape or pointer cancellation restores the previous pane size without persisting a clamped width', () => {
+  const prefs = storage({fund_sidebar_width:'638'});
+  const h = harness(1000, {localStorage:prefs}), handle = h.nodes.get('workspaceSidebarResize');
+  for (const stop of ['Escape', 'pointercancel', 'lostpointercapture', 'blur']) {
+    handle.fire('pointerdown', {button:0, pointerId:7, clientX:638});
+    handle.fire('pointermove', {pointerId:7, clientX:430});
+    assert.equal(handle.getAttribute('aria-valuenow'), '430');
+    if (stop === 'Escape') h.windowEvents.fire('keydown', {key:'Escape'});
+    else if (stop === 'blur') h.windowEvents.fire('blur');
+    else handle.fire(stop, {pointerId:7});
+    handle.fire('pointerup', {pointerId:7, clientX:430});
+    assert.equal(handle.getAttribute('aria-valuenow'), '638');
+    assert.deepEqual(prefs.writes, []);
+  }
+  handle.fire('keydown', {key:'Home'});
+  assert.equal(handle.getAttribute('aria-valuenow'), '300');
+  handle.fire('keydown', {key:'End'});
+  assert.equal(handle.getAttribute('aria-valuenow'), '760');
+  h.shell.setView('split');
+  handle.fire('keydown', {key:'Home'});
+  assert.equal(handle.getAttribute('aria-valuenow'), '240');
+  handle.fire('keydown', {key:'End'});
+  assert.equal(handle.getAttribute('aria-valuenow'), '660');
+  handle.fire('pointerdown', {button:0, pointerId:8, clientY:100});
+  handle.fire('pointermove', {pointerId:8, clientY:300});
+  h.windowEvents.fire('keydown', {key:'Escape'});
+  assert.equal(handle.getAttribute('aria-valuenow'), '660');
+  assert.equal(prefs.writes.length, 2);
+});
+
+test('the seam midpoint distinguishes a drag from a click and ignores the click following cancellation', () => {
+  const prefs=storage(), h=harness(1440,{localStorage:prefs}), button=h.nodes.get('btnSidebarToggle');
+  const gesture = (x,cancel) => {
+    button.fire('pointerdown',{button:0,pointerId:1,clientX:560});
+    button.fire('pointermove',{pointerId:1,clientX:x});
+    if (cancel) h.windowEvents.fire('keydown',{key:'Escape'});
+    button.fire('pointerup',{pointerId:1,clientX:x});
+    button.fire('click',{detail:1});
+  };
+  gesture(637,true);
+  assert.equal(h.shell.getState().sidebarCollapsed,false);
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width,560);
+  assert.deepEqual(prefs.writes,[]);
+  gesture(613,false);
+  assert.equal(h.shell.getState().sidebarCollapsed,false);
+  assert.deepEqual(prefs.writes,[['fund_sidebar_width','613']]);
+  gesture(561,false);
+  assert.equal(h.shell.getState().sidebarCollapsed,true);
+  button.fire('click',{detail:0});
+  assert.equal(h.shell.getState().sidebarCollapsed,false);
+  assert.equal(h.nodes.get('left').getBoundingClientRect().width,613);
+});
+
+test('a docked Agent reserves room for graph controls without changing the chosen table width', () => {
+  const prefs=storage({fund_sidebar_width:'704'}), h=harness(1280,{localStorage:prefs});
+  const dock={hidden:false,parentElement:{hasAttribute:()=>false}};
+  h.nodes.set('agentPreviewDock',dock);
+  const size = width => {
+    h.nodes.get('workspace').width=width; h.windowEvents.fire('resize');
+    return h.nodes.get('left').getBoundingClientRect().width;
+  };
+  assert.equal(h.shell.minimumDockedWidth,660);
+  assert.equal(size(660),300);
+  assert.equal(size(720),360);
+  assert.equal(size(760),400);
+  assert.equal(size(784),424);
+  dock.hidden=true; assert.equal(size(1224),704);
+  dock.hidden=false; assert.equal(size(920),560);
+  assert.deepEqual(prefs.writes,[]);
+});
+
+
+test('desktop pointer and keyboard hold 300px until a deliberate extra 56px drag is released', () => {
+  const prefs = storage({fund_sidebar_width:'540'}), h = harness(1200, {localStorage:prefs});
+  const handle=h.nodes.get('workspaceSidebarResize'), toggle=h.nodes.get('btnSidebarToggle');
+  const width=()=>h.nodes.get('left').getBoundingClientRect().width;
+  const down = x => handle.fire('pointerdown',{button:0,pointerId:2,clientX:x});
+  const move = x => handle.fire('pointermove',{pointerId:2,clientX:x});
+  const up = x => handle.fire('pointerup',{pointerId:2,clientX:x});
+  down(540); move(400); assert.equal(width(),400);
+  move(300); assert.equal(width(),300);
+  move(245); assert.equal(width(),300); assert.equal(handle.getAttribute('data-fold'),'pull');
+  move(244); assert.equal(width(),300); assert.equal(handle.getAttribute('data-fold'),'ready');
+  move(268); up(268);
+  assert.equal(width(),300); assert.equal(h.shell.getState().sidebarCollapsed,false);
+  assert.equal(prefs.getItem('fund_sidebar_width'),'300');
+  for (let i=0;i<8;i++) handle.fire('keydown',{key:'ArrowLeft',shiftKey:true});
+  assert.equal(width(),300); assert.equal(handle.getAttribute('aria-valuemin'),'300');
+  down(300); move(238); h.windowEvents.fire('keydown',{key:'Escape'}); up(238);
+  assert.equal(width(),300); assert.equal(handle.getAttribute('data-fold'),'');
+  down(300); up(560); assert.equal(width(),560);
+  down(560); move(404); up(244);
+  assert.equal(width(),0); assert.equal(h.doc.activeElement,toggle);
+  assert.equal(handle.getAttribute('data-fold'),'');
+  assert.equal(prefs.getItem('fund_sidebar_width'),'560','a fold cannot save its transient floor');
+  toggle.fire('click',{detail:0}); assert.equal(width(),560);
+  assert.equal(h.shell.getState().toolbarCollapsed,false);
+});
+
+test('split pane has the same deliberate pull after the 240px floor and restores its former height', () => {
+  const h=harness(),handle=h.nodes.get('workspaceSidebarResize');
+  h.shell.setView('split');
+  const height=()=>h.nodes.get('left').getBoundingClientRect().height;
+  assert.equal(height(),352);
+  handle.fire('pointerdown',{button:0,pointerId:1,clientY:448});
+  handle.fire('pointermove',{pointerId:1,clientY:605});
+  assert.equal(height(),240); assert.equal(handle.getAttribute('data-fold'),'pull');
+  handle.fire('pointerup',{pointerId:1,clientY:616});
+  assert.equal(height(),0); assert.equal(h.shell.getState().sidebarCollapsed,true);
+  h.shell.setSidebarCollapsed(false);
+  assert.equal(height(),352);
+});
+
+test('the whole pane stays 300px including a native scrollbar', () => {
+  for (const gutter of [0,7,11,16]) {
+    const h=harness(1440,{},800,gutter);
+    h.nodes.get('workspaceSidebarResize').fire('keydown',{key:'Home'});
+    assert.equal(h.nodes.get('left').getBoundingClientRect().width,300);
+    assert.equal(h.shell.minimumDockedWidth,660);
+  }
+});
+
+test('restoring an old narrow preference does not override a 300px floor or mutate the stored width', () => {
+  for (const saved of [288,299,300,301,346,360,400]) {
+    const prefs=storage({fund_sidebar_width:String(saved)}), h=harness(1440,{localStorage:prefs});
+    const handle=h.nodes.get('workspaceSidebarResize');
+    assert.equal(h.nodes.get('left').getBoundingClientRect().width,Math.max(saved,300));
+    assert.equal(handle.getAttribute('aria-valuemin'),'300');
+    assert.equal(handle.title,'');
+    assert.deepEqual(prefs.writes,[]);
+  }
+});
+
+test('a 300px side pane keeps the same canvas edge as wider settings in a narrow standalone host', () => {
+  for (const width of [344,390,404,420,444,500,560,576,599,600]) {
+    const h=harness(width), handle=h.nodes.get('workspaceSidebarResize');
+    const maximum=Math.min(width-44,Math.max(360,width-200));
+    assert.equal(h.nodes.get('left').getBoundingClientRect().width,maximum);
+    assert.equal(handle.getAttribute('aria-valuemin'),'300');
+    assert.equal(handle.getAttribute('aria-valuemax'),String(maximum));
+    assert.ok(width - h.nodes.get('left').getBoundingClientRect().width >= 44);
+    handle.fire('keydown',{key:'Home'});
+    assert.equal(h.nodes.get('left').getBoundingClientRect().width,300);
+    handle.fire('keydown',{key:'ArrowLeft',shiftKey:true});
+    assert.equal(h.nodes.get('left').getBoundingClientRect().width,300);
+  }
 });

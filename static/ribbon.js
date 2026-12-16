@@ -1,6 +1,73 @@
 /* One set of controls, moved between an Office-style ribbon and a compact strip. */
 (function (root) {
   'use strict';
+  // Native disabled controls don't dispatch interest events. Use one hover
+  // owner for those controls, compact icons, and keyboard-accessible menu rows.
+  function mountHints(doc) {
+    const hint = doc.getElementById('ribbonHint');
+    if (!hint?.showPopover) return;
+    hint.hidden = false;
+    let anchor, timer, title;
+    function dismiss() {
+      root.clearTimeout(timer);
+      if (anchor && title && !anchor.hasAttribute('title')) anchor.title = title;
+      anchor = null;
+      if (hint.matches(':popover-open')) hint.hidePopover();
+    }
+    function present(node) {
+      const box = node.getBoundingClientRect();
+      if (!box.width || !box.height || node.closest('[inert]') || node.getAttribute('aria-expanded') === 'true') return dismiss();
+      const disabled = node.disabled || node.getAttribute('aria-disabled') === 'true';
+      const name = node.getAttribute('aria-label') || node.textContent.trim();
+      const reason = node.getAttribute('aria-description');
+      const value = disabled && reason ? reason : node.title || title || reason || name;
+      if (!value) return dismiss();
+      hint.textContent = node.closest('#ribbonCompact') && name && value !== name ? name + ' · ' + value : value;
+      hint.showPopover();
+      const width = hint.offsetWidth, height = hint.offsetHeight;
+      const menu = node.closest('[role="menu"]');
+      const slot = doc.getElementById('graphToolbar').getBoundingClientRect();
+      const x = menu ? (box.right + width + 14 <= slot.right ? box.right + 6 : box.left - width - 6)
+        : box.left + (box.width - width) / 2;
+      const y = menu ? box.top + (box.height - height) / 2 : box.bottom + 5;
+      hint.style.left = Math.max(slot.left + 6, Math.min(x, slot.right - width - 6)) + 'px';
+      hint.style.top = Math.max(8, Math.min(y, root.innerHeight - height - 8)) + 'px';
+    }
+    function enter(event) {
+      if (event.pointerType === 'touch' || event.buttons || event.target === hint) return;
+      const node = event.target.closest?.('#graphToolbar button, :is(.ribbon-command-menu,#canvasActions) [aria-disabled="true"]');
+      if (!node || node === anchor || event.type === 'focusin' && !node.matches(':focus-visible')) return;
+      dismiss();
+      if (!node.title && !node.getAttribute('aria-description') && !node.closest('#ribbonCompact, .ribbon-quick')) return;
+      anchor = node;
+      title = node.title;
+      if (title) node.removeAttribute('title');
+      timer = root.setTimeout(() => present(node), event.type === 'focusin' ? 180 : 400);
+    }
+    function leave(event) {
+      if (!anchor || !anchor.contains(event.target) || anchor.contains(event.relatedTarget)) return;
+      root.clearTimeout(timer);
+      if (event.type === 'focusout' || !hint.matches(':popover-open')) dismiss();
+      else timer = root.setTimeout(dismiss, 130);
+    }
+    hint.addEventListener('pointerenter', () => root.clearTimeout(timer));
+    hint.addEventListener('pointerleave', dismiss);
+    for (const type of ['pointerover','focusin']) doc.addEventListener(type, enter);
+    for (const type of ['pointerout','focusout']) doc.addEventListener(type, leave);
+    for (const type of ['pointerdown','funds:toolbar-menu-close']) doc.addEventListener(type, dismiss, true);
+    doc.addEventListener('funds:toolbar-menu-change', event => {
+      if (!event.detail.open || !anchor?.closest('[role="menu"]')) dismiss();
+    });
+    for (const type of ['blur','resize','fundstrace:workspace-resize']) root.addEventListener(type, dismiss);
+    root.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !anchor || event.isComposing) return;
+      if (hint.matches(':popover-open') && !root.FundsToolbarMenu?.isOpen?.()) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+      dismiss();
+    }, true);
+  }
+
   function mount(doc = root.document) {
     const toolbar = doc.getElementById('editorToolbar');
     if (!toolbar) return null;
@@ -16,10 +83,12 @@
     const panelContainer = doc.getElementById('ribbonPanels');
     const tabbar = doc.getElementById('ribbonTabs')?.parentElement;
     const toolbarHost = toolbar.parentElement;
+    mountHints(doc);
     const status = { tab: 'common', collapsed: false, selectionCount: 0, edgeSelectionCount: 0, busy: false, cameraReady:false };
     const commandOverrides = new Map();
     const mixedOptions = new WeakMap(), mixedTitles = new WeakMap();
     let toolbarWidth = null;
+    let shortRow = false;
     let commandRow;
     const popoverHomes = new Map();
     for (const trigger of triggers) {
@@ -95,6 +164,8 @@
           toolbarCollapsed: status.collapsed, reason: 'toolbar-fit', phase }
       }));
       if (changed && notify) announce('prepare');
+      const previousFit = shortRow;
+      shortRow = width < 980;
       toolbarWidth = width;
       for (const bar of [topbar, toolbar]) {
         if (!bar) continue;
@@ -102,11 +173,26 @@
         bar.style.setProperty('--toolbar-fit-scale', '1');
       }
       toolbar.setAttribute('data-ribbon-layout', width < 560 ? 'stacked' : width < 1200 ? 'narrow' : 'wide');
+      toolbar.setAttribute('data-tools', shortRow ? 'grouped' : 'inline');
+      if (previousFit !== shortRow) {
+        const active = doc.activeElement;
+        const trigger = triggers.find(button => {
+          const panel = doc.getElementById(button.dataset.ribbonPopover);
+          return panel?.classList.contains('ribbon-adaptive-popover') && (panel.contains(active) || button === active);
+        });
+        closePopovers();
+        if (trigger && !status.collapsed) {
+          const target = shortRow ? trigger : doc.getElementById(trigger.dataset.ribbonPopover)
+            .querySelector('select:enabled, input:enabled, button:enabled');
+          const fallback = tabs.find(tab => tab.dataset.ribbonTab === status.tab);
+          (validFocus(target) ? target : fallback)?.focus();
+        }
+      }
       syncScrollRail();
       if (changed && notify) announce('start');
     }
 
-    const adaptiveInline = panel => panel.classList.contains('ribbon-adaptive-popover') && !status.collapsed;
+    const adaptiveInline = panel => panel.classList.contains('ribbon-adaptive-popover') && !status.collapsed && !shortRow;
     function validFocus(node) {
       return node && node.isConnected !== false && !node.disabled && !node.inert &&
         (!node.getClientRects || node.getClientRects().length);
@@ -165,7 +251,8 @@
         const parent = status.collapsed ?
           compact.querySelector(`[data-ribbon-slot="${name}"]`) || doc.querySelector(`[data-ribbon-compact-slot="${name}"]`) :
           doc.getElementById(`ribbonPanel-${bundle.dataset.ribbonHome}`)?.querySelector(`[data-ribbon-slot="${name}"]`);
-        (parent || storage).appendChild(bundle);
+        const destination = parent || storage;
+        if (bundle.parentElement !== destination) destination.appendChild(bundle);
       }
       // Adaptive panels become inline only in the expanded ribbon.
       closePopovers();
@@ -196,6 +283,30 @@
     const selectionCommands = new Set(['clearSelection','invertSelection','inspectSelection','accountDetails','viewFlows','fitSelection','focusSelection','hideSelection','showOnlySelection','alignLeft','alignTop','distributeHorizontal','distributeVertical','emphasize','annotateSelection']);
     const edgeSelectionCommands = new Set(['clearSelection','inspectSelection','viewFlows','fitSelection','focusSelection']);
     const cameraCommands=new Set(['zoomIn','zoomOut','zoomReset','fitSelection','focusSelection','locateNew']);
+    const requirements = {
+      accountDetails:'请先选择一个账户', annotateSelection:'请先选择一个账户', emphasize:'请先选择一个账户',
+      viewFlows:'请选择一个账户或一条关系', focusSelection:'请选择账户或关系', fitSelection:'请选择账户或关系',
+      createGroup:'请先选择要分组的账户', addToGroup:'选择账户后可加入已有分组', clearSelection:'还没有选中对象',
+      nodeShape:'请先选择账户', nodeIcon:'请先选择账户', fixLayout:'请先选择需要固定的账户', unfixLayout:'请选择已固定的账户',
+      selectAll:'当前画布还没有账户', invertSelection:'当前画布还没有账户', locateNew:'当前没有新增账户',
+      alignLeft:'至少选择两个账户', alignTop:'至少选择两个账户',
+      distributeHorizontal:'至少选择三个账户', distributeVertical:'至少选择三个账户',
+      hideSelection:'请先选择账户', showOnlySelection:'请先选择账户', restoreHidden:'当前没有隐藏的账户',
+    };
+    function syncToggles() {
+      const view = doc.getElementById('workspace')?.fundsWorkspaceShell?.getState?.();
+      const legend = doc.getElementById('legend');
+      for (const btn of doc.querySelectorAll('[data-ribbon-command="toggleLegend"]')) {
+        if (legend) btn.setAttribute('aria-pressed', String(!legend.hidden));
+      }
+      if (!view) return;
+      for (const btn of doc.querySelectorAll('[data-ribbon-command="toggleSidebar"]')) {
+        btn.setAttribute('aria-pressed', String(!view.sidebarCollapsed));
+      }
+      for (const btn of doc.querySelectorAll('[data-ribbon-command="focusCanvas"]')) {
+        btn.setAttribute('aria-pressed', String(view.view === 'focus'));
+      }
+    }
     function refreshAvailability() {
       for (const node of doc.querySelectorAll('[data-ribbon-command]')) {
         if (node.dataset.planned === 'true') continue;
@@ -211,13 +322,20 @@
           node.title=status.busy?'画布更新中，稍后查看详情':singleNode||singleEdge
             ?`${label}；聚焦画布后按 Enter`:'先选择一个节点或一条关系';
         }
-        node.disabled = status.busy&&!(status.cameraReady&&cameraCommands.has(command)) || !allowed;
+        const busy = status.busy && command !== 'toggleSidebar' && command !== 'focusCanvas' &&
+          !(status.cameraReady && cameraCommands.has(command));
+        const disabled = busy || !allowed;
+        // Menu items remain arrow-reachable so the precondition can be read.
+        if (node.getAttribute('role') === 'menuitem') node.setAttribute('aria-disabled', String(disabled));
+        else node.disabled = disabled;
+        const requirement = command === 'addToGroup' && status.selectionCount ? '请先新建分组' : requirements[command];
+        if (requirement) node.setAttribute('aria-description', disabled ? (busy ? '画布正在更新' : requirement) : '');
       }
       const output = doc.getElementById('ribbonSelectionStatus');
       if (output) {
-        output.textContent = status.busy ? '正在更新画布…' : status.selectionCount ? `已选 ${status.selectionCount} 个节点` :
+        const message = status.busy ? '正在更新画布…' : status.selectionCount ? `已选 ${status.selectionCount} 个节点` :
           status.edgeSelectionCount ? `已选 ${status.edgeSelectionCount} 条关系` : '';
-        output.title = output.textContent;
+        if (output.textContent !== message) output.textContent = output.title = message;
       }
     }
     function setStatus(values = {}) {
@@ -265,6 +383,18 @@
       const shell = doc.getElementById('workspace')?.fundsWorkspaceShell;
       if (shell) shell.setToolbarCollapsed(false); else setCollapsed(false);
     }
+    const quick = tabbar?.querySelector('.ribbon-quick');
+    if (quick && !('focusGroup' in quick)) {
+      quick.addEventListener('keydown', event => {
+        if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        const buttons = [...quick.querySelectorAll('button')].filter(validFocus);
+        const index = buttons.indexOf(event.target);
+        const offset = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: buttons.length - index - 1 }[event.key];
+        if (index < 0 || offset === undefined) return;
+        event.preventDefault();
+        buttons[(index + offset + buttons.length) % buttons.length].focus();
+      });
+    }
     for (const tab of tabs) {
       tab.addEventListener('click', () => activateVisibleTab(tab.dataset.ribbonTab));
       tab.addEventListener('keydown', event => {
@@ -287,16 +417,24 @@
       activateTab(button.dataset.ribbonExpandTab);
       doc.getElementById('workspace')?.fundsWorkspaceShell?.setToolbarCollapsed(false);
     });
-    for (const button of doc.querySelectorAll('[data-ribbon-proxy]')) button.addEventListener('click', () => {
+    for (const button of doc.querySelectorAll('[data-ribbon-proxy]')) {
       const target = doc.getElementById(button.dataset.ribbonProxy);
-      if (!target || target.disabled) return;
-      closePopovers();
-      target.click();
-    });
+      const unavailable = () => !target || target.disabled || target.getAttribute('aria-disabled') === 'true';
+      const sync = () => { button.disabled = unavailable(); };
+      sync();
+      if (target && root.MutationObserver) {
+        new root.MutationObserver(sync).observe(target, { attributeFilter: ['disabled','aria-disabled'] });
+      }
+      button.addEventListener('click', () => {
+        if (unavailable()) return;
+        closePopovers();
+        target.click();
+      });
+    }
     for (const node of doc.querySelectorAll('[data-ribbon-command]')) {
       const form = node.tagName === 'SELECT' || node.tagName === 'INPUT';
       node.addEventListener(form ? 'change' : 'click', () => {
-        if (node.disabled || node.dataset.planned === 'true') return;
+        if (node.disabled || node.getAttribute('aria-disabled') === 'true' || node.dataset.planned === 'true') return;
         let value;
         if (form) value = node.type === 'checkbox' ? node.checked : node.value;
         else if (node.id && node.hasAttribute('aria-pressed')) {
@@ -308,6 +446,7 @@
         if (form && node.tagName === 'SELECT' && node.getAttribute('data-mixed') === 'true' && node.value === '') return;
         if (node.dataset.ribbonCommand === 'findNode') value = doc.getElementById('graphFindInput').value.trim();
         sendCommand(node.dataset.ribbonCommand, value);
+        if (node.dataset.ribbonCommand === 'toggleLegend') syncToggles();
       });
     }
     const more = doc.getElementById('ribbonMore');
@@ -328,13 +467,17 @@
       const contentObserver = new root.ResizeObserver(syncScrollRail);
       for (const node of [...panels, compact, ...doc.querySelectorAll('.ribbon-group'), ...bundles]) contentObserver.observe(node);
     }
-    root.addEventListener('fundstrace:workspace-resize', event => setCollapsed(event.detail.toolbarCollapsed));
+    root.addEventListener('fundstrace:workspace-resize', event => {
+      setCollapsed(event.detail.toolbarCollapsed);
+      if (event.detail.reason === 'sidebar' || event.detail.reason === 'workspace-view') syncToggles();
+    });
     const api = { activateTab, setCollapsed, closePopovers, setStatus, setValues, setCommandEnabled, getState: () => ({ ...status }) };
     toolbar.fundsRibbon = api;
     root.FundsRibbon = api;
     updateToolbarFit(false);
     render();
     refreshAvailability();
+    syncToggles();
     return api;
   }
   root.FundsRibbon = { mount };

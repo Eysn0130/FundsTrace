@@ -60,7 +60,8 @@ body:has(> .ft-global-search[open]) #appRail > button[aria-label="全局搜索"]
   #appRail > button[aria-current="page"]:not(:focus-visible) {outline:1px solid Highlight;outline-offset:-2px}
 }
 .rail-spacer {flex:1}
-#appPageHost {position:relative;flex:1;min-width:0;min-height:0;margin:0 var(--app-page-inset) var(--app-page-inset) 0;border-radius:12px;background:var(--surface);overflow:hidden}
+/* Focusing a clipped control must scroll its local table or ribbon, never pan the entire graph page. */
+#appPageHost {position:relative;flex:1;min-width:0;min-height:0;margin:0 var(--app-page-inset) var(--app-page-inset) 0;border-radius:12px;background:var(--surface);overflow:clip}
 .funds-trace.ft-import-mount {
   --ft-import-slot-inset:var(--app-caption-height) var(--app-page-inset) var(--app-page-inset) var(--app-rail-width);
   --ft-import-slot-width:calc(100vw - var(--app-rail-width) - var(--app-page-inset));
@@ -91,7 +92,7 @@ body:has(> .ft-global-search[open]) #appRail > button[aria-label="全局搜索"]
 #graphPage .case-box select {height:var(--control-height-default);min-height:var(--control-height-default);font-size:var(--font-size-meta);padding:2px 24px 2px 8px;width:160px;max-width:180px}
 #graphPage #caseSelect {font-weight:600}
 #graphPage #canvasSel {width:145px}
-#graphPage .ribbon-quick {display:flex;flex:0 0 auto;gap:3px;margin:0 10px}
+#graphPage .ribbon-quick {display:flex;flex:0 0 auto;gap:3px;margin:0 4px}
 #graphPage .ribbon-quick .ribbon-action {width:30px;min-width:30px;height:var(--control-height-compact);min-height:var(--control-height-compact);padding:4px;display:flex;align-items:center;justify-content:center}
 #graphPage .ribbon-quick .ribbon-action img {width:17px;height:17px}
 #graphPage .ribbon-quick span {display:none}
@@ -114,7 +115,7 @@ body:has(> .ft-global-search[open]) #appRail > button[aria-label="全局搜索"]
 html[data-ft-theme="light"] #graphPage :is(.ribbon-tabbar,.workspace-toolbar) {border-bottom-color:var(--border)}
 html[data-ft-theme="light"] #graphPage .ribbon-tabbar {background:var(--surface-base)}
 html[data-ft-theme="light"] #graphPage .ribbon-group {border-right-color:var(--border)}
-html[data-ft-theme="light"] #graphPage #left {border-right-color:var(--border)}
+html[data-ft-theme="light"] #graphPage .sidebar-content {border-right-color:var(--border)}
 #ribbonTabs [role="tab"][aria-selected="true"]:hover {background:var(--selection-surface)}
 #ribbonTabs [role="tab"],#editorToolbar .btn:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]) {transition:background-color var(--motion-fast) var(--interaction-ease),border-color var(--motion-fast) var(--interaction-ease),color var(--motion-fast) var(--interaction-ease)}
 #editorToolbar .btn:is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {transition:none}

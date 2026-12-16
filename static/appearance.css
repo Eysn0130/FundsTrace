@@ -11,6 +11,20 @@
   --focus-width:2px; --focus-offset:2px;
   --motion-fast:120ms; --motion-menu:160ms; --motion-dialog:200ms; --motion-workspace:220ms;
   --interaction-ease:cubic-bezier(.2,.65,.35,1); --workspace-ease:var(--motion-workspace) var(--interaction-ease);
+  /* One density scale for the canvas, case workbench, registry and analysis. */
+  --workbench-padding: var(--space-16);
+  --workbench-heading: var(--font-size-section-title);
+  --workbench-heading-line: var(--line-height-section-title);
+  --workbench-subheading: 15px;
+  --workbench-toolbar: 56px;
+  --workbench-control: var(--control-height-default);
+  --workbench-row: 48px;
+  --workbench-table-head: 34px;
+  --workbench-hover: color-mix(in srgb, var(--text-primary) 6%, var(--surface-raised));
+  --workbench-pressed: color-mix(in srgb, var(--accent) 15%, var(--surface-raised));
+  --workbench-divider: color-mix(in srgb, var(--border) 76%, var(--surface-raised));
+  --workbench-transition: background-color var(--motion-fast) var(--interaction-ease),
+    border-color var(--motion-fast) var(--interaction-ease), color var(--motion-fast) var(--interaction-ease);
   /* One shell, one functional L, one independent drawing surface. */
   --surface-base:#333333; --surface:#222222; --surface-rail:#333333; --surface-raised:#222222; --surface-input:#1c1c1c;
   --surface-control:#292929; --surface-control-hover:#313131; --surface-table-header:#262626;
@@ -51,6 +65,77 @@
   --settings-shadow:0 24px 90px var(--shadow-color);
   color-scheme:dark;
 }
+@media (max-width: 840px) {
+  :root,html[data-ft-theme] { --workbench-padding: var(--space-12); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root,html[data-ft-theme] { --workbench-transition: none; }
+}
+/* Shared by the standalone React workspaces and the classic analysis page.
+   Opt-in classes keep host panels, importer tables and dialogs independent. */
+.workbench-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-12);
+  min-height: var(--workbench-toolbar); padding-block: var(--space-8); flex: none;
+}
+.workbench-bar h1, .workbench-bar h2 {
+  margin: 0; font-size: var(--workbench-heading); line-height: var(--workbench-heading-line);
+  font-weight: 600; letter-spacing: normal; overflow-wrap: anywhere;
+}
+.workbench-bar :is(.button,.aw-button,.btn,summary) {
+  min-height: var(--workbench-control); font-size: var(--font-size-body);
+  line-height: var(--line-height-body); padding: var(--space-4) var(--space-12);
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center;
+  white-space: nowrap; border-radius: var(--control-radius); transition: var(--workbench-transition);
+}
+.workbench-bar :is(.button,.aw-button,.btn,summary):not(.primary) {
+  background: var(--surface-control); border: 1px solid var(--border-strong); color: var(--text-primary);
+}
+.workbench-bar :is(.button,.aw-button,.btn).primary {
+  min-height: var(--workbench-control); color: var(--action-on); background: var(--action-fill); border: 1px solid transparent;
+}
+.workbench-bar :is(.button,.aw-button,.btn,summary):is(:disabled,[aria-disabled="true"]) { opacity: .54; cursor: default; }
+@media (hover: hover) {
+  .workbench-bar :is(.button,.aw-button,.btn,summary):hover:not(.primary,:disabled,[aria-disabled="true"]) { background: var(--workbench-hover); }
+  .workbench-bar .primary:hover:not(:disabled,[aria-disabled="true"]) { background: var(--action-hover); }
+}
+.workbench-bar :is(.button,.aw-button,.btn,summary):active:not(:disabled,[aria-disabled="true"]) { box-shadow: inset 0 0 0 1px var(--accent); }
+.workbench-bar :is(button,select,summary,a):focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
+.workbench-bar :is(.aw-icon,.ui-icon) { width: 16px; height: 16px; flex: none; filter: var(--icon-filter); }
+.workbench-bar .primary :is(.aw-icon,.ui-icon) { filter: var(--icon-on-filter); }
+/* A muted chevron stays legible across themes without filtering the text. */
+.workbench-bar select, #editorToolbar select, .analysis-workspace .analysis-field select {
+  appearance: none; padding-right: 26px;
+  background-image: linear-gradient(45deg,transparent 38%,var(--muted) 39% 61%,transparent 62%),
+    linear-gradient(-45deg,transparent 38%,var(--muted) 39% 61%,transparent 62%) !important;
+  background-size: 5px 5px !important; background-repeat: no-repeat !important;
+  background-position: right calc(var(--chevron-inset, 9px) + 4px) center, right var(--chevron-inset, 9px) center !important;
+}
+@media (forced-colors: active) {
+  .workbench-bar select, #editorToolbar select, .analysis-workspace .analysis-field select {
+    appearance: auto; background-image: none !important; padding-right: 4px !important;
+  }
+}
+.workbench-table {
+  width: 100%; text-align: left; font-size: var(--font-size-body); line-height: var(--line-height-body);
+  border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums;
+}
+.workbench-table thead th {
+  position: sticky; top: 0; z-index: 2; height: var(--workbench-table-head);
+  padding: var(--space-4) 10px; font-weight: 500; font-size: var(--font-size-meta); color: var(--muted);
+  background: var(--surface-table-header); white-space: nowrap; border-block: 1px solid var(--border);
+}
+.workbench-table tbody td {
+  height: var(--workbench-row); padding: 5px 10px; vertical-align: middle;
+  border-bottom: 1px solid var(--workbench-divider); overflow-wrap: anywhere;
+}
+.workbench-table tbody tr { background: var(--surface-raised); transition: var(--workbench-transition); }
+.workbench-table tbody tr:is(:hover,:focus-within) { background: var(--workbench-hover); }
+.workbench-footer {
+  flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  min-height: 42px; padding: 6px var(--space-12); gap: var(--space-8); border-top: 1px solid var(--border);
+  font-size: var(--font-size-meta); color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.workbench-footer > div { display: flex; align-items: center; gap: var(--space-8); margin-left: auto; }
 html[data-ft-theme="light"] {
   --funds-grid-body:#fff; --funds-grid-header:#eae7df; --funds-grid-line:#cecbc3; --funds-grid-hover:#f0eee8;
   --funds-grid-selected:#e6edfc; --funds-grid-text:#292825; --funds-grid-muted:#6b6961;

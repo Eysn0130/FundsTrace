@@ -11,11 +11,21 @@
 html[data-ft-theme=light] #agentPreviewDock { background: var(--surface-raised); }
 #agentPreviewDock iframe { display: block; width: 100%; height: 100%; border: 0; }
 #agentPreviewDock[hidden], #agentPreviewDock iframe[hidden], #agentPreviewReopen[hidden] { display: none; }
-#agentPreviewReopen { margin-inline-start: auto; height: 28px; padding-inline: 12px; border-radius: 9px; cursor: pointer; }
-#appShell > #agentPreviewReopen {
-  position: absolute; right: 8px; top: 50%; z-index: 10; transform: translateY(-50%);
-  background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border-strong);
+#agentPreviewReopen {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  margin-inline-start: auto; height: 30px; padding-inline: 9px; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 12px; background: var(--surface-raised); color: var(--text-primary); border: 1px solid var(--border-strong);
 }
+#agentPreviewReopen .ui-icon { width: 17px; height: 17px; transform: scaleX(-1); }
+#agentPreviewReopen:hover { background: var(--surface-control-hover); }
+#agentPreviewReopen:active { background: var(--selection-surface); }
+#agentPreviewReopen:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#appShell > #agentPreviewReopen {
+  position: absolute; right: var(--app-page-inset); top: 50%; z-index: 10; transform: translateY(-50%);
+  width: 26px; height: 48px; padding: 0; border-radius: 7px 0 0 7px; border-right: 0;
+  box-shadow: 0 2px 6px #0002;
+}
+#appShell > #agentPreviewReopen span { display: none; }
 #appShell[data-agent-overlay] #appPageHost { isolation: isolate; }
 #appShell[data-agent-overlay] #agentPreviewDock {
   position: absolute; inset: 0 0 0 auto; width: var(--agent-pane-width);
@@ -42,6 +52,9 @@ html[data-ft-theme=light] #agentPreviewDock { background: var(--surface-raised);
 .splitter-grip svg { width: 16px; height: 16px; opacity: 0; }
 #agentPreviewSplitter:is(:hover,:focus-visible)::before,
 #appShell[data-agent-dragging] #agentPreviewSplitter::before { opacity: .65; }
+#appShell[data-agent-dragging] #agentPreviewSplitter[data-fold="ready"]::before {
+  width: 4px; background: var(--focus-ring); opacity: 1;
+}
 #agentPreviewSplitter:is(:hover,:focus-visible) .splitter-grip,
 #appShell[data-agent-dragging] .splitter-grip {
   width: 20px; height: 32px; opacity: 1; color: var(--text-primary);
@@ -57,11 +70,23 @@ html[data-ft-theme=light] #agentPreviewDock { background: var(--surface-raised);
 #appShell[data-agent-dragging] { cursor: col-resize; user-select: none; }
 #appShell[data-agent-dragging] iframe { pointer-events: none; }
 @media (pointer: coarse) {
+  #appShell > #agentPreviewReopen { width: 44px; }
   .splitter-grip::after { content: ""; position: absolute; width: 44px; height: 44px; }
   .splitter-grip { opacity: .8; }
 }
 @media (prefers-reduced-motion: no-preference) {
   #agentPreviewSplitter::before,.splitter-grip,.splitter-grip svg { transition: opacity 120ms ease; }
+  #appShell[data-agent-sliding]:not([data-agent-dragging]) #agentPreviewDock {
+    transition: flex-basis var(--workspace-ease), margin-right var(--workspace-ease),
+      opacity 160ms ease, display 220ms allow-discrete;
+  }
+  /* Reveal the existing frame without repeatedly rewrapping the conversation. */
+  #appShell[data-agent-sliding] #agentPreviewDock > iframe { width: var(--agent-pane-width); }
+  #appShell[data-agent-sliding] #agentPreviewDock[hidden] { flex-basis: 0; margin-right: 0; opacity: 0; }
+  #appShell[data-agent-sliding] #agentPreviewSplitter { opacity: 0; }
+  @starting-style {
+    #appShell[data-agent-sliding] #agentPreviewDock:not([hidden]) { flex-basis: 0; margin-right: 0; opacity: 0; }
+  }
 }
 @media (forced-colors: active) {
   #agentPreviewSplitter::before,.splitter-grip { background: ButtonText; }

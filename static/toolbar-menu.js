@@ -18,7 +18,7 @@
     };
     const focus = node => { if (visible(node) && !node.disabled) node.focus({ preventScroll: true }); };
     const unavailable = node => node.disabled || node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-busy') === 'true';
-    const items = panel => Array.from(panel.querySelectorAll(menuSelector)).filter(visible);
+    const items = panel => Array.from(panel.querySelectorAll(menuSelector)).filter(node => visible(node) && !node.disabled);
     const formItems = panel => Array.from(panel.querySelectorAll('input,select,textarea,button,a[href],[tabindex],[contenteditable="true"]'))
       .filter(node => visible(node) && !unavailable(node) && node.tabIndex >= 0);
     const triggerFor = target => target?.closest?.('[data-toolbar-menu]');
@@ -54,8 +54,9 @@
       previous.trigger.setAttribute('aria-expanded', 'false');
       previous.panel.classList.remove('is-open');
       previous.panel.hidden = true; previous.panel.inert = true;
-      // Activation hands focus to its next form; outside clicks own their focus.
-      if (reason === 'escape' || reason === 'close') focus(previous.trigger);
+      // Return before onclick so a new dialog can take focus and restore it
+      // to a visible trigger on close. Outside clicks own their own focus.
+      if (reason === 'escape' || reason === 'close' || reason === 'activate') focus(previous.trigger);
       announce(false, reason, previous);
       return true;
     }
@@ -63,7 +64,13 @@
       const width = Math.max(0, root.innerWidth || doc.documentElement?.clientWidth || 0);
       const height = Math.max(0, root.innerHeight || doc.documentElement?.clientHeight || 0);
       const mx = Math.min(8, width / 2), my = Math.min(8, height / 2), gap = 6;
-      panel.style.maxWidth = `${Math.max(0, width - mx * 2)}px`;
+      // A portal belongs to the toolbar's visible slot, even when the Agent
+      // occupies the rest of the window. Other menus use the full viewport.
+      const slot = trigger.closest?.('#graphToolbar')?.getBoundingClientRect();
+      const left = Math.max(mx, (slot?.left ?? 0) + mx);
+      const right = Math.min(width, slot?.right ?? width) - mx;
+      const availableWidth = Math.max(0, right - left);
+      panel.style.maxWidth = `${availableWidth}px`;
       panel.style.maxHeight = `${Math.max(0, height - my * 2)}px`;
       const anchor = trigger.getBoundingClientRect(), box = panel.getBoundingClientRect();
       const below = Math.max(0, height - my - anchor.bottom - gap);
@@ -71,8 +78,8 @@
       const flip = box.height > below && above > below;
       const available = Math.min(Math.max(0, height - my * 2), flip ? above : below);
       panel.style.maxHeight = `${available}px`;
-      const panelHeight = Math.min(box.height, available), panelWidth = Math.min(box.width, Math.max(0, width - mx * 2));
-      panel.style.left = `${Math.max(mx, Math.min(anchor.left, width - mx - panelWidth))}px`;
+      const panelHeight = Math.min(box.height, available), panelWidth = Math.min(box.width, availableWidth);
+      panel.style.left = `${Math.max(left, Math.min(anchor.left, right - panelWidth))}px`;
       panel.style.top = `${Math.max(my, Math.min(flip ? anchor.top - gap - panelHeight : anchor.bottom + gap, height - my - panelHeight))}px`;
       panel.style.transformOrigin = flip ? 'bottom left' : 'top left';
       panel.setAttribute('data-placement', flip ? 'top' : 'bottom');
