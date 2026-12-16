@@ -215,12 +215,15 @@ $AuditGuids = @('{0CCE922B-69AE-11D9-BED3-505054503030}', '{0CCE9226-69AE-11D9-B
 $CaptureStart = (Get-Date).ToUniversalTime()
 $DnsLog = 'Microsoft-Windows-DNS-Client/Operational'
 $DnsWasEnabled = $null
+$DnsSizeBefore = 0
 $CaptureOpen = $false
 try {
 if (-not $NoCapture) {
     $CaptureOpen = $true
     $DnsWasEnabled = ((& wevtutil.exe gl $DnsLog) -match '^enabled:\s*true').Count -gt 0
-    & wevtutil.exe sl $DnsLog /e:true | Out-Null
+    # The runner's own traffic fills the default 1 MB log within minutes; keep the whole run.
+    $DnsSizeBefore = [int64](((& wevtutil.exe gl $DnsLog) -match '^maxSize:') -replace '^maxSize:\s*', '')
+    & wevtutil.exe sl $DnsLog /e:true /ms:268435456 | Out-Null
     # The DNS client service's process: a query it sends was made for someone, unlike an in-process attempt.
     $Summary.dnscache_pid = (Get-CimInstance Win32_Service -Filter "Name='Dnscache'").ProcessId
     & auditpol.exe /backup ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
@@ -247,6 +250,16 @@ try {
         $Code = Invoke-AsNormalUser ('w2-fw-' + $State) @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
             '--out', $Out, '--label', ('fw-' + $State), '--phases', $(if ($State -in 'on', 'asis') { $Phases } else { 'matrix' }))
         if ($State -eq 'policy') { Clear-ManagedPolicyFirewall }
+        # Where the product's self-check stopped on the DNS answer, one diagnosis round with that check relaxed
+        # (W2_RELAX_DNS, kit only) shows whether the code is a denial on this Windows. Not product evidence.
+        $Matrix = Join-Path $Out ('fw-' + $State + '\matrix.json')
+        if ($Mode -eq 'runner' -and $State -eq 'on' -and (Test-Path -LiteralPath $Matrix)) {
+            $Inside = (Get-Content -Raw -LiteralPath $Matrix -Encoding UTF8 | ConvertFrom-Json).inside
+            if ($Inside.PSObject.Properties.Name -contains 'stopped' -and $Inside.stopped -eq 'container_check' -and $Inside.facts.dns -eq 'error') {
+                $Summary.fw_on_relaxed_exit = Invoke-AsNormalUser 'w2-fw-on-relaxed' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                    '--out', $Out, '--label', 'fw-on-relaxed', '--phases', 'matrix,images') @{ W2_RELAX_DNS = '1' }
+            }
+        }
         $Summary[('fw_' + $State)] = [ordered]@{ exit = $Code; active = $Active; start_utc = $Marks.start.ToString('o'); end_utc = (Get-Date).ToUniversalTime().ToString('o') }
     }
 } finally {
@@ -283,8 +296,18 @@ if ($FailFast) {
                 '--out', $Out, '--label', 'failfast-dumps', '--phases', 'failfast')
             Remove-Item -LiteralPath $Dumps -Recurse -Force
         }
-        $Summary.failfast_exit = Invoke-AsNormalUser 'w2-failfast' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
-            '--out', $Out, '--label', 'failfast', '--phases', 'failfast')
+        # A server image queues no report by default; ForceQueue keeps every report on disk so the neutral
+        # cell can show that WER observes, and the review's Node name can show it is excluded. Runner only.
+        $WerKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+        $QueueBefore = Get-RegValue $WerKey 'ForceQueue'
+        try {
+            Set-ItemProperty -LiteralPath $WerKey -Name ForceQueue -Value 1 -Type DWord
+            $Summary.failfast_exit = Invoke-AsNormalUser 'w2-failfast' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'failfast', '--phases', 'failfast')
+        } finally {
+            if ($null -eq $QueueBefore) { Remove-ItemProperty -LiteralPath $WerKey -Name ForceQueue -ErrorAction SilentlyContinue }
+            else { Set-ItemProperty -LiteralPath $WerKey -Name ForceQueue -Value $QueueBefore -Type DWord }
+        }
         $Summary.failfast_window.end_utc = (Get-Date).ToUniversalTime().ToString('o')
     } finally {
         if ($null -eq $WerBefore) { Remove-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue }
@@ -336,6 +359,7 @@ if (-not $NoCapture) {
         & pktmon.exe filter remove 2>$null | Out-Null
         & auditpol.exe /restore ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
         if ($DnsWasEnabled -eq $false) { & wevtutil.exe sl $DnsLog /e:false | Out-Null }
+        if ($DnsSizeBefore -gt 0) { & wevtutil.exe sl $DnsLog /ms:$DnsSizeBefore | Out-Null }
     }
     if ($Mode -eq 'runner') { foreach ($Name in $OriginalFirewall.Keys) { Set-NetFirewallProfile -Name $Name -Enabled $OriginalFirewall[$Name] } }
     $Summary.restored_firewall = Get-FirewallState

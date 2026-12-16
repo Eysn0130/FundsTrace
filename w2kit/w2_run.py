@@ -182,6 +182,17 @@ class Setup:
         from app.services import official_review_runtime as runtime
         from app.services import review_isolation_win as isolation
         self.host, self.runtime, self.isolation = host, runtime, isolation
+        if os.environ.get("W2_RELAX_DNS") == "1":
+            # Diagnosis only, never the product: let the relay's DNS self-check pass on ENOTFOUND so the
+            # matrix can show whether that code is a denial on this Windows. Recorded in every verdict file.
+            original = isolation._probe_outcome
+
+            def relaxed(probe, *, dns=False):
+                if dns and isinstance(probe, dict) and probe.get("outcome") == "error" and probe.get("code") == "ENOTFOUND":
+                    return "refused"
+                return original(probe, dns=dns)
+
+            isolation._probe_outcome = relaxed
         resources = Path(args.resources).resolve()
         review = resources / "review-runtime"
         self.node = review / isolation.NODE_NAME
@@ -813,8 +824,21 @@ def main():
         write(Path(args.out).resolve() / "staged.json", result)
         print(json.dumps(result))
         return
-    s = Setup(args)
-    summary = {"label": args.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    try:
+        s = Setup(args)
+    except RuntimeError as error:
+        if "failfast" not in args.phases:
+            raise
+        # The product refused before any container: where LocalDumps is on, that refusal is the pass.
+        refused = "local_dumps_configured" in str(error)
+        out = Path(args.out).resolve() / args.label
+        write(out / "failfast.json", {"refused_at": "prepare", "reason": str(error)[:200],
+                                      "verdict": {"inside_stopped": "local_dumps_configured" if refused else None,
+                                                  "pass": refused}})
+        write(out / "summary.json", {"label": args.label, "failfast": refused})
+        return
+    summary = {"label": args.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+               "self_check_relaxed": "dns ENOTFOUND" if os.environ.get("W2_RELAX_DNS") == "1" else None}
     phases = {"facts": phase_facts, "matrix": phase_matrix, "failure": phase_failure, "crash": phase_crash,
               "tree": phase_tree, "failfast": phase_failfast, "images": phase_harness_images}
     try:

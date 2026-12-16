@@ -52,11 +52,11 @@ def events(path):
 
 
 def pcapng_times(path):
-    """Capture times (UTC) of every packet in a pcapng file; pktmon's filter kept the test address only."""
+    """First-packet times (UTC) of every flow in a pcapng file; pktmon's filter kept the test address only."""
     import struct
     if not path.exists():
         return []
-    data, at, times, resolution = path.read_bytes(), 0, [], {}
+    data, at, flows, resolution = path.read_bytes(), 0, {}, {}
     order = "<"
     while at + 12 <= len(data):
         kind, length = struct.unpack_from(order + "II", data, at)
@@ -75,13 +75,18 @@ def pcapng_times(path):
                 option += 4 + (size + 3) // 4 * 4
             resolution[index] = units
         elif kind == 6:  # enhanced packet
-            interface, high, low = struct.unpack_from(order + "III", data, at + 8)
+            interface, high, low, captured = struct.unpack_from(order + "IIII", data, at + 8)
             seconds = ((high << 32) | low) * resolution.get(interface, 1e-6)
-            times.append(datetime.fromtimestamp(seconds, tz=timezone.utc))
+            packet = data[at + 28:at + 28 + captured]
+            # A flow is judged by its first packet: a retransmission of an outside control can fall just
+            # after the next window opened. pktmon logs one packet at several components; a flow counts once.
+            flow = packet[26:38] if len(packet) >= 38 and packet[12:14] == b"\x08\x00" else packet[:64]
+            if flow not in flows:
+                flows[flow] = datetime.fromtimestamp(seconds, tz=timezone.utc)
         if length < 12:
             break
         at += length
-    return times
+    return sorted(flows.values())
 
 
 def within(time, windows):
@@ -92,11 +97,11 @@ def main():
     run = Path(sys.argv[1])
     summary = json.loads(run.joinpath("summary.json").read_text(encoding="utf-8-sig"))
     rounds = {name: json.loads(run.joinpath(name, "matrix.json").read_text(encoding="utf-8"))
-              for name in ("fw-on", "fw-off", "fw-policy") if run.joinpath(name, "matrix.json").exists()}
+              for name in ("fw-on", "fw-off", "fw-policy", "fw-on-relaxed") if run.joinpath(name, "matrix.json").exists()}
     inside = [(utc(r["inside_window"]["start_utc"]), utc(r["inside_window"]["end_utc"])) for r in rounds.values()]
     outside = [(utc(r["outside_window"]["start_utc"]), utc(r["outside_window"]["end_utc"])) for r in rounds.values()]
-    images = run.joinpath("fw-on", "images.json")
-    if images.exists():
+    for images in (run.joinpath("fw-on", "images.json"), run.joinpath("fw-on-relaxed", "images.json")):
+      if images.exists():
         window = json.loads(images.read_text(encoding="utf-8"))["window"]
         inside.append((utc(window["start_utc"]), utc(window["end_utc"])))
     first = min(utc(summary["fw_on"]["start_utc"]), *(start for start, _ in inside)) if inside else utc(summary["fw_on"]["start_utc"])
