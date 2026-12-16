@@ -3879,8 +3879,12 @@ def _run(import_id, prepared=None, *, defer_events=False):
             _unreported.pop(import_id, None)
         completing.close()
         # Committed: the case's running background decision is cut and asked again (a no-op inside a re-read).
-        from .decisions import queue as decision_queue
-        decision_queue.source_changed(session["case_id"])
+        # A failure here is not the import's: it is recorded under its own name.
+        try:
+            from .decisions import queue as decision_queue
+            decision_queue.source_changed(session["case_id"])
+        except Exception as notifying:
+            diagnostics.record("import_decision_notice_failed", error=notifying, import_id=import_id)
     except Exception as error:
         # Only an upgrade re-read runs this job inside another transaction.
         # Let its owner roll back and record the reason before issuing more SQL.
