@@ -438,12 +438,12 @@ def load(case_id, member_ids, *, neighbours=True):
     return Group(tuple(records), around, apart)
 
 
-def originals(case_id, records):
+def originals(case_id, records, *, allow_document_header=False):
     """Reopen the selected journal rows, one verified read per source member.
 
-    The tool record number is the journal ordinal. Only its registered
-    physical row locates cells. Read the physical header too, so that blank
-    and repeated headings keep their spelling instead of display aliases.
+    A tool's citation uses the journal ordinal. Only its registered physical
+    row locates cells. For two-ended settlement records without an own-ledger
+    scope, use the member's registered header for that row.
     """
     from .. import imports, trace_review
     from ..cases import ServiceError
@@ -455,13 +455,19 @@ def originals(case_id, records):
     requested = {int(record.id): record.source for record in records}
     members, result = {}, {}
     for entry in trace_review._locators(case_id, requested, include_ledger=True):
-        if (not entry["suffix"] or not trace_review._citation_scope(entry)
+        if (not entry["suffix"] or (not allow_document_header and not trace_review._citation_scope(entry))
                 or requested[entry["flow_id"]] != (entry["source_id"], entry["record_no"])):
             return None
         members.setdefault((entry["source_id"], entry["member_path"]), []).append(entry)
     for (source_id, _), entries in members.items():
         first = entries[0]
         document, evidence = trace_review._original_layout(case_id, first)
+        if allow_document_header:
+            for item in entries:
+                header = trace_review._physical_header(item, document)
+                if not header:
+                    return None
+                item["header_scope"] = header
         positions = {n for item in entries for n in (int(item["header_scope"]), item["source_row"])}
         try:
             stream, _ = imports.get_source_file(case_id, source_id)

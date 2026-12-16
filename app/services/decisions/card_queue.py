@@ -12,6 +12,7 @@ from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import first_answers
 from . import evidence_pair, gates, investigate, queue, registry, review
+from .evidence import Unavailable
 
 # A routing threshold alone never grants permission to publish. Entries are
 # per question policy, after held-out calibration of each answer path.
@@ -178,23 +179,31 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         digest = trial_pair_decision._fingerprint(group, current.revision, anchor_id)
         members = group.flow_ids
         key = mirror_pairs.group_key(members)
+        try:
+            ordered = evidence_pair.load(case_id, members, neighbours=False).records
+        except Unavailable:
+            return
+        originals = evidence_pair.originals(case_id, ordered, allow_document_header=True)
+        if not originals:
+            return
+        # The settlement plans are keyed by flow ID order. Show their rows in
+        # the tools' order without changing the plan codes the verifier reads.
+        numbers = {int(record.id): f"R{i}" for i, record in enumerate(ordered, 1)}
+        aliases = {alias: numbers[row["flow_id"]] for alias, row in group.rows.items()}
+        plans = {code: {"pairs": [[aliases[a], aliases[b]] for a, b in plan["pairs"]]}
+                 for code, plan in group.choices.items()}
         records = {}
-        for alias, row in group.rows.items():
-            read = trace_review.original(case_id, canvas_id, anchor_id, int(row["flow_id"]),
-                                         body.review_token, product=True)
-            source = next((item for item in read["originals"] if item["cells"]), None)
-            if not source:
-                return
-            records[alias] = {"侧别": row["side"], "成员": source.get("member_path"),
-                              "原行": source["source_row"], "列号、表头、原值": [
-                                  [cell["column"], cell["header"], cell["value"]] for cell in source["cells"]]}
+        for row in group.rows.values():
+            source, _, raw = originals[row["flow_id"]]
+            records[numbers[row["flow_id"]]] = {
+                "侧别": row["side"], "成员": source["member_path"], "工作表": source["sheet"],
+                "表头行": int(source["header_scope"]), "原行": source["source_row"], "列号、表头、原值": raw}
         lines = {ref: group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1]
                  for ref, w in group.witnesses.items()}
         targets = {code + ref: (code, ref) for code in group.choices for ref in lines}
         options = {code: f"方案 {plan}，依据 {ref}" for code, (plan, ref) in targets.items()}
-        material = {"账簿原行": records, "范围": group.scope, "方案": group.choices,
-                    "锚点": next(k for k, v in group.rows.items() if v["flow_id"] == anchor_id),
-                    "清算说明": lines}
+        material = {"账簿原行": records, "范围": group.scope, "方案": plans,
+                    "锚点": numbers[anchor_id], "清算说明": lines}
     scope = {"case_id": case_id, "analysis_revision": current.revision, "policy": mirror_pairs.POLICY,
              "member_ids": members, "group_key": key}
 
@@ -219,7 +228,8 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
 
     return _schedule(app, "pair", registry.pair_position(key), body, current.revision, digest,
                      trial_pair_decision.POLICY, material,
-                     "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。不能按金额、顺序或共享参考号推断。",
+                     "选择有独立清算说明证明的对应方案，并引用锚点对应的原句。R 后数字与工具的记录号一致。"
+                     "不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
                      {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish,
                      check_only=check_only, review_owner=current)

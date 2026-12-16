@@ -2149,16 +2149,30 @@ def _read_rows(case_id, source_id, locator, document, evidence, positions, extra
     return cells, failed
 
 
-def _two_ended_region(locator, evidence):
+def _physical_header(locator, document):
+    """Two-ended rows may have no own-ledger scope. Use the registered header covering this row."""
+    row = locator["source_row"]
+    headers = (document.get("header_row"), *document.get("header_rows", ()))
+    header = max((n for n in headers if type(n) is int and 0 < n <= row), default=None)
+    if header and header < row and locator["header_scope"] in (None, str(header)):
+        return str(header)
+
+
+def _two_ended_region(locator, evidence, *, document=None):
     """For a table with a payer and a payee on every row: the header row and each end's account column."""
-    columns = {entry["field"]: entry for entry in evidence
-               if entry.get("field") in {"payer_account", "payee_account"} and entry.get("candidate_count") == "1"}
-    if set(columns) != {"payer_account", "payee_account"} or len({entry.get("header_row") for entry in columns.values()}) != 1:
+    header = _physical_header(locator, document) if document is not None else locator["header_scope"]
+    if not header or not header.isdecimal() or not 0 < int(header) < locator["source_row"]:
         return None
-    header_row = columns["payer_account"].get("header_row")
-    if not str(header_row or "").isdecimal() or not 0 < int(header_row) < locator["source_row"]:
-        return None
-    return int(header_row), {side: int(entry["column_index"]) for side, entry in columns.items()}
+    columns = {}
+    for entry in evidence:
+        field = entry.get("field")
+        if entry.get("header_row") != header or field not in {"payer_account", "payee_account"}:
+            continue
+        if field in columns or entry.get("candidate_count") != "1" or entry.get("basis") == "manual_override":
+            return None
+        columns[field] = int(entry["column_index"])
+    if len(set(columns.values())) == 2:
+        return int(header), columns
 
 
 def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, original_cells=None):
@@ -2180,7 +2194,7 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
                 if parents:
                     extra |= parents | {scope["header_row"]}
                 continue
-        if (two := _two_ended_region(locator, evidence)) and shared.get(row["id"]):
+        if shared.get(row["id"]) and (two := _two_ended_region(locator, evidence, document=document)):
             plans[row["id"]] = ("two_ended", two, None)
             positions.add(locator["source_row"])
             continue

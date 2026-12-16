@@ -787,8 +787,8 @@ def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, 
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
-@pytest.mark.parametrize("first_peer", [B, C])
-def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client, make_case, first_peer):
+@pytest.mark.parametrize("first_peer,later_header", [(B, False), (C, False), (C, True)])
+def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client, make_case, first_peer, later_header):
     cid = make_case("SYN names both endpoints and local account")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
                  ("2026-05-01 10:00:00", first_peer, "出", "20.01"),
@@ -798,6 +798,8 @@ def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client,
         time, own, _, peer, _, flag, amount, currency, balance, _ = line.split(",")
         payer, payee = (peer, own) if flag == "进" else (own, peer)
         lines.append(",".join([time, own, payer, payee, flag, amount, currency, balance]))
+    if later_header:
+        lines.extend([lines[0], "2026-05-03 10:00:00,SYN-X009,SYN-X009,SYN-Y007,出,2.00,CNY,32.00"])
     imported(client, cid, ("\n".join(lines) + "\n").encode(), "two.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
@@ -809,8 +811,26 @@ def test_two_ended_statement_verifies_the_opposite_account_for_each_side(client,
     from app.services import trace_review
     evidence = trace_review._stored(cid, list(map(int, debit)))
     assert all(evidence[int(key)]["business_status"] == "verified" and
+               evidence[int(key)]["citation"]["header_row"] == 1 and
                evidence[int(key)]["citation"]["column"] == 4 for key in debit)
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+
+
+def test_two_ended_verification_cannot_borrow_a_column_or_a_manually_assigned_role():
+    from app.services import trace_review
+
+    document = {"header_row": 1, "header_rows": [1, 6]}
+    locator = {"source_row": 7, "header_scope": None}
+    first = [{"field": field, "header_row": "1", "column_index": str(i), "candidate_count": "1"}
+             for i, field in enumerate(("payer_account", "payee_account"), 3)]
+    left, right = [{**entry, "header_row": "6"} for entry in first]
+    for current in ([], [left], [left, right, right], [left, {**right, "basis": "manual_override"}],
+                    [left, {**right, "candidate_count": "2"}], [left, {**right, "column_index": "3"}]):
+        assert trace_review._two_ended_region(locator, first + current, document=document) is None
+    complete = first + [left, right]
+    assert trace_review._two_ended_region(locator, complete, document=document) == (
+        6, {"payer_account": 3, "payee_account": 4})
+    assert trace_review._two_ended_region({**locator, "header_scope": "1"}, complete, document=document) is None
 
 
 @pytest.mark.parametrize("damage_second", [False, True])

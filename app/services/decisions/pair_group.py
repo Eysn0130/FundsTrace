@@ -338,7 +338,8 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         return True
 
     packet = {"锚点": anchor, "账簿原行": materials}
-    if len(card_queue._json(packet)) + len(card_queue._json(options)) > card_queue.MAX_CARD_CHARS:
+    _, over_budget = card_queue._offer(card_queue._json(packet), options)
+    if over_budget:
         packet = _compact(records, originals, group.payer_ids, anchor)
     return card_queue._schedule(
         app, "pair", position, body, current.revision, source, POLICY, packet,

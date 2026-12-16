@@ -232,6 +232,26 @@ def test_clock_unique_silent_group_is_already_settled_by_rule(client, make_case,
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
+def test_pair_packet_counts_defer_before_compacting(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _books(client, make_case, "forced")
+    runtime = local()
+    runtime.response = "DEFER"
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "first_abstained"
+    _, text, options = runtime.seen[0]
+    assert "DEFER" in options and "表" not in json.loads(text)
+    # Only the abstention makes the uncompressed packet exceed this budget.
+    budget = len(text) + len(card_queue._json(options)) - 1
+    monkeypatch.setattr(card_queue, "MAX_CARD_CHARS", budget)
+    other, key, _, _ = _books(client, lambda name: make_case(name + " compact"), "forced")
+    review(client, other, key)
+    assert _settled(client, other, "pair")["reason"] == "first_abstained"
+    assert len(runtime.seen) == 4 and runtime.seen[2][1:] == runtime.seen[3][1:]
+    _, compact, offered = runtime.seen[2]
+    assert offered == options and len(compact) + len(card_queue._json(offered)) <= budget
+    assert "表" in json.loads(compact) and len(json.loads(compact)["账簿原行"]) == 4
+
+
 def test_compact_question_retains_all_competitors_and_physical_cells():
     from types import SimpleNamespace
     rows, originals = [], {}

@@ -520,6 +520,59 @@ def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, mak
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
+def test_reused_reference_question_uses_physical_cells_and_tool_numbers(client, make_case, monkeypatch, local):
+    from test_folder_evidence import accepted
+    from test_source_ledger import add_source
+    from test_trial_pair_decision import ledger
+
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case("SYN reverse import order")
+    # The later credits have the smaller flow IDs. The tools number by clock.
+    for side, start in (("B", 3), ("A", 0)):
+        head, one, two = ledger(side, start).decode("utf-8-sig").splitlines()
+        data = "\n".join([head + ", 同列 , 同列 ,,尾列", one + ", 001 ,02,,", two + ", 003 ,04,, "]) + "\n"
+        _, result = accepted(client, cid, [(side + ".csv", data.encode())], scope_bank=None)
+        assert result["ok"] == 2
+    add_source(client, cid, note(ambiguous=True), "statement.txt")
+    rows = db.q_raw("select id,trade_no from effective_flows where case_id=? order by id", [cid])
+    assert [row["trade_no"] for row in rows] == ["SYN-B1", "SYN-B2", "SYN-A1", "SYN-A2"]
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
+
+    def first(tag, material, question, options):
+        runtime.seen.append((tag, material, options))
+        return Choice("DEFER", .5)
+
+    def answer(text, *args, **kwargs):
+        if not kwargs.get("tools"):
+            return {"choice": "DEFER"}
+        replies = [tool_call("group_list", {}), tool_call("same_time", {"record": 1}, "call_2"),
+                   gateway.says({"confidence": .98, "answer": "DEFER"})]
+        return agent_review(runtime, replies, text, *args, **kwargs)
+
+    runtime.single_choice = first
+    runtime.review_counterparty = answer
+    card = review(client, cid, rows[2]["id"], x=30)
+    assert card["review"]["pair"]["reason"] == "reference_reused"
+    assert _settled(client, cid, "pair")["reason"] == "review_abstained"
+    assert len(runtime.seen) == 2 and runtime.seen[0][1:] == runtime.seen[1][1:]
+    packet = json.loads(runtime.seen[0][1])
+    assert packet["锚点"] == "R1"
+    assert packet["方案"]["O1"]["pairs"] == [["R1", "R3"], ["R2", "R4"]]
+    listing = runtime.turns[1]["messages"][-1]["content"]
+    for i, serial in enumerate(("SYN-A1", "SYN-A2", "SYN-B1", "SYN-B2"), 1):
+        entry = packet["账簿原行"][f"R{i}"]
+        assert (entry["表头行"], entry["原行"]) == (1, 2 if i % 2 else 3)
+        raw = entry["列号、表头、原值"]
+        assert raw[0] == [1, "交易流水号", serial] and serial in listing.split(f"#{i}", 1)[1].split("；")[0]
+        assert raw[-4:] == [[17, " 同列 ", " 001 " if i % 2 else " 003 "], [18, " 同列 ", "02" if i % 2 else "04"],
+                            [19, "", ""], [20, "尾列", "" if i % 2 else " "]]
+    assert "#1（付方账本" in runtime.turns[2]["messages"][-1]["content"]
+    assert "SYN-A1" not in repr(runtime.official_review_receipt)
+
+
 @pytest.mark.parametrize("valid", [True, False])
 def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
         client, make_case, monkeypatch, local, valid):
