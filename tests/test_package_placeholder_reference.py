@@ -137,7 +137,7 @@ def test_a_restore_short_of_memory_while_writing_reports_it_and_leaves_no_case(c
     assert database.q_raw("select * from cases order by id") == before
 
 
-@pytest.mark.parametrize("placeholder", ["-", "--", "/", "无", "空", "暂无", "N/A", "n/a", "null", "None", "nan", "NIL", "No."])
+@pytest.mark.parametrize("placeholder", ["-", "--", "/", "无", "空", "暂无", "N/A", "n/a", "null", "None", "nan", " NaN ", "NIL", "No.", "nana", "SYN-nan"])
 def test_each_placeholder_spelling_reads_alike_everywhere_and_round_trips(client, database, make_case, placeholder):
     cid = make_case("Synthetic placeholder spellings")
     rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00",
@@ -149,7 +149,7 @@ def test_each_placeholder_spelling_reads_alike_everywhere_and_round_trips(client
         from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
         join flows f on f.case_id=s.case_id and f.id=s.flow_id
         where r.case_id=? and r.record_no=(select max(record_no) from import_records where case_id=?)""", [cid, cid])
-    # One test decides (import_posting_overlap.is_placeholder): "nan" is text there, so it is a number throughout.
+    # One test decides (import_posting_overlap.is_placeholder), so every reading agrees.
     from app import table_cancellations
     from app.services.import_posting_overlap import is_placeholder
     expected = (("", "none", "") if is_placeholder(placeholder)

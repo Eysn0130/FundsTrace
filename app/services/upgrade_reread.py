@@ -101,13 +101,14 @@ from .cases import ServiceError
 #      N/A, 无 ...; import_posting_overlap.is_placeholder) is no reference, so it
 #      no longer pairs a strict cancellation; such a row reads as having no
 #      number (trade_no_basis "none", an empty trade_no) in every reference role.
+#      posting-identity-v10: "nan" alone is such a placeholder too.
 REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {22: "8d58f2c3350cfeaa805cca92ab7c24ca"}
+READINGS_PINNED = {22: "1bf10f1ffd0f075130ffae22b0176dc1"}
 
 
 def readings_digest():
