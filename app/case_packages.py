@@ -2809,9 +2809,14 @@ def _validate_package(content, directory):
     return meta["name"].strip(), paths, photos, material_groups
 
 
-def import_package(content):
+def import_package(content, progress=None):
+    """Validate, then restore a package as one new case. ``progress(name)`` is told
+    when validation, the write and the ledger rebuild begin (case_package_jobs)."""
+    progress = progress or (lambda name: None)
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
+        progress("validating")
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))
+        progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
         # Stage on the destination filesystem; directory publication is one rename.
@@ -2968,6 +2973,7 @@ def import_package(content):
                                 coalesce(f.new_id,0)
                             from read_parquet(?) p left join {mappings['flows']} f on p.flow_id=f.old_id""",
                             [new_cid, str(paths["same_side_decision_members"])])
+                    progress("rebuilding")
                     from . import source_ledger
                     source_ledger.refresh_index(con, new_cid)
                     if "import_sources" in paths:
