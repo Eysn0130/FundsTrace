@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_shipped_model_set_has_no_vision_projector():
     manifest = json.loads((ROOT / "desktop" / "model-manifest.json").read_text())
 
-    assert [item["id"] for item in manifest["files"]] == ["d1-2b", "d3-nano", "qwen35-9b"]
+    assert [item["id"] for item in manifest["files"]] == ["d1-2b", "d3-nano", "qwen35-9b", "qwen3-embedding-06b"]
     assert not any("mmproj" in item["name"].lower() for item in manifest["files"])
 
 
