@@ -7,12 +7,13 @@ from hashlib import file_digest
 import csv
 import io
 import json
+import unicodedata
 from uuid import uuid4
 import zipfile
 
 from fastapi import HTTPException
 
-from .. import analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
+from .. import account_keys, analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
 from .. import table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
@@ -1885,6 +1886,29 @@ def _counterparty_column_kind(entry, raw_rows, header_row, cell):
     return kind
 
 
+def _identifier_match(value, identifier):
+    """How a counterparty cell of the original reads against the identifier registered from that row.
+
+    "same": the identifier as written, or the same number spelled with
+    spaces, hyphens, an apostrophe or a ="..." wrapper split at the same
+    places (account_keys, F15). "other": two numbers written out in full
+    that differ, which the original refutes. "unknown": a masked, all-zero
+    or scientific-notation number, or one key split at other places, which
+    may still be one account and so neither supports nor refutes."""
+    if value == identifier:
+        return "same"
+    if not (table_import._literal_identity(value) and table_import._literal_identity(identifier)):
+        return "unknown"
+    left, right = account_keys.spelling_key(value), account_keys.spelling_key(identifier)
+    if left is None or right is None:
+        return "same" if (unicodedata.normalize("NFKC", value).strip()
+                          == unicodedata.normalize("NFKC", identifier).strip()) else "other"
+    if left != right:
+        return "other"
+    places = account_keys._splits(value), account_keys._splits(identifier)
+    return "same" if places[0] == places[1] or not all(places) else "unknown"
+
+
 def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, citation):
     if not raw_rows:
         return "insufficient", "original_unavailable"
@@ -1913,7 +1937,11 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
     for kind in ("account", "card"):
         column, value = columns.get(kind, (None, ""))
         if value:
-            if value != identifier:
+            match = _identifier_match(value, identifier)
+            if match == "other":
+                # The row's own counterparty cell writes another number.
+                return "refuted", "counterparty_value_mismatch"
+            if match == "unknown":
                 return "insufficient", "counterparty_role_unproven"
             if (candidate, citation["column"]) != (kind, column):
                 return "refuted", "counterparty_column_mismatch"
@@ -2233,12 +2261,16 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
             citation = {**{key: locator[key] for key in ("source_id", "sha256", "parser_version", "member_path", "source_row")},
                         "header_row": header_row, "column": column}
             value = table_import._text(line[column]["value"]) if column in line else ""
-            if not value:
-                result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
-            elif value == row.get("raw_" + side + "_account"):
+            match = _identifier_match(value, row.get("raw_" + side + "_account") or "") if value else None
+            if match == "same":
                 result.update([receipt(row, locator, "supported", "registered_counterparty_column", "account", citation)])
-            else:
+            elif match == "other" and (line[column]["kind"] == "text" or value.lstrip("0")
+                                       != (row.get("raw_" + side + "_account") or "").lstrip("0")):
                 result.update([receipt(row, locator, "refuted", "counterparty_column_mismatch", "account", citation)])
+            else:
+                # Blank, masked, or a number cell differing only in the
+                # leading zeros its display format may have written.
+                result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
             continue
         filled = {}
         for entry in region:

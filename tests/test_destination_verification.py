@@ -9,6 +9,7 @@ for viewing and gives the same answer.
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
+import pytest
 
 from test_counterparty_terminals import LI, WANG, ZHANG, statement as terminal_statement
 from test_counterparty_terminals import imported as terminal_imported
@@ -419,3 +420,21 @@ def test_a_package_with_readings_and_tracing_state_round_trips(client, database,
     older = older_package(package)
     assert json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))["format"] == 10
     assert restore(client, older)
+
+
+@pytest.mark.parametrize("value,registered,expected", [
+    ("SYN-6222-0001", "SYN-6222-0001", "same"),
+    ("6222 0000 1111 2222", "6222000011112222", "same"),
+    ("'6222000011112222", "6222000011112222", "same"),
+    ('="6222000011112222"', "6222000011112222", "same"),
+    ("6222-0000-1111-22", "6222-0000-1111-2-2", "unknown"),
+    ("6222000011112222", "6222000011113333", "other"),
+    ("6222********2222", "6222000011112222", "unknown"),
+    ("6.222E+15", "6222000011112222", "unknown"),
+    ("000000", "6222000011112222", "unknown"),
+    ("合成丙公司", "合成丁公司", "other"),
+])
+def test_an_original_counterparty_cell_supports_refutes_or_leaves_open(value, registered, expected):
+    """v11: a different number written in full refutes; a spelling of the same number supports."""
+    from app.services import trace_review
+    assert trace_review._identifier_match(value, registered) == expected
