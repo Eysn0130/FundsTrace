@@ -1284,6 +1284,30 @@ def test_role_lookup_skips_one_way_references_without_dropping_competitors(clien
         assert selected["requested"] == [original["requested"][1], ("effective", cid, wanted)]
 
 
+def test_roles_read_whole_candidate_books_but_not_unrelated_accounts(client, database, make_case, monkeypatch):
+    cid = make_case("SYN unrelated account")
+    rows = native_entries()
+    unrelated = dict(rows[0], **{"交易账号": "SYN-Z", "交易卡号": "SYN-Z", "交易流水号": "SYN-UNRELATED"})
+    add_source(client, cid, encoded([*rows, unrelated]))
+    events, _, _ = legacy_projection(database, cid, monkeypatch, source_roles=True)
+    event, = events
+    all_books = legacy_inputs(database, cid, monkeypatch)[1]
+    assert len(all_books) == 3
+    active = {int(row["flow_id"]) for scope, book in all_books.items()
+              if scope[4] in {"SYN-A", "SYN-B"} for row in book}
+    assert len(active) == 4
+    with project_map_reads(database, monkeypatch, reject_bulk=True) as selected:
+        role, = pairs.source_role_pairs(cid)
+    assert role["flow_ids"] == event["flow_ids"]
+    assert role["own_accounts"] == {"SYN-A", "SYN-B"}
+    assert selected["requested"] == [("current", cid, active), ("effective", cid, set(map(int, role["flow_ids"])))]
+    # The previous posting has a different reference. Its current balance must
+    # still be checked even though this is only a source-role proof.
+    prior, = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PREV-A'", [cid])
+    database.x("update flows set balance=balance+1 where case_id=? and id=?", [cid, prior["id"]])
+    assert pairs.source_role_pairs(cid) == []
+
+
 @pytest.mark.parametrize("old_competitor", [False, True], ids=["current-competitor", "old-ledger-competitor"])
 def test_input_scope_preserves_multi_support_competitors_withdrawal_and_foreign_case(client, database, make_case, monkeypatch, old_competitor):
     cid = make_case("SYN mutable posting scope")

@@ -380,6 +380,18 @@ def _inputs(case_id, *, role_pairs_only=False):
             rows.append(row)
             del fetched
     del member_metadata, shared_label, labels
+    if role_pairs_only:
+        # Every record above has been validated. A role proof can only use
+        # books of rows sharing a possible two-sided reference. Keep *all*
+        # their entries (including other references as balance witnesses),
+        # every competitor and the full member-level uncertainty flags.
+        references = {ref for ref, direction in references.items() if direction == "both"}
+        if not references:
+            return [], {}, unlocated
+        scopes = {source_ledger._scope(row) for row in rows
+                  if row["_candidate"][1] in references and row["evidence"] is not None}
+        rows = [row for row in rows if row["_candidate"][1] in references
+                or row["evidence"] is not None and source_ledger._scope(row) in scopes]
     # Preserve source order without sorting the wide evidence inside DuckDB.
     rows.sort(key=lambda row: (row["source_id"], row["member_path"], row["source_row"]))
     if not references:
@@ -431,7 +443,7 @@ def _inputs(case_id, *, role_pairs_only=False):
         row["authority"] = authority
         # Keep the entire reference, including other banks, missing links
         # and legacy competitors. Every balance book above stays complete.
-        if reference not in references or (role_pairs_only and references[reference] != "both"):
+        if reference not in references:
             continue
         row.update(reference=reference, bank=bank)
         candidates.append(row)
