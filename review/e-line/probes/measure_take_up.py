@@ -1,5 +1,6 @@
 """Time and memory of one enabled read of the latest case, step by step (E line).
 
+Prints counts and timings only; the rebuild before the read is not timed.
 usage: FUND_DATA_DIR=<copy of the data dir> python measure3.py <code root> <GiB>
 Prints counts and timings only.
 """
@@ -11,7 +12,11 @@ db.HEADROOM_CAP = int(cap * 1024**3)
 if cap < 2:
     db.con(); db._set_memory_limit(db.con(), int(cap * 1024**3))
 cid = db.q_raw("select max(id) i from cases")[0]["i"]
-db.x("delete from ledger_identity_state where case_id=?", [cid])
+# Hide the identities as a write does, deriving the case as written in the same transaction (never
+# delete the state row alone: that leaves what was derived under the identities standing).
+with db.transaction():
+    e.rebuild(cid, force_full=True)
+a.stop(600)  # the read is timed below, not by the worker the rebuild queued
 
 
 def wrap(module, name):
