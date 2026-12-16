@@ -17,7 +17,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const decode = value => value.replace(/&(amp|lt|gt|quot|#39);/g, (_match, key) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[key]));
 
 // Real case-management markup and events; only host IO is synthetic.
-function harness({ withDialogs = false, autoOpenCreated = false } = {}) {
+function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   let document;
   const matches = (node, selector) => {
     if (!node || node.tagName === '#TEXT') return false;
@@ -190,7 +190,7 @@ function harness({ withDialogs = false, autoOpenCreated = false } = {}) {
   let controller;
   const host = {
     document, context: () => ({ ...current }), isCurrent,
-    autoOpenCreated, onState: () => states.push(clone(controller.status())),
+    autoOpenCreated, ...(now ? { now } : {}), onState: () => states.push(clone(controller.status())),
     readSummary: () => invoke('summary', [], clone(current)), listCases: () => invoke('list', []),
     listCanvases: binding => invoke('canvasList', [binding], clone(binding)),
     createCase: name => invoke('create', [name]), importCase: selected => invoke('import', [selected]),
@@ -262,6 +262,22 @@ test('fundcase and zip imports create a distinct result without switching or dis
     assert.equal(h.calls.leave.length, 0); assert.equal(h.calls.open.length, 0); assert.equal(h.controller.status().result.id, 4);
     assert.match(h.element('caseResultText').textContent, /合成导入案件/);
   }
+});
+
+test('a pending package import shows the time spent and stops counting when it settles', async () => {
+  let clock = 1000; const pending = deferred();
+  const h = harness({ now: () => clock }); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
+  h.io('import', () => pending.promise);
+  const submitting = h.submit(); await flush();
+  const busy = () => h.element('caseBusy').querySelector('span').textContent;
+  assert.equal(h.element('caseBusy').hidden, false); assert.equal(busy(), '已用 0 秒');
+  assert.match(h.element('caseFeedback').textContent, /数十分钟.*请勿关闭/);
+  clock += 65_000; h.timers.at(-1).callback(); assert.equal(busy(), '已用 1 分 05 秒');
+  clock += 3_600_000; h.timers.at(-1).callback(); assert.equal(busy(), '已用 1 小时 01 分');
+  const scheduled = h.timers.length;
+  pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await submitting;
+  assert.equal(h.element('caseBusy').hidden, true); assert.equal(busy(), '正在处理…');
+  h.timers.at(-1).callback(); assert.equal(h.timers.length, scheduled, 'a settled import schedules no further tick');
 });
 
 test('closing and reopening a pending creation retains one global task and its submitted name', async () => {
