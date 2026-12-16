@@ -112,3 +112,21 @@ where m.case_id=? group by d.actor;
 ```
 
 `also_same_row` 是同行并现也能独立证明的。能否由“两份导出”独立证明，现在量不出来：别名生效后，卡号键下的记录已经读在账号键下，并类比的时候看不到它们是两个键。等“可作前提的归并”那一列（只收原件证据、不收答案带出的别名）落地后，并类改读它，这一项才有数。
+
+## 请 F 线代量：统一判定整案查询耗时（顾问 12-16 的必须项）
+
+分支 `claude/e-line-ledger-proof-2`（32e91743），纯读，不需要开关。在真件大案的验收副本上：
+
+```python
+import time
+from app import db, ledger_proof
+case_id = ...  # 大案
+begun = time.monotonic()
+print(db.q_raw(f"""select count(*) n, count(distinct payer_premise_ledger) a, count(distinct payee_premise_ledger) b,
+        count(*) filter (where payee_alias is not null) aliased, count(*) filter (where payee_open is not null) pending
+    from ({ledger_proof.flow_ledgers(case_id)})"""), round(time.monotonic() - begun, 1))
+ids = [row["id"] for row in db.q_raw("select id from flows where case_id=? order by id limit 200000", [case_id])]
+begun = time.monotonic(); ledger_proof.readings(case_id, ids); print(round(time.monotonic() - begun, 1))
+```
+
+只回：两个耗时、内存预算、是否报内存不足，以及第一条的五个计数。合成大案参考：0.4 秒、4.4 秒，2 GiB 预算。

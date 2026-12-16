@@ -7,6 +7,13 @@
 - 依据代码多一个 `answer_read`：同笔答案对被答的那条记录本身的读法（account_partials 里“按用户认定同一笔”的那一类），来源按答案的认定人报 `user` 或 `model`。`user_same`／`model_same` 专指答案带出的、作用到该卡号其他记录上的归属。
 - 可作前提的只有 `written`、`spelling`、`same_row`。`typed_entity`、`masked`、`answer_read`、`user_same`、`model_same` 以及将来的 `counter_ledger`（档乙）都不作前提（顾问 12-16：凡由同笔结论推出的归并不得作同笔前提；`typed_entity`、`masked` 等占比数字再定）。只有将来用户明确回答“是同一账户”的裁决可作前提。
 - SQL 形态：`ledger_proof.FLOW_LEDGERS`，每条记录一行，列为 `case_id, id` 和每端一组 `{payer|payee|self}_written, _ledger, _premise_ledger, _blank, _typed, _spelled, _partial, _alias, _stepped`。用法 `select ... from ({ledger_proof.FLOW_LEDGERS}) where case_id=?`。同笔规则按 `payer_premise_ledger, payee_premise_ledger` 分组，黄点和题面按 `_ledger`。
+- **后续修正（分支 `claude/e-line-ledger-proof-2`，提交 32e91743，叠在 b211cdea 上，顾问 12-16 的一条必须改和三条建议；C 线、D1 接入请以它为准，#312 进 main 后开 PR）：**
+  - SQL 形态改为函数 `ledger_proof.flow_ledgers(case_id)`，返回不带参数的 SQL 文本（案件号作为整数写进每个中间表，不再把全库的卡号绑定算一遍）。用法 `select ... from ({ledger_proof.flow_ledgers(case_id)}) where ...`，不必再写 `case_id=?`。常量 `FLOW_LEDGERS` 取消。
+  - 每端多一列 `_open`：该端没有落定账本的原因（`placeholder`、`masked_apart`、`card_serves_ledgers`），落定为 NULL；与 `Reading.open` 同一个定义。“一卡多户未归属”即 `_open='card_serves_ledgers'`。
+  - “同行并现”只从表内绑定算：卡号在本案各表里只与一个账号同行出现才归该账号。同笔答案把这张卡带到另一个账号时，画布上卡号仍是独立节点（`_open='card_serves_ledgers'`），但 `premise_ledger` 仍读成表内那个账号。
+  - 表内与两个账号同行出现的卡号，`premise_ledger` 是每端唯一的占位键，同笔规则不能按它把两条记录分到一组。
+  - 新依据代码 `unexplained`（最弱）：生效账号与逐步推导对不上、又找不到带出它的答案时报它，来源 `unknown`，不再默认记成用户答案；`answer_read` 找不到认定人时来源同样报 `unknown`。
+  - `readings` 改为每 65,536 条读一次。合成大案（166 万行，库里两个案件）整案 0.4 秒，20 万条 `readings` 4.4 秒；真件大案耗时待 F 线代量。
 - 不提供 `pairs()`；D1、C 线都按组一次问 `readings`。
 - 并类启用读取后，本模块读三张派生表之前先核 `ledger_identity_state.policy` 等于当前策略版本。
 第一版是纯读的小 PR，只包住 main 上已成立的依据，不依赖并类表；并类（两份导出、交错承接）启用读取后，同一个函数多出新的依据代码，调用方不改。
