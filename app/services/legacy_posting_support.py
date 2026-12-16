@@ -84,36 +84,50 @@ def export_records(case_id):
     if not later:
         return []
     fields = import_validation._STORED_FIELDS
-    rows = db.con().execute(f"""
-        select d.source_id,d.record_no,d.record_key,d.details_json,f.flow_id,d.member_path,d.source_row,m.sha256,
-               {','.join('v.' + f for f in fields)}
+    # Find the linked duplicates on narrow keys first: a case's journals can
+    # hold gigabytes of details, and joining them with whole flow rows does
+    # not fit the database budget, which may not spill (docs/performance.md).
+    candidates = db.con().execute("""
+        select d.source_id,d.record_no
         from import_records d
         join flow_sources f on f.case_id=d.case_id and f.source_id=d.source_id and f.source_row=d.record_no
-        join flows v on v.case_id=f.case_id and v.id=f.flow_id
-        join import_members m on m.case_id=d.case_id and m.source_id=d.source_id and m.member_path=d.member_path
         where d.case_id=? and d.disposition in ('duplicate','imported') and f.disposition=d.disposition
           and d.source_id in (select unnest(?::varchar[]))
           and exists (select 1 from import_records a where a.case_id=d.case_id
                       and a.record_key=d.record_key and a.source_id<>d.source_id)
-        """, [case_id, sorted(later)])
+        """, [case_id, sorted(later)]).fetchall()
+
+    def wide_rows():
+        for start in range(0, len(candidates), 2048):
+            chunk = candidates[start:start + 2048]
+            yield from db.con().execute(f"""
+                select d.source_id,d.record_no,d.record_key,d.details_json,f.flow_id,d.member_path,d.source_row,m.sha256,
+                       {','.join('v.' + f for f in fields)}
+                from (select unnest(?::varchar[]) source_id, unnest(?::bigint[]) record_no) k
+                join import_records d on d.case_id=? and d.source_id=k.source_id and d.record_no=k.record_no
+                join flow_sources f on f.case_id=d.case_id and f.source_id=d.source_id and f.source_row=d.record_no
+                join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                join import_members m on m.case_id=d.case_id and m.source_id=d.source_id and m.member_path=d.member_path
+                where f.disposition=d.disposition
+                """, [[source for source, _ in chunk], [number for _, number in chunk], case_id]).fetchall()
+
     mismatches = []
-    while batch := rows.fetchmany(512):
-        for source, number, key, encoded, fid, path, pos, digest, *values in batch:
-            if table_import.record_key(path, digest, pos) != key:
-                raise ValueError("inconsistent source position")
-            target, details = dict(zip(fields, values)), json.loads(encoded)
-            if import_validation.duplicate_digest_matches(details.get("flow_sha256"), target,
-                                                         import_validation.stated_trade_numbers(details)):
-                if source_ledger.FIELD not in details:
-                    continue
-                # The flow digest does not cover the owner. Its typed
-                # observation must agree as well, even when the digest does.
-                ledger = source_ledger.validate(details[source_ledger.FIELD])["row"]
-                if (import_validation.duplicate_digest_matches(
-                        table_import.flow_digest(ledger), target, (ledger.get("trade_no") or "",))
-                        and all((target.get(k) or "") == ledger[k] for k in ("self_account", "self_name"))):
-                    continue
-            mismatches.append((source, number, key, details, fid, target))
+    for source, number, key, encoded, fid, path, pos, digest, *values in wide_rows():
+        if table_import.record_key(path, digest, pos) != key:
+            raise ValueError("inconsistent source position")
+        target, details = dict(zip(fields, values)), json.loads(encoded)
+        if import_validation.duplicate_digest_matches(details.get("flow_sha256"), target,
+                                                     import_validation.stated_trade_numbers(details)):
+            if source_ledger.FIELD not in details:
+                continue
+            # The flow digest does not cover the owner. Its typed
+            # observation must agree as well, even when the digest does.
+            ledger = source_ledger.validate(details[source_ledger.FIELD])["row"]
+            if (import_validation.duplicate_digest_matches(
+                    table_import.flow_digest(ledger), target, (ledger.get("trade_no") or "",))
+                    and all((target.get(k) or "") == ledger[k] for k in ("self_account", "self_name"))):
+                continue
+        mismatches.append((source, number, key, details, fid, target))
     if not mismatches:
         return []
     # An earlier manual interpretation of these same bytes can describe a
