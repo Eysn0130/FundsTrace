@@ -966,7 +966,7 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
         events.append("policy")
         if "connected" in events:
             if stop == "deadline_connect":
-                clock[0] += wire.THINKING_SECONDS
+                clock[0] += wire.DECISION_SECONDS
             if stop == "denied_connect":
                 raise isolation.Unavailable("local_dumps_unknown")
             if stop == "policy_connect":
