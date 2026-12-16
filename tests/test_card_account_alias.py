@@ -149,3 +149,40 @@ def test_a_same_answer_cannot_make_a_bound_card_an_accounts(client, make_case):
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     assert len(graph["mirror_pending"]) == 1
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 3
+
+
+def test_a_models_same_answer_reads_only_its_own_record(client, database, make_case):
+    """Advisor ruling of 2026-12-16: a model's "same" never makes the card the account's on its other
+    records. Zhang San pays the card 100.00 (answered) and 50.00 (no receipt): with a person's answer both
+    edges go to Li Si; with a model's answer only the answered record reads as Li Si, the 50.00 keeps the
+    card, and the answer's withdrawal leaves no reading behind."""
+    import json
+
+    from app import mirror_pairs
+    cid = make_case("Synthetic card alias by a model's answer")
+    later = f"2026-01-09 10:00:00,{ZHANG},张三,{CARD},李四,借,50.00,850.00,SYN-PAY-009\n".encode()
+    register(client, cid, (PAYER[0], PAYER[1] + later))
+    register(client, cid, _payee(card=False))
+    track_all(client, cid)
+
+    def edges():
+        graph = client.get("/api/graph", params={"case_id": cid}).json()
+        return sorted((edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"])
+
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    assert edges() == [(ZHANG, LI, 2)]
+    # The same answer, given by a model whose proof covers the case as it stands.
+    with database.transaction():
+        database.x("update mirror_decisions set actor='model' where case_id=?", [cid])
+        database.x("update mirror_decisions set basis_json=? where case_id=?",
+                   [json.dumps({"model_proof": {"revision": mirror_pairs._model_revision(cid)}}), cid])
+        mirror_pairs.rebuild(cid)
+    assert database.q_raw("select count(*) n from mirror_card_aliases where case_id=?", [cid])[0]["n"] == 0
+    assert edges() == [(ZHANG, CARD, 1), (ZHANG, LI, 1)]
+    assert list(mirror_pairs.judged_readings(cid).values())[0][0] == LI
+    with database.transaction():
+        database.x("delete from mirror_decision_members where case_id=?", [cid])
+        database.x("delete from mirror_decisions where case_id=?", [cid])
+        mirror_pairs.rebuild(cid)
+    assert not mirror_pairs.judged_readings(cid)
