@@ -392,6 +392,8 @@ class _Endpoints(Mapping):
 class _Process:
     def __init__(self, popen, port, build=None):
         self.popen, self.port, self.build = popen, port, build
+        # Stopped to give the memory to a large write: a load it ends is not a failed start.
+        self.yielded = False
 
     def alive(self):
         return self.popen.poll() is None
@@ -701,6 +703,9 @@ class ModelRuntime:
                 if error.stage == "deadline":
                     # The caller's time ran out; the model itself did not fail.
                     raise ProviderError("model deadline reached") from None
+                if error.stage == "yielded":
+                    # A large write took the memory mid-load. Not a failure of the model: never counted.
+                    raise ProviderError("model lease ended") from None
                 with self._state:
                     self._failed_starts += 1
                     self.last_start_failure = error.stage
@@ -734,8 +739,12 @@ class ModelRuntime:
         with self._state:
             self._processes[role] = process
             closed = self._closed
+            # A write took the memory while this load was on its way: it gives way like the others.
+            process.yielded = process.yielded or bool(self._holds)
         if closed:
             raise _StartFailed("closed")
+        if process.yielded:
+            raise _StartFailed("yielded")
         self._wait_healthy(process, deadline)
         # Before any material is sent: the port must be held by the process we started.
         if not self._owner_check(port, popen.pid):
@@ -758,6 +767,8 @@ class ModelRuntime:
         if limit is not None and limit < deadline:
             deadline, stage = limit, "deadline"
         while monotonic() < deadline:
+            if process.yielded:
+                raise _StartFailed("yielded")
             if self._closed or not process.alive():
                 raise _StartFailed("health")
             try:
@@ -890,35 +901,47 @@ class ModelRuntime:
     def hold_for_write(self):
         """Give the models' memory to a large database write. Yields whether it is held.
 
-        Held only when nothing uses a model now: no lease, no request of a conversation or of batch
-        work, no load in progress. Then every model process stops at once, and until the block ends no
-        lease starts a model (it waits) and foreground requests are refused (FrontBusy). Otherwise
-        nothing is interrupted and nothing is held: the writer waits or writes in smaller parts.
+        A large write comes after the foreground conversation and before background work: held unless a
+        conversation is using Qwen or has only just ended (then nothing is interrupted and the writer
+        writes in smaller parts or later). When held, a background lease is cut (its item is asked again
+        later and keeps no receipt), batch requests are cut, the review host's run ends and every model
+        process stops. Until the block ends no lease starts a model (it waits) and foreground requests
+        are refused (FrontBusy).
         """
-        # Never waits: for a lease, for a request, or for anything that may itself be waiting on the
-        # database the writer holds. Stopping the processes is bounded by STOP_SECONDS each.
-        held = False
+        # Never waits for a lease, a request or a thread: any of them may itself be waiting on the
+        # database the writer holds. It marks, cuts connections, kills and returns; the only wait is each
+        # stopped process's exit, at most STOP_SECONDS each.
+        held, cut, provider, lease, processes = False, [], None, None, []
         with self._state:
-            if self._holds and not self._closed:
-                # Another write already holds the memory; a lease waiting for it changes nothing.
-                self._holds += 1
+            if not self._closed and (self._holds or not self._front["chat"] and monotonic() >= self._chat_until):
                 held = True
-        if not held and self._lease_lock.acquire(blocking=False):
-            try:
-                with self._state:
-                    if not self._closed and not self._front_active and self._front_loading is None:
-                        if self._idle is not None:
-                            self._idle.cancel()
-                            self._idle = None
-                        processes = list(self._processes.values())
-                        self._processes.clear()
-                        self._holds += 1
-                        held = True
-                if held:
+                self._holds += 1
+                if self._holds == 1:
+                    if self._idle is not None:
+                        self._idle.cancel()
+                        self._idle = None
+                    if self._lease is not None and self._preempted is not self._lease:
+                        lease = self._preempted = self._lease
+                        self._was_preempted = True
+                        self._background_qwen = False
+                        provider = self._provider() if self._provider is not None else None
+                    cut = list(self._front_yield["batch"])
+                    processes = list(self._processes.values())
+                    self._processes.clear()
                     for process in processes:
-                        process.stop()
-            finally:
-                self._lease_lock.release()
+                        process.yielded = True
+        if held:
+            _call(cut)
+            if provider is not None:
+                # Its requests in flight are cut and the review host's run ends with them.
+                provider.preempt()
+            elif lease is not None:
+                # Still loading: no request is out yet, but a review host may be preparing.
+                interrupt = getattr(self._host, "interrupt", None)
+                if interrupt is not None:
+                    interrupt()
+            for process in processes:
+                process.stop()
         try:
             yield held
         finally:
@@ -927,6 +950,13 @@ class ModelRuntime:
                     self._holds -= 1
                     if not self._holds and self._lease is None:
                         self._arm_idle()
+
+    def background_wait(self):
+        """What background work is waiting for now: "conversation", "write" or None. Never starts a process."""
+        with self._state:
+            if self._front["chat"] or monotonic() < self._chat_until:
+                return "conversation"
+            return "write" if self._holds else None
 
     def _front_load(self, done):
         try:
@@ -979,6 +1009,9 @@ class _AbsentRuntime:
     def take_preempted(self):
         return False
 
+    def background_wait(self):
+        return None
+
     @contextmanager
     def hold_for_write(self):
         # No model holds memory here.
@@ -1023,6 +1056,9 @@ class StubRuntime:
 
     def take_preempted(self):
         return False
+
+    def background_wait(self):
+        return None
 
     @contextmanager
     def hold_for_write(self):

@@ -193,6 +193,8 @@ class ReviewHost:
         self._guard = Lock()
         self._running = None
         self._cancelled = False
+        # When `interrupt` last ended a review. It ends the run it finds and no later one.
+        self._interrupted = None
         self._cli = None
         self._container = isolation.Container() if sys.platform == "win32" else None
         # What isolated the latest finished run. The gate copies it into that review's receipt.
@@ -380,6 +382,24 @@ class ReviewHost:
         if self._container is not None:
             self._container.cancel()
 
+    def interrupt(self):
+        """End the review running now, and only that one: the next review is served as before.
+
+        For a review that must give way (a conversation or a large write takes the model, the case
+        was closed). Safe from any thread and never waits: it marks, kills and returns. A run that
+        has begun but not yet started its process ends at the first check after this.
+        """
+        with self._guard:
+            self._interrupted = monotonic()
+            if self._running is not None:
+                _end(self._running)
+        if self._container is not None:
+            self._container.interrupt()
+
+    def _ended(self, start):
+        # Under self._guard. Whether the run that began at `start` was cancelled or interrupted.
+        return self._cancelled or self._interrupted is not None and self._interrupted >= start
+
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             check_prompt=None, inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
         if protocol != wire.CHAT or not 1 <= gate_port <= 65535:
@@ -401,7 +421,8 @@ class ReviewHost:
                 shutil.copyfile(self._profile / name, profile / name)
                 Artifact(profile / name, digest).verify()
             if self._container is not None:
-                result = self._contained(workspace, cli, payload, gate_port, client_key, end, before_request, check_prompt)
+                result = self._contained(workspace, cli, payload, gate_port, client_key, start, end, before_request,
+                                         check_prompt)
                 if inspect_session is not None:
                     inspect_session(workspace, result)
                 return result
@@ -423,6 +444,8 @@ class ReviewHost:
                 with self._guard:
                     if self._cancelled:
                         raise ReviewEnded(UNAVAILABLE)
+                    if self._ended(start):
+                        raise ReviewEnded("review_interrupted")
                     if self._running is not None:
                         raise ProviderError("official review host is busy")
                     self.facts = None
@@ -443,7 +466,7 @@ class ReviewHost:
                         self._running = None
                         # A process the Harness started must not outlive its review.
                         _end(process)
-                        if self._cancelled:
+                        if self._ended(start):
                             raise ReviewEnded("review_interrupted")
             except OSError:
                 raise ProviderError("official review runtime unavailable") from None
@@ -455,7 +478,7 @@ class ReviewHost:
             return result
 
 
-    def _contained(self, workspace, cli, payload, gate_port, client_key, end, before_request, check_prompt):
+    def _contained(self, workspace, cli, payload, gate_port, client_key, began, end, before_request, check_prompt):
         """The same review inside the Windows container. The support files run from the review's own folder."""
         support = workspace / "support"
         support.mkdir()
@@ -476,6 +499,8 @@ class ReviewHost:
         with self._guard:
             if self._cancelled:
                 raise ReviewEnded(UNAVAILABLE)
+            if self._ended(began):
+                raise ReviewEnded("review_interrupted")
             if self._running is not None:
                 raise ProviderError("official review host is busy")
             self.facts = None
@@ -486,7 +511,8 @@ class ReviewHost:
                 relay=[*start, str(support / "relay.mjs")],
                 harness=[*start, str(cli), "--profile", runtime.PROFILE], payload=payload,
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
-                gate_port=gate_port, deadline=end, before_request=before_request, check_prompt=check_prompt)
+                gate_port=gate_port, deadline=end, before_request=before_request, check_prompt=check_prompt,
+                started=began)
         except isolation.Unavailable as stopped:
             # The receipt of a review that never ran is not written; the facts say why, without paths or values.
             self.facts = {**stopped.facts, "stopped": stopped.reason}
@@ -496,7 +522,9 @@ class ReviewHost:
             with self._guard:
                 self._running = None
         facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
-        if done.returncode is None or self._cancelled:
+        with self._guard:
+            ended = self._ended(began)
+        if done.returncode is None or ended:
             self.facts = facts
             raise ReviewEnded("review_interrupted")
         result = subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
