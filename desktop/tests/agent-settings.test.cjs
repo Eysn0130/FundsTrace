@@ -145,3 +145,9 @@ test('a failed migration cannot mark an old profile as a new installation', asyn
   assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),'permission: workspace-write\n');
   assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
 });
+
+test('a failed carry-over of earlier settings does not stop the installed Agent from starting', () => {
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.cjs'), 'utf8');
+  const call = main.slice(main.indexOf('await migrateLegacySettings('), main.indexOf('harnessSettings = workbenchSettingsService'));
+  assert.match(call, /\)\s*\.catch\(error => console\.warn\(/);
+});

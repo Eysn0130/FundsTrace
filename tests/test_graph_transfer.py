@@ -238,3 +238,38 @@ def test_complete_graph_stream_keeps_every_field_and_negotiates_deltas(
         expanded = _expand(again, dict(combined, _frame=frame))
         expanded.pop("_frame")
         assert _canonical(expanded) == _canonical(full)
+
+
+def test_one_sided_members_keep_every_read_complete(client, database, make_case, monkeypatch):
+    # A partial projection skips terminal subtotals. That is only sound while
+    # a frame with a tracked one-sided record never offers a membership delta.
+    monkeypatch.setattr(graph_transfer, "_MIN_NODES", 1)
+    monkeypatch.setattr(graph_transfer, "_frames", graph_transfer.OrderedDict())
+    case = make_case("Incremental synthetic terminals")
+    for i in range(1, 19):
+        flow(database, case, i, "9999999999999999.99" if i == 1 else "0.05",
+             payer="000-A" if i <= 4 else f"X{i}", payee=f"Y{i}")
+    flow(database, case, 19, "0.02", payer="000-A", payee="Y1")
+    flow(database, case, 25, "12.34", payer="000-A", payee="")
+    reached = []
+    original = funds.graph_summaries
+
+    def inspect(*args, **kw):
+        reached.append(kw.get("accounts"))
+        return original(*args, **kw)
+
+    monkeypatch.setattr(funds, "graph_summaries", inspect)
+    before, base = [], None
+    for desired, partial in [(list(range(1, 19)) + [25], False), (list(range(1, 20)) + [25], False),
+                             (list(range(1, 20)), False), (list(range(1, 19)), True)]:
+        assert client.put("/api/track/state", json={"case_id": case, "expected_ids": before,
+                                                    "desired_ids": desired}).status_code == 200
+        before = desired
+        response = client.get("/api/graph", params={"case_id": case}, headers={
+            HEADER: "rows-v1" + (":" + base["_frame"]["id"] if base else "")})
+        assert (reached[-1] is not None) == partial
+        base = _expand(response.json(), base) if base else response.json()
+        full = client.get("/api/graph", params={"case_id": case}).json()
+        node = next(n for n in full["nodes"] if n["account"] == "000-A")
+        assert bool(node.get("terminal_subtotals")) == (25 in desired)
+        assert _canonical({k: v for k, v in base.items() if k != "_frame"}) == _canonical(full)
