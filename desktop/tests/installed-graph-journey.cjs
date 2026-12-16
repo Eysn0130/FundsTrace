@@ -1288,6 +1288,10 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       await clickElement(`document.querySelector('#ribbonTab-style')`);
       step = 'annotation-style-reset';
       await clickElement(`document.querySelector('[data-ribbon-command="styleReset"]')`);
+      // #290 asks before a reset also removes custom annotations.
+      const accept = `[...document.querySelectorAll('dialog.feedback-confirm[open] button')].find(button => button.textContent.trim() === '重置并移除标注')`;
+      await until(() => evaluate(`!!(${accept})`), 10000);
+      await clickElement(accept);
       await annotation(null);
       step = 'annotation-undo';
       await key('z', 'KeyZ', 90, 2); await annotation(ANNOTATION);

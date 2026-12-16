@@ -45,7 +45,9 @@ let workspaceGraphObservationKey=null;
 let agentFoldedByCheck=false;
 async function settleAgent(target=page) {
   // A window without the Agent workbench has nothing to settle; one whose dock is still loading is waited for.
+  // Only the workbench shell mounts the dock; the separate analysis window has the same preload but no shell.
   const read=`(() => { const shell=document.getElementById('appShell'),dock=document.getElementById('agentPreviewDock');
+    if(!shell)return null;
     if(!dock||!window.FundsAgentPanel)return window.FundsAgentWorkbench?'loading':null;
     return {overlay:shell.hasAttribute('data-agent-overlay'),hidden:dock.hidden,sliding:shell.hasAttribute('data-agent-sliding')}; })()`;
   let state=await evaluate(read,target);
@@ -1509,6 +1511,10 @@ async function restorePresentationPreferences(snapshot) {
     // At the installed minimum width the Agent floats; folded, its edge tab brings it back under a real pointer.
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:676,deviceScaleFactor:1,mobile:false,screenWidth:1024,screenHeight:676},page.sessionId);
     try {
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      // The Agent floats at this width while the query pane is open (its docked width counts the pane).
+      if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`))
+        await clickElement(`document.querySelector('#btnSidebarToggle')`);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
       await settleAgent();
       assert.equal(agentFoldedByCheck,true,'AGENT_NOT_FLOATING_AT_MINIMUM_WIDTH');

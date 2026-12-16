@@ -825,3 +825,15 @@ test('a floating Agent is folded with the product entry before checks under it, 
   assert.deepEqual(toggles,['fold','open','fold']);
   ui.present=false; ui.workbench=false; await context.agent.settle(); assert.deepEqual(toggles,['fold','open','fold'],'a window without the Agent is left alone');
 });
+
+test('the settle read tells the workbench shell, a loading dock and a window without the shell apart', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const read=source.slice(source.indexOf('const read=`',source.indexOf('async function settleAgent('))+12);
+  const expression=read.slice(0,read.indexOf('`;'));
+  const run=({shell,dock,panel,workbench})=>vm.runInNewContext(expression,{document:{getElementById:id=>({appShell:shell,agentPreviewDock:dock})[id]||null},
+    window:{...(panel?{FundsAgentPanel:{}}:{}),...(workbench?{FundsAgentWorkbench:{}}:{})}});
+  const shell={hasAttribute:name=>name==='data-agent-overlay'};
+  assert.equal(run({workbench:true}),null,'the analysis window has the preload but no shell');
+  assert.equal(run({shell,workbench:true}),'loading');
+  assert.deepEqual(JSON.parse(JSON.stringify(run({shell,dock:{hidden:false},panel:true,workbench:true}))),{overlay:true,hidden:false,sliding:false});
+});
