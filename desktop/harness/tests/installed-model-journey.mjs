@@ -1,6 +1,7 @@
 // Disposable GitHub Windows runner, verified NSIS install. Synthetic preview only. Public weights, no user profiles.
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { promises as fs, createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -131,7 +132,7 @@ async function checkFrozenBackend() {
     const r=await fetch('/api/v1/cases/1/imports/preview',{method:'POST',body:f});
     if(!r.ok)return {http:r.status};
     const v=await r.json();
-    return {http:r.status,count:v.column_questions,url:'/api/v1/cases/1/imports/'+encodeURIComponent(v.import_id)+'/column-decisions?revision='+encodeURIComponent(v.ready_evidence.revision)};
+    return {http:r.status,count:v.column_questions,revision:v.ready_evidence.revision,url:'/api/v1/cases/1/imports/'+encodeURIComponent(v.import_id)+'/column-decisions?revision='+encodeURIComponent(v.ready_evidence.revision)};
   })()`);
   console.log('FTQA preview',preview.http,preview.count);
   assert.equal(preview.http,200);
@@ -142,31 +143,70 @@ async function checkFrozenBackend() {
       const r=await fetch(${JSON.stringify(preview.url)});
       if(!r.ok)return {http:r.status};
       const v=await r.json();
-      return {http:r.status,pending:v.pending,count:new Set(v.questions.map(q=>q.position)).size,
+      return {http:r.status,revision:v.revision,pending:v.pending,planned:v.planned,
+        count:new Set(v.questions.map(q=>q.position)).size,
         deciding:v.questions.some(q=>q.state==='deciding'),
-        reasons:v.questions.map(q=>q.reason),
-        ruleOnly:v.questions.filter(q=>q.reason==='field_rule_only').map(q=>q.field).sort(),
-        offered:v.decisions.map(d=>[d.field,d.column,d.basis,d.status]),
-        confirmOnly:v.decisions.every(d=>d.admission==='confirm_required')};
+        questions:v.questions.map(({position,field,column,state,reason})=>({position,field,column,state,reason})),
+        decisions:v.decisions.map(d=>({position:d.position,revision:d.scope.preview_revision,field:d.field,
+          column:d.column,basis:d.basis,status:d.status,admission:d.admission,first:d.first,review:d.review,
+          threshold:d.gate.threshold,reviewAsked:d.material_counts.review_asked}))};
     })()`);
     assert.equal(row.http,200);
     // The preview precedes publication of its background plan. As in
     // import-workflow.mjs, zero missing replies is meaningful only once
     // every announced cell exists and has reached its terminal state.
-    return row.count===preview.count && row.pending===0 && !row.deciding && row;
+    return row.planned && row.count===preview.count && row.pending===0 && !row.deciding && row;
   },280000);
-  assert.equal(result.count,3);
-  console.log('FTQA preview outcomes',JSON.stringify(result.reasons),'confirmation required',result.confirmOnly);
-  assert.equal(result.confirmOnly,true);
-  assert.deepEqual(result.offered,[['direction',3,'model_header_choice','suggested']]);
-  assert.deepEqual(result.ruleOnly,['counter_account','counter_name']);
+  const {questions,decisions}=result;
+  assert.equal(result.revision,preview.revision);
+  assert.equal(questions.length,3);
+  console.log('FTQA preview outcomes',JSON.stringify(questions.map(q=>q.reason)));
+  assert.deepEqual(questions.filter(q=>q.state==='undecided' && q.reason==='field_rule_only').map(q=>q.field).sort(),
+    ['counter_account','counter_name']);
+  assert.deepEqual(decisions.map(d=>[d.field,d.column,d.basis,d.status,d.admission]),
+    [['direction',3,'model_header_choice','suggested','confirm_required']]);
+  const [decision]=decisions;
+  assert.equal(decision.revision,preview.revision);
+  assert(questions.some(q=>q.position===decision.position && q.field==='C3' && q.column===3 &&
+    q.state==='decided' && q.reason===null));
   phase('only synthetic column 3 suggested as direction, two counterpart questions retained');
-  assert(result.reasons.every(reason=>!reason || !/timeout|interrupted|(?:model|decision)_error|runtime_failed|not_enabled|unserved/.test(reason)));
   assert.equal(await stats(),true);
+
+  // import_queue's paired-marker exception requires both first models to name
+  // the field, at least one meeting the gate and a matching blind vote if weak.
+  const roles=['d1-2b','d3-nano'];
+  assert.equal(decision.threshold,'0.75');
+  assert.deepEqual(decision.first.map(answer=>answer.model).sort(),roles);
+  for(const answer of decision.first){
+    assert.equal(answer.choice,'direction');
+    assert(['ge_0_95','0_90_0_95','0_75_0_90','lt_0_75'].includes(answer.confidence_bucket));
+  }
+  const weak=decision.first.filter(answer=>answer.confidence_bucket==='lt_0_75').length;
+  if(weak===0){
+    assert.equal(decision.review,null);
+    assert.equal(decision.reviewAsked,undefined);
+  }else{
+    assert.equal(weak,1);
+    assert.equal(decision.reviewAsked,1);
+    assert.deepEqual(decision.review,{model:'qwen35-4b',choice:'direction'});
+    roles.push('qwen35-4b');
+  }
   phase('verify frozen backend CPU servers and loaded libraries');
+  // The lease loads both first roles and starts Qwen on demand. Inspect
+  // immediately after the reply, before the 300-second idle unload.
   const script=fileURLToPath(new URL('installed-model-modules.ps1',import.meta.url));
-  const check=spawn('pwsh',['-NoProfile','-NonInteractive','-File',script],{stdio:['ignore','inherit','inherit']});
-  assert.equal((await once(check,'exit'))[0],0);
+  const {stdout}=await promisify(execFile)('pwsh',['-NoProfile','-NonInteractive','-File',script,
+    '-OwnerProcess',String(child.pid)],{timeout:30000,windowsHide:true});
+  const {backend,servers}=JSON.parse(stdout);
+  assert(Number.isSafeInteger(backend) && backend>0);
+  assert.deepEqual(servers.map(server=>server.alias).sort(),roles);
+  assert.equal(new Set(servers.map(server=>server.pid)).size,roles.length);
+  for(const server of servers){
+    assert(Number.isSafeInteger(server.pid) && server.pid>0);
+    assert.equal(server.parent,backend);
+    assert.equal(server.weight,path.join(root,files.find(file=>file.id===server.alias).name));
+  }
+  console.log('FTQA verified installed CPU roles and module directories',roles.join(','));
 }
 async function run() {
   console.log('FTQA memory MiB',Math.floor(os.totalmem()/2**20));

@@ -67,3 +67,179 @@ test('a visible switch, accepted action, model directory or saved switch fails l
   for (const failure of [{ visibleSwitch: true }, { created: true }, { saved: true }])
     await assert.rejects(fixture(failure).run('--low-memory-only'), { code: 'ERR_ASSERTION' });
 });
+
+// Exercise the same CDP evaluations and process checks as the installed run,
+// with only the API replies and the native observations supplied by this test.
+const frozen = vm.compileFunction(
+  source.slice(source.indexOf('async function checkFrozenBackend()'), source.indexOf('async function run()'))
+    .replace('import.meta.url', '"file:///synthetic/installed-model-journey.mjs"') + '\nreturn checkFrozenBackend();',
+  ['assert', 'phase', 'evaluate', 'until', 'console', 'execFile', 'promisify', 'fileURLToPath',
+    'child', 'install', 'root', 'path', 'files']);
+
+function installedPreview(reviewed) {
+  const install = 'C:\\SYN 安装\\FTModelTest', root = 'C:\\SYN 用户\\FundsTrace\\models';
+  const files = require('../model-manifest.json').files;
+  const revision = 'af'.repeat(16);
+  const direction = {
+    position: 'a:0:1:c3', field: 'direction', column: 3, status: 'suggested',
+    basis: 'model_header_choice', admission: 'confirm_required', scope: { preview_revision: revision },
+    first: [
+      { model: 'd1-2b', choice: 'direction', confidence_bucket: '0_75_0_90' },
+      { model: 'd3-nano', choice: 'direction', confidence_bucket: reviewed ? 'lt_0_75' : 'ge_0_95' },
+    ],
+    gate: { threshold: '0.75' }, material_counts: reviewed ? { review_asked: 1 } : {},
+    review: reviewed ? { model: 'qwen35-4b', choice: 'direction' } : null,
+  };
+  const reply = {
+    revision, pending: 0, planned: true, decisions: [direction],
+    questions: [
+      { position: direction.position, field: 'C3', column: 3, state: 'decided', reason: null },
+      ...['counter_account', 'counter_name'].map(field => ({
+        position: 'a:0:1:' + field, field, column: null, state: 'undecided', reason: 'field_rule_only',
+      })),
+    ],
+  };
+  const observed = files.slice(0, reviewed ? 3 : 2).map(({id, name}, index) => ({
+    pid: 300 + index, parent: 222, alias: id, weight: path.win32.join(root, name),
+  })).reverse();
+  const evidence = { backend: 222, servers: observed };
+  const stats = { case_id: '1', flows: 0, batches: 0, amount_total: '0.00' };
+  const calls = [];
+  async function fetch(url, options) {
+    calls.push(url);
+    let value;
+    if (url === '/api/v1/cases/1/stats') value = stats;
+    else if (url === '/api/v1/cases/1/imports/preview') {
+      assert.equal(options.method, 'POST');
+      assert.equal(await options.body.get('file').text(),
+        '交易时间,交易金额,标记,账号,对方\n2026-01-01 10:00:00,100.25,J,SYN-A,SYN-B\n\n2026-01-01 10:05:00,22.50,D,SYN-A,SYN-C\n2026-01-01 10:07:00,3.00,J,SYN-A,\n2026-01-01 10:09:00,4.00,D,SYN-A,SYN-D\n');
+      value = { import_id: 'synthetic', column_questions: 3, ready_evidence: { revision } };
+    } else {
+      assert.equal(url, '/api/v1/cases/1/imports/synthetic/column-decisions?revision=' + revision);
+      value = calls.length === 3 ? { ...reply, questions: [], decisions: [], planned: false } : reply;
+    }
+    return { ok: true, status: 200, json: () => value };
+  }
+  const evaluate = async expression => structuredClone(await vm.runInNewContext(expression, { fetch, File, FormData }));
+  const until = async read => await read() || await read();
+  const inspect = async (command, args) => {
+    assert.equal(command, 'pwsh');
+    assert.ok(args.includes('/synthetic/installed-model-modules.ps1'));
+    assert.deepEqual(args.slice(-2), ['-OwnerProcess', '111']);
+    calls.push('native');
+    return { stdout: JSON.stringify(evidence) };
+  };
+  const run = () => frozen(assert, () => {}, evaluate, until, { log() {} }, inspect, fn => fn, url => url.pathname,
+    { pid: 111 }, install, root, path.win32, files);
+  return { run, calls, reply, direction, evidence, stats };
+}
+
+test('the original preview requires two first roles or those two and a matching independent review', async () => {
+  for (const reviewed of [false, true]) {
+    const check = installedPreview(reviewed);
+    await check.run();
+    assert.equal(check.calls.at(-1), 'native');
+    assert.equal(check.calls.filter(value => value.endsWith('/stats')).length, 2);
+    assert.equal(check.calls.filter(value => value.includes('column-decisions')).length, 2);
+  }
+});
+
+test('a missing or inconsistent direction proposal never qualifies either installed route', async () => {
+  for (const defect of [
+    c => { c.reply.decisions = []; },
+    c => c.reply.decisions.push(c.direction),
+    c => { c.direction.admission = 'auto'; },
+    c => { c.direction.column = 4; },
+    c => { c.direction.status = 'frozen'; },
+    c => { c.direction.scope.preview_revision = 'stale'; },
+    c => { c.reply.questions[0].state = 'undecided'; },
+    c => { c.reply.questions[1].reason = 'review_timeout'; },
+    c => { c.direction.first[1].model = 'd1-2b'; },
+    c => { c.direction.first[0].choice = 'NEW'; },
+    c => { c.direction.first[0].confidence_bucket = 'unknown'; },
+    c => { c.direction.first[0].confidence_bucket = 'lt_0_75'; },
+    c => { c.direction.review = null; },
+    c => { c.direction.review.choice = 'NONE'; },
+    c => { c.direction.review.model = 'd3-nano'; },
+    c => { c.direction.material_counts.review_asked = 0; },
+    c => { c.direction.first[1].confidence_bucket = 'ge_0_95'; },
+    c => { c.stats.flows = 1; },
+  ]) {
+    const check = installedPreview(true);
+    defect(check);
+    await assert.rejects(check.run(), { code: 'ERR_ASSERTION' }, String(defect));
+    assert.ok(!check.calls.includes('native'));
+  }
+});
+
+test('installed process roles and weights must match the receipt and share one backend', async () => {
+  for (const defect of [
+    e => e.servers.pop(),
+    e => e.servers.shift(),
+    e => { e.servers[1].pid = e.servers[0].pid; },
+    e => { e.servers[1].parent = 333; },
+    e => { e.servers[1].alias = 'd1-2b'; },
+    e => { e.servers[1].weight = e.servers[0].weight; },
+    e => { e.servers[0].weight = 'C:\\other\\Qwen3.5-4B-Q4_K_M.gguf'; },
+  ]) {
+    const check = installedPreview(true);
+    defect(check.evidence);
+    await assert.rejects(check.run(), { code: 'ERR_ASSERTION' }, String(defect));
+  }
+  const extra = installedPreview(false);
+  extra.evidence.servers = installedPreview(true).evidence.servers;
+  await assert.rejects(extra.run(), { code: 'ERR_ASSERTION' });
+});
+
+test('the Windows probe checks the owned executable, CPU command and all model DLLs including Qwen',
+  { skip: process.platform !== 'win32' }, () => {
+    const { spawnSync } = require('node:child_process');
+    // All process/module data are synthetic. No application or server is launched.
+    const command = String.raw`
+      $ErrorActionPreference = 'Stop'
+      $app = Join-Path $env:RUNNER_TEMP 'FTModelTest'
+      $lib = Join-Path $app 'resources\llama'
+      $program = Join-Path $lib 'funds-trace-llama-server.exe'
+      function Get-Process($Id,$Name) {
+          if ($Id -eq 111) { return @{ Path = Join-Path $app 'FundsTrace.exe' } }
+          if ($Name -ne 'funds-trace-llama-server') { throw 'Unexpected lookup' }
+          foreach ($n in 300..302) {
+              $loaded = foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','libomp.dll','llama.dll','ggml.dll') {
+                  if ($bad -eq 'missing' -and $n -eq 302 -and $dll -eq 'libomp.dll') { continue }
+                  $folder = if ($bad -eq 'library' -and $n -eq 302 -and $dll -eq 'ggml.dll') { $app } else { $lib }
+                  [pscustomobject]@{ ModuleName=$dll; FileName=Join-Path $folder $dll }
+              }
+              $image = if ($bad -eq 'image' -and $n -eq 302) { "$app\server.exe" } else { $program }
+              [pscustomobject]@{ Id=$n; Path=$image; Modules=$loaded }
+          }
+      }
+      function Get-CimInstance($ClassName,$Filter,$Property) {
+          if ($Filter -eq "ParentProcessId=111 AND Name='funds-trace-backend.exe'") {
+              return @{ ProcessId=222; ExecutablePath=Join-Path $app 'resources\backend\funds-trace-backend.exe' }
+          }
+          $n = [int]($Filter -replace '^ProcessId=','')
+          $role = @('d1-2b','d3-nano','qwen35-4b')[$n-300]
+          $argsLine = '"{0}" --model "C:\SYN weights\{1}.gguf" --alias {1} --port 5000 --threads 4 --host 127.0.0.1 --offline --no-webui --no-slots --parallel 1 --no-cache-prompt --ctx-size 8192 --gpu-layers 0 --device none --log-disable' -f $program,$role
+          if ($n -ne 302) { $argsLine += ' --batch-size 8192 --ubatch-size 8192' }
+          if ($bad -eq 'alias' -and $n -eq 302) { $argsLine += ' --alias d1-2b' }
+          $parent = if ($bad -eq 'parent' -and $n -eq 302) { 333 } else { 222 }
+          return @{ ParentProcessId=$parent; CommandLine=$argsLine }
+      }
+      foreach ($bad in 'missing','library','image','alias','parent') {
+          try { $null = & $env:FT_SYN_SCRIPT -OwnerProcess 111 } catch { continue }
+          throw 'Invalid observation accepted'
+      }
+      $bad = ''
+      & $env:FT_SYN_SCRIPT -OwnerProcess 111
+    `;
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      env: { ...process.env, RUNNER_ENVIRONMENT: 'github-hosted', GITHUB_ACTIONS: 'true',
+        RUNNER_TEMP: 'C:\\SYN runner', FT_SYN_SCRIPT: path.resolve(__dirname, '../harness/tests/installed-model-modules.ps1') },
+      encoding: 'utf8', timeout: 30000, windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const { backend, servers } = JSON.parse(result.stdout);
+    assert.equal(backend, 222);
+    assert.deepEqual(servers.map(s => s.alias), ['d1-2b', 'd3-nano', 'qwen35-4b']);
+    assert.equal(servers[2].weight, 'C:\\SYN weights\\qwen35-4b.gguf');
+  });
