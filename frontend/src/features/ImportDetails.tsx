@@ -69,7 +69,7 @@ const feedbackReasons: Record<string, string> = {
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
   header_upper_row: '两行表头的上层，已与下层合读为字段名，未作为交易',
-  failed_transaction: '来源明确标记交易未成功', unsafe_account_number: 'Excel数值账号可能已损失精度',
+  failed_transaction: '来源明确标记交易未成功', unsafe_account_number: 'Excel数值账号可能已损失精度', own_identity_masked: '本方账号或卡号带遮蔽符', own_identity_zero: '本方账号或卡号全为零', own_identity_without_digits: '本方账号栏没有数字',
   currency_unit_conflict: '金额单位标注的币种与币种字段矛盾', unsupported_identity_format: 'Excel数字身份显示格式无法唯一解释',
   formula_value: '关键字段是未执行的公式，未推定计算结果',
   region_mapping_conflict: '当前表格区域的字段无法唯一对应',
