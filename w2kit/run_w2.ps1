@@ -315,6 +315,31 @@ if ($FailFast) {
             if ($null -eq $QueueBefore) { Remove-ItemProperty -LiteralPath $WerKey -Name ForceQueue -ErrorAction SilentlyContinue }
             else { Set-ItemProperty -LiteralPath $WerKey -Name ForceQueue -Value $QueueBefore -Type DWord }
         }
+        # Which WER and LocalDumps states write a dump at all (no product involved): decides the product's
+        # LocalDumps rule. The acceptance image holds WER off by policy and a LocalDumps key with one
+        # application subkey only. Runner only; every value is put back.
+        $Policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
+        $PolicyBefore = Get-RegValue $Policy 'Disabled'
+        try {
+            foreach ($Cell in @(
+                    @{ label = 'ff-dumps-empty-wer-on'; subkey = $false; disabled = 0 },
+                    @{ label = 'ff-dumps-empty-wer-policy-off'; subkey = $false; disabled = 1 },
+                    @{ label = 'ff-dumps-explorer-only-wer-on'; subkey = $true; disabled = 0 },
+                    @{ label = 'ff-dumps-explorer-only-wer-policy-off'; subkey = $true; disabled = 1 })) {
+                if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }
+                New-Item -Path $Dumps -Force | Out-Null
+                if ($Cell.subkey) { New-Item -Path (Join-Path $Dumps 'explorer.exe') -Force | Out-Null }
+                if (-not (Test-Path -LiteralPath $Policy)) { New-Item -Path $Policy -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $Policy -Name Disabled -Value $Cell.disabled -Type DWord
+                & gpupdate.exe /target:computer /force | Out-Null
+                $Summary[$Cell.label] = Invoke-AsNormalUser $Cell.label @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                    '--out', $Out, '--label', $Cell.label, '--phases', 'ffoutside')
+            }
+        } finally {
+            if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }
+            if ($null -eq $PolicyBefore) { Remove-ItemProperty -LiteralPath $Policy -Name Disabled -ErrorAction SilentlyContinue }
+            else { Set-ItemProperty -LiteralPath $Policy -Name Disabled -Value $PolicyBefore -Type DWord }
+        }
         $Summary.failfast_window.end_utc = (Get-Date).ToUniversalTime().ToString('o')
     } finally {
         if ($null -eq $WerBefore) { Remove-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue }

@@ -811,6 +811,38 @@ def stage_copy(source, target):
     return {"files": len(list(target.rglob("*"))), "identical": same}
 
 
+def outside_failfast(out, label):
+    """Fail-fast cells outside any container, without the product: does this WER/LocalDumps state write anything?"""
+    source = KIT / FAILFAST_NAME
+    base = Path(os.environ["LOCALAPPDATA"]) / "Temp" / ("ft-w2ff-" + secrets.token_hex(4))
+    base.mkdir(parents=True)
+    report = {"wer_policy": wer_policy(), "cells": []}
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps") as key:
+            report["local_dumps_subkeys"] = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+            report["local_dumps_values"] = winreg.QueryInfoKey(key)[1]
+    except OSError:
+        report["local_dumps_subkeys"] = None
+    try:
+        for cell, name in (("neutral", "w2ffprobe.exe"), ("review_name", NODE_NAME)):
+            folder = base / cell
+            folder.mkdir()
+            target = folder / name
+            shutil.copyfile(source, target)
+            before = wer_reports()
+            done = subprocess.run([str(target)], capture_output=True, timeout=120)
+            report["cells"].append({"cell": cell, "exit_hex": hex(done.returncode & 0xFFFFFFFF),
+                                    "new_reports": _new_reports_named(before, [name.lower()[:15]], seconds=40)})
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    report["anything_written"] = {cell["cell"]: bool(cell["new_reports"]) for cell in report["cells"]}
+    write(Path(out).resolve() / label / "ffoutside.json", report)
+
+
+NODE_NAME = "fundstrace-review-node.exe"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
@@ -821,6 +853,9 @@ def main():
     parser.add_argument("--stage-to")
     parser.add_argument("--unpack-root")
     args = parser.parse_args()
+    if args.phases == "ffoutside":
+        outside_failfast(args.out, args.label)
+        return
     if args.stage_to:
         result = stage_copy(args.resources, args.stage_to)
         write(Path(args.out).resolve() / "staged.json", result)
