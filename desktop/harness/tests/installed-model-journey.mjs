@@ -199,14 +199,17 @@ async function checkFrozenBackend() {
     '-OwnerProcess',String(child.pid)],{timeout:30000,windowsHide:true});
   const {backend,servers}=JSON.parse(stdout);
   assert(Number.isSafeInteger(backend) && backend>0);
-  assert.deepEqual(servers.map(server=>server.alias).sort(),roles);
-  assert.equal(new Set(servers.map(server=>server.pid)).size,roles.length);
+  // Below 24 GiB of physical memory the first-answer models and Qwen are never loaded together
+  // (model_runtime.SPLIT_BYTES): once the review has been asked, only Qwen is left.
+  const resident=os.totalmem()<24*2**30 && roles.includes('qwen35-9b') ? ['qwen35-9b'] : roles;
+  assert.deepEqual(servers.map(server=>server.alias).sort(),resident);
+  assert.equal(new Set(servers.map(server=>server.pid)).size,resident.length);
   for(const server of servers){
     assert(Number.isSafeInteger(server.pid) && server.pid>0);
     assert.equal(server.parent,backend);
     assert.equal(server.weight,path.join(root,files.find(file=>file.id===server.alias).name));
   }
-  console.log('FTQA verified installed CPU roles and module directories',roles.join(','));
+  console.log('FTQA verified installed CPU roles and module directories',resident.join(','));
 }
 async function run() {
   console.log('FTQA memory MiB',Math.floor(os.totalmem()/2**20));
