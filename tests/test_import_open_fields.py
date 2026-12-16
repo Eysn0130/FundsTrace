@@ -216,3 +216,36 @@ def test_a_late_split_movement_never_contradicts_the_other_amount_or_a_written_f
         view = preview(client, case, (data + f"2026-01-04,{conflict},SYN-A,SYN-B,合成乙,105.22\n").encode())
         assert _decisions(client, case, view) == []
         assert attempts(case)["c7"] == ("undecided", import_queue.SHAPE_VETO)
+
+
+@pytest.mark.parametrize("tail", ["", "   ", "\u3000"])
+def test_complete_blank_optional_column_stays_visible_without_spending_a_model_question(
+        client, make_case, models, tail):
+    seen, rule = models
+    _replies(rule, {"C7": "summary", "C8": "channel"})
+    case = make_case()
+    raw = _ledger("业务附言,办理渠道," + ",".join(f"补充项{i}" for i in range(73)),
+                  [f"{tail},手机银行," + ",".join("合成" for _ in range(73))] * 4)
+    view = preview(client, case, raw)
+    records = _decisions(client, case, view)
+    assert [asked_column(text) for _, text in seen] == ["C8", "C8"]
+    assert [(r["column"], r["field"]) for r in records] == [(8, "channel")]
+    state = staged(client, case, view).raise_for_status().json()
+    assert view["column_questions"] == len(state["questions"]) == 2
+    assert state["pending"] == 0
+    [empty] = [q for q in state["questions"] if q["column"] == 7]
+    assert (empty["reason"], empty["reason_class"]) == (import_queue.SHAPE_UNTOLD, "undecidable")
+    assert attempts(case)["c7"] == ("undecided", import_queue.SHAPE_UNTOLD)
+    assert not db.q_raw("select 1 from flows")
+
+
+@pytest.mark.parametrize("count", [4, 10, 11])
+def test_a_missing_sample_never_proves_an_empty_column(client, make_case, models, count):
+    seen, rule = models
+    _replies(rule, {"C7": "summary"})
+    case = make_case()
+    view = preview(client, case, _ledger("业务附言,备用", [" ,合成"] * (count - 1) + ["货款,合成"]))
+    decisions = _decisions(client, case, view)
+    assert [asked_column(text) for _, text in seen] == ["C7", "C7"]
+    assert [(item["column"], item["field"]) for item in decisions] == [(7, "summary")]
+    assert not db.q_raw("select 1 from flows")

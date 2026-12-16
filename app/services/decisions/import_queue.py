@@ -357,6 +357,13 @@ def plan(case_id, import_id, preview, *, layout=None):
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}
         headings = {column.column: column.heading for column in columns}
+        # Only a complete physical read can prove an optional column empty.
+        # Reuse the bounded scan, including rows beyond the three sent as examples.
+        if (set(fields) <= {"summary", "channel", "trade_no"} and (member, header) in ends
+                and header < last <= header + _SCAN_ROWS and rows <= cells.keys()):
+            written = {cell["column"] for r in rows if r != header for cell in cells[r]
+                       if cell["value"] is not None and str(cell["value"]).strip()}
+            scope["empty_columns"] = headings.keys() - written
         scope.update(decided=set(reserved.get((member, header), {})), fields=fields)
         for n in targets:
             position = prefix + f"c{n}"
@@ -809,6 +816,10 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             continue
         if (known and not set(fields).intersection(import_columns.FIELDS)
                 and not set(fields).intersection(table_import._model_confirm_headings(headings[column], policy))):
+            continue
+        if column in scope.get("empty_columns", ()):
+            # Keep the original location and refusal in the ordinary progress receipt.
+            skipped.append((position, key, SHAPE_UNTOLD))
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
