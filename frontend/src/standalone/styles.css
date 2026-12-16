@@ -245,12 +245,3 @@ html[data-ft-theme="light"] .cases-workspace :is(.modal-heading,.modal-footer,.i
 }
 .cases-workspace .modal :is(.modal-heading, .modal-footer) { background: var(--modal-surface); color: var(--modal-text); }
 
-/* With the assistant docked, the case list sits above the ledger.
-   Reserve space for the heading actions and a non-overlay scrollbar. */
-@media (max-width: 760px) and (max-height: 540px) {
-  .cases-workspace .sidebar { padding-block: 10px; }
-  .cases-workspace .section-heading { padding-bottom: 8px; }
-  .cases-workspace .case-item { padding-block: 8px; margin-bottom: 3px; }
-  .cases-workspace .case-label small { margin-top: 3px; }
-  .cases-workspace .workspace-heading { padding-top: 12px; row-gap: 10px; }
-}
