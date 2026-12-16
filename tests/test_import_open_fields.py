@@ -246,9 +246,6 @@ def test_historical_question_material_is_reproducible_and_separate_from_v3(monke
                                    "summary", "channel"}
     additional = set(import_columns.COLUMN_TARGETS) - table_import.MODEL_COLUMN_FIELDS
     assert additional <= table_import.MAPPING_FIELDS
-    monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {field: {"wrong": 0, "questions": 1,
-                        "material": import_columns.MATERIAL_VERSION} for field in additional})
-    assert not any(import_agreement.opened(field) for field in additional)
 
 
 @pytest.mark.parametrize("heading", ["客户账号", "对方余额", "可用余额", "账面余额(-分)", "账面余额(分]",

@@ -4,12 +4,14 @@ The import queue stages model column choices beside a ready preview
 (`decisions/import_queue.py`, table `import_column_decisions`). A choice enters
 the session only through a repreview of that same preview revision:
 
-- a choice proved against the whole column (`admission` "auto") enters as
+- a choice proved against the whole column by a kind named in
+  `import_proofs.WHOLE_COLUMN_KINDS` (`admission` "auto") enters as
   `model_verified`;
-- a measured first-pair agreement on the entire summary column, or a
-  historical choice the three models named independently in an open field
-  (`decisions/import_agreement.py`), enters without the user as `model_agreed`
-  ("智能映射"); the user can withdraw it before the import
+- a measured first-pair agreement on the entire summary column
+  (`decisions/import_agreement.py`) enters without the user as `model_agreed`
+  ("智能映射"); so is a historical three-vote choice already read into the
+  session replayed, while a staged one is only a suggestion now; the user can
+  withdraw either before the import
   (`rejected_by_user`), and the same column under the same heading row is
   then only suggested again;
 - an unproved choice enters only when the user confirms it in its mapping cell
@@ -256,12 +258,14 @@ def _entry(choice, staged, rejected):
         basis = CONFIRMED
     else:
         # Rechecked now: the field's switch and the user's withdrawals may have changed since staging.
+        from .decisions import import_proofs
+
         now = import_agreement.current(staged)
         kind = now["proof"]["kind"]
-        if (now["admission"] != "auto" or kind in ("none", "balance_sign_agreement", "balance_group_chain")
-                or choice.receipt_id in rejected):
+        if (now["admission"] != "auto" or choice.receipt_id in rejected
+                or kind not in (import_agreement.SUMMARY_KIND, *import_proofs.WHOLE_COLUMN_KINDS)):
             raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
-        basis = AGREED if kind in (import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND) else VERIFIED
+        basis = AGREED if kind == import_agreement.SUMMARY_KIND else VERIFIED
     return {"member_path": scope["member_path"], "header_row": scope["header_row"],
             "field": staged["field"], "column": staged["column"], "heading_sha256": staged["heading_sha256"],
             "basis": basis, "model_suggested": basis == CONFIRMED and not remembered,
