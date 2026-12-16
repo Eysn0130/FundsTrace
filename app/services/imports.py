@@ -1429,7 +1429,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
 
 
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None):
+                     preview_changes=None, check_repeat_v2=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -1443,7 +1443,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
                 preview_changes.enter_context(store.preview_holds(plan, stats, import_posting_overlap.HOLD))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
-                                                     excluded=excluded_sources)
+                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
@@ -3380,20 +3380,21 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
 
 
 def _refuse_same_ledger_repeats(request, plan, import_id):
-    """409 when a ready prepared before the same-ledger repeat reading (I7) now has rows it writes as repeats.
+    """Require a new preview when binding changes a same-ledger balance decision.
 
-    The reading decides while binding. A former preview may also have
-    folded equal balances that the own ledger now keeps apart. A ready
-    prepared under it records the repeats its preview showed
-    (``same_ledger_repeat.SESSION_KEY``); a confirmation that now reads other
-    repeats, or none, or some where the preview showed none, is refused the
-    same way (review of 01cc5d6f, M2).
+    A v2 preview saved its I7 pairs but not the D3 opening reprints.
+    Recheck those edge decisions under its clock in held_rows. Older
+    readings could fold an equal balance without a strict time order.
     """
-    if _session_reading(request, same_ledger_repeat.RECEIPT_KEY) != same_ledger_repeat.VERSION:
-        if plan and (plan.get(same_ledger_repeat.PLAN_KEY) or plan.get(same_ledger_repeat.DEFERRED)):
-            _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
+    if plan is None:
         return
-    if (plan is not None and same_ledger_repeat.SESSION_KEY in request
+    version = _session_reading(request, same_ledger_repeat.RECEIPT_KEY)
+    if version != same_ledger_repeat.VERSION:
+        unknown = version != 2 or same_ledger_repeat.SESSION_KEY not in request
+        if plan.get(same_ledger_repeat.EDGE_CHANGED) or (
+                unknown and (plan.get(same_ledger_repeat.PLAN_KEY) or plan.get(same_ledger_repeat.DEFERRED))):
+            _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
+    if (same_ledger_repeat.SESSION_KEY in request
             and request[same_ledger_repeat.SESSION_KEY] != same_ledger_repeat.shown(plan)):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
@@ -3585,8 +3586,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             phase("核对历史流水")
             feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
             from .import_posting_overlap import HOLD
-            table_digests = _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
-                                             commit=True, excluded_sources=replaced_sources)
+            table_digests = _bind_table_plan(
+                session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
+                commit=True, excluded_sources=replaced_sources,
+                check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -4617,6 +4620,8 @@ def withdraw_source(case_id, source_id, expected_batch_id):
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
+        from . import upgrade_reread
+        upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
         return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
                 **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
@@ -4627,6 +4632,8 @@ def withdraw_batch(case_id, batch_id):
     # the withdrawal reads every committed session as the import left it.
     _report_committed()
     with _withdrawal(case_id) as cid:
+        from . import upgrade_reread
+        upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}

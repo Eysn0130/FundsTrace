@@ -1,6 +1,6 @@
 """Rows of one own ledger repeated at one moment, proved by the balance to be one posting (I7).
 
-Reading ``same-ledger-repeat-v2`` (coordinator ruling of 2026-12-10, "I7
+Reading ``same-ledger-repeat-v3`` (coordinator ruling of 2026-12-10, "I7
 提前"). Within one member of an upload (one file; a ZIP or directory member is
 a file), one own account and currency, the rows of one booking moment are a
 *time group*. Rows of a group that are equal in every mapped fact (time,
@@ -49,7 +49,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import product
 import json
 
-VERSION = 2
+VERSION = 3
 POLICY = f"same-ledger-repeat-v{VERSION}"
 # The name a committed source records the reading under (importer.SOURCE_READINGS),
 # only when the reading left out at least one row of it.
@@ -61,6 +61,7 @@ LABEL = "同账本同刻重复行读法"
 # Plan entry: {position of a row left out: [position of the kept row, proof]}.
 PLAN_KEY = "_same_ledger_repeats"
 DEFERRED = "_same_ledger_balance_deferred"
+EDGE_CHANGED = "_same_ledger_edge_changed"
 # Session entry: the ``[left-out position, kept position]`` pairs a preview
 # showed; a confirmation that reads others is refused (``REPREVIEW``).
 SESSION_KEY = "_same_ledger_repeat_rows"
@@ -114,7 +115,7 @@ def moment(row):
     return ("utc" if utc is not None else "wall", value.replace(tzinfo=None)), utc is None and value.time() == dt.time.min
 
 
-def latest(stamp, details):
+def latest(stamp, details, *, compact=True):
     """Last instant the original can mean, on the same clock as moment().
 
     A stored zero second can be either :00 or an entire minute. Missing or
@@ -124,8 +125,9 @@ def latest(stamp, details):
         return stamp
     if not stamp.second:
         from . import time_precision
-        if not time_precision.writes_seconds({"time_evidence": details.get("source_time_evidence"),
-                                             "time_evidence_limited": details.get("source_time_evidence_limited")}):
+        locator = {"time_evidence": details.get("source_time_evidence"),
+                   "time_evidence_limited": details.get("source_time_evidence_limited")}
+        if not time_precision.writes_seconds(locator, stamp=stamp if compact else None):
             return stamp.replace(second=59, microsecond=999_999)
     return stamp.replace(microsecond=999_999)
 

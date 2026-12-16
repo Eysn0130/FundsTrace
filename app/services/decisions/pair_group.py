@@ -15,7 +15,7 @@ from .. import trace_review
 from . import card_queue, evidence_pair, pending_clock, registry
 from .evidence import Unavailable
 
-POLICY = "mirror-group-correspondence-v3"
+POLICY = "mirror-group-correspondence-v4"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
 
@@ -82,7 +82,7 @@ def _posting(row, paying, original):
             or ledger.get("reported_status") not in {"source_reported_success", "unknown"}
             or ledger.get("direction") != ("out" if paying else "in")
             or ledger.get("source_currency") != row["currency"]
-            or not time_precision.writes_seconds(locator)
+            or not time_precision.writes_seconds(locator, stamp=row["trade_time"])
             or saved.get("self_account") != row["self_account"] or row["self_account"] != row[own]
             or any(not row[key] or counterparty.is_placeholder(row[key]) or account_keys.partial_number(row[key])
                    or saved.get(key) != row[key] or row[key] != row["raw_" + key] for key in (own, other))

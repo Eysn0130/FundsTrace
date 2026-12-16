@@ -3,7 +3,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
 from contextlib import nullcontext
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import json
 import re
@@ -1116,7 +1116,7 @@ def _repeat_cells(original):
     return original[0], cells
 
 
-def _isolated_edge_positions(plan, by_position, incoming):
+def _isolated_edge_positions(plan, by_position, incoming, *, latest=None):
     """Positions where the candidate pair alone occupies its source clock interval.
 
     A third posting could restore the same balance between the two debits,
@@ -1127,6 +1127,7 @@ def _isolated_edge_positions(plan, by_position, incoming):
     # A wall clock and a UTC instant have no proved order. Group by
     # member, account and currency before asking whether clocks are comparable.
     domains = defaultdict(set)
+    latest = latest or same_ledger_repeat.latest
 
     def path(row, *, candidate=False):
         record = plan["records"][row["_source_row"] - 1]
@@ -1142,7 +1143,7 @@ def _isolated_edge_positions(plan, by_position, incoming):
         if when[1]:
             return (day,)
         minute = (day, stamp.hour, stamp.minute)
-        end = same_ledger_repeat.latest(stamp, record.get("details") or {})
+        end = latest(stamp, record.get("details") or {})
         if end.second != stamp.second:
             return day, minute
         second = (minute, stamp.second)
@@ -2260,7 +2261,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
-def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
+def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2280,6 +2281,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     plan.pop(FRESH_HOLD,None)
     _forget_same_ledger_repeats(plan)
     plan.pop(same_ledger_repeat.DEFERRED, None)
+    plan.pop(same_ledger_repeat.EDGE_CHANGED, None)
     if not rows or not session or session["suffix"] not in SUFFIXES:
         if commit and session and session["suffix"] in SUFFIXES:
             # No comparable row to read: the commit read every member it has
@@ -2583,14 +2585,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         return table.archive_workbook_path(member) or member
 
     terminal_repeats = set()
-    isolated = None
+    isolated = former_isolated = None
 
     def reprint(first, second):
         """The one call of the balance proof (D3): row ``second`` a reprint of row ``first``."""
-        nonlocal isolated
+        nonlocal isolated, former_isolated
         if isolated is None:
             isolated = _isolated_edge_positions(plan, by_position, incoming)
         proved = _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second), actual, isolated)
+        if check_repeat_v2 and proved is not False and by_position[first].get("self_account"):
+            # v3 only narrows a clock. An opening fold or closing hold is
+            # new exactly when v2 allowed a third row inside the pair's
+            # interval, including the witness itself or a distant competitor.
+            if former_isolated is None:
+                former_isolated = _isolated_edge_positions(
+                    plan, by_position, incoming, latest=partial(same_ledger_repeat.latest, compact=False))
+            if first not in former_isolated or second not in former_isolated:
+                plan[same_ledger_repeat.EDGE_CHANGED] = True
         if proved is None:
             terminal_repeats.add(max(first, second))
         if not proved and by_position[first].get("balance") not in (None, "") and by_position[first].get("self_account"):

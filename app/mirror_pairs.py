@@ -74,7 +74,7 @@ import unicodedata
 from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v28"
+POLICY = "ledger-mirror-pairs-v29"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -334,8 +334,8 @@ def _precision(case_id, rows):
     midnight = [row["id"] for row in timed
                 if row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
                 and row["trade_time"].microsecond == 0 and opposite_near(row)]
-    whole = [row["id"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
-             and (row["trade_time"].hour or row["trade_time"].minute or row.get("trade_time_utc") is not None)]
+    whole = {row["id"]: row["trade_time"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
+             and (row["trade_time"].hour or row["trade_time"].minute or row.get("trade_time_utc") is not None)}
     evidence = time_precision.evidence(case_id, {*midnight, *whole})
     dated = _Dated()
     for row in timed:
@@ -343,7 +343,8 @@ def _precision(case_id, rows):
             kind, _ = time_precision.of(row["trade_time"], evidence.get(row["id"]) or {})
             if kind in {"date", "date_or_midnight"}:
                 dated.add(row["id"])
-    dated.minute = frozenset(flow_id for flow_id in whole if not time_precision.writes_seconds(evidence.get(flow_id) or {}))
+    dated.minute = frozenset(flow_id for flow_id, stamp in whole.items()
+                             if not time_precision.writes_seconds(evidence.get(flow_id) or {}, stamp=stamp))
     return dated
 
 
@@ -1898,7 +1899,7 @@ def _card_basis(rows, cards, unresolved, occurrences):
             continue
         return False
     if (all(e["reported_status"] == "source_reported_success" for e in entries.values())
-            and all(time_precision.writes_seconds(r) for r in rows)
+            and all(time_precision.writes_seconds(r, stamp=r["posting"]["row"]["trade_time"]) for r in rows)
             and datetime.fromisoformat(a["trade_time"]).time() != time.min):
         return "同表同刻同额、双方卡号互指"
     vouchers = [_voucher_cells(r) for r in rows]
@@ -2765,7 +2766,7 @@ def _unresolved_movements(case_id):
                 low = datetime.fromisoformat(clock).replace(tzinfo=None)
                 if not utc and low.time() == time.min:
                     high = datetime.combine(low.date(), time.max)
-                elif not low.second and not low.microsecond and not time_precision.writes_seconds(record):
+                elif not low.second and not low.microsecond and not time_precision.writes_seconds(record, stamp=low):
                     high = _clamped(low, _MINUTE)
                 else:
                     high = low if low.microsecond else _clamped(low, _SECOND)
@@ -3726,7 +3727,7 @@ class _Classes:
                     if low is not None and not low.microsecond:
                         if not utc and low.time() == time.min:
                             high = datetime.combine(low.date(), time.max)
-                        elif not low.second and not time_precision.writes_seconds(row):
+                        elif not low.second and not time_precision.writes_seconds(row, stamp=low):
                             high = low.replace(second=59, microsecond=999999)
                         else:
                             high = low.replace(microsecond=999999)

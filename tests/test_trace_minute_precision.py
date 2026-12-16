@@ -40,3 +40,43 @@ def test_minute_only_boundary_does_not_assign_an_outflow_to_the_earlier_inflow(c
     decision = trace(client, cid, rows_by(client, cid)[B, A, "100.00"])
     assert decision["decision"]["rule"] == "order_unknown"
     assert decision["picked_ids"] == []
+
+
+@pytest.mark.parametrize("stamp", ["20260302100000", "20260302 100000"])
+def test_compact_zero_seconds_is_an_instant_in_both_directions(client, make_case, stamp):
+    cid = make_case("SYN compact second before a later debit")
+    imported(client, cid, statement(A, (stamp, B, "进", "100.00")), "SYN-in.csv")
+    imported(client, cid, statement(A, ("2026-03-02 10:00:20", C, "出", "100.00")), "SYN-out.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    incoming, outgoing = ids[B, A, "100.00"], ids[A, C, "100.00"]
+    for direction, anchor, peer in (("target", incoming, outgoing), ("source", outgoing, incoming)):
+        result = trace(client, cid, anchor, direction)
+        assert result["picked_ids"] == [peer] and result["decision"]["status"] == "proven"
+
+
+def test_old_minute_window_rechecks_after_reopen(client, make_case, monkeypatch):
+    from app import time_precision
+    from app.services import tracing
+    from test_proven_destinations import graph
+    from test_trace_route import _reopen
+
+    original = time_precision.writes_seconds
+    with monkeypatch.context() as old:
+        old.setattr(tracing, "TRACE_POLICY", "trace-window-v9")
+        old.setattr(time_precision, "writes_seconds", lambda locator, **kw: original(locator))
+        cid = make_case("SYN refresh historical minute window")
+        imported(client, cid, statement(A, ("20260302100000", B, "进", "100.00")), "SYN-in.csv")
+        imported(client, cid, statement(A, ("2026-03-02 10:00:20", C, "出", "100.00")), "SYN-out.csv")
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+        ids = rows_by(client, cid)
+        incoming, outgoing = ids[B, A, "100.00"], ids[A, C, "100.00"]
+        assert trace(client, cid, incoming)["decision"]["rule"] == "order_unknown"
+        assert graph(client, cid)["tracked_ids"] == [int(incoming)]
+    _reopen()
+    assert tracing.needs_refresh(cid)
+    tracing.refresh_all()
+    view = graph(client, cid)
+    assert not view["trace_stale"] and not view["trace_pending"]
+    assert set(view["tracked_ids"]) == {int(incoming), int(outgoing)}
+    assert not tracing.needs_refresh(cid)

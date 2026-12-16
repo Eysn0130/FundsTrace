@@ -95,13 +95,15 @@ from .cases import ServiceError
 #      facts and record the newly read fields separately on their source.
 #  20  posting-identity-v9: compare alternative summary readings and
 #      recover a retained transaction code omitted by earlier versions.
-REREAD_GENERATION = 20
+#  21  same-ledger-repeat-v3: compact transaction clocks matching the
+#      stored instant can prove seconds in a ledger balance check.
+REREAD_GENERATION = 21
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {20: "bb80060577e0e16ebf3f3a561b43f270"}
+READINGS_PINNED = {21: "f875fa4deb852e0493330912557021d5"}
 
 
 def readings_digest():
@@ -272,9 +274,70 @@ def _case_tables():
     return [row["table_name"] for row in rows if row["table_name"] not in _KEPT]
 
 
+_PENDING_COPY = "_replayed_earlier_reading"
+
+
+def _needs_reading(request, source):
+    from . import imports
+    return (request.get(_PENDING_COPY) or request.get(imports.GENERATION_KEY, 0) < REREAD_GENERATION
+            or read_otherwise(_recorded_readings(source["source_readings"]), source["source_parser"]))
+
+
+def _supporting_copies(case_id, prior, copies):
+    """Which registrations of these same bytes support a posting of a prior registration?"""
+    return {row["source_id"] for row in db.q_raw("""
+        select distinct source_id from flow_sources
+        where case_id=? and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate')
+          and flow_id in (select flow_id from flow_sources where case_id=?
+              and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate'))""",
+        [case_id, sorted(copies), case_id, sorted(prior)])}
+
+
+def preserve_pending_copies(case_id, batch_id):
+    """Inside a user's withdrawal, retain a pending reading with the remaining registrations.
+
+    A copy may have inherited the withdrawn source's posting split, even when
+    it was itself read by the current program. A missing or manually mapped
+    registration can have kept a previous re-read from correcting that split.
+    """
+    from . import imports
+    copies = db.q_raw("""select old.source_id, old.parser_version source_parser, old.readings_json source_readings,
+            previous.request_json, kept.import_id, kept.request_json kept_request
+        from import_source_operations dropping
+        join import_sources old on old.case_id=dropping.case_id and old.source_id=dropping.source_id
+        join import_sessions previous on previous.case_id=old.case_id and previous.import_id=old.source_id
+        join import_sessions kept on kept.case_id=old.case_id and kept.sha256=old.sha256 and kept.size_bytes=old.size_bytes
+        join import_source_operations staying on staying.case_id=kept.case_id and staying.source_id=kept.import_id
+        where dropping.case_id=? and dropping.batch_id=? and dropping.active and staying.active
+          and staying.batch_id<>dropping.batch_id and kept.stage='done' and kept.source_state='retained'""",
+        [case_id, batch_id])
+    if not copies:
+        return
+    state = _row(case_id) or {}
+    waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]")}
+    pending = [copy for copy in copies if copy["source_id"] in waiting
+               or _needs_reading(json.loads(copy["request_json"] or "{}"), copy)]
+    if not pending:
+        return
+    shared = _supporting_copies(case_id, {copy["source_id"] for copy in pending}, {copy["import_id"] for copy in pending})
+    for copy in pending:
+        if copy["import_id"] not in shared:
+            continue
+        # Only scheduling metadata changes. The saved generation, source
+        # readings, original cells and completed receipts stay as they were.
+        kept = json.loads(copy["kept_request"] or "{}")
+        db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+             [imports._json({**kept, _PENDING_COPY: True}), case_id, copy["import_id"]])
+        if state.get("generation") == REREAD_GENERATION and state["state"] in ("current", "none", "waiting", "pending"):
+            # A user's withdrawal invalidates the previous snapshot. Take a
+            # fresh one on the next pass, never append across that withdrawal.
+            _set(case_id, generation=0, restore_due=False)
+
+
 def _eligible(case_id):
     """Retained originals of this case read otherwise now: their import used an older
-    generation, or the readings their source records differ from this program's."""
+    generation, the readings their source records differ from this program's,
+    or a concurrent registration of the same original needs that re-read."""
     return _candidates(case_id)[0]
 
 
@@ -289,16 +352,32 @@ def _candidates(case_id):
         join import_sources src on src.case_id=s.case_id and src.source_id=s.import_id and src.origin='upload'
         join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
         where s.case_id=? and s.stage='done' order by s.created_at,s.import_id""", [case_id])
-    sources, missing = [], []
+    retained, due, current = [], {}, {}
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
-        older = request.get(imports.GENERATION_KEY, 0) < REREAD_GENERATION
-        recorded = read_otherwise(_recorded_readings(row["source_readings"]), row["source_parser"])
-        if ("mode" not in request or not (older or recorded) or imports._table_profile(row) in imports._PDF_PROFILES
-                or row["source_state"] != "retained"):
+        if ("mode" not in request or row["source_state"] != "retained"
+                or imports._table_profile(row) in imports._PDF_PROFILES):
             continue
-        (sources if imports._source_available(row) else missing).append(row)
+        original = row["sha256"], row["size_bytes"]
+        group = due if _needs_reading(request, row) else current
+        group.setdefault(original, set()).add(row["import_id"])
+        retained.append((original, row))
+    # A current upload of the very same bytes can still be replaying the
+    # former flow IDs. Rebind those copies together, keeping each registration's
+    # independent fresh-upload, mapping and review checks in _prepare.
+    # Sharing the original alone is insufficient: a different manual
+    # mapping may have left every row unresolved, with no posting to replay.
+    for original in due.keys() & current.keys():
+        due[original].update(_supporting_copies(case_id, due[original], current[original]))
+    sources, missing = [], []
+    for original, row in retained:
+        if row["import_id"] in due.get(original, ()):
+            (sources if imports._source_available(row) else missing).append(row)
     return sources, missing
+
+
+def _candidate_ids(candidates):
+    return tuple({source["import_id"] for source in group} for group in candidates)
 
 
 def _busy(case_id, own=()):
@@ -358,9 +437,10 @@ def _hold(case_id, replacing):
     """
     olds, news = list(replacing), list(replacing.values())
     db.x("""create temp table reread_sources as
-        select unnest(?::varchar[]) old_source, unnest(?::varchar[]) new_source, true replaced""", [olds, news])
+        select ?::integer case_id, unnest(?::varchar[]) old_source, unnest(?::varchar[]) new_source, true replaced""",
+         [case_id, olds, news])
     db.x("""insert into reread_sources
-        select distinct o.source_id, o.source_id, false from import_sources o
+        select distinct o.case_id, o.source_id, o.source_id, false from import_sources o
         join import_source_operations op on op.case_id=o.case_id and op.source_id=o.source_id and op.active
         join import_sources s on s.case_id=o.case_id and s.sha256=o.sha256 and s.size_bytes=o.size_bytes
         where o.case_id=? and s.source_id in (select unnest(?::varchar[]))
@@ -613,6 +693,15 @@ def _diff():
                cast(cast(b.amount as decimal(38,2)) as varchar) amount
         from reread_bflows b join changed on b.flow_id=changed.bid where b.counted""")
     db.x("drop table reread_edges")
+    if pairs:
+        # A different original can still support a payment after the
+        # re-read copies move off it. Its identity edge keeps that counted
+        # payment on both sides of the same connected component.
+        prior = {pair["bid"]: pair for pair in pairs}
+        kept = db.q_raw("""select id from source_effective_flows
+            where case_id=(select case_id from reread_sources limit 1)
+              and id in (select unnest(?::bigint[]))""", [list(prior)])
+        pairs.extend({**prior[row["id"]], "aid": row["id"]} for row in kept)
     parent = {}
 
     def find(node):
@@ -983,12 +1072,15 @@ def _prepare(case_id, old, replacing, budget):
     ``_PARSED_RECORDS``) and the original rows its preview left for review.
     """
     from . import imports
+    from .. import source_column_use
     from ..api.models import CommitRequest
     # As for an import redone after an update (F45): the original is previewed as
     # a fresh upload of it would be, and committed only when that upload would
     # commit on its own and maps it as its import did.
     frozen = json.loads(old["request_json"] or "{}")
-    if not imports._fresh_upload_reproduces(old, frozen):
+    # Choosing a physical column may leave the public mapping unchanged.
+    # A plain upload cannot reproduce the user's per-region choices.
+    if frozen.get(source_column_use.CHOICES) or not imports._fresh_upload_reproduces(old, frozen):
         raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
     surface = old["surface"]
     # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
@@ -1184,6 +1276,11 @@ def reread_case(case_id):
             _set(case_id, state="deferred")
             return "deferred"
         sources, missing = _candidates(case_id)
+        selected = _candidate_ids((sources, missing))
+        # A missing copy would pin its former flows. Keep this group due
+        # so the existing restoration path rebinds it when the copy returns.
+        unavailable = {(source["sha256"], source["size_bytes"]) for source in missing}
+        sources = [source for source in sources if (source["sha256"], source["size_bytes"]) not in unavailable]
         previous = row
         # Added to the revision of this generation (its snapshot stays the one revert point).
         appending = restoring and previous.get("state") == "current" and bool(previous.get("snapshot_dir"))
@@ -1226,11 +1323,11 @@ def reread_case(case_id):
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
-            still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
-                and source_id in (select unnest(?::varchar[]))""", [case_id, old_ids])[0]["n"]
             now = _row(case_id) or {}
-            # A revert finished meanwhile wins: a reverted case is not read again (review M-4).
-            if (_busy(case_id, new_ids) or still != len(old_ids)
+            # A copy can finish importing between preview and write, even
+            # when every selected registration is still active.
+            # A revert finished meanwhile wins (review M-4).
+            if (_busy(case_id, new_ids) or _candidate_ids(_candidates(case_id)) != selected
                     or restoring and (now.get("state") != previous.get("state")
                                       or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
                 raise _Moved()
@@ -1396,6 +1493,7 @@ def _mark_read(case_id, originals, labels):
         current = db.q_raw("select request_json from import_sessions where import_id=?", [old["import_id"]])
         request = json.loads(current[0]["request_json"] or "{}") if current else None
         if request is not None and "mode" in request:
+            request.pop(_PENDING_COPY, None)
             db.x("update import_sessions set request_json=? where import_id=?",
                  [imports._json({**request, imports.GENERATION_KEY: REREAD_GENERATION}), old["import_id"]])
 

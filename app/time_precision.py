@@ -8,7 +8,7 @@ from datetime import time
 import json
 import re
 
-from . import db, table_import, transaction_time
+from . import db, table_import, table_time_formats, transaction_time
 
 CHUNK = 4096
 
@@ -109,13 +109,33 @@ def evidence(case_id, ids):
     return found
 
 
-def writes_seconds(locator):
-    """Whether the retained time cell writes seconds (a value that is no text, or a text with them)."""
+def writes_seconds(locator, *, stamp=None):
+    """Does the retained transaction clock explicitly carry seconds?
+
+    A compact digit string can also be a date, reference or account. Only
+    recognize it in the selected original time role, matching the entire
+    recorded wall clock. Without a stamp preserve the earlier reading.
+    """
     if locator.get("time_evidence_limited"):
         return False
-    values = json.loads(locator.get("time_evidence") or "{}").get("values", ())
-    entries = [entry for entry in values if entry["role"] in {"transaction", "unspecified"}]
-    return bool(entries) and any(not isinstance(entry.get("raw"), str) or _SECONDS.search(entry["raw"]) for entry in entries)
+    raw = locator.get("time_evidence") or "{}"
+    evidence = json.loads(raw)
+    entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
+    if any(not isinstance(entry.get("raw"), str) or _SECONDS.search(entry["raw"]) for entry in entries):
+        return True
+    if stamp is None or len(entries) != 1:
+        return False
+    [entry] = entries
+    text = entry["raw"]
+    if (len(text) not in (14, 15) or entry["role"] != evidence.get("ordinary_time_role")
+            or entry.get("basis") != "source_wall_clock" or not table_time_formats.validate_source_time_evidence(raw)):
+        return False
+    wall = transaction_time.parsed(stamp)
+    if wall.tzinfo is not None or wall.microsecond or wall.time() == time.min:
+        return False
+    day = f"{wall.year:04d}{wall.month:02d}{wall.day:02d}"
+    clock = f"{wall.hour:02d}{wall.minute:02d}{wall.second:02d}"
+    return text in (day + clock, day + " " + clock)
 
 
 def whole_minutes(case_id, stamps):
@@ -127,4 +147,4 @@ def whole_minutes(case_id, stamps):
     if not candidates:
         return set()
     found = evidence(case_id, candidates)
-    return {key for key in candidates if not writes_seconds(found.get(int(key)) or {})}
+    return {key for key in candidates if not writes_seconds(found.get(int(key)) or {}, stamp=stamps[key])}

@@ -1277,3 +1277,15 @@ def test_revert_does_not_add_another_canvases_copy_of_a_folded_flow(client, make
     client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
     cold_reopen(db)
     assert {c: contents(c) for c in expected} == expected
+
+
+@pytest.mark.parametrize("stamp", ["20260304100000", "20260304 100000"])
+def test_compact_zero_seconds_put_the_next_balance_strictly_later(client, make_case, stamp):
+    cid = make_case("Synthetic I7 compact clock")
+    payment = _row("10:00:00", "贷", "100.00", "1100.00")
+    payment[0] = stamp
+    end = _row("10:00:30", "借", "50.00", "1050.00", "SYN-Z")
+    view, receipt = _upload(client, cid, "SYN-I7.csv", _file(OPENING, payment, payment, end))
+    assert (receipt["ok"], receipt["rows_dup"]) == (3, 1)
+    assert _paid(client, cid) == (3, "1150.00", [])
+    assert _records(cid, view["import_id"])[4]["disposition"] == "duplicate"

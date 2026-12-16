@@ -309,3 +309,92 @@ def test_the_legacy_feedback_package_reads_the_time_spellings(client):
     assert view["feedback"]["reason_counts"]["invalid_time"] == 1
     assert complete(client, cid, view)["stage"] == "done"
     assert sorted(flow["trade_time"] for flow in _flows(client, cid).values()) == sorted(wall for _, wall in LEGACY_TIMES)
+
+
+@pytest.mark.parametrize("stamp,wall,resolution", [
+    ("2037-02-01 11:12:13", "2037-02-01 11:12:13", "second"),
+    ("20370201111213", "2037-02-01 11:12:13", "second"),
+    ("20370201 111213", "2037-02-01 11:12:13", "second"),
+    ("2037-02-01 11:12:00", "2037-02-01 11:12:00", "second"),
+    ("20370201111200", "2037-02-01 11:12:00", "second"),
+    ("2037-02-01 11:12", "2037-02-01 11:12:00", "minute"),
+    ("20370201000000", "2037-02-01 00:00:00", "day"),
+    ("20370201", "2037-02-01 00:00:00", "day"),
+])
+def test_reciprocal_cards_use_the_seconds_written_on_both_originals(client, stamp, wall, resolution):
+    from test_folder_evidence import table
+    from test_mirror_second_review import flows, state
+
+    # Unique reciprocal cards, same serial, both successful, no independent voucher.
+    # A minute, an unqualified midnight or a date cannot prove a shared second.
+    cid = _case(client, "Synthetic reciprocal clocks")
+    raw = table("transaction", [
+        transaction(交易账号=own, 交易卡号=card, 交易对手账卡号=other, 收付标志=side, 交易时间=stamp,
+                    交易金额="18.73", 交易余额=balance, 交易流水号="SYN-REF-729", 交易是否成功="成功", 备注="20370201111213")
+        for own, card, other, side, balance in [
+            ("000007101", "000009111", "000009112", "出", "60.01"),
+            ("000007102", "000009112", "000009111", "入", "35.80")]])
+    view = _preview(client, cid, raw)
+    base = f"/api/v1/cases/{cid}"
+    source = view["import_id"]
+    ready = view.get("ready_evidence") or view["layout_review"]
+    clock = client.post(f"{base}/imports/{source}/ready-evidence/recorded-clock", json={
+        "revision": ready["revision"], "member_path": "table.csv", "source_row": 2}).raise_for_status().json()
+    assert clock["resolution"] == resolution
+    assert [(w["column"], w["raw"]) for w in clock["witnesses"]] == [(3, stamp)]
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    assert client.get(f"{base}/sources/{source}/file").raise_for_status().content == raw
+    records = _records(client, cid, job)
+    for number in (2, 3):
+        [entry] = json.loads(records[number]["details"]["source_time_evidence"])["values"]
+        assert (entry["role"], entry["column_index"], entry["raw"]) == ("transaction", 3, stamp)
+    assert [row["trade_time"] for row in flows(client, cid)] == [wall, wall]
+    assert state(client, cid) == ((1, "18.73", 0) if resolution == "second" else (2, "37.46", 1))
+
+
+def test_compact_seconds_need_a_valid_untruncated_transaction_clock(client):
+    from test_direction_recheck import csv_bytes
+
+    cid = _case(client, "Synthetic clock scope")
+    raw = csv_bytes(
+        ["交易流水号", "交易时间", *(["记账时间"] * 10), "付款账号", "收款账号", "交易金额", "交易币种"],
+        ["SYN-MIN", "2037-02-01 11:12", "20370201111213", *([""] * 9), "SYN-A", "SYN-B", "1.00", "CNY"],
+        ["SYN-LIMIT", "20370201111213", *(["20370201111213"] * 10), "SYN-A", "SYN-B", "2.00", "CNY"],
+        ["SYN-DAY", "20370230111213", *([""] * 10), "SYN-A", "SYN-B", "3.00", "CNY"],
+        ["SYN-TIME", "20370201 256080", *([""] * 10), "SYN-A", "SYN-B", "4.00", "CNY"])
+    job = _commit(client, cid, _preview(client, cid, raw))
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    records = _records(client, cid, job)
+    assert [r["role"] for r in json.loads(_locator(records[2])["time_evidence"])["values"]] == ["transaction", "posting"]
+    assert _locator(records[3])["time_evidence_limited"] == "true"
+    assert [records[n]["reason_code"] for n in (4, 5)] == ["invalid_time", "invalid_time"]
+    for n in (2, 3, 4, 5):
+        assert not time_precision.writes_seconds(_locator(records[n]))
+
+
+def test_numeric_seconds_must_equal_one_frozen_wall_clock():
+    from app import table_time_formats as formats
+
+    def entry(text, role="transaction"):
+        return {"role": role, "column": "交易时间", "column_index": 2, "raw": text,
+                **formats.source_time_value(text)}
+
+    def records(*cells, role="transaction"):
+        return {"time_evidence": json.dumps({"policy": formats.LEGACY_SOURCE_TIME_POLICY,
+                                             "ordinary_time_role": role, "values": list(cells)})}
+
+    wall = "2032-02-29 10:00:00"
+    valid = entry("20320229100000")
+    assert time_precision.writes_seconds(records(valid), stamp=wall)
+    assert time_precision.writes_seconds(records(entry("20320229 100000")), stamp=wall)
+    assert not time_precision.writes_seconds(records(valid))
+    for evidence in (records(valid, valid), records(valid, role="unspecified"),
+                     records(entry("20320229100000", "posting")), records(entry("203202291000")),
+                     records(entry("20320229100001")), records(entry("20320230100000")),
+                     records({**valid, "wall_clock": "20320229100001"}), records({**valid, "column_index": 0}),
+                     {**records(valid), "time_evidence_limited": True}):
+        assert not time_precision.writes_seconds(evidence, stamp=wall)
+    assert not time_precision.writes_seconds(records(valid), stamp=wall + ".5")
+    assert not time_precision.writes_seconds(records(valid), stamp=wall + "+08:00")
+    assert not time_precision.writes_seconds(records(entry("20320229000000")), stamp="2032-02-29 00:00:00")

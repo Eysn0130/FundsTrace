@@ -774,8 +774,8 @@ def test_rows_the_write_holds_that_the_preview_did_not_leave_the_case_unwritten(
     before = facts(database, cid)
     real = import_posting_overlap.held_rows
 
-    def holds_at_write(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
-        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded)
+    def holds_at_write(case, plan, rows, session, snapshot, *, commit=False, excluded=(), **options):
+        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded, **options)
         if not commit:
             return found
         request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
@@ -1572,8 +1572,8 @@ def test_a_review_while_an_original_was_unreadable_waits_for_the_user_when_it_is
     cid, _, put_back = two_originals(client, database, make_case, "Synthetic case held while one original is away")
     real = import_posting_overlap.held_rows
 
-    def holds(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
-        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded)
+    def holds(case, plan, rows, session, snapshot, *, commit=False, excluded=(), **options):
+        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded, **options)
         return found | {1} if commit and excluded else found
 
     monkeypatch.setattr(import_posting_overlap, "held_rows", holds)

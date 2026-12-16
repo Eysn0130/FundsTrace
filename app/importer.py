@@ -830,7 +830,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
-                   "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2"}),
+                   "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",
+                                                    "same-ledger-repeat-v3"}),
                    # identity_complement.POLICY (I1): same-class own identity columns,
                    # recorded where a header had a column the reading reads otherwise.
                    "identity_complement": frozenset({"identity-column-complement-v1", "identity-column-complement-v2"}),

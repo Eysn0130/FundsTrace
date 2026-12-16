@@ -26,7 +26,7 @@ BATCH_STEP_LIMIT = 10
 # Recheck saved routes and pending steps under the current balance and
 # posting-order proofs, including previously missed balance statements.
 # v9 checks retained clock cells and confirmed amounts before reusing a route.
-TRACE_POLICY = "trace-window-v9"
+TRACE_POLICY = "trace-window-v10"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

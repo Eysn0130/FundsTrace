@@ -394,8 +394,9 @@ def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_sli
         assert not pair_group._posting({**posting, "trade_no": serial}, True, (changed, cells, raw))
 
 
-@pytest.mark.parametrize("prior", ["mirror-group-correspondence-v1", "mirror-group-correspondence-v2"])
-def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v3(client, make_case, local, monkeypatch, prior):
+@pytest.mark.parametrize("prior", ["mirror-group-correspondence-v1", "mirror-group-correspondence-v2",
+                                    "mirror-group-correspondence-v3"])
+def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v4(client, make_case, local, monkeypatch, prior):
     cid, anchor, _, _ = _books(client, make_case, "forced")
     runtime = local()
     with monkeypatch.context() as former:
@@ -403,7 +404,7 @@ def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v3(client, m
         runtime.response = "R4"
         review(client, cid, anchor)
         assert _settled(client, cid, "pair")["reason"] == "proof_failed"
-    assert pair_group.POLICY == "mirror-group-correspondence-v3"
+    assert pair_group.POLICY == "mirror-group-correspondence-v4"
     runtime.response = "R2"
     review(client, cid, anchor)
     assert queue.for_app(client.app).wait_idle(20)
