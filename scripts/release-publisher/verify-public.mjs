@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { get as httpsGet } from 'node:https';
+import { Agent, get as httpsGet } from 'node:https';
 import { BlockList, isIPv4 } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { selectRelease, validateCurrent } from './publish.mjs';
@@ -127,17 +127,59 @@ export async function fetchPublicNative(url, { method, headers, signal, counts }
       const fail = error => { if (!settled) { settled = true; reject(error); } };
       const options = { method, headers, signal, family: 0, autoSelectFamily: true, agent: false,
         rejectUnauthorized: true };
+      let offset = 0;
       if (counts?.uniqueAddresses > 1) {
         // Node closes every non-final TCP attempt after 250 ms by default. Divide half of the
         // remaining budget among them, respecting Node's 10 ms minimum and the original signal.
-        const remaining = attemptMs - (performance.now() - started);
-        counts.addressTimeoutMs = Math.max(10, Math.min(1000, Math.floor(remaining / (2 * (addresses.length - 1)))));
+        const remainingMs = () => attemptMs - (performance.now() - started);
+        counts.addressTimeoutMs = Math.max(10, Math.min(1000, Math.floor(remainingMs() / (2 * (addresses.length - 1)))));
         options.autoSelectFamilyAttemptTimeout = counts.addressTimeoutMs;
+
+        // autoSelectFamily stops at TCP connect. Keep the single GET pending until TLS succeeds.
+        // Only our own handshake timer can advance to unused addresses, at most twice.
+        counts.tlsTimeouts = 0;
+        const agent = new Agent();
+        options.agent = agent;
+        const connect = agent.createConnection.bind(agent);
+        agent.createConnection = (connection, done) => {
+          stage = 'tcp';
+          const socket = connect({ ...connection, signal });
+          const stalled = new Error('Public TLS handshake stalled');
+          let timer;
+          const countAttempts = () => {
+            counts.tcpAttempts = offset + (socket.autoSelectFamilyAttemptedAddresses?.length ?? 1);
+          };
+          socket.on('connectionAttemptTimeout', () => counts.tcpTimeouts++);
+          socket.once('connect', () => {
+            countAttempts();
+            stage = 'tls';
+            if (counts.tcpAttempts >= addresses.length || counts.tlsTimeouts === 2) return;
+            const budget = Math.min(3000, Math.floor(remainingMs() / 4));
+            if (budget <= 0) return;
+            timer = setTimeout(() => socket.destroy(stalled), budget);
+          });
+          const onError = error => {
+            clearTimeout(timer);
+            countAttempts();
+            if (error !== stalled) return done(error);
+            if (signal.aborted) return done(signal.reason);
+            counts.tlsTimeouts++;
+            offset = counts.tcpAttempts;
+            agent.createConnection(connection, done);
+          };
+          socket.once('error', onError);
+          socket.once('secureConnect', () => {
+            clearTimeout(timer);
+            socket.off('error', onError);
+            stage = 'headers';
+            done(null, socket);
+          });
+        };
       }
       if (addresses) options.lookup = (name, lookupOptions, callback) => {
         if (name !== hostname) return callback(new Error('Invalid public DNS hostname'));
-        if (lookupOptions.all) callback(null, addresses);
-        else callback(null, addresses[0].address, addresses[0].family);
+        if (lookupOptions.all) callback(null, addresses.slice(offset));
+        else callback(null, addresses[offset].address, addresses[offset].family);
       };
       const request = getImpl(url, options, response => {
         stage = 'body';
@@ -156,17 +198,7 @@ export async function fetchPublicNative(url, { method, headers, signal, counts }
           resolve(new Response(Buffer.concat(chunks)));
         });
       });
-      request.on('socket', socket => {
-        if (counts?.uniqueAddresses > 1) {
-          // The first attempt can start before the 'socket' event. Read Node's actual count.
-          const countAttempts = () => {
-            if (socket.autoSelectFamilyAttemptedAddresses)
-              counts.tcpAttempts = socket.autoSelectFamilyAttemptedAddresses.length;
-          };
-          socket.on('connectionAttemptTimeout', () => counts.tcpTimeouts++);
-          socket.once('connect', countAttempts);
-          request.once('error', countAttempts);
-        }
+      if (!options.agent) request.on('socket', socket => {
         if (addresses || isIPv4(hostname)) stage = 'tcp';
         socket.once('lookup', error => { if (!error) stage = 'tcp'; });
         socket.once('connect', () => { stage = 'tls'; });

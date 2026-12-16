@@ -1,11 +1,11 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
-import { get as httpsGet } from 'node:https';
-import { PassThrough } from 'node:stream';
+import { Agent, get as httpsGet } from 'node:https';
+import { Duplex, PassThrough } from 'node:stream';
 import { fetchPublicDoH, fetchPublicNative, resolvePublicAddresses, verifyPublic } from './verify-public.mjs';
 
 const githubUrl = 'https://api.github.com/repos/Eysn0130/FundsTrace/releases/latest';
@@ -235,32 +235,55 @@ test('DoH rejects foreign hosts, transport errors and incomplete or invalid DNS 
 });
 
 // No DNS or network calls: the two earlier download attempts fail, and the real DoH code
-// receives synthetic DNS responses and a stand-in for the single native HTTPS request.
-const downloadAnswer = ips => json({ ...dnsDocument('download.analytix.top'),
-  Answer: ips.map(data => ({ name: 'download.analytix.top.', type: 1, data })) });
-function downloadReadback(dns, result = document, target = downloadUrl) {
+// receives synthetic DNS responses and sockets. Node sends the GET and parses the response.
+const downloadAnswer = (ips, hostname = 'download.analytix.top') => json({ ...dnsDocument(hostname),
+  Answer: ips.map(data => ({ name: hostname + '.', type: 1, data })) });
+function downloadReadback(dns, result = document, target = downloadUrl, stalls = 0) {
   const h = harness(url => { if (url === target) throw networkError('ETIMEDOUT'); });
-  const reads = [];
+  const reads = [], connections = [], writes = [];
   const get = (url, options, receive) => {
-    options.lookup(new URL(url).hostname, { all: true }, (error, records) => {
-      assert.ifError(error);
-      reads.push({ url, options, addresses: records.map(record => record.address) });
-    });
-    const request = new EventEmitter();
-    queueMicrotask(() => {
-      const socket = new EventEmitter();
-      socket.autoSelectFamilyAttemptedAddresses = ['SENSITIVE_ADDRESS_A', 'SENSITIVE_ADDRESS_B'];
-      request.emit('socket', socket);
-      if (options.autoSelectFamilyAttemptTimeout) socket.emit('connectionAttemptTimeout');
-      if (result instanceof Error) return request.emit('error', result);
-      socket.emit('connect'); socket.emit('secureConnect');
-      const response = new PassThrough(); response.statusCode = 200;
-      receive(response); response.end(JSON.stringify(result));
-    });
-    return request;
+    reads.push({ url, options });
+    return httpsGet(url, options, receive);
   };
-  return { ...h, reads, run: () => h.verify({ expectedSha512: sha512,
-    dohFetchImpl: (url, options) => fetchPublicDoH(url, options, get, dns) }) };
+  const connect = options => {
+    let addresses;
+    options.lookup(options.host, { all: true }, (error, records) => {
+      assert.ifError(error);
+      addresses = records.map(record => record.address);
+    });
+    const socket = new Duplex({
+      signal: options.signal,
+      read() {},
+      write(chunk, _encoding, next) {
+        writes.push(chunk.toString());
+        const body = Buffer.from(JSON.stringify(result));
+        this.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n`);
+        this.push(body);
+        next();
+      },
+    });
+    if (!connections.length) reads.at(-1).addresses = addresses;
+    const skipFirst = !connections.length && addresses.length > 1;
+    if (addresses.length > 1) socket.autoSelectFamilyAttemptedAddresses = addresses.slice(0, skipFirst ? 2 : 1);
+    connections.push({ addresses, options, socket });
+    queueMicrotask(() => {
+      if (typeof result === 'function') return result(socket, addresses);
+      if (skipFirst) socket.emit('connectionAttemptTimeout');
+      socket.emit('connect');
+      if (connections.length <= stalls) return;
+      if (result instanceof Error) return socket.destroy(result);
+      socket.authorized = true;
+      socket.emit('secureConnect');
+    });
+    return socket;
+  };
+  return { ...h, reads, connections, writes, run: async () => {
+    const stub = mock.method(Agent.prototype, 'createConnection', connect);
+    try {
+      return await h.verify({ expectedSha512: sha512,
+        dohFetchImpl: (url, options) => fetchPublicDoH(url, options, get, dns) });
+    } finally { stub.mock.restore(); }
+  } };
 }
 
 test('download DoH interleaves either address order within the third GET and reports counts only', async () => {
@@ -287,14 +310,122 @@ test('download DoH interleaves either address order within the third GET and rep
     const [{ url, options, addresses }] = h.reads;
     assert.equal(url, downloadUrl); assert.equal(options.method, 'GET');
     assert.equal(options.signal, requests[0].options.signal);
-    assert.equal(options.rejectUnauthorized, true); assert.equal(options.agent, false);
+    assert.equal(options.rejectUnauthorized, true);
+    assert.ok(options.agent instanceof Agent); assert.equal(options.agent.keepAlive, false);
     assert.equal(options.autoSelectFamily, true); assert.equal(options.autoSelectFamilyAttemptTimeout, 1000);
     assert.deepEqual(addresses, [google[0], extra[0], ...many.slice(1)]);
     const diagnostic = h.events.find(item => item.transport === 'https-doh');
     assert.deepEqual(diagnostic, { endpoint: 'download', attempt: 3, transport: 'https-doh', stage: 'body',
       event: 'json-read', googleAddresses: google.length, cloudflareAddresses: extra.length,
-      uniqueAddresses: 9, addressTimeoutMs: 1000, tcpAttempts: 2, tcpTimeouts: 1 });
+      uniqueAddresses: 9, addressTimeoutMs: 1000, tcpAttempts: 2, tcpTimeouts: 1, tlsTimeouts: 0 });
   }
+});
+
+test('site DoH skips the TCP timeout and stalled TLS peer before sending exactly one verified GET', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const dns = async url => {
+    now = 1060;
+    const prefix = url.startsWith('https://dns.google/') ? '8.8.8.' : '1.1.1.';
+    return downloadAnswer(Array.from({ length: 8 }, (_, i) => prefix + (i + 1)), 'analytix.top');
+  };
+  const h = downloadReadback(dns, document, siteUrl, 1);
+  const result = h.run();
+  await new Promise(setImmediate);
+  assert.equal(h.connections.length, 1);
+  assert.equal(h.writes.length, 0);
+  t.mock.timers.tick(3000);
+  assert.equal((await result).version, '0.1.8');
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.connections.length, 2);
+  const [first, second] = h.connections;
+  assert.equal(first.socket.destroyed, true);
+  assert.deepEqual(first.addresses.slice(0, 3), ['8.8.8.1', '1.1.1.1', '8.8.8.2']);
+  assert.deepEqual(second.addresses, first.addresses.slice(2));
+  for (const { options } of h.connections) {
+    assert.equal(options.signal, h.reads[0].options.signal);
+    assert.equal(options.host, 'analytix.top');
+    assert.equal(options.servername, 'analytix.top');
+    assert.equal(options.rejectUnauthorized, true);
+  }
+  assert.equal(h.writes.length, 1);
+  assert.match(h.writes[0], /^GET \/fundstrace\/latest\.yml\?verify=12345 HTTP\/1\.1\r\n/);
+  assert.match(h.writes[0], /\r\nHost: analytix\.top\r\n/i);
+  assert.deepEqual(h.events.find(item => item.transport === 'https-doh'), { endpoint: 'site', attempt: 3,
+    transport: 'https-doh', stage: 'body', event: 'json-read', googleAddresses: 8, cloudflareAddresses: 8,
+    uniqueAddresses: 16, addressTimeoutMs: 964, tcpAttempts: 3, tcpTimeouts: 1, tlsTimeouts: 1 });
+});
+
+test('after a stalled TLS peer a certificate error or bad metadata still ends verification', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const error of [true, false]) {
+    const wrong = structuredClone(document);
+    wrong.sha512 = wrong.files[0].sha512 = Buffer.alloc(64, 8).toString('base64');
+    const h = downloadReadback(async () => downloadAnswer(['8.8.8.8', '8.8.4.4', '1.1.1.1', '1.0.0.1']),
+      error ? networkError('ERR_TLS_CERT_ALTNAME_INVALID') : wrong, downloadUrl, 1);
+    const result = h.run();
+    await new Promise(setImmediate);
+    t.mock.timers.tick(3000);
+    await assert.rejects(result, error ? { cause: { code: 'ERR_TLS_CERT_ALTNAME_INVALID' } } : /SHA-512/);
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.connections.length, 2);
+    assert.equal(h.writes.length, error ? 0 : 1);
+    assert.equal(h.events.at(-1).tlsTimeouts, 1);
+    assert.equal(JSON.stringify(h.events).includes('SENSITIVE'), false);
+  }
+});
+
+function controlAttemptDeadlines(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController();
+    if (ms === 30000) deadlines.push(controller);
+    return controller.signal;
+  });
+  return deadlines;
+}
+
+test('all nine TCP candidates stall and the original deadline ends DoH without sending a GET', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  const h = downloadReadback(async url => downloadAnswer(url.startsWith('https://dns.google/')
+    ? Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1)) : ['1.1.1.1'], 'analytix.top'), (socket, addresses) => {
+    socket.autoSelectFamilyAttemptedAddresses = addresses;
+    for (let i = 1; i < addresses.length; i++) socket.emit('connectionAttemptTimeout');
+  }, siteUrl);
+  const result = h.run();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(29000);
+  deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
+  await assert.rejects(result, { code: 'ABORT_ERR' });
+  assert.equal(h.connections.length, 1);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.events.at(-1), { endpoint: 'site', attempt: 3, transport: 'https-doh', stage: 'tcp',
+    code: 'DEADLINE', googleAddresses: 8, cloudflareAddresses: 1, uniqueAddresses: 9,
+    addressTimeoutMs: 1000, tcpAttempts: 9, tcpTimeouts: 8, tlsTimeouts: 0 });
+});
+
+test('stalled TLS peers allow at most two switches and the original deadline aborts the last socket', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  const h = downloadReadback(async () => downloadAnswer(['8.8.8.8', '8.8.4.4', '1.1.1.1', '1.0.0.1', '1.1.1.2']),
+    document, downloadUrl, 3);
+  const result = h.run();
+  for (let i = 0; i < 3; i++) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(3000);
+  }
+  await new Promise(setImmediate);
+  assert.equal(h.connections.length, 3);
+  assert.equal(deadlines.length, 5);
+  deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
+  await assert.rejects(result, { code: 'ABORT_ERR' });
+  assert.ok(h.connections.every(({ socket }) => socket.destroyed));
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.events.at(-1).stage, 'tls');
+  assert.equal(h.events.at(-1).code, 'DEADLINE');
+  assert.equal(h.events.at(-1).tlsTimeouts, 2);
 });
 
 test('the website also uses both address sources without switching the HTTPS request hostname', async () => {
@@ -668,3 +799,51 @@ test('the default retry timer is cancelled promptly when another endpoint termin
   assert.equal(fallbacks, 0);
   assert.ok(performance.now() - started < 1000, 'the original two-second wait must not survive cancellation');
 });
+
+test('one DoH GET discards a stalled local TLS connection and stops on the next TLS error',
+  { timeout: 3000 }, async t => {
+    let accepted = 0, requests = 0;
+    const sockets = new Set();
+    const server = createServer(socket => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      // The first peer accepts TCP without answering ClientHello. The second sends invalid TLS.
+      if (++accepted === 2) socket.once('data', () => socket.end('invalid TLS'));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+    });
+    const counts = {}, lookups = [];
+    const signal = AbortSignal.timeout(1200);
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const get = (_url, options, receive) => {
+      requests++;
+      assert.equal(options.signal, signal);
+      return httpsGet(`https://analytix.top:${server.address().port}/latest.yml`, { ...options,
+        lookup(hostname, flags, callback) {
+          options.lookup(hostname, flags, (error, records) => {
+            assert.ifError(error);
+            lookups.push(records.map(record => record.address));
+            // Every connection goes to this local port, with no system DNS or public traffic.
+            callback(null, records.map((_, i) => ({ address: '127.0.0.' + (i + 1), family: 4 })));
+          });
+        },
+      }, receive);
+    };
+    const dns = async url => {
+      now = 29000;
+      const ips = url.startsWith('https://dns.google/') ? ['8.8.8.8', '8.8.4.4'] : ['1.1.1.1'];
+      return downloadAnswer(ips, 'analytix.top');
+    };
+    await assert.rejects(fetchPublicDoH(siteUrl, { method: 'GET', headers: {}, signal, counts }, get, dns),
+      error => error.code?.startsWith('ERR_SSL_'));
+    assert.equal(requests, 1);
+    assert.equal(accepted, 2);
+    assert.deepEqual(lookups, [['8.8.8.8', '1.1.1.1', '8.8.4.4'], ['1.1.1.1', '8.8.4.4']]);
+    assert.equal(counts.tlsTimeouts, 1);
+    assert.equal(counts.tcpAttempts, 2);
+    assert.equal(signal.aborted, false);
+  });
