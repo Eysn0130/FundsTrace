@@ -77,8 +77,8 @@ function Library({b,initial}){
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     return result
   },[b,data.seq])
-  function say(title,severity='success'){
-    if(valid(b)&&title)window.FundsFeedback.notify({scope:b.context,severity,title,dedupeKey:'knowledge:'+title})
+  function say(title,severity='success',more={}){
+    if(valid(b)&&title)window.FundsFeedback.notify({scope:b.context,severity,title,dedupeKey:'knowledge:'+title,...more})
   }
   const logNotice=useRef(false)
   function warnIfUnlogged(info){

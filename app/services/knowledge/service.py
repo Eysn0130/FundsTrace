@@ -32,6 +32,7 @@ CHANGED = "当前案件或会话已经改变。"
 SCOPES = ("case", "general")
 # A page polls its task's status every 0.5–1.7 seconds; one silent this long has been closed, reloaded or hidden.
 PAGE_SILENT_SECONDS = 8
+NO_EMBEDDING = "本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。"
 OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
 
 
@@ -317,7 +318,7 @@ class KnowledgeService:
                 "reading": organize.reading(self.workspaces["general"], nine),
                 "draft": organize.draft(root, version),
                 "restorable": len(version.get("undone", [])), "nine": nine, "redo": bool(version.get("undone")), "choice": False,
-                "batch": self.models.batch_ready()}
+                "batch": self.models.batch_ready(), "embedding": bool(self.models.embedding_model_id)}
 
     def bind(self, body):
         with self.lock:
@@ -440,6 +441,10 @@ class KnowledgeService:
             task = self.task
             if version["sequence"] != seq or task["busy"]:
                 raise HTTPException(409, "资料正在更新或版本已变，请重新查看。")
+            # The engine indexes every chunk with the embedding model (keyword indexing too): without the local
+            # embedding model nothing can be added, and the engine's own error would mean nothing to the user.
+            if action in ("upload", "compile", "note") and not self.models.embedding_model_id:
+                raise HTTPException(409, NO_EMBEDDING)
             extracting = action == "compile" or action == "upload" and not args.get("index_only")
             if extracting and not self.models.batch_ready():
                 raise HTTPException(409, "Wiki 提炼暂未开放，可先建立索引并在主页查证。")

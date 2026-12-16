@@ -19,7 +19,7 @@ CREATED = "2026-12-01T08:00:00"
 
 
 class Models:
-    embedding_model_id = None
+    embedding_model_id = "qwen3-embedding-06b"
     params = None
 
     engine = None
@@ -276,6 +276,19 @@ def test_opening_another_page_takes_over_an_idle_library(kb):
     assert taken["allowed"] is True and taken["session"] != bound["session"]
     assert kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": bound["seq"]}
                    ).status_code == 409
+
+
+def test_nothing_is_added_before_the_local_embedding_model_is_ready(kb, monkeypatch):
+    _, bound = opened(kb)
+    assert bound["embedding"] is True
+    monkeypatch.setattr(Models, "embedding_model_id", None)
+    _, bound = opened(kb)
+    assert bound["embedding"] is False
+    ticket = plan(kb, bound).json()["ticket"]  # previewing reads the files here and stays open
+    spawned = fake_worker(monkeypatch, "pass")
+    refused = kb.post(P + "/upload", json=upload_body(bound, ticket))
+    assert refused.status_code == 409 and refused.json()["detail"] == service_module.NO_EMBEDDING
+    assert spawned == [] and not kb.service.task["busy"]
 
 
 def test_libraries_of_deleted_cases_move_to_removed(kb):
