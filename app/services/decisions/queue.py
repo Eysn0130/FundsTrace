@@ -37,8 +37,9 @@ _YIELD_SECONDS = 0.2
 # "run_budget_exhausted" (unfinished, kept in the denominator) and is asked again on the user's click.
 # Only time inside a model lease counts (the time the item holds the models, waits for the database within
 # its lease included), never time spent waiting for the conversation or a write before it. It accumulates
-# over the whole run: switching away from a case and back does not renew it. Work it left over continues by
-# itself in a later run, on that run's budget.
+# over the whole run: switching away from a case and back does not renew it. Work it left over is asked
+# again, on a later run's budget, when its own trigger comes again in that run (an import's questions when
+# that import preview is opened again); nothing scans for it at start-up.
 RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
 # Runtime reasons that mean "models cannot answer on this machine now"; the
@@ -219,8 +220,8 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
-        # Work left over when a run's budget was spent continues by itself in a later run (each run has its
-        # own budget); any other failure waits for the user.
+        # Work left over when a run's budget was spent is taken again by its own trigger in a later run (each
+        # run has its own budget); any other failure waits for the user.
         resumed = (settled is not None and settled["reason"] == "run_budget_exhausted"
                    and self.spent(item.case_id) < RUN_BUDGET_SECONDS)
         if settled is not None and (settled["outcome"] in registry.SETTLED
