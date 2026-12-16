@@ -75,7 +75,8 @@ from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
-POLICY = "ledger-mirror-pairs-v30"
+# v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
+POLICY = "ledger-mirror-pairs-v31"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1629,6 +1630,30 @@ def _may_meet(row, other, dated):
     return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
 
 
+# How long before the payer's book a payee's book may stand and still be one transfer read on two
+# clocks to the second (advisor ruling of 2026-12-16; D1's own time skew refers here).
+AHEAD = timedelta(seconds=30)
+HOLDS, OPEN, VIOLATES = "holds", "open", "violates"
+
+
+def posting_order(payer, payee, dated):
+    """Whether the payee's record may follow the payer's: HOLDS, OPEN (not contradicted) or VIOLATES.
+
+    A receipt is booked no earlier than its payment. When both cells write the second, the payee may
+    stand up to AHEAD before the payer; when either cell writes only its minute or day, both are read
+    at that coarser unit and the payee's unit may not precede the payer's, with no further allowance.
+    Records of different time bases are never ordered against each other."""
+    if payer["basis"] != payee["basis"]:
+        return OPEN
+    (low, high), (other_low, other_high) = _reach(payer, dated), _reach(payee, dated)
+    if high - low <= _SECOND and other_high - other_low <= _SECOND:
+        # Both to the second: the written clocks, AHEAD allowed.
+        return HOLDS if _clamped(other_low, AHEAD) >= low else VIOLATES
+    if other_high < low:
+        return VIOLATES
+    return HOLDS if other_low > high else OPEN
+
+
 def _only_matching(pairs, reach):
     """Whether the clocks and independent instructions allow only this assignment.
 
@@ -2015,6 +2040,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     rows = [row for row in classes.distinct(_world(case_id, classes.books, paired), key) if row["cls"] not in held]
     if not rows:
         return []
+    _mark_reused(rows, classes.reused_numbers)
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
@@ -2099,6 +2125,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                                 ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
+                # A serial its ledger writes on another posting names no transfer, and its record may be
+                # any one's counterpart: the window waits (v31; the unnumbered proofs are not tried).
+                ("number_reused", lambda row: row.get("number_reused")),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
                 if any(hit(row) for row in every):
                     break
@@ -2131,6 +2160,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 continue
             if not all(_may_meet(payer, payee, dated) for payer, payee in chosen):
                 wait("number_out_of_time", every)
+                continue
+            # A number proves a transfer only from AHEAD before the payment on (v31): a receipt booked
+            # earlier is another posting, however alike, and the window waits.
+            if any(posting_order(payer, payee, dated) == VIOLATES for payer, payee in chosen):
+                wait("number_ahead", every)
                 continue
             # The numbers must not cross the two ledgers' time order: one ledger certainly first, the
             # other certainly second for the same two numbers is no proof of either pairing.
@@ -3276,7 +3310,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     qualified by the three-day rule before checking their balance chains."""
     classes = classes or _Classes(case_id)
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
-    every = classes.pending_rows
+    every = _mark_reused(classes.pending_rows, classes.reused_numbers)
     rows = [row for row in every if row["cls"] not in used]
     apart = classes.expand(apart)
     if not rows:
@@ -3355,10 +3389,13 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
             return False
         if _numbers_contradict(references, payer["id"], payee["id"]):
             return False
+        # A receipt booked before its payment is not proved by any number (v31).
+        if posting_order(payer, payee, dated) == VIOLATES:
+            return False
         if (names_another(payer, payee) or names_another(payee, payer)
                 or points_elsewhere(payer, payee) or points_elsewhere(payee, payer)):
             return False
-        serial = _plain_serial(payer)
+        serial = None if payer.get("number_reused") or payee.get("number_reused") else _plain_serial(payer)
         return (serial is not None and serial == _plain_serial(payee) and once(payer, "serial", serial)
                 and once(payee, "serial", serial)
                 or _shares(references, payer["id"], payee["id"]))
@@ -3627,6 +3664,62 @@ def _different_postings(observations):
     return False
 
 
+def _posting_span(row):
+    """The instants a record's clock allows, by the precision its value shows: an exact instant with
+    fractions, the whole day at a bare midnight, the whole minute at second zero, else its second."""
+    stamp = row["trade_time_utc"] or row["trade_time"]
+    if stamp is None:
+        return None, None
+    if stamp.microsecond:
+        return stamp, stamp
+    if row["trade_time_utc"] is None and stamp.time() == time.min:
+        return stamp, datetime.combine(stamp.date(), time.max)
+    return stamp, stamp.replace(second=59 if not stamp.second else stamp.second, microsecond=999_999)
+
+
+@db.read_lock()
+def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
+    """The records whose serial their own ledger writes, on the same side, on another posting (v31).
+
+    A serial names one posting of its ledger. Written on two postings of one own account and side that
+    differ in time, amount, counterpart or balance, anywhere in the case at any time, it names neither, so
+    no rule folds a record writing it by any proof: its window waits (``number_reused``). Copies of one
+    posting (every known fact alike; a fact one copy leaves blank differs from nothing) are no reuse, nor
+    are records of one same-side payment (``rep``). With ``flow_ids``, only the numbers these write."""
+    rep = rep or (lambda flow_id: flow_id)
+    source, params = mirror_relations.comparison_source(books)
+    only = """ and (self_account,paying,serial) in (select (self_account,paying,serial) from numbered
+                    where id in (select unnest(?::bigint[])))""" if flow_ids is not None else ""
+    rows = db.q_raw(f"""with numbered as materialized (
+            select f.id,f.self_account,f.self_account=f.payer_account paying,trim(f.trade_no) serial,
+                   f.trade_time,f.trade_time_utc,f.amount,f.balance,f.payer_account,f.payee_account
+            from {source} f where f.case_id=? and f.self_account in (f.payer_account,f.payee_account)
+              and f.trade_no is not null and trim(f.trade_no)<>''
+        ), repeated as (
+            select self_account,paying,serial from numbered group by all having count(*)>1
+        ) select n.* from numbered n join repeated using (self_account,paying,serial)
+        where true{only}""", [*params, case_id, *([sorted(flow_ids)] if flow_ids is not None else [])])
+    observations = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        if _plain_serial({"trade_no": row["serial"]}) is None:
+            continue
+        low, high = _posting_span(row)
+        values = tuple(None if value is None else str(value)
+                       for value in (row["amount"], row["balance"], row["payer_account"], row["payee_account"]))
+        observations[row["self_account"], row["paying"], row["serial"]][rep(row["id"])].append(
+            (values, row["trade_time_utc"] is not None, low, high))
+    reused = {number for number, postings in observations.items() if _different_postings(postings)}
+    return frozenset(row["id"] for row in rows if (row["self_account"], row["paying"], row["serial"]) in reused)
+
+
+def _mark_reused(rows, reused):
+    """Mark the records whose serial is reused (``reused_numbers``)."""
+    for row in rows:
+        if row["id"] in reused:
+            row["number_reused"] = True
+    return rows
+
+
 class _Classes:
     """Same-side payments the user judged one, as the two-ledger rule reads them.
 
@@ -3739,6 +3832,11 @@ class _Classes:
                     observations[scope, serial][self.rep(flow_id)].append((values, bool(utc), low, high))
         affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
         return {flow_id for scope in affected for flow_id in supports[scope]}
+
+    @cached_property
+    def reused_numbers(self):
+        """``reused_numbers`` of the case, read once per rebuild."""
+        return reused_numbers(self.case_id, self.books, self.rep)
 
     def serial_reused(self, payer, payee):
         return payer["id"] in self.reused_serial_rows or payee["id"] in self.reused_serial_rows
