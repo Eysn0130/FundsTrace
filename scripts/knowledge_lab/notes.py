@@ -1,0 +1,187 @@
+"""Manual pages use WeKnora's native APIs. Never edit the engine's generated pages in place."""
+from collections import defaultdict
+import re
+import secrets
+from urllib.parse import quote
+
+import library
+import review
+from wiki_links import rewrite
+from runtime import read, write, ALIAS
+
+
+def fields(data, draft=False):
+    title, text, aliases = (data.get(x) for x in ("title", "content", "aliases"))
+    if (draft and isinstance(title,str) and len(title) <= 200 and isinstance(text,str) and len(text) <= 30000
+            and isinstance(aliases,list) and all(isinstance(s,str) for s in aliases)
+            and sum(len(s)+1 for s in aliases) <= 2400):
+        return {"title":title, "content":text, "aliases":aliases}
+    if (draft or not isinstance(title, str) or not isinstance(text, str) or not isinstance(aliases, list)
+            or len(text) > 24000 or "\0" in text or len(aliases) > 12
+            or any(not isinstance(x, str) or len(x) > 100 or re.search(r"[\x00-\x1f\[\]|]", x)
+                   for x in [title, *aliases])):
+        raise ValueError("标题或别名最多 100 字，正文最多 24000 字。标题和别名不能带方括号或竖线。")
+    if not title.strip() or not text.strip():
+        raise ValueError("请填写标题和笔记正文。")
+    return {"title": title.strip(), "content": text, "aliases": list(dict.fromkeys(
+        name.strip() for name in aliases if name.strip() and name.strip() != title.strip()))}
+
+
+def prepare(root, before, data):
+    """Resolve short human links once. Stable slugs keep backlinks intact on rename."""
+    view = library.snapshot(root, before["head"])
+    visible = review.project(view, root / before["head"])["pages"] if before["head"] else []
+    by_id = {p["id"]: p for p in view["pages"]}
+    key = data.get("id")
+    note = by_id.get(key) if isinstance(key, str) else None
+    if key is not None and (not note or key not in view.get("note_ids", [])
+                            or note["version"] != data.get("version")):
+        raise ValueError("请刷新笔记版本。只有本库创建的人工笔记可以编辑。")
+    target = data.get("restore")
+    if target is not None:
+        if not note or type(target) is not int or not 0 < target < note["version"]:
+            raise ValueError("找不到可恢复的笔记版本。")
+        # The reader may mask an unverified target. Restore only the original published
+        # content, and compare it to WeKnora's own revision before asking it to revert.
+        for edition in reversed(before["lineage"]):
+            archived = library.snapshot(root, edition)
+            old = next((p for p in archived["pages"] if p["id"] == key and p["version"] == target), None)
+            if old and key in archived.get("note_ids", []) and old["slug"] == note["slug"]:
+                values = dict(title=old["title"], content=old["content"], aliases=old.get("aliases") or [])
+                break
+        else:
+            raise ValueError("该版本不属于本次修订历史。")
+    else:
+        values = fields(data)
+    names = defaultdict(set)
+    slugs = {}
+    for p in visible:
+        slugs[p["slug"]] = p["id"]
+        labels = [p["title"]]
+        if p["page_type"] == "index":
+            labels.append("知识目录")
+        if p["page_type"] == "summary" and not p.get("masked"):
+            referenced = {x.partition("|")[0] for x in p.get("source_refs") or []}
+            if len(referenced) == 1:
+                suffix = f" {p['part']}" if p.get("part") else ""
+                labels.extend(d["name"] + " · 摘要" + suffix for d in view["documents"] if d["id"] in referenced)
+        if p.get("manual"):
+            labels.extend(p.get("aliases") or [])
+        for name in labels:
+            names[name.casefold()].add(p["id"])
+    if any(names[n.casefold()] - {key} for n in [values["title"], *values["aliases"]]):
+        raise ValueError("标题或别名与已有条目重名。请换一个更具体的名称。")
+
+    canonical = defaultdict(set)
+    for p in by_id.values():
+        canonical[review.folded_slug(p["slug"])].add(p["id"])
+
+    def resolve(match):
+        name, _, label = match[1].replace("\\|", "|").partition("|")
+        name = name.strip()
+        dest = slugs.get(name)
+        if not dest:
+            matches = names[name.casefold()]
+            if len(matches) != 1:
+                raise ValueError("双链目标不存在或有同名条目。输入 [[ 后从建议中选择。")
+            dest = next(iter(matches))
+        if dest == key:
+            raise ValueError("请移除笔记对自身的引用。")
+        page = by_id[dest]
+        if len(canonical[review.folded_slug(page["slug"])]) != 1:
+            raise ValueError("当前库中存在仅大小写不同的页面地址。这条双链没有唯一目标。")
+        return "[[" + page["slug"] + "|" + (label.strip() or name) + "]]"
+
+    if target is None:
+        values["content"] = rewrite(values["content"], resolve)
+    if len(values["content"]) > 32000:
+        raise ValueError("双链展开后正文过长，请分成多页。")
+    if note and same(values, note):
+        raise ValueError("笔记内容没有变化。")
+    slug = note["slug"] if note else "synthesis/ft-" + secrets.token_hex(10)
+    return dict(values, slug=slug, id=key, version=note["version"] if note else 0, restore=target)
+
+
+def same(a, b):
+    return (a["title"] == b["title"] and a["content"] == b["content"]
+            and (a.get("aliases") or []) == (b.get("aliases") or []))
+
+
+def save(root, before, request, progress, *, operation=None):
+    if before != library.state(root):
+        raise RuntimeError("Version changed before save")
+    old = before["head"]
+    view = library.snapshot(root, old)
+    slug = request["slug"]
+    progress("writing")
+    head, folder = library.stage(root, old, operation)
+    with library.serve(root, head, create=not old) as store:
+        if not old:
+            cfg = read(root / "private.json")
+            write(folder / "binding.json", store.create(cfg["port"], cfg["key"], alias=ALIAS, embed=True))
+        base = "/knowledgebase/" + store.kb + "/wiki/"
+        values = {k: request[k] for k in ("title", "content", "aliases")}
+        if request["restore"]:
+            change_kind = "revert"
+            restored = store.wiki("revisions/" + quote(slug) + "?version=" + str(request["restore"]))
+            if (restored.get("page_id") != request["id"] or restored["version"] != request["restore"]
+                    or not same(values, restored)):
+                raise ValueError("Wrong page revision")
+            changed = store.api(base + "revert", {"slug": slug, "version": request["restore"]})
+        elif request["id"]:
+            change_kind = "edit"
+            changed = store.api(base + "pages/" + quote(slug), dict(values, version=request["version"]), "PUT")
+        else:
+            change_kind = "create"
+            changed = store.api(base + "pages", dict(values, slug=slug, page_type="synthesis", status="published"))
+        if (changed["knowledge_base_id"] != store.kb or changed["slug"] != slug or not same(values, changed)
+                or changed["version"] != request["version"] + 1
+                or request["id"] and changed["id"] != request["id"]):
+            raise ValueError("Unexpected write result")
+        if request["id"]:
+            snapshots = store.wiki("revisions/" + quote(slug))
+            if (snapshots["current_version"] != changed["version"]
+                    or not any(r["version"] == request["version"] for r in snapshots["revisions"])):
+                raise ValueError("Superseded version not in native history")
+        progress("candidate")
+        result = library.consistent_view(store, view["documents"])
+        key = changed["id"]
+        library.preserve_notes(view, result, key)
+        result["note_ids"] = list(dict.fromkeys([*view.get("note_ids", []), key]))
+        result["change"] = {"kind": change_kind, "id": key, "title": changed["title"],
+                            "version": changed["version"], "restored": request["restore"]}
+        pages = {p["slug"]: p for p in result["pages"]}
+        if (pages[slug]["id"] != key or not same(values, pages[slug]) or pages[slug].get("source_refs")
+                or pages[slug].get("chunk_refs") or pages[slug]["page_type"] != "synthesis"):
+            raise ValueError("Unexpected stored note")
+        # Outbound normalization applies to mixed-case slugs, including
+        # pages generated by the engine. Validate both directions of the
+        # unambiguous view; ordinary native links must still have native inverses.
+        related = {p["slug"]: p for p in review.link_view(result)["pages"]}
+        for linked in related[slug].get("out_links") or []:
+            if linked not in related or slug not in (related[linked].get("in_links") or []):
+                raise ValueError("Backlink not saved")
+        for p in view["pages"]:
+            if p["id"] != key and not same(p, pages[p["slug"]]):
+                raise ValueError("An unrelated page would change")
+        library.check_citations(result)
+        review.project(result, folder)
+        write(folder / "view.json", result)
+    library.verify_candidate(root, head, result)
+    progress("cold_verified")
+    return head, result["change"]
+
+
+def versions(root, version, page_id):
+    """Show prior *published* values only, with the safety projection of their original edition."""
+    result = []
+    for head in reversed(version["lineage"]):
+        view = library.snapshot(root, head)
+        row = next((p for p in view["pages"] if p["id"] == page_id), None)
+        if not row or result and result[-1]["version"] == row["version"]:
+            continue
+        visible = review.project(view, root / head)
+        page = next(p for p in visible["pages"] if p["id"] == page_id)
+        result.append({k: page.get(k) for k in ("version", "title", "content", "updated_at",
+                                                "pending", "manual", "aliases")})
+    return result

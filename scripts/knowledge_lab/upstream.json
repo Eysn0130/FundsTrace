@@ -1,0 +1,60 @@
+{
+  "fundstrace": {
+    "commit": "f4b02010c65f5d466744d1035464e71153e7c04f",
+    "inputFiles": 506,
+    "inputsSha256": "abb6ff40dd786a811781758f7d12f6f4e01a763ffccabe1186db6a7a5d2dd07b"
+  },
+  "menu": {
+    "inputFiles": 32,
+    "inputsSha256": "91bb6fbf4aba7bc5c6f15a7e5ae29c8af8f449f9adff3f5e77411560f5445c4b"
+  },
+  "home": {
+    "inputFiles": 113,
+    "inputsSha256": "202ac0fedee5dad0a6c721fd88a372a160247ab12666a4cbc19992669016ac16"
+  },
+  "weknora": {
+    "repo": "Tencent/WeKnora",
+    "tag": "v0.9.1",
+    "commit": "71c32af9273482e0dad013d0e3bea2f4d719516c",
+    "archiveSha256": "61dd6f681c914d82315c253d0aa8100a93a3d52d73f880c52e5afdffc3b282ab",
+    "inputFiles": 4176,
+    "inputsSha256": "973361924718981426e94cd3afbece3fc648ded54d55800d033951a7ea23bb5d"
+  },
+  "previous": {
+    "repo": "Tencent/WeKnora",
+    "tag": "v0.9.0",
+    "commit": "f17ee8a8da901bd658a4cb25f40b5fd41adbfdd7",
+    "archiveSha256": "6d439ee043ab8c8639b27e7c3ec5c946f72e95f2e0b43a6c668cb074e0d1dadc",
+    "inputFiles": 3850,
+    "inputsSha256": "7bfd0f8533d8801fc711fec14d8b8a63d3620ecae9f62c9d1a8e67fef6efc599"
+  },
+  "dsh": {
+    "repo": "deepseek-ai/DeepSeek-Harness",
+    "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "sourceSha256": "cff4f5248bd1eaa2a33c329a06441613a2ba283f970999c40582ce9c1e475e0a",
+    "package": "@deepseek-ai/dsh",
+    "version": "0.2.3-alpha.4"
+  },
+  "marked": {
+    "package": "marked",
+    "version": "18.4.2",
+    "name": "marked-18.4.2.tgz",
+    "url": "https://registry.npmjs.org/marked/-/marked-18.4.2.tgz",
+    "sha256": "87595069257039c0e0930d33d33db2a85dc94fe90035d3ee177832425b99d9df",
+    "files": {
+      "package/lib/marked.umd.js": "ea991c98719f156fce04f95081916679f274f1e5c54ae37f33df69daf162b70e",
+      "package/LICENSE": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c"
+    }
+  },
+  "tolaria": {
+    "repo": "refactoringhq/tolaria",
+    "tag": "v2026-12-04",
+    "mode": "independent-desktop-vault",
+    "archiveSha256": "47e9a87dc307a979680b4dc98c42ad37cbbaad937f022b1625d20251079521e4",
+    "referenceCommit": "b00183419e978daf6ec0f11d6eed7d29d429ecbc",
+    "commit": "f8f7117711063f2c9f46fe201a1d74eed63227dc",
+    "windowsRelease": "https://github.com/refactoringhq/tolaria/releases/download/v2026-12-04/Tolaria_2026.12.4_x64-setup.exe",
+    "installerSha256": "9bfaa4fecdbd54945d3bb04211403c1c5cfa85817fe462e8caf690e6ddf6720d",
+    "applicationSha256": "dba42d7271f5f284f567b8c5f29aaf405c30d015f9e8752415aa5fa1c2545bc1"
+  }
+}
