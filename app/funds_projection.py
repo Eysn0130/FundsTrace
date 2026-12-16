@@ -424,8 +424,11 @@ def decode_summary(aggregates):
 def summary(source_sql, params=None, *, observations=False, selected=False):
     """Aggregate a single selected case in SQL; return only small currency rows."""
     with db.read_lock():
+        # The totals read only these columns. A whole wide row per record of a
+        # large case does not fit the budget, which may not spill.
         query = (source_summary_query(source_sql, canonical=selected)
-                 if observations or selected else summary_query(source_sql))
+                 if observations or selected else summary_query(
+                     f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input"))
         return (decode_source_summary if observations or selected else decode_summary)(db.q_raw(query, params))
 
 
