@@ -161,6 +161,37 @@ def test_combined_or_misshapen_columns_are_never_adopted_without_the_user():
     assert refusal("counter_account", "对端账号", ["6222000011112222", "SYN-B"]) is None
 
 
+def test_an_account_or_name_answer_must_have_the_shape_of_its_field_over_five_written_rows():
+    shape = import_agreement.field_shape
+    distinct = [f"62220000111{n:05d}" for n in range(20)]
+    one = ["6222000011112222"] * 20
+    names = [f"某{chr(0x4e00 + n)}" for n in range(20)]
+    # Five written rows at least; blanks do not count.
+    assert shape("counter_account", distinct[:4] + ["", None, "  "]) == "too_few"
+    assert shape("counter_account", distinct[:5]) == "fits"
+    # Own account: digits only (full-width too) and a few distinct values; counterparty: many.
+    assert shape("self_account", one) == "fits"
+    assert shape("self_account", ["６２２２０００"] * 20) == "fits"
+    assert shape("self_account", distinct) == "misfits"
+    assert shape("counter_account", one) == "misfits"
+    assert shape("counter_account", distinct) == "fits"
+    # 95% digits only: one mixed cell in twenty passes, two do not.
+    assert shape("counter_account", distinct[:19] + ["SYN-B"]) == "fits"
+    assert shape("counter_account", distinct[:18] + ["SYN-B", "张三"]) == "misfits"
+    # Names: at most 5% of rows carry a digit.
+    assert shape("self_name", ["甲公司"] * 20) == "fits"
+    assert shape("self_name", names) == "misfits"
+    assert shape("counter_name", names) == "fits"
+    assert shape("counter_name", names[:19] + ["6222000011112222"]) == "fits"
+    assert shape("counter_name", names[:18] + ["6222000011112222", "账户2"]) == "misfits"
+    assert shape("counter_name", ["甲公司"] * 20) == "misfits"
+    # Full-width and padded copies of one value are one value.
+    assert shape("self_account", ["111", "１１１", " 111", "111　", "222", "333"]) == "fits"
+    # Distinct at most max(3, 5%): three own accounts in a short column still fit.
+    assert shape("self_account", ["111", "222", "333", "111", "222"]) == "fits"
+    assert shape("self_account", ["111", "222", "333", "444", "111"]) == "misfits"
+
+
 def test_two_votes_of_three_never_make_a_column_unanimous():
     first = {"d1-2b": Choice("C3", 0.9), "d3-nano": Choice("C3", 0.95)}
     gate = gates.first_agreement(first, threshold=0.75, abstain=("NONE",))
@@ -198,10 +229,13 @@ def test_a_field_opens_only_with_a_clean_measurement_of_the_current_material(mon
         assert not import_agreement.opened("direction") and import_agreement.switch() == "none"
     monkeypatch.setattr(import_agreement, "AUTO_FIELDS", {field: MEASURED for field in (
         "self_card", "direction", "self_account", "counter_name")})
-    # A wrong direction or own account makes the whole source wrong: only a program proof opens them.
-    assert [import_agreement.opened(field) for field in ("self_card", "direction", "self_account", "counter_name")] == [
-        False, False, False, True]
-    assert import_agreement.switch() == "counter_name"
+    # A wrong direction or own account makes the whole source wrong, and account and
+    # name answers are only a prefill: only a program proof opens them.
+    assert not any(import_agreement.opened(field) for field in ("self_card", *import_columns.FIELDS))
+    assert import_agreement.switch() == "none"
+    monkeypatch.setattr(import_agreement, "NEVER_BY_VOTES", frozenset())
+    assert [import_agreement.opened(field) for field in ("self_card", "direction", "counter_name")] == [
+        False, True, True]
 
 
 def test_no_field_is_opened_in_this_build():

@@ -9,7 +9,7 @@ from app.services.decisions import import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, models, staged  # noqa: F401
 from test_folder_evidence import complete
-from test_import_column_decision import OPEN_DIRECTION, repreview
+from test_import_column_decision import OPEN_ACCOUNTS, OPEN_DIRECTION, repreview
 
 
 def imported_with_a_late_answer(client, case, rule):
@@ -111,7 +111,7 @@ def sessions(case):
 def test_a_column_confirmed_in_the_import_is_kept_and_a_late_one_added(client, make_case, models):
     case = make_case()
     models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9), COUNTER_ACCOUNT: ("C5", 0.9)})
-    view = preview(client, case, OPEN_DIRECTION)
+    view = preview(client, case, OPEN_ACCOUNTS)
     assert import_queue.settle(client.app, 10)
     found = {item["field"]: item for item in staged(client, case, view).json()["decisions"]}
     confirmed = repreview(client, case, view, column_decisions=[

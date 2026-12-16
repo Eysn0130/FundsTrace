@@ -118,6 +118,63 @@ def terminal(case_id, domain, position, binding_sha256):
     return row
 
 
+# Where a same-pair group or a trace step is asked (the same-pair and trace
+# lines' locator v0): a group by its member key, a step by its canvas, anchor
+# record and direction. A key changes with its members or canvas; a client
+# matches the keys the graph gives now and ignores any other.
+def pair_position(group_key):
+    return f"group:{group_key}"
+
+
+def trace_position(canvas_id, anchor_id, direction):
+    if direction not in ("target", "source"):
+        raise ValueError("a trace step goes to a target or comes from a source")
+    return f"step:{int(canvas_id)}:{int(anchor_id)}:{direction}"
+
+
+# The program's own pending codes of the same-pair and trace rules, by class
+# (same-pair and trace lines, v0 of 2026-12-11): until their 2+1 answers, a
+# group or step the review could still settle is unfinished; a missing rule or
+# tool is improvable; evidence that contradicts itself or money already mixed
+# is undecidable.
+_PAIR_TRACE = {
+    "improvable": {"mixed_basis", "window_limit"},
+    "undecidable": {"event_conflict", "window_empty", "original_refuted"},
+    "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
+                   "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",
+                   "names_another", "text_points_elsewhere", "joint_payment", "reversal",
+                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
+                   "destination_withdrawn", "judgment_record_gone"},
+}
+
+
+def _loaded():
+    # The domains register their reasons when loaded.
+    from . import import_queue, investigate  # noqa: F401
+
+
+def classes():
+    """Every reason the domains register, with its class."""
+    _loaded()
+    return dict(sorted(_CLASS.items()))
+
+
+def ended(case_id, domains):
+    """The latest ending without an adopted answer of each position of these domains,
+    with its reason and class; positions since asked again are not ended."""
+    _loaded()
+    domains = list(domains)
+    rows = db.q_raw(f"""select domain, position, outcome, reason from model_attempts
+                        where case_id=? and domain in ({",".join("?" * len(domains))})
+                        order by recorded_at, rowid""", [int(case_id), *domains])
+    latest_rows = {(row["domain"], row["position"]): row for row in rows}
+    # A stale question was not answered at all: it is asked again, not ended. A
+    # stored reason this program no longer knows (renamed since) counts as unfinished.
+    return [{"domain": domain, "position": position, "reason": row["reason"],
+             "reason_class": _CLASS.get(row["reason"], "unfinished")}
+            for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "stale")]
+
+
 def latest(case_id, domain, positions):
     """The latest recorded outcome and reason per position, whatever its binding
     (a position names its preview or analysis revision; a later binding there
@@ -142,3 +199,7 @@ def delete_case(con, case_id):
     """Inside the case deletion transaction."""
     con.execute("delete from model_attempts where case_id=?", [int(case_id)])
     con.execute("delete from import_column_decisions where case_id=?", [int(case_id)])
+
+
+for _kind, _codes in _PAIR_TRACE.items():
+    register_reasons(_codes, kind=_kind)

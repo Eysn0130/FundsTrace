@@ -64,6 +64,15 @@ QUESTION_LIMIT = "question_limit"
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
 registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
+# An account or name answer whose column does not look like the field is not
+# offered (import_agreement.field_shape); the cell stays the user's choice. A
+# heading alias the rules lack usually takes such a column back.
+SHAPE_VETO = "answer_shape_mismatch"
+registry.register_reasons({SHAPE_VETO}, kind="improvable")
+# Fewer than five written rows, or the column could not be read back whole:
+# the shape cannot be told (coordinator, 2026-12-11: two codes, two classes).
+SHAPE_UNTOLD = "answer_shape_undecidable"
+registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
 
 # Asks of the latest preview per import, kept so the original mapping cell can
 # ask again first. Runtime state only: after a restart a new preview asks again.
@@ -307,7 +316,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         # The material digest covers the open columns as well.
         return Evidence(binding, asked.sha256)
 
-    def answer(provider, evidence):
+    # The answer column's shape (account and name fields), judged when the answer
+    # is in and before adoption: reading the whole region back can take as long
+    # as the preview's parse and must not run under the database lock adoption holds.
+    shapes = {}
+
+    def answered(provider, evidence):
         decision = import_columns.answer(provider, asked)
         if evidence.binding["review"] == "none":
             return decision
@@ -318,12 +332,30 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
             decision = replace(decision, payload={"field": asked.field, "column": int(decision.review_gate.choice[1:])})
         return decision
 
+    def answer(provider, evidence):
+        decision = answered(provider, evidence)
+        gate = decision.review_gate or decision.gate
+        column = decision.payload.get("column") if isinstance(decision.payload, dict) else None
+        if field in import_agreement.SHAPED and gate.passed and type(column) is int:
+            texts = _whole_column(case_id, import_id, scope, column)
+            shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
+        return decision
+
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
             return refused
         if not _live(case_id, import_id, revision):
             return "stale"
         column = decision.payload["column"]
+        if field in import_agreement.SHAPED:
+            # Judged in `answer`; a column it did not judge is not offered.
+            shape = shapes.get(column)
+            if shape == "stale":
+                return "stale"
+            if shape == "misfits":
+                return SHAPE_VETO
+            if shape != "fits":
+                return SHAPE_UNTOLD
         header = _header_digest(headings)
         # Three votes of three on the first answers' own choice only: a
         # two-of-three review vote never makes a column adopted without the user.
@@ -357,6 +389,27 @@ def _item(case_id, import_id, revision, policy, analysis, position, field, colum
         return None
 
     return Pending(int(case_id), DOMAIN, position, evidence, answer, adopt)
+
+
+def _whole_column(case_id, import_id, scope, column):
+    """The answer column's ledger cells over the whole region, read back from the retained original;
+    None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
+    row unknown, past the evidence read's cell limit, or the original gone): the shape cannot be told
+    from a sample, so the answer is then not offered."""
+    from . import evidence_import
+
+    if type(scope.get("region_last_row")) is not int:
+        return ()
+    binding = {"case_id": int(case_id), "import_id": import_id,
+               **{key: scope[key] for key in ("preview_revision", "source_sha256", "member_path", "header_row",
+                                              "region_last_row")}}
+    try:
+        region = evidence_import._read(binding)
+    except evidence_import.Unavailable as refused:
+        return None if refused.args[:1] == ("stale",) else ()
+    except ValueError:
+        return ()
+    return region.cells.get(column, ())
 
 
 def _stage(case_id, import_id, revision, position, staged):
