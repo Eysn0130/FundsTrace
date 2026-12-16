@@ -337,6 +337,103 @@ def test_existing_balance_can_fund_every_outflow_zero_certain_is_not_zero_possib
     assert graph(client, cid)["trace_pending"] and graph(client, cid)["tracked_ids"] == [int(anchor)]
 
 
+def _two_reverse_blocks(client, make_case, damage):
+    cid = make_case("SYN statement in two descending blocks")
+    raw = ledger(0, ("2026-05-01", C, "出", "1.00"),
+                 ("2026-05-03", B, "进", "100.03"),
+                 ("2026-05-05", C, "出", "20.01"),
+                 ("2026-05-07", D, "进", "10.00"),
+                 ("2026-05-09", B, "出", "2.00"))
+    header, early, before, credit, debit, after, late = raw.decode().splitlines()
+    if damage == "prior_currency":
+        before = before.replace(",CNY,", ",,")
+    if damage == "next_currency":
+        after = after.replace(",CNY,", ",,")
+    if damage == "overdraft":
+        early = early.replace(",进,1.00,CNY,1.00,", ",出,1.00,CNY,-1.00,")
+        before = before.replace(",出,1.00,CNY,0.00,", ",进,1.00,CNY,0.00,")
+        assert ",-1.00," in early and ",进,1.00,CNY,0.00," in before
+    if damage == "prior":
+        before = before.replace(",0.00,", ",5.00,")
+    if damage == "next":
+        after = after.replace(",90.02,", ",95.02,")
+    if damage == "overlap":
+        debit = debit.replace("2026-05-05", "2026-05-03")
+    lines = [header, credit, before, early, late, after, debit]
+    if damage in ("backwards", "ordered", "tied"):
+        lines[0] += ",本方开户银行,对方开户银行,记账顺序号,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"
+        numbers = {"backwards": (4, 2, 1, 6, 5, 3), "ordered": (3, 2, 1, 6, 5, 4),
+                   "tied": (3, 2, 1, 6, 5, 3)}[damage]
+        for index, order in enumerate(numbers, 1):
+            lines[index] += f",Synthetic bank,Synthetic bank,{order},SYN-I,SYN-C,SYN-S,SYN-{index}"
+    if damage == "unobserved":
+        lines.insert(4, before.replace("2026-05-01", "2026-05-04").replace(",1.00,CNY", ",unknown,CNY"))
+    imported(client, cid, ("\n".join(lines) + "\n").encode(), "SYN-blocks.csv")
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    [entry] = db.q_raw("select self_account from effective_visible_flows where case_id=? and id=?", [cid, anchor])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": entry["self_account"]}).raise_for_status()
+    return cid, anchor, ids[A, C, "20.01"]
+
+
+def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, local):
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, None)
+    runtime = local()
+    detail = trace(client, cid, anchor)
+    assert detail["picked_ids"] == [debit]
+    assert detail["decision"]["rule"] == "verified_balance_route"
+    _reopen()
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["route_actor"] == "rule" and step["route_result"] == "destination"
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "20.01"
+    assert step["proof"]["allocations"][0]["source_row"] == 7
+    assert not runtime.seen
+
+
+@pytest.mark.parametrize("damage", ["prior", "next", "overlap", "unobserved",
+                                    "prior_currency", "next_currency", "overdraft"])
+def test_disjoint_printed_blocks_require_both_neighbours_and_clear_times(client, make_case, damage):
+    cid, anchor, _ = _two_reverse_blocks(client, make_case, damage)
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("order", ["ordered", "backwards", "tied"])
+def test_disjoint_printed_blocks_respect_the_declared_posting_order(client, make_case, order):
+    from app import event_resolution
+
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, order)
+    notes = event_resolution.ledger_metadata(cid, [int(anchor), int(debit)])
+    assert notes[anchor]["posting_order"] == ("4" if order == "backwards" else "3")
+    assert notes[debit]["posting_order"] == ("4" if order == "ordered" else "3")
+    assert set(notes[anchor]["order_scopes"]).intersection(notes[debit]["order_scopes"])
+    assert trace(client, cid, anchor)["picked_ids"] == ([debit] if order == "ordered" else [])
+
+
+def test_disjoint_printed_blocks_revoke_when_another_book_exposes_a_gap(client, make_case):
+    from test_proven_destinations import E, statement
+
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, None)
+    assert trace(client, cid, anchor)["picked_ids"] == [debit]
+    # A net-zero pair on the other side can spend the anchor before the
+    # apparent debit even though the four own-book balances still match.
+    competing = statement(E, ("2026-05-04 09:05:15", A, "进", "70.00"),
+                           ("2026-05-04 10:15:03", A, "出", "70.00"))
+    batch = imported(client, cid, competing, "SYN-other.csv")["result"]["batch_id"]
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        view = graph(client, cid)
+        assert view["tracked_ids"] == [int(anchor)]
+        assert [item["anchor_id"] for item in view["trace_pending"]] == [anchor]
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    _reopen()
+    restored = graph(client, cid)
+    assert set(restored["tracked_ids"]) == {int(anchor), int(debit)}
+    assert not restored["trace_pending"]
+
+
 def test_break_before_the_anchor_refuses_a_falsely_closed_suffix(client, make_case, local, monkeypatch):
     cid = make_case("SYN prior balance break")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),

@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
-from ... import source_ledger, table_import, transaction_time
+from ... import event_resolution, source_ledger, table_import, transaction_time
 from .. import import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
 from . import card_queue, evidence_trace, registry
@@ -329,6 +329,80 @@ def _proof(case_id, rows, verdicts, *, share_only=False):
     return proof
 
 
+def _closed_blocks(case_id, rows):
+    """Two printed blocks of the same ledger can meet in time, not on the page.
+
+    Require independent physical neighbours on both sides of the join. The
+    credit starts at zero, and the only debit precedes the next credit. No
+    posting is dropped or reordered to make a balance fit.
+    """
+    if len(rows) != 2 or rows[0]["balance"] != rows[0]["amount"]:
+        return False
+    credit, debit = rows
+    account, currency = credit["self_account"], credit["currency"]
+    start, end = credit["trade_time"], debit["trade_time"]
+    if start >= end or any(row.get("trade_time_utc") is not None for row in rows):
+        return False
+    span = balance_chain._span_rows(case_id, account, currency, start, end)
+    if not span or len(span) != 4:
+        return False
+    ordered = db.q_raw("""select * from effective_visible_flows
+        where case_id=? and id in (select unnest(?::bigint[])) order by trade_time""", [case_id, list(span)])
+    if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
+        return False
+    # A credit ending at zero came from a negative balance. Neither an
+    # overdraft nor a default currency is evidence for a bookend.
+    if (ordered[0]["balance"] != 0 or ordered[0]["payer_account"] != account
+            or ordered[-1]["payee_account"] != account
+            or any(row["trade_time_utc"] is not None or row["raw_self_account"] != credit["raw_self_account"]
+                   or not row["payer_account"] or not row["payee_account"]
+                   or row["payer_account"] == row["payee_account"] for row in ordered)):
+        return False
+    dated, minutes = ledger_navigation._dated(case_id, ordered), ledger_navigation._minutes(case_id, ordered)
+    clocks = [ledger_navigation._clock_span(row, dated, minutes) for row in ordered]
+    if any(left[1] >= right[0] for left, right in zip(clocks, clocks[1:])):
+        return False
+    if principal_ledger.source_currency_gaps(case_id, account, span, start=clocks[0][0], end=clocks[-1][1]):
+        return False
+    evidence = balance_chain.ledger_evidence(case_id, span)
+    if any(evidence.get(str(key), {}).get("chain_break", True) for key in span):
+        return False
+    for pair in (ordered[:2], ordered[2:]):
+        if balance_chain._closed({r["id"]: r for r in pair}, evidence) != pair:
+            return False
+    # The ranks of independent balance segments start again at one.
+    # Compare only declared posting numbers within their own source scope.
+    declared = event_resolution._explicit_metadata(case_id, list(span))
+    previous = {}
+    for row in ordered:
+        note = declared.get(str(row["id"]))
+        if not note or note.get("undeclared"):
+            continue
+        if note.get("conflict"):
+            return False
+        if note["posting_order"]:
+            number = int(note["posting_order"])
+            for scope in note["order_scopes"]:
+                if scope in previous and previous[scope] >= number:
+                    return False
+                previous[scope] = number
+    # All four must be present in each supporting table area. Never splice
+    # partially overlapping extracts or two sub-accounts sharing an alias.
+    books = {}
+    for loc in trace_review._locators(case_id, span, include_ledger=True, every_source=True):
+        if not loc["header_scope"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
+            return False
+        positions = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), set())
+        if loc["flow_id"] in positions:
+            return False
+        positions.add(loc["flow_id"])
+    if not books or any(positions != span.keys() for positions in books.values()):
+        return False
+    # W5 checks both neighbours, the actual movements, and competing books,
+    # including missing times and statements about balance semantics.
+    return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
+
+
 def _assess(case_id, rows, verdicts, *, share_only=False):
     """Check all competing books, original positions, posting order and individual extrema."""
     # The identity of an external party is indispensable for a destination.
@@ -370,7 +444,8 @@ def _assess(case_id, rows, verdicts, *, share_only=False):
         return None, "部分原行缺少记账时刻"
     closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
     if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
-        return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+        if share_only or not _closed_blocks(case_id, rows):
+            return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
     entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
                 "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
                for index, row in enumerate(rows)]
