@@ -256,7 +256,7 @@ function downloadReadback(dns, result = document, target = downloadUrl, stalls =
       read() {},
       write(chunk, _encoding, next) {
         writes.push(chunk.toString());
-        const body = Buffer.from(JSON.stringify(result));
+        const body = Buffer.from(JSON.stringify(typeof result === 'function' ? document : result));
         this.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n`);
         this.push(body);
         next();
@@ -267,7 +267,7 @@ function downloadReadback(dns, result = document, target = downloadUrl, stalls =
     if (addresses.length > 1) socket.autoSelectFamilyAttemptedAddresses = addresses.slice(0, skipFirst ? 2 : 1);
     connections.push({ addresses, options, socket });
     queueMicrotask(() => {
-      if (typeof result === 'function') return result(socket, addresses);
+      if (typeof result === 'function') return result(socket, addresses, connections.length);
       if (skipFirst) socket.emit('connectionAttemptTimeout');
       socket.emit('connect');
       if (connections.length <= stalls) return;
@@ -387,23 +387,202 @@ function controlAttemptDeadlines(t) {
   return deadlines;
 }
 
-test('all nine TCP candidates stall and the original deadline ends DoH without sending a GET', async t => {
+function stallTcpGroup(socket, addresses) {
+  socket.autoSelectFamilyAttemptedAddresses = addresses;
+  for (let i = 1; i < addresses.length; i++) socket.emit('connectionAttemptTimeout');
+}
+
+function completeHandshake(socket) {
+  socket.emit('connect');
+  socket.authorized = true;
+  socket.emit('secureConnect');
+}
+
+test('one stalled site TCP group refreshes both resolvers once and tries only new addresses within the GET', async t => {
   const deadlines = controlAttemptDeadlines(t);
-  const h = downloadReadback(async url => downloadAnswer(url.startsWith('https://dns.google/')
-    ? Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1)) : ['1.1.1.1'], 'analytix.top'), (socket, addresses) => {
-    socket.autoSelectFamilyAttemptedAddresses = addresses;
-    for (let i = 1; i < addresses.length; i++) socket.emit('connectionAttemptTimeout');
+  const dns = [];
+  const h = downloadReadback(async (url, options) => {
+    dns.push({ url, options });
+    const google = url.startsWith('https://dns.google/');
+    if (dns.length <= 2) return downloadAnswer(google ? ['1.1.1.1']
+      : Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1)), 'analytix.top');
+    return downloadAnswer(google ? ['1.1.1.1', '9.9.9.9'] : ['9.9.9.9', '8.8.8.8'], 'analytix.top');
+  }, (socket, addresses, attempt) => {
+    if (attempt === 1) return stallTcpGroup(socket, addresses);
+    completeHandshake(socket);
   }, siteUrl);
   const result = h.run();
   await new Promise(setImmediate);
+  t.mock.timers.tick(999);
+  assert.equal(dns.length, 2, 'the last original TCP address gets a full turn');
+  assert.equal(h.connections[0].socket.destroyed, false);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
+  assert.equal((await result).version, '0.1.8');
+  assert.equal(deadlines.length, 5);
+  assert.deepEqual(dns.map(item => item.url), [dns[0].url, dns[1].url, dns[0].url, dns[1].url]);
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.connections.length, 2);
+  assert.equal(h.connections[0].socket.destroyed, true);
+  assert.deepEqual(h.connections[1].addresses, ['9.9.9.9']);
+  assert.equal(h.connections[1].options.signal, h.reads[0].options.signal);
+  assert.equal(h.connections[1].options.servername, 'analytix.top');
+  assert.equal(h.connections[1].options.rejectUnauthorized, true);
+  assert.equal(h.events.at(-1).tcpAttempts, 10);
+  assert.equal(h.events.at(-1).newAddresses, 1);
+  assert.equal(h.events.at(-1).tlsTimeouts, 0);
+});
+
+test('all nine TCP candidates stall and the original deadline ends DoH without sending a GET', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  const h = downloadReadback(async url => downloadAnswer(url.startsWith('https://dns.google/')
+    ? Array.from({ length: 8 }, (_, i) => '8.8.8.' + (i + 1)) : ['1.1.1.1'], 'analytix.top'), stallTcpGroup, siteUrl);
+  const result = h.run();
+  await new Promise(setImmediate);
   t.mock.timers.tick(29000);
+  await new Promise(setImmediate);
+  assert.equal(h.connections[0].socket.destroyed, false, 'no new address leaves the original last attempt open');
   deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
   await assert.rejects(result, { code: 'ABORT_ERR' });
   assert.equal(h.connections.length, 1);
   assert.equal(h.writes.length, 0);
   assert.deepEqual(h.events.at(-1), { endpoint: 'site', attempt: 3, transport: 'https-doh', stage: 'tcp',
     code: 'DEADLINE', googleAddresses: 8, cloudflareAddresses: 1, uniqueAddresses: 9,
-    addressTimeoutMs: 1000, tcpAttempts: 9, tcpTimeouts: 8, tlsTimeouts: 0 });
+    addressTimeoutMs: 1000, tcpAttempts: 9, tcpTimeouts: 8, tlsTimeouts: 0, dnsRefreshes: 1, newAddresses: 0 });
+});
+
+test('the last TCP connection can win during refresh, but neither invalid DNS answer can be ignored', async t => {
+  controlAttemptDeadlines(t);
+  for (const primary of [true, false]) {
+    for (const issue of ['none', 'timeout', 'certificate', 'http', 'json', 'private', 'wrong host']) {
+      let calls = 0, release;
+      const h = downloadReadback(async url => {
+        if (++calls <= 2) return downloadAnswer(['8.8.8.8', '1.1.1.1']);
+        if (url.startsWith('https://dns.google/') !== primary) return downloadAnswer(['9.9.9.9']);
+        await new Promise(resolve => { release = resolve; });
+        if (issue === 'timeout') throw networkError('ETIMEDOUT');
+        if (issue === 'certificate') throw networkError('ERR_TLS_CERT_ALTNAME_INVALID');
+        if (issue === 'http') return new Response('', { status: 503 });
+        if (issue === 'json') return new Response('{bad json');
+        if (issue === 'private') return downloadAnswer(['169.254.169.254']);
+        if (issue === 'wrong host') return downloadAnswer(['9.9.9.9'], 'analytix.top');
+        return downloadAnswer(['9.9.9.9']);
+      }, stallTcpGroup);
+      const result = h.run();
+      await new Promise(setImmediate);
+      t.mock.timers.tick(1000);
+      assert.equal(calls, 4);
+      completeHandshake(h.connections[0].socket);
+      await new Promise(setImmediate);
+      assert.equal(h.writes.length, 0, 'wait for both DNS replies before releasing the GET');
+      release();
+      if (issue === 'none' || issue === 'timeout') {
+        assert.equal((await result).version, '0.1.8');
+        assert.equal(h.writes.length, 1);
+      } else {
+        await assert.rejects(result);
+        assert.equal(h.events.at(-1).stage, 'dns');
+        assert.equal(h.writes.length, 0);
+      }
+      assert.equal(h.connections.length, 1);
+      assert.equal(JSON.stringify(h.events).includes('SENSITIVE'), false);
+    }
+  }
+});
+
+test('unreachable or untrusted refreshed addresses fail without another refresh or metadata GET', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  for (const certificate of [false, true]) {
+    let calls = 0;
+    const h = downloadReadback(async () => downloadAnswer(++calls <= 2
+      ? ['8.8.8.8', '1.1.1.1'] : ['9.9.9.9', '1.0.0.1']), (socket, addresses, attempt) => {
+      if (attempt === 1 || !certificate) return stallTcpGroup(socket, addresses);
+      socket.emit('connect');
+      socket.destroy(networkError('CERT_HAS_EXPIRED'));
+    });
+    const result = h.run();
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1000);
+    if (certificate) await assert.rejects(result, { cause: { code: 'CERT_HAS_EXPIRED' } });
+    else {
+      await new Promise(setImmediate);
+      t.mock.timers.tick(20000);
+      deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
+      await assert.rejects(result, { code: 'ABORT_ERR' });
+    }
+    assert.equal(calls, 4);
+    assert.equal(h.connections.length, 2);
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.events.at(-1).stage, certificate ? 'tls' : 'tcp');
+  }
+});
+
+test('if the original TCP address connects during refresh but TLS stalls, only fresh addresses remain', async t => {
+  controlAttemptDeadlines(t);
+  let calls = 0, release;
+  const h = downloadReadback(async url => {
+    if (++calls <= 2) return downloadAnswer(['8.8.8.8', '1.1.1.1']);
+    if (url.startsWith('https://dns.google/')) throw networkError('ETIMEDOUT');
+    await new Promise(resolve => { release = resolve; });
+    return downloadAnswer(['8.8.8.8', '9.9.9.9']);
+  }, (socket, addresses, attempt) => {
+    if (attempt === 1) return stallTcpGroup(socket, addresses);
+    completeHandshake(socket);
+  });
+  const result = h.run();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  h.connections[0].socket.emit('connect');
+  release();
+  await new Promise(setImmediate);
+  assert.equal(h.writes.length, 0);
+  t.mock.timers.tick(3000);
+  assert.equal((await result).version, '0.1.8');
+  assert.deepEqual(h.connections[1].addresses, ['9.9.9.9']);
+  assert.equal(h.events.at(-1).tlsTimeouts, 1);
+  assert.equal(h.writes.length, 1);
+});
+
+test('the original deadline cancels both pending refreshes and the pending socket', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  let calls = 0, cancelled = 0;
+  const h = downloadReadback(async (_url, { signal }) => {
+    if (++calls <= 2) return downloadAnswer(['8.8.8.8', '1.1.1.1']);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => {
+      cancelled++;
+      reject(signal.reason);
+    }, { once: true }));
+  }, stallTcpGroup);
+  const result = h.run();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  deadlines.at(-1).abort(new DOMException('own deadline', 'TimeoutError'));
+  await assert.rejects(result, { code: 'ABORT_ERR' });
+  assert.equal(cancelled, 2);
+  assert.equal(h.connections.length, 1);
+  assert.equal(h.connections[0].socket.destroyed, true);
+  assert.equal(h.writes.length, 0);
+});
+
+test('slow initial DNS leaves the last TCP address the remaining budget without a refresh', async t => {
+  const deadlines = controlAttemptDeadlines(t);
+  let now = 0, calls = 0;
+  t.mock.method(performance, 'now', () => now);
+  const h = downloadReadback(async () => {
+    calls++;
+    now = 26000;
+    return downloadAnswer(['8.8.8.8', '1.1.1.1']);
+  }, stallTcpGroup);
+  const result = h.run();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(3000);
+  completeHandshake(h.connections[0].socket);
+  assert.equal((await result).version, '0.1.8');
+  assert.equal(calls, 2);
+  assert.equal(deadlines.length, 5);
 });
 
 test('stalled TLS peers allow at most two switches and the original deadline aborts the last socket', async t => {

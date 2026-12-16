@@ -10,6 +10,7 @@ const diagnosticCodes = new Set([...networkCodes, 'ABORT_ERR', 'ENOTFOUND',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']);
 const delays = [2000, 5000];
 const attemptMs = 30000;
+const supplementalDnsMs = 3000;
 const publicHosts = new Set(['api.github.com', 'analytix.top', 'download.analytix.top']);
 const nonPublic = new BlockList();
 for (const [network, bits] of [
@@ -92,22 +93,24 @@ export function fetchPublicDoH(url, options, getImpl = httpsGet, fetchImpl = fet
   const { signal, counts = {} } = options;
   if (!['download.analytix.top', 'analytix.top'].includes(new URL(url).hostname))
     return fetchPublicNative(url, options, getImpl, host => resolvePublicAddresses(host, { signal, fetchImpl }));
-  return fetchPublicNative(url, { ...options, counts }, getImpl, async host => {
-    const extraDeadline = AbortSignal.timeout(3000);
+  return fetchPublicNative(url, { ...options, counts }, getImpl, async (host, { refresh }) => {
+    const extraDeadline = AbortSignal.timeout(supplementalDnsMs);
+    const supplement = cloudflare => resolvePublicAddresses(host, {
+      signal: AbortSignal.any([signal, extraDeadline]), fetchImpl, cloudflare,
+    }).catch(error => {
+      signal.throwIfAborted();
+      if (!classifyFailure(error, extraDeadline).retry) throw error;
+      return [];
+    });
     const [google, extra] = await Promise.all([
-      resolvePublicAddresses(host, { signal, fetchImpl }),
-      resolvePublicAddresses(host, { signal: AbortSignal.any([signal, extraDeadline]), fetchImpl, cloudflare: true })
-        .catch(error => {
-          signal.throwIfAborted();
-          if (!classifyFailure(error, extraDeadline).retry) throw error;
-          return [];
-        }),
+      refresh ? supplement(false) : resolvePublicAddresses(host, { signal, fetchImpl }),
+      supplement(true),
     ]);
     const unique = new Map();
     for (let i = 0; i < Math.max(google.length, extra.length); i++) {
       for (const entry of [google[i], extra[i]]) if (entry) unique.set(entry.address, entry);
     }
-    Object.assign(counts, { googleAddresses: google.length, cloudflareAddresses: extra.length,
+    if (!refresh) Object.assign(counts, { googleAddresses: google.length, cloudflareAddresses: extra.length,
       uniqueAddresses: unique.size, tcpTimeouts: 0 });
     return [...unique.values()];
   });
@@ -120,7 +123,7 @@ export async function fetchPublicNative(url, { method, headers, signal, counts }
   try {
     const started = performance.now();
     const hostname = new URL(url).hostname;
-    const addresses = resolveImpl ? await resolveImpl(hostname, { signal }) : undefined;
+    let addresses = resolveImpl ? await resolveImpl(hostname, { signal }) : undefined;
     signal.throwIfAborted();
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -132,11 +135,12 @@ export async function fetchPublicNative(url, { method, headers, signal, counts }
         // Node closes every non-final TCP attempt after 250 ms by default. Divide half of the
         // remaining budget among them, respecting Node's 10 ms minimum and the original signal.
         const remainingMs = () => attemptMs - (performance.now() - started);
-        counts.addressTimeoutMs = Math.max(10, Math.min(1000, Math.floor(remainingMs() / (2 * (addresses.length - 1)))));
+        const tcpLimit = size => Math.max(10, Math.min(1000, Math.floor(remainingMs() / (2 * (size - 1)))));
+        counts.addressTimeoutMs = tcpLimit(addresses.length);
         options.autoSelectFamilyAttemptTimeout = counts.addressTimeoutMs;
 
         // autoSelectFamily stops at TCP connect. Keep the single GET pending until TLS succeeds.
-        // Only our own handshake timer can advance to unused addresses, at most twice.
+        // A TLS stall can advance to unused addresses at most twice.
         counts.tlsTimeouts = 0;
         const agent = new Agent();
         options.agent = agent;
@@ -144,32 +148,67 @@ export async function fetchPublicNative(url, { method, headers, signal, counts }
         agent.createConnection = (connection, done) => {
           stage = 'tcp';
           const socket = connect({ ...connection, signal });
-          const stalled = new Error('Public TLS handshake stalled');
-          let timer;
+          const stalled = new Error('Public connection stalled');
+          let timer, refresh;
           const countAttempts = () => {
             counts.tcpAttempts = offset + (socket.autoSelectFamilyAttemptedAddresses?.length ?? 1);
           };
-          socket.on('connectionAttemptTimeout', () => counts.tcpTimeouts++);
-          socket.once('connect', () => {
-            countAttempts();
-            stage = 'tls';
+          const limitHandshake = () => {
             if (counts.tcpAttempts >= addresses.length || counts.tlsTimeouts === 2) return;
             const budget = Math.min(3000, Math.floor(remainingMs() / 4));
-            if (budget <= 0) return;
-            timer = setTimeout(() => socket.destroy(stalled), budget);
+            if (budget > 0) timer = setTimeout(() => socket.destroy(stalled), budget);
+          };
+          // Node leaves the last TCP address open. Keep it alive during the refresh.
+          const refreshAddresses = async () => {
+            if (signal.aborted || socket.destroyed || remainingMs() < 2 * supplementalDnsMs) return;
+            if (socket.autoSelectFamilyAttemptedAddresses?.length !== addresses.length) return;
+            counts.dnsRefreshes = 1;
+            const records = await resolveImpl(hostname, { signal, refresh: true });
+            if (socket.destroyed || signal.aborted) return;
+            const seen = new Set(addresses.map(entry => entry.address));
+            const fresh = records.filter(entry => !seen.has(entry.address));
+            counts.newAddresses = fresh.length;
+            if (!fresh.length || socket.authorized) return;
+            addresses = addresses.concat(fresh);
+            if (fresh.length > 1) connection.autoSelectFamilyAttemptTimeout = tcpLimit(fresh.length);
+            if (stage === 'tcp') socket.destroy(stalled);
+            else limitHandshake();
+          };
+          socket.on('connectionAttemptTimeout', () => {
+            counts.tcpTimeouts++;
+            // Only the first group can trigger a refresh. Give its last address a full turn.
+            if (offset || counts.tcpTimeouts !== addresses.length - 1) return;
+            timer = setTimeout(() => {
+              refresh = refreshAddresses().catch(error => {
+                if (socket.destroyed) return;
+                stage = 'dns';
+                socket.destroy(error);
+              });
+            }, counts.addressTimeoutMs);
+          });
+          socket.once('connect', () => {
+            clearTimeout(timer);
+            countAttempts();
+            stage = 'tls';
+            limitHandshake();
           });
           const onError = error => {
             clearTimeout(timer);
             countAttempts();
             if (error !== stalled) return done(error);
             if (signal.aborted) return done(signal.reason);
-            counts.tlsTimeouts++;
+            if (stage === 'tcp') counts.tcpTimeouts++;
+            else counts.tlsTimeouts++;
             offset = counts.tcpAttempts;
             agent.createConnection(connection, done);
           };
           socket.once('error', onError);
-          socket.once('secureConnect', () => {
+          socket.once('secureConnect', async () => {
             clearTimeout(timer);
+            // A late TCP success must not hide a malformed or untrusted DNS response.
+            if (refresh) await refresh;
+            if (socket.errored) return; // onError owns the failure
+            if (socket.destroyed) return done(new Error('Public connection closed'));
             socket.off('error', onError);
             stage = 'headers';
             done(null, socket);
