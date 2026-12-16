@@ -76,6 +76,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if ($env:CANDIDATE_RUN -notmatch '^\d{1,20}$') { throw 'candidate_run must be a workflow run id (digits only)' }
           $dir = Join-Path $env:RUNNER_TEMP 'candidate'
           gh run download $env:CANDIDATE_RUN -R $env:GITHUB_REPOSITORY -n "fundstrace-windows-x64-candidate-$env:CANDIDATE_RUN" -D $dir
           if ($LASTEXITCODE -ne 0) { throw 'candidate download' }
