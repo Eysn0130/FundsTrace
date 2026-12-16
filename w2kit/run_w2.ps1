@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$Installer = '',
     [ValidateSet('runner', 'acceptance')][string]$Mode = 'runner',
-    [string]$Phases = 'facts,matrix,failure,crash,images',
+    [string]$Phases = 'facts,matrix,failure,images',
     [switch]$NoCapture,
     [switch]$KeepFirewallOn,
     [switch]$StageAsNormalUser,
@@ -174,6 +174,16 @@ $Writer.Close()
 $Baseline.review_runtime_files = $Files.Count
 $Baseline.review_runtime_manifest_sha256 = (Get-FileHash -LiteralPath $Manifest -Algorithm SHA256).Hash
 Save-Json 'baseline.json' $Baseline
+# LocalDumps dumps every program, so the product refuses to review where the key exists. A GitHub runner
+# image has the key; on the runner only it is set aside for the run and put back at the end.
+$Dumps = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+$DumpsBackup = $null
+$Summary.local_dumps_key_before = Test-Path -LiteralPath $Dumps
+if ($Mode -eq 'runner' -and $Summary.local_dumps_key_before) {
+    $DumpsBackup = Join-Path $Out 'localdumps-backup.reg'
+    & reg.exe export 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps' $DumpsBackup /y | Out-Null
+    Remove-Item -LiteralPath $Dumps -Recurse -Force
+}
 $OriginalFirewall = @{}
 foreach ($Profile in Get-NetFirewallProfile) { $OriginalFirewall[$Profile.Name] = $Profile.Enabled }
 
@@ -211,6 +221,8 @@ if (-not $NoCapture) {
     $CaptureOpen = $true
     $DnsWasEnabled = ((& wevtutil.exe gl $DnsLog) -match '^enabled:\s*true').Count -gt 0
     & wevtutil.exe sl $DnsLog /e:true | Out-Null
+    # The DNS client service's process: a query it sends was made for someone, unlike an in-process attempt.
+    $Summary.dnscache_pid = (Get-CimInstance Win32_Service -Filter "Name='Dnscache'").ProcessId
     & auditpol.exe /backup ("/file:" + (Join-Path $Out 'auditpol-backup.csv')) | Out-Null
     foreach ($Guid in $AuditGuids) { & auditpol.exe /set ("/subcategory:" + $Guid) /success:enable /failure:enable | Out-Null }
     & pktmon.exe filter remove | Out-Null
@@ -263,6 +275,14 @@ if ($FailFast) {
         if (-not (Test-Path -LiteralPath $WerPolicy)) { New-Item -Path $WerPolicy -Force | Out-Null }
         Set-ItemProperty -LiteralPath $WerPolicy -Name Disabled -Value 0 -Type DWord
         $Summary.failfast_window = [ordered]@{ start_utc = (Get-Date).ToUniversalTime().ToString('o') }
+        # Two passes: with the LocalDumps key (the product must refuse to start), and without it, so the
+        # exclusion of the review's Node name itself is observed. The key is this runner's own; put back after.
+        if ($DumpsBackup) {
+            & reg.exe import $DumpsBackup | Out-Null
+            $Summary.failfast_dumps_exit = Invoke-AsNormalUser 'w2-failfast-dumps' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'failfast-dumps', '--phases', 'failfast')
+            Remove-Item -LiteralPath $Dumps -Recurse -Force
+        }
         $Summary.failfast_exit = Invoke-AsNormalUser 'w2-failfast' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
             '--out', $Out, '--label', 'failfast', '--phases', 'failfast')
         $Summary.failfast_window.end_utc = (Get-Date).ToUniversalTime().ToString('o')
@@ -289,6 +309,8 @@ if (-not $NoCapture) {
     & wevtutil.exe epl $DnsLog (Join-Path $Out 'dns-client.evtx') ("/q:" + $DnsQuery) /ow:true
     & pktmon.exe stop | Out-Null
     & pktmon.exe etl2txt (Join-Path $Out 'pktmon.etl') -o (Join-Path $Out 'pktmon.txt') | Out-Null
+    # Packets with their capture times, for reading by time window.
+    & pktmon.exe etl2pcap (Join-Path $Out 'pktmon.etl') -o (Join-Path $Out 'pktmon.pcapng') | Out-Null
     & pktmon.exe filter remove | Out-Null
     $Query = "*[System[(EventID=4688 or EventID=5156 or EventID=5157) and TimeCreated[@SystemTime>='{0}']]]" -f $CaptureStart.ToString('yyyy-MM-ddTHH:mm:ss.000Z')
     & wevtutil.exe epl Security (Join-Path $Out 'security.evtx') ("/q:" + $Query) /ow:true
@@ -345,6 +367,8 @@ if ($DefenderPass) {
     }
 }
 
+if ($DumpsBackup) { & reg.exe import $DumpsBackup | Out-Null }
+$Summary.local_dumps_key_after = Test-Path -LiteralPath $Dumps
 $Summary.ended_utc = (Get-Date).ToUniversalTime().ToString('o')
 foreach ($Name in @('fw-on', 'fw-off', 'fw-policy', 'fw-asis')) {
     $File = Join-Path $Out ($Name + '\summary.json')

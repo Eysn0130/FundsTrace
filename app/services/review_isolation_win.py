@@ -817,21 +817,17 @@ NODE_NAME = "fundstrace-review-node.exe"
 def _check_local_dumps():
     """WER upload exclusions do not prevent local user-mode crash dumps.
 
-    Read only policy presence. Never record a folder or change the machine's
-    dump policy. Settings for other executables do not cover our review host.
+    The LocalDumps key enables dumps for every program by its mere presence:
+    without values WER uses its defaults (minidumps in the user's CrashDumps
+    folder), and a subkey for another program does not switch the rest off.
+    Measured on windows-2022 and windows-2025 (2026-12-16): an empty key, and a
+    fail-fast crash of the review's Node name inside the container left a dump.
+    Read only presence. Never record a folder or change the machine's dump policy.
     """
     import winreg
 
-    path = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
-            for name in ("DumpFolder", "DumpCount", "DumpType", "CustomDumpFlags"):
-                try:
-                    winreg.QueryValueEx(key, name)
-                except FileNotFoundError:
-                    continue
-                raise Unavailable("local_dumps_configured")
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path + "\\" + NODE_NAME):
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"):
             raise Unavailable("local_dumps_configured")
     except FileNotFoundError:
         return

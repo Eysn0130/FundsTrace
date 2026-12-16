@@ -706,10 +706,11 @@ def test_packaging_names_match_the_isolation_module():
 
 
 @pytest.mark.parametrize("configured, refusal", [
-    (None, None), ("other", None), ("global", "local_dumps_configured"),
-    ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
+    (None, None), ("empty", "local_dumps_configured"), ("other", "local_dumps_configured"),
+    ("global", "local_dumps_configured"), ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
 ])
 def test_local_dump_policy_is_checked_separately_from_crash_reporting(monkeypatch, configured, refusal):
+    """The key alone switches dumps on for every program: no value or a subkey for another program is enough."""
     from contextlib import nullcontext
     base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
 
@@ -717,8 +718,7 @@ def test_local_dump_policy_is_checked_separately_from_crash_reporting(monkeypatc
         assert root == "HKLM"
         if configured == "denied":
             raise PermissionError("SYN path not for diagnostics")
-        if configured is None or path != base and path != base + "\\" + (
-                isolation.NODE_NAME if configured == "review" else "other.exe"):
+        if configured is None or path != base:
             raise FileNotFoundError
         return nullcontext(path)
 

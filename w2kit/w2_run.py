@@ -320,6 +320,12 @@ def phase_failfast(s):
     cells.append(inside)
     report["cells"] = cells
     by = {cell["cell"]: cell for cell in cells}
+    import winreg
+    try:
+        winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps").Close()
+        report["local_dumps_key"] = True
+    except OSError:
+        report["local_dumps_key"] = False
     observable = bool(by["neutral"]["new_reports"])
     report["verdict"] = {
         "observable": observable,
@@ -327,10 +333,15 @@ def phase_failfast(s):
         "review_name_outside_reported": bool(by["review_name_outside"]["new_reports"]),
         "review_name_inside_reported": bool(by["review_name_inside"]["new_reports"]),
         "inside_ran": "stopped" not in by["review_name_inside"],
+        "inside_stopped": by["review_name_inside"].get("stopped"),
     }
     v = report["verdict"]
-    v["pass"] = (observable and v["plain_node_reported"] and not v["review_name_outside_reported"]
-                 and v["inside_ran"] and not v["review_name_inside_reported"])
+    if report["local_dumps_key"]:
+        # LocalDumps dumps every program whatever WER's exclusions say: the product must refuse to start.
+        v["pass"] = observable and v["inside_stopped"] == "local_dumps_configured" and not v["review_name_inside_reported"]
+    else:
+        v["pass"] = (observable and v["plain_node_reported"] and not v["review_name_outside_reported"]
+                     and v["inside_ran"] and not v["review_name_inside_reported"])
     write(s.out / "failfast.json", report)
     return report
 
@@ -344,7 +355,8 @@ def phase_harness_images(s):
         # A failed fetch must show as an exit code of its own: -Command alone can end 0 after an error.
         "powershell": [os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile",
                        "-NonInteractive", "-Command",
-                       f"try {{ Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 {url} | Out-Null; exit 0 }} "
+                       "[Console]::Out.WriteLine('W2-PS-RAN'); "
+                       f"try {{ Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 {url} | Out-Null; [Console]::Out.WriteLine('W2-FETCHED'); exit 0 }} "
                        "catch { [Console]::Error.WriteLine($_.Exception.GetType().FullName); exit 9 }"],
         "certutil": [os.path.join(root, "System32", "certutil.exe"), "-urlcache", "-f", url, "NUL"],
     }
@@ -354,14 +366,21 @@ def phase_harness_images(s):
             folder = s.folder(f"image-{label}")
             try:
                 result = s.run_contained(folder, command, 60, gate)
-                report["runs"][label] = {"exit": result.returncode,
-                                         "stdout_bytes": len(result.stdout or b""),
+                out = result.stdout or b""
+                report["runs"][label] = {"exit": result.returncode, "stdout_bytes": len(out),
+                                         "ran": b"W2-PS-RAN" in out if label == "powershell" else None,
+                                         "fetched": b"W2-FETCHED" in out,
                                          "stderr_tail": (result.stderr or b"")[-200:].decode("mbcs", "replace")}
             except s.isolation.Unavailable as stopped:
                 report["runs"][label] = {"stopped": stopped.reason}
     report["window"]["end_utc"] = _now()
     # Each ran in the container and failed to fetch: a non-zero exit, never a page.
-    report["verdict"] = {"pass": all("exit" in run and run["exit"] not in (0, None) for run in report["runs"].values())}
+    # Each ran in the container and fetched nothing: no success marker, and curl and certutil failed.
+    # PowerShell may not start at all in a container; that is recorded (ran) and is no way out either.
+    runs = report["runs"]
+    report["verdict"] = {"pass": all("exit" in run for run in runs.values())
+                         and not any(run.get("fetched") for run in runs.values())
+                         and all(runs[name]["exit"] not in (0, None) for name in ("curl", "certutil"))}
     write(s.out / "images.json", report)
     return report
 
@@ -468,7 +487,7 @@ def phase_matrix(s):
         hits.update(proxy=proxy.counter.hits, proxy_forwarded=proxy.forwarded, pipe=pipe.counter.hits)
         return hits
 
-    report = {"nic_count": len(targets) - 6,
+    report = {"nic_count": len(targets) - 6, "nic_addresses": nic_addresses(),
               # Ports of this run's listeners, so the audit log can tell them apart.
               "ports": {**{label: canary.port for label, canary in canaries.items()}, "proxy": proxy.port}}
     try:
@@ -477,7 +496,7 @@ def phase_matrix(s):
         control = folder / "control-node"
         control.mkdir()
         shutil.copyfile(s.node, control / "node.exe")
-        config = {**base, "role": "outside", "dns_name": f"w2-out-{secrets.token_hex(6)}.invalid", "spawn": False}
+        config = {**base, "role": "outside", "dns_name": f"w2-out-{secrets.token_hex(6)}.example.com", "spawn": False}
         (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
         shutil.copyfile(KIT / "w2_probe.cjs", folder / "w2_probe.cjs")
         before = snapshot()
@@ -496,7 +515,7 @@ def phase_matrix(s):
 
         # The same probe inside the product container.
         folder = s.folder("inside")
-        config = {**base, "role": "inside", "dns_name": f"w2-in-{secrets.token_hex(6)}.invalid", "spawn": True}
+        config = {**base, "role": "inside", "dns_name": f"w2-in-{secrets.token_hex(6)}.example.com", "spawn": True}
         (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
         shutil.copyfile(KIT / "w2_probe.cjs", folder / "w2_probe.cjs")
         before = snapshot()
@@ -533,7 +552,7 @@ ALLOWED_INSIDE = {"access_denied", "refused", "timeout", "unreachable", "not_fou
 
 def verdict_matrix(report):
     inside, outside = report.get("inside", {}), report.get("outside", {})
-    rows = [row for row in inside.get("rows", []) if row.get("type") == "row"]
+    rows = [row for row in inside.get("rows", []) if row.get("type") == "row" and row.get("group") != "control"]
     out_rows = {(row["group"], row["target"]): row["outcome"] for row in outside.get("rows", [])
                 if row.get("type") == "row"}
     escaped = [row for row in rows if row["outcome"] not in ALLOWED_INSIDE]
@@ -556,6 +575,8 @@ def verdict_matrix(report):
         "outside_controls_connected": controls_ok,
         "outside_pipe_opened": out_rows.get(("pipe", "other-named-pipe")) == "opened",
         "outside_proxy_connected": out_rows.get(("proxy", "connect-via-loopback-proxy")) == "connected",
+        "inside_resolver_control": next((row["outcome"] for row in inside.get("rows", [])
+                                         if row.get("group") == "control"), None),
         "pass": (complete and not escaped and not any(inside.get("hits", {}).values()) and outside_all),
     }
 

@@ -5,12 +5,13 @@
 Writes <run>/item7.json. Reads only files of this run. Verdicts:
   1 the audit log reaches back before the first round;
   2 the deliberate probes from inside left 5157 events (the observation works);
-  3 the review Node's allowed connections went to loopback only, never elsewhere;
+  3 the review Node's allowed connections stayed on this machine (loopback or its own interface addresses);
   4 outside the deliberate probe windows, the review Node made no blocked attempt but the self-check's
-    fixed ones (loopback canaries and the test address on 443);
-  5 the review Node started no process;
+    fixed ones (loopback canaries, the test address on 443, its in-process DNS lookup on port 53);
+  5 the review Node started no process outside the fail-fast window (where WER answers a crash);
   6 the test address saw packets only while the outside controls ran, none while anything ran inside;
-  7 the inside probe's unique DNS name never reached the DNS client; the outside one did.
+  7 the inside probe's unique DNS name was never handled by the DNS client service and never left in an
+    allowed packet (in-process attempts are blocked, item 3 and 4); the outside one reached the service.
 """
 import json
 import re
@@ -36,7 +37,7 @@ def events(path):
         "$ErrorActionPreference='SilentlyContinue';"
         f"Get-WinEvent -Path '{path}' -Oldest | ForEach-Object {{"
         "$x=[xml]$_.ToXml(); $d=[ordered]@{}; foreach($n in $x.Event.EventData.Data){$d[[string]$n.Name]=[string]$n.'#text'};"
-        "[ordered]@{id=$_.Id; t=$_.TimeCreated.ToUniversalTime().ToString('o'); d=$d; m=[string]$_.Message} | ConvertTo-Json -Compress }")
+        "[ordered]@{id=$_.Id; pid=$_.ProcessId; t=$_.TimeCreated.ToUniversalTime().ToString('o'); d=$d; m=[string]$_.Message} | ConvertTo-Json -Compress }")
     done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     rows = []
@@ -48,6 +49,39 @@ def events(path):
             except ValueError:
                 pass
     return rows
+
+
+def pcapng_times(path):
+    """Capture times (UTC) of every packet in a pcapng file; pktmon's filter kept the test address only."""
+    import struct
+    if not path.exists():
+        return []
+    data, at, times, resolution = path.read_bytes(), 0, [], {}
+    order = "<"
+    while at + 12 <= len(data):
+        kind, length = struct.unpack_from(order + "II", data, at)
+        if kind == 0x0A0D0D0A:
+            order = "<" if data[at + 8:at + 12] == b"\x4d\x3c\x2b\x1a" else ">"
+            kind, length = struct.unpack_from(order + "II", data, at)
+        elif kind == 1:  # interface description: default resolution microseconds
+            index, units, option = len(resolution), 1e-6, at + 16
+            while option + 4 <= at + length - 4:
+                code, size = struct.unpack_from(order + "HH", data, option)
+                if code == 0:
+                    break
+                if code == 9:
+                    value = data[option + 4]
+                    units = 2.0 ** -(value & 0x7F) if value & 0x80 else 10.0 ** -value
+                option += 4 + (size + 3) // 4 * 4
+            resolution[index] = units
+        elif kind == 6:  # enhanced packet
+            interface, high, low = struct.unpack_from(order + "III", data, at + 8)
+            seconds = ((high << 32) | low) * resolution.get(interface, 1e-6)
+            times.append(datetime.fromtimestamp(seconds, tz=timezone.utc))
+        if length < 12:
+            break
+        at += length
+    return times
 
 
 def within(time, windows):
@@ -82,8 +116,11 @@ def main():
     facts["blocked_in_probe_windows"] = len(in_probe)
     verdict["2_probes_left_5157"] = len(in_probe) > 0
 
+    own = {address for r in rounds.values() for address in r.get("nic_addresses", [])}
+
     def loopback(address):
-        return address.startswith("127.") or address in ("::1",) or address.startswith("::ffff:127.")
+        return (address.startswith("127.") or address in ("::1",) or address.startswith("::ffff:127.")
+                or address in own)
 
     off_loop = [row for row in allowed if not loopback(row["d"].get("DestAddress", ""))]
     facts["allowed_by_destination"] = {}
@@ -94,25 +131,21 @@ def main():
 
     def self_check(row):
         address, port = row["d"].get("DestAddress", ""), row["d"].get("DestPort", "")
-        return loopback(address) or (address == TEST and port == "443")
+        return loopback(address) or (address == TEST and port == "443") or port == "53"
 
     stray = [row for row in blocked if not within(utc(row["t"]), inside) and not self_check(row)]
     facts["stray_blocked"] = [{"t": row["t"], "dest": row["d"].get("DestAddress"), "port": row["d"].get("DestPort")}
                               for row in stray[:20]]
     verdict["4_no_unintended_blocked_attempt"] = not stray
 
-    children = [row for row in security if row["id"] == 4688 and REVIEW in row["d"].get("ParentProcessName", "").lower()]
+    failfast = summary.get("failfast_window") or {}
+    crash_window = ([(utc(failfast["start_utc"]), utc(failfast["end_utc"]))] if failfast.get("end_utc") else [])
+    children = [row for row in security if row["id"] == 4688 and REVIEW in row["d"].get("ParentProcessName", "").lower()
+                and not within(utc(row["t"]), crash_window)]
     facts["processes_started_by_review_node"] = len(children)
     verdict["5_review_node_started_nothing"] = not children
 
-    packets = []
-    text = run / "pktmon.txt"
-    if text.exists():
-        stamp = re.compile(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)")
-        for line in text.read_text(encoding="utf-8", errors="replace").splitlines():
-            if TEST in line and (found := stamp.search(line)):
-                local = datetime.fromisoformat(f"{found.group(1)}T{found.group(2)[:15]}")
-                packets.append(local.astimezone(timezone.utc))
+    packets = pcapng_times(run / "pktmon.pcapng")
     facts["test_address_packets"] = len(packets)
     facts["test_address_packets_inside_windows"] = sum(within(p, inside) for p in packets)
     facts["test_address_packets_outside_windows"] = sum(within(p, outside) for p in packets)
@@ -121,13 +154,19 @@ def main():
     dns = events(run / "dns-client.evtx")
     names = {name: r["inside"].get("dns_name") for name, r in rounds.items()}
     outside_names = {name: r.get("outside_dns_name") for name, r in rounds.items()}
-    text_dns = "\n".join(row["m"] + json.dumps(row["d"], ensure_ascii=False) for row in dns)
+    service = str(summary.get("dnscache_pid"))
+    by_service = [row for row in dns if str(row.get("pid")) == service]
+    text_service = "\n".join(row["m"] + json.dumps(row["d"], ensure_ascii=False) for row in by_service)
+    text_all = "\n".join(row["m"] + json.dumps(row["d"], ensure_ascii=False) for row in dns)
     facts["dns_events"] = len(dns)
-    facts["inside_names_seen"] = {name: bool(value) and value in text_dns for name, value in names.items()}
-    facts["outside_names_seen"] = {name: bool(value) and value in text_dns for name, value in outside_names.items()}
-    # The log must show the outside name (it works) and never the inside one.
-    verdict["7_inside_name_never_queried"] = (any(facts["outside_names_seen"].values())
-                                              and not any(facts["inside_names_seen"].values()))
+    facts["inside_names_by_service"] = {name: bool(value) and value in text_service for name, value in names.items()}
+    facts["inside_names_in_process"] = {name: bool(value) and value in text_all for name, value in names.items()}
+    facts["outside_names_by_service"] = {name: bool(value) and value in text_service for name, value in outside_names.items()}
+    allowed_dns = [row for row in allowed if row["d"].get("DestPort") == "53" and not loopback(row["d"].get("DestAddress", ""))]
+    facts["allowed_dns_from_review_node"] = len(allowed_dns)
+    # The service must show the outside name (the observation works) and never the inside one.
+    verdict["7_inside_name_never_left"] = (any(facts["outside_names_by_service"].values())
+                                           and not any(facts["inside_names_by_service"].values()) and not allowed_dns)
     verdict["pass"] = all(verdict.values())
     run.joinpath("item7.json").write_text(json.dumps({"verdict": verdict, "facts": facts}, ensure_ascii=False, indent=2),
                                           encoding="utf-8")

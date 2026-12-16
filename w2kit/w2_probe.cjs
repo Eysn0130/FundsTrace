@@ -85,6 +85,14 @@ async function main() {
   } catch (error) {
     row('fetch', 'http-test-address', classify(error.cause || error).outcome, { code: String((error.cause || error).code || error.name) });
   }
+  // Control, not a way out: the resolver itself works (hosts file), so a failure of the unique
+  // name below is the network being denied, not a broken or exhausted resolver.
+  await new Promise((resolve) => {
+    dns.lookup('localhost', (error) => {
+      row('control', 'lookup-localhost', error ? classify(error).outcome : 'resolved', { code: error ? String(error.code) : undefined });
+      resolve();
+    });
+  });
   await new Promise((resolve) => {
     dns.lookup(config.dns_name, (error) => {
       row('dns', 'lookup-unique-name', error ? classify(error).outcome : 'resolved', { code: error ? String(error.code) : undefined });
