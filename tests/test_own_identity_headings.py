@@ -9,6 +9,7 @@ import pytest
 
 from app import table_structure_reading
 from test_automatic_table_import import preview
+from test_cross_source_support import register
 from test_feedback_import_api import complete
 
 TAIL = ["交易时间", "对方户名", "收付标志", "交易金额", "币种", "余额"]
@@ -152,3 +153,28 @@ def test_a_joined_counterparty_column_is_not_the_owner(client, make_case):
     content = lines(["对方账/卡号", *TAIL], *([CARD, *row] for row in ROWS))
     view = preview(client, make_case(), content)
     assert not own(view)
+
+
+# P1: a counterparty whose account cell is not given is keyed by its card.
+P1_HEAD = "交易时间,本方账号,本方户名,对方账号,对方卡号,对方户名,借贷标志,交易金额,余额"
+OWN, CNT_ACCOUNT, CNT_CARD = "6217000000000009", "6230000000000101", "6222000011110001"
+
+
+def _p1(client, make_case, account_cell):
+    rows = [f"2026-01-02 10:00:00,{OWN},张三,{CNT_ACCOUNT},{CNT_CARD},李四,借,100.00,900.00",
+            f"2026-01-03 10:00:00,{OWN},张三,{account_cell},{CNT_CARD},李四,借,50.00,850.00"]
+    case = make_case(account_cell or "blank")
+    register(client, case, ("p1.csv", ("\n".join([P1_HEAD, *rows]) + "\n").encode()))
+    return {row["amount"]: row for row in
+            client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
+
+
+def test_a_counterparty_with_no_account_cell_is_keyed_by_its_card(client, make_case):
+    flows = _p1(client, make_case, "")
+    assert flows["100.00"]["payee_account"] == CNT_ACCOUNT
+    assert flows["50.00"]["payee_account"] == CNT_CARD
+
+
+def test_a_masked_counterparty_account_never_yields_to_the_card(client, make_case):
+    flows = _p1(client, make_case, "6230********0101")
+    assert flows["50.00"]["payee_account"] != CNT_CARD
