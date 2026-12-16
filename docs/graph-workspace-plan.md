@@ -50,7 +50,7 @@
 
 具名画布的直达链接先核对本案画布列表，再读取目标快照与图谱。打开期间，将快照绑定到当前视图，在首次权威读图返回时按保存位置绘制。首次表格查询仍归恢复条件的调用方。
 
-`selectCase(caseId)`／`activateCanvas(id)` 的包装保持同步：workspace-session 先 `capture()`，table-workspace 再 `invalidate()`，editor 调 app 原函数切换绑定后重置手势／membership／history，表格登记新 refreshBinding，最外层最后 `resetQuery()`；唯一例外是开案进行中以 `activateCanvas(id, { openingCase: true })` 选中本案保留或具名直达的画布，这属于同一次开案，不再重置，查询状态仍由开案流程恢复。各层保留原 this、参数和返回值；capture 必须早于清表和选择，不能按加载次序倒置。
+`selectCase(caseId)`／`activateCanvas(id)` 的包装保持同步：workspace-session 先 `capture()`，table-workspace 再 `invalidate()`，editor 调 app 原函数切换绑定后重置手势／membership／history，表格登记新 refreshBinding，最外层最后 `resetQuery()`；唯一例外是开案进行中以 `activateCanvas(id, { openingCase: true })` 选中限定范围启动指定的、直达链接具名的或本案上次保留的画布，这属于同一次开案，不再重置，查询状态仍由开案流程恢复。各层保留原 this、参数和返回值；capture 必须早于清表和选择，不能按加载次序倒置。
 
 `refreshAll` 固定完整案件／画布绑定、跨异步边界复查，读图用 caller 查询所有权。普通返回刷新有效已提交条件；账户“查看流水”透传 caller，由显式目标账户独占查表，统计／图／批次照常刷新。身份写入若已返回主页再刷新表格，否则交之后的返回动作；照片修改不额外触发此身份查询。未完成查询保留冻结条件、摘要、目标页和位置，旧回调只能清自己的记录。
 

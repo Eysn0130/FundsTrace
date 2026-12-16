@@ -244,4 +244,3 @@ html[data-ft-theme="light"] .cases-workspace :is(.modal-heading,.modal-footer,.i
   .cases-workspace .loading-mark, .cases-workspace .case-actions-menu { animation: none; }
 }
 .cases-workspace .modal :is(.modal-heading, .modal-footer) { background: var(--modal-surface); color: var(--modal-text); }
-
