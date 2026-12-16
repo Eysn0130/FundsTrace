@@ -10,6 +10,7 @@
 | 会话轨迹 `ui-trajectory` | 关闭官方插件；工具调用和模型重试的「查看」入口随视图注销，历史轨迹视图偏好回落到聊天 | 在原会话展开过程和阅读输出（维护者 2026-12-11） |
 | 聊天工作记录 | 由 embed 挂载 FundsTrace 自有的 [D · 循迹线](../../../docs/prototypes/agent-workbench/navigation/work-icons.js)，可展开行悬停或键盘聚焦时，左侧动作图形原位换成下箭头，展开后显示上箭头。仅最外层分组保留一条细竖线，组内明细与工作行左边缘对齐。原控件继续处理键盘、点击和内容 | 标题位置固定，轻染当前主题色 |
 | `web-runtime` | `openBrowser:false`、`printUrl:false` | Host 嵌在应用里，不另开浏览器 |
+| 本机模型的上下文压缩 | 在未自定义的内置预设中为本机 9B 配置压缩预算，旧本机 4B 会话如需压缩也交给本机 9B | 上游默认预留的 65,536 词元超过本机窗口，会阻止有历史请求的旧会话继续发送 |
 | 桌面产品遥测 `desktop-product-telemetry`、产品分析 `product-analytics`、插件清单上报 `plugin-package-inventory-deepseek` | 关 | 不经用户操作就会发往第三方 |
 | 会话日志上传 | 设置行保留，设置档首次启动时写为关（`workbench/settings.mjs` seed v3），用户可以自己打开 | 同上 |
 | 内置浏览器标签 `ui-sidebar-browser` | 显式开 | 与上游桌面版一致 |
@@ -41,6 +42,7 @@
 - 读回（`readback.mjs`，Host 启动后执行）：上报服务和上游侧栏未挂载；聊天、设置、工作区和浏览器标签都在；本机模型提供商在；权限菜单四项、默认候选三项。
 - 升级复核轨迹时，保持官方运行树、锁文件和通知完整。检查 `sessionToolResults` 服务和 `ui-trajectory` 客户端均未挂载；用合成命令走查工具输出仍可展开、旧轨迹偏好重开后仍能在聊天继续。开发者工具的其他选项保留。
 - 离线组成检查：`node desktop/harness/policy/check.mjs <stage>`（沿用旧名，检查的是组成，不再是断网）。
+- [本机上下文回归](../tests/local-context.mjs)使用正式 Harness 和合成回环答复，核对四种原生预设从 4B 切换到 9B 后能再次发问，旧会话和连续对话能在本机压缩。前台声明窗口为 32,768 词元，未另设普通回复上限时从约 20,480 词元触发压缩，摘要上限为 4,096 词元。ptc 的工具占用较多，最近原文保留目标为 2,048 词元，其余预设沿用 16%。仅为未被用户改写的原生预设配置本机路由，远程选项不变。此处不改变后台复审的 8,192 词元预算。
 - 回归：`desktop/harness/tests/settings.mjs`（默认值、重启保留、案件读回默认权限、令牌不在进程里）、`workbench.mjs`（完全权限真能写到案件外、令牌不在任何进程的参数与环境里）、`browser.mjs`（上游浏览流程、网页碰不到应用、请求头不外流、外链走系统浏览器）、`tests/test_official_review_isolation.py`（后台 2+1 断网）。
 
 开发版 `--agent-workbench` 的 profile 每次启动新建，重启后设置不保留属预期；安装版的设置 home 在 userData 下。

@@ -1,0 +1,120 @@
+// Synthetic completions only. Run with FT_HARNESS_NODE and FT_HARNESS_STAGE as for persistence.mjs.
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {homeFor, prepareHosts} from '../workbench/host.mjs';
+
+const older = 'qwen35-4b', current = 'qwen35-9b';
+const repeat = (count, size) => [1, ...Array(count).fill(size)];
+const histories = [
+  ['standard', [1]], ['ptc', [1]], ['minimal', [1]], ['cordis', [1]],
+  ['standard', repeat(6, 3200)], ['ptc', repeat(5, 1800)],
+];
+
+async function waitFor(file) {
+  for (let i = 0; i < 600; i++) {
+    try { return JSON.parse(await readFile(file, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    await delay(50);
+  }
+  throw Error('No response from the synthetic Host');
+}
+
+// Loaded by the ordinary Web profile in a disposable home. Exercise the public Session commands
+// with an actual earlier request header. A model selection alone cannot trigger switch compaction.
+export const inject = ['appReady', 'sessionController', 'agents'];
+export function apply(ctx) {
+  ctx.appReady.onReady(() => setImmediate(async () => {
+    const stage = process.env.FT_HARNESS_LOCAL_MODEL;
+    const report = [];
+    let failure;
+    ctx.on('agent/error', ({error}) => { failure = error; });
+    try {
+      const {run, sessions} = await waitFor('start.json');
+      for (const [i, [agentPreset, sizes]] of (run === 'direct' ? [['standard', repeat(12, 3200)]] : histories).entries()) {
+        const {sessionId} = sessions ? sessions[i] : await ctx.sessionController.create({cwd: process.cwd(), agentPreset});
+        const {agent, error} = await ctx.sessionController.resolveAgent(sessionId);
+        if (error) throw error;
+        const events = () => agent.session.snapshotEvents();
+        const answers = () => events().filter(e => e.type === 'assistant/message').length;
+        const before = answers();
+        for (const size of sessions ? [1] : sizes) {
+          await ctx.sessionController.prompt({sessionId, requestId: crypto.randomUUID(), mode: 'queue',
+            content: [{type: 'text', text: 'Synthetic local context' + ' x'.repeat(size)}]}, AbortSignal.timeout(10000));
+          await agent.whenIdle();
+          if (failure) throw failure;
+        }
+        const headers = events().filter(e => e.type === 'request/header').map(e => e.data.header.config.model);
+        assert.equal(headers[0], sessions ? older : stage);
+        assert.equal(headers.at(-1), stage);
+        assert.equal(agent.session.requestContext().contextWindow, 32768);
+        assert.equal(answers() - before, sessions ? 1 : sizes.length);
+        if (run !== 'old' && sizes.length > 1) assert.ok(events().some(e => e.type === 'compaction/summary'));
+        report.push({sessionId});
+      }
+    } catch (error) { report.push({failure: error.code ?? error.name}); }
+    await writeFile('result.tmp', JSON.stringify(report));
+    await rename('result.tmp', 'result.json');
+  }));
+}
+
+async function check() {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fundstrace-context-')));
+  const calls = [];
+  const endpoint = createServer(async (req, res) => {
+    if (req.url !== '/v1/chat/completions' || req.method !== 'POST') { res.writeHead(404).end(); return; }
+    let raw = '';
+    req.setEncoding('utf8');
+    for await (const text of req) raw += text;
+    const body = JSON.parse(raw);
+    calls.push({model: body.model, max: body.max_tokens ?? body.max_completion_tokens,
+      summary: raw.includes('CONTEXT CHECKPOINT COMPACTION')});
+    const meta = {id: crypto.randomUUID(), object: 'chat.completion.chunk', model: body.model, created: 1};
+    res.writeHead(200, {'Content-Type':'text/event-stream'});
+    for (const choices of [[{index:0, delta:{role:'assistant', content:'Synthetic reply'}, finish_reason:null}],
+      [{index:0, delta:{}, finish_reason:'stop'}]]) res.write('data: ' + JSON.stringify({...meta, choices}) + '\n\n');
+    res.end('data: [DONE]\n\n');
+  });
+  try {
+    await new Promise((resolve, reject) => endpoint.on('error', reject).listen(0, '127.0.0.1', resolve));
+    const port = endpoint.address().port;
+    const runtimeDir = process.env.FT_HARNESS_STAGE, nodePath = process.env.FT_HARNESS_NODE;
+    let sessions, model = older;
+    const start = await prepareHosts({runtimeDir, nodePath, temporaryRoot: root, localModel: async () => ({
+      baseUrl: 'http://127.0.0.1:' + port + '/v1', model, apiKey: 'synthetic-local'})});
+    for (const run of ['old', 'upgrade', 'direct']) {
+      const identity = run === 'direct' ? 'direct' : 'case';
+      if (run !== 'old') model = current;
+      const home = homeFor(root, identity);
+      await mkdir(path.join(home, 'dsh'), {recursive: true});
+      await writeFile(path.join(home, 'dsh', 'cordis.patch.yml'),
+        '- insert:\n    - id: synthetic-session-driver\n      name: ' + JSON.stringify(fileURLToPath(import.meta.url)) + '\n');
+      const launch = run === 'direct' ? await prepareHosts({runtimeDir, nodePath, temporaryRoot: root, localModel: {port, model}}) : start;
+      const host = await launch({caseId: '1', identity, signal: new AbortController().signal});
+      try {
+        calls.length = 0;
+        await writeFile(path.join(host.work, 'start.tmp'), JSON.stringify({run, sessions: run === 'upgrade' ? sessions : undefined}));
+        await rename(path.join(host.work, 'start.tmp'), path.join(host.work, 'start.json'));
+        const observed = await waitFor(path.join(host.work, 'result.json'));
+        assert.ok(observed.every(item => item.sessionId), JSON.stringify(observed));
+        assert.equal(observed.length, run === 'direct' ? 1 : histories.length);
+        if (run === 'old') sessions = observed;
+        if (run === 'upgrade') assert.deepEqual(observed, sessions);
+        assert.ok(calls.length && calls.every(call => call.model === model && call.max > 1));
+        if (run !== 'old') assert.ok(calls.some(call => call.summary && call.max === 4096));
+        await rm(path.join(host.work, 'start.json'));
+        await rm(path.join(host.work, 'result.json'));
+      } finally { await host.stop(); }
+    }
+    console.log('Local context: all four presets resumed, long histories compacted on the current model.');
+  } finally {
+    endpoint.close();
+    await rm(root, {recursive:true, force:true});
+  }
+}
+
+if (import.meta.main) await check();

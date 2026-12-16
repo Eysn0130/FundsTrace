@@ -18,7 +18,7 @@ $servers = @(Get-Process -Name 'funds-trace-llama-server' -ErrorAction SilentlyC
 # list so an extra --alias or --model cannot override the observed pair.
 $launch = '^(?:"[^"]+"|[^\s"]+) --model ("[^"]+"|[^\s"]+) --alias ([a-z0-9-]+)' +
     ' --port [1-9]\d{0,4} --threads [1-4] --host 127\.0\.0\.1 --offline --no-webui --no-slots' +
-    ' --parallel 1 --no-cache-prompt --ctx-size 8192 --gpu-layers 0 --device none --log-disable' +
+    ' --parallel 1 --no-cache-prompt --ctx-size (8192|32768) --gpu-layers 0 --device none --log-disable' +
     '( --batch-size 8192 --ubatch-size 8192)?$'
 $observed = foreach ($server in $servers) {
     if ($server.Path -ne $exe) { throw 'Unexpected program location' }
@@ -28,7 +28,9 @@ $observed = foreach ($server in $servers) {
     }
     $weight = $Matches[1].Trim('"')
     $role = $Matches[2]
-    if ([bool]$Matches[3] -ne ($role -cne 'qwen35-9b')) { throw 'Unexpected model batch arguments' }
+    $reviewer = $role -ceq 'qwen35-9b'
+    $window = if ($reviewer) { '32768' } else { '8192' }
+    if ($Matches[3] -cne $window -or [bool]$Matches[4] -eq $reviewer) { throw 'Unexpected model context or batch arguments' }
     $modules = @($server.Modules)
     $required = @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','libomp.dll','llama.dll')
     foreach ($name in $required) {

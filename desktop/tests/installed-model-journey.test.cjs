@@ -220,12 +220,14 @@ test('the Windows probe checks the owned executable, CPU command and all model D
           $n = [int]($Filter -replace '^ProcessId=','')
           $role = @('d1-2b','d3-nano','qwen35-9b')[$n-300]
           $argsLine = '"{0}" --model "C:\SYN weights\{1}.gguf" --alias {1} --port 5000 --threads 4 --host 127.0.0.1 --offline --no-webui --no-slots --parallel 1 --no-cache-prompt --ctx-size 8192 --gpu-layers 0 --device none --log-disable' -f $program,$role
+          if ($n -eq 302 -and $bad -ne 'short') { $argsLine = $argsLine.Replace('--ctx-size 8192','--ctx-size 32768') }
+          if ($n -eq 300 -and $bad -eq 'wide') { $argsLine = $argsLine.Replace('--ctx-size 8192','--ctx-size 32768') }
           if ($n -ne 302) { $argsLine += ' --batch-size 8192 --ubatch-size 8192' }
           if ($bad -eq 'alias' -and $n -eq 302) { $argsLine += ' --alias d1-2b' }
           $parent = if ($bad -eq 'parent' -and $n -eq 302) { 333 } else { 222 }
           return @{ ParentProcessId=$parent; CommandLine=$argsLine }
       }
-      foreach ($bad in 'missing','library','image','alias','parent') {
+      foreach ($bad in 'missing','library','image','alias','parent','short','wide') {
           try { $null = & $env:FT_SYN_SCRIPT -OwnerProcess 111 } catch { continue }
           throw 'Invalid observation accepted'
       }

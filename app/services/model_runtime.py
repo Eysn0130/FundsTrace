@@ -46,12 +46,22 @@ CONTEXT = 8192
 # switch, CPU only. A first-answer model evaluates a whole prompt in one batch,
 # so its batch is the full context; a smaller batch rejects wide tables on
 # /v1/systemone.
-PARAMETERS = MappingProxyType({
+# Qwen also serves the foreground Harness. Its tool definitions alone can
+# exceed 8192. The separate review profile and gate retain their 8192 cap.
+AGENT_CONTEXT = 32768
+
+
+def _server_parameters(context):
     # --device none: with --op-offload on by default, a usable GPU would still
     # take host operations even with no layers on it. CPU only.
-    "common": ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
-               "--no-cache-prompt", "--ctx-size", str(CONTEXT), "--gpu-layers", "0", "--device", "none",
-               "--log-disable"),
+    return ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
+            "--no-cache-prompt", "--ctx-size", str(context), "--gpu-layers", "0", "--device", "none",
+            "--log-disable")
+
+
+PARAMETERS = MappingProxyType({
+    "common": _server_parameters(CONTEXT),
+    "recheck": _server_parameters(AGENT_CONTEXT),
     "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
     "per_start": ("--model", "--alias", "--port", "--threads"),
 })
@@ -586,8 +596,9 @@ class ModelRuntime:
     def _start(self, role, deadline=None):
         port = _free_port()
         weight = self._weights[role]["path"]
+        settings = PARAMETERS["recheck" if role == RECHECK else "common"]
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
-                   "--port", str(port), "--threads", str(self._threads), *PARAMETERS["common"]]
+                   "--port", str(port), "--threads", str(self._threads), *settings]
         if role in FIRST:
             command += PARAMETERS["first"]
         directory = self._server.parent

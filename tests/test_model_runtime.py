@@ -119,7 +119,10 @@ def test_parameter_table_is_pinned():
     assert int(value(first, "--ubatch-size")) >= mr.CONTEXT
     for forbidden in ("--hf-repo", "--model-url", "--tools", "--agent", "--props", "--metrics", "--api-key",
                       "--connect", "--rpc"):
-        assert forbidden not in common + first
+        assert forbidden not in common + first + mr.PARAMETERS["recheck"]
+    recheck = mr.PARAMETERS["recheck"]
+    assert value(recheck, "--ctx-size") == "32768"
+    assert tuple("8192" if arg == "32768" else arg for arg in recheck) == common
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -244,6 +247,10 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
         provider.endpoints[mr.RECHECK]
         (entry,) = lab.started(mr.RECHECK)
         assert "--batch-size" not in entry["argv"]
+        argv = entry["argv"]
+        assert argv.count("--ctx-size") == 1
+        assert argv[argv.index("--ctx-size") + 1] == "32768"
+        assert mr.CONTEXT == 8192  # The two SystemOne inputs have not changed.
     with pytest.raises(ProviderError, match="lease ended"):
         provider.endpoints["d1-2b"]
     facts = runtime.facts()

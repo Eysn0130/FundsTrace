@@ -245,9 +245,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
     const patch=path.join(home,'workbench.yml');
-    // The composition check runs the CLI twice (upstream's defaults, then merged with the policy). Its result depends
-    // only on these inputs: a repeated start with the same ones reuses the checked policy and skips both runs. The
-    // running Host still reads its policy back (fundstrace-policy-ready) before it is used.
+    // The check compares upstream defaults and the final composition. A local 9B case also checks
+    // the user's presets before applying its compaction policy. Reuse skips the CLI checks only:
+    // every running Host still reads its policy back (fundstrace-policy-ready).
     const checkKey=await compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture:Boolean(fixture),
       model:env.FT_HARNESS_TEST_MODEL||env.FT_HARNESS_LOCAL_MODEL||''});
     const checked=path.join(home,'composition-check.json');
@@ -263,7 +263,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await rm(checked,{force:true});
     const base=await run(command,[...args,'--dump-default-config'],options);
     phase=mark('defaultDump',phase);
-    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
+    const localProfile=role==='case' && local?.model==='qwen35-9b'
+      ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
+    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
     let defaultModel=overlay;
