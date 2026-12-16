@@ -166,3 +166,18 @@ def test_import_and_ledger_pairing_keep_the_same_evidence_at_both_thread_limits(
         assert rows == sorted([{"source_id": s["source_id"], "source_row": 1} for s in sources],
                               key=lambda row: row["source_id"])
         assert _settings(database) == before
+
+
+def test_a_single_thread_transaction_runs_on_one_thread_and_restores_the_count(database):
+    con = database.con()
+    con.execute("set threads=3")
+    with database.single_thread_transaction() as c:
+        assert c.execute("select current_setting('threads')").fetchone()[0] == 1
+        with pytest.raises(RuntimeError):
+            with database.single_thread_transaction():
+                pass
+    assert con.execute("select current_setting('threads')").fetchone()[0] == 3
+    with pytest.raises(ValueError):
+        with database.single_thread_transaction():
+            raise ValueError("synthetic")
+    assert con.execute("select current_setting('threads')").fetchone()[0] == 3

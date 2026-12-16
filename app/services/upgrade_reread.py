@@ -97,13 +97,21 @@ from .cases import ServiceError
 #      recover a retained transaction code omitted by earlier versions.
 #  21  same-ledger-repeat-v3: compact transaction clocks matching the
 #      stored instant can prove seconds in a ledger balance check.
-REREAD_GENERATION = 21
+#  22  table-structure-reading-v6 (F78, user ruling of 2026-12-16): further
+#      own account and card headings and own role words; joined account/card
+#      columns read value by value (card by check digit, else account; masks,
+#      scientific numbers, placeholders and digit-less values key no row); a
+#      placeholder read as blank for keys (counterparty.is_placeholder); an
+#      endpoint whose account cell is blank or a placeholder keyed by its
+#      card (P1); blank own cells the balance chain carries filled (S8); each
+#      row's identity cells registered (import_identity_cells).
+REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {21: "f875fa4deb852e0493330912557021d5"}
+READINGS_PINNED = {22: "29403f9d43338cdc311d80a74d0c7f8b"}
 
 
 def readings_digest():
@@ -1194,6 +1202,15 @@ def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
 
+# A write this large (5 KiB per journal row, as serial_write) asks the local
+# models to make way when it cannot borrow its full headroom.
+LARGE_WRITE_BYTES = 2 * 1024**3
+
+
+def large_write(case_id, *, incoming=0):
+    return (_record_count(case_id) + incoming) * 5120 >= LARGE_WRITE_BYTES
+
+
 def serial_write(case_id, limit, *, incoming=0):
     """Budget 5 KiB per journal row before allowing parallel import workers."""
     return (_record_count(case_id) + incoming) * 5120 >= limit
@@ -1319,7 +1336,7 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
-        with (db.memory_headroom("upgrade_reread") as limit, _rolled_back_cleanly(),
+        with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
@@ -1359,7 +1376,7 @@ def reread_case(case_id):
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
-                    raise _Unchanged(_labels())
+                    raise _Unchanged(_labels(), _identity_cells_read(directory))
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
@@ -1390,12 +1407,13 @@ def reread_case(case_id):
         _drain_folders()
         return "current"
     except _Unchanged as unchanged:
-        _discard(prepared, staging)
+        # The cells file lives in the staging folder _discard queues for deletion: read it first.
+        cells = unchanged.args[1] if len(unchanged.args) > 1 else None
         with db.transaction():
             # Nothing persisted changes: the generation is recorded, any earlier revision stays as it was.
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
-            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else ())
+            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (), cells)
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
                 _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
             else:
@@ -1403,6 +1421,7 @@ def reread_case(case_id):
                 _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
                      progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
                      **_unreachable(previous, state))
+        _discard(prepared, staging)
         _drain_folders()
         return "unchanged"
     except _NeedsReview as reasons:
@@ -1477,7 +1496,28 @@ def _combined(earlier, later):
     return combined
 
 
-def _mark_read(case_id, originals, labels):
+_IDENTITY_COLUMNS = ("record_no", "side", "account_column", "account_value", "card_column", "card_value",
+                     "joined_column", "joined_value", "joined_shape", "key_from", "others_json")
+
+
+def _identity_cells_read(directory):
+    """The identity cells the re-read wrote for its replaced sources, kept past the rollback.
+
+    Exported by the engine (never read into Python) to a file in this re-read's
+    own working directory, which its end and the start's recovery clear: a
+    source read alike keeps its records, numbered as before, and takes these
+    cells in place (_mark_read)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"identity-cells-{uuid.uuid4().hex}.parquet"
+    columns = ",".join(f"c.{column}" for column in _IDENTITY_COLUMNS)
+    literal = path.as_posix().replace("'", "''")  # COPY takes no parameter for its target
+    db.x(f"""copy (select p.old_source source_id,{columns} from reread_sources p join import_identity_cells c
+                   on c.case_id=p.case_id and c.source_id=p.new_source where p.replaced)
+             to '{literal}' (format parquet, compression zstd)""")
+    return path
+
+
+def _mark_read(case_id, originals, labels, cells=None):
     """Inside a transaction: these registrations read as this generation reads them.
 
     Written after the compared write rolled back, in a transaction of its own (DuckDB has no
@@ -1485,6 +1525,20 @@ def _mark_read(case_id, originals, labels):
     recorded only on a registration still active; at worst a registration withdrawn meanwhile
     keeps its old label, with no effect on the case's facts."""
     from . import imports
+    # The identity cells of a source read alike, written in place by the engine: its records stand as
+    # they were. Only a registration still active takes them.
+    if cells is not None:
+        try:
+            columns = ",".join(_IDENTITY_COLUMNS)
+            active = """exists (select 1 from import_source_operations o
+                         where o.case_id=? and o.source_id=x.source_id and o.active)"""
+            path = Path(cells).as_posix()
+            db.x(f"""delete from import_identity_cells where case_id=? and source_id in
+                     (select distinct x.source_id from read_parquet(?) x where {active})""", [case_id, path, case_id])
+            db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
+                     select ?,x.source_id,{columns} from read_parquet(?) x where {active}""", [case_id, path, case_id])
+        finally:
+            Path(cells).unlink(missing_ok=True)
     for source_id, reading in labels:
         db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
                 from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",
@@ -1779,7 +1833,7 @@ def _summary_text(summary):
 def revert(case_id):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert"), _rolled_back_cleanly(), db.import_transaction():
+    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

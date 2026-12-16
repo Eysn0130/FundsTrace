@@ -208,6 +208,26 @@ def install_source_views(connection):
         case_id bigint not null,flow_id bigint not null,role varchar not null,
         own_account varchar not null,own_card varchar not null,
         primary key(case_id,flow_id,role,own_account,own_card))""")
+    # v6 (identity-cells-v1): each interpreted row's own and counterparty
+    # account, card and joined cells, by physical column (table_import.
+    # identity_cells), written with the import records and removed with them.
+    connection.execute("""create table if not exists import_identity_cells (
+        case_id integer not null,source_id varchar not null,record_no bigint not null,side varchar not null,
+        account_column integer,account_value varchar,card_column integer,card_value varchar,
+        joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
+        primary key(case_id,source_id,record_no,side))""")
+    # A counterparty account and card written on the same row, per flow: read
+    # through the flows that stand, so a withdrawn source leaves nothing behind.
+    # Co-occurrence only: nothing here binds the two numbers.
+    connection.execute("""create or replace view flow_counter_cards as
+        select distinct f.case_id,f.flow_id,
+            case when w.payee_account in (c.account_value,c.card_value) then 'payee'
+                when w.payer_account in (c.account_value,c.card_value) then 'payer' else 'counter' end role,
+            c.account_value counter_account,c.card_value counter_card
+        from import_identity_cells c join flow_sources f
+          on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
+        join flows w on w.case_id=f.case_id and w.id=f.flow_id
+        where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
     refresh_index(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
