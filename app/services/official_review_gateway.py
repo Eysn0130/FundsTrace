@@ -832,7 +832,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
-            timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
+            sock = conn.sock
+            self._flying(sock)
+            timer = Timer(self._remaining(), models._shutdown, args=(sock,))
             timer.daemon = True
             timer.start()
             try:
@@ -848,5 +850,6 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         return body
             finally:
                 timer.cancel()
+                self._landed(sock)
         finally:
             conn.close()

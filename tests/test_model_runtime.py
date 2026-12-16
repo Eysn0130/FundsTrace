@@ -619,3 +619,104 @@ def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):
             assert argv.count("--threads") == 1
             assert argv[argv.index("--threads") + 1] == ("8" if role == mr.RECHECK else "4")
     assert runtime.facts()["threads"] == 4 and runtime.facts()["qwen_threads"] == 8
+
+
+GIB = 1024 ** 3
+
+
+def test_with_little_memory_the_review_model_replaces_the_first_answer_models(lab):
+    runtime = lab.runtime()
+    runtime._split = True
+    with runtime.lease(mr.FIRST) as provider:
+        first = lab.pids(runtime)
+        assert set(first) == set(mr.FIRST)
+        provider.endpoints[mr.RECHECK]
+        # The two first answers are in by the time the review is asked: their models go before Qwen loads.
+        assert set(lab.pids(runtime)) == {mr.RECHECK}
+        assert all(_gone(pid, 5) for pid in first.values())
+    # The next item's first answers displace Qwen in turn.
+    with runtime.lease(mr.FIRST):
+        assert set(lab.pids(runtime)) == set(mr.FIRST)
+    assert len(lab.started(mr.RECHECK)) == 1 and len(lab.started("d1-2b")) == 2
+
+
+def test_with_enough_memory_the_three_models_stay_together(lab):
+    runtime = lab.runtime()
+    runtime._split = False
+    with runtime.lease(mr.FIRST) as provider:
+        provider.endpoints[mr.RECHECK]
+        assert set(lab.pids(runtime)) == set(mr.ROLES)
+
+
+@pytest.mark.parametrize("total,split", [(16 * GIB, True), (24 * GIB - 1, True), (24 * GIB, False), (64 * GIB, False)])
+def test_the_split_follows_physical_memory(lab, total, split):
+    assert mr.ModelRuntime(lab.config(), owner_check=lambda port, pid: True, launcher=(STUB_PYTHON,),
+                           exclude_from_error_reporting=lambda name: True, total_memory=total)._split is split
+
+
+def test_this_machine_reports_its_physical_memory():
+    assert mr._total_memory() > GIB
+
+
+def test_with_little_memory_a_conversation_displaces_even_the_first_answers(lab):
+    runtime = lab.runtime()
+    runtime._split = True
+    with runtime.lease(mr.FIRST) as provider:
+        with runtime.front(10):
+            # The conversation has Qwen, and the first-answer models are gone.
+            assert set(lab.pids(runtime)) == {mr.RECHECK} and provider.preempted
+            with pytest.raises(ProviderError, match="lease ended"):
+                provider.endpoints["d1-2b"]
+    assert runtime.take_preempted()
+    # A first-answer lease never takes the memory from a conversation in flight.
+    with runtime.front(10):
+        with pytest.raises(ProviderError, match="lease ended"):
+            with runtime.lease(("d1-2b",)):
+                pass
+        assert set(lab.pids(runtime)) == {mr.RECHECK}
+
+
+def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    runtime = lab.runtime()
+    with runtime.lease(mr.FIRST):
+        pids = lab.pids(runtime)
+        # A lease in progress is not interrupted, and nothing is held.
+        with runtime.hold_for_write() as held:
+            assert held is False and set(lab.pids(runtime)) == set(mr.FIRST)
+    with runtime.front(10):
+        with runtime.hold_for_write() as held:
+            assert held is False
+    with runtime.hold_for_write() as held:
+        assert held is True and runtime._processes == {}
+        assert all(_gone(pid, 5) for pid in pids.values())
+        assert runtime.background_blocked()
+        # Foreground requests are told to come back; a nested hold counts.
+        for kind in mr.KINDS:
+            with pytest.raises(mr.FrontBusy):
+                with runtime.front(1, kind=kind):
+                    pass
+        with runtime.hold_for_write() as again:
+            assert again is True
+        assert runtime.background_blocked()
+        # A lease waits for the write instead of starting a model under it.
+        leased = threading.Event()
+
+        def background():
+            with runtime.lease(("d1-2b",)):
+                leased.set()
+
+        worker = threading.Thread(target=background)
+        worker.start()
+        assert not leased.wait(0.8) and runtime._processes == {}
+    assert leased.wait(10)
+    worker.join(10)
+    assert not runtime.background_blocked()
+    with runtime.front(10):
+        pass
+
+
+def test_a_runtime_without_models_holds_nothing_back():
+    with mr.ABSENT.hold_for_write() as held:
+        assert held is True
+    assert not mr.ABSENT.background_blocked() and not mr.ABSENT.take_preempted()

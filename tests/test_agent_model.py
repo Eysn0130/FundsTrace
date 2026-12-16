@@ -167,83 +167,99 @@ def _wait_for(predicate, seconds=5):
     return predicate()
 
 
-@pytest.mark.parametrize("framing", ["chunked", "close_delimited"])
-@pytest.mark.parametrize("claim", ["lease_roles", "lazy_lookup"])
-def test_the_background_takes_qwen_first(channel, lab, framing, claim):
-    lab.modes(**{"qwen35-9b": {"stream_chunks": 40, "chunk_seconds": 0.25, "close_delimited": framing != "chunked"}})
-    _, response = request(channel, "POST", "/v1/chat/completions", chat(stream=True))
-    assert response.status == 200
-    first = response.read1(65536)
-    assert b"data:" in first
-    leased, release = threading.Event(), threading.Event()
+def _review_in_flight(provider, errors):
+    """A review turn waiting on Qwen, as the gateway sends it."""
+    try:
+        provider._request("qwen35-9b", "/v1/chat/completions", chat())
+    except Exception as error:
+        errors.append(error.args)
+
+
+def test_the_conversation_takes_qwen_from_a_review_turn(channel, lab):
+    lab.modes(**{"qwen35-9b": {"hang": True}})  # the review's turn never answers by itself
+    leased, release, errors = threading.Event(), threading.Event(), []
 
     def background():
-        # Either the lease names Qwen, or a first-answer lease looks Qwen up later (the 2+1 recheck).
-        roles = ("qwen35-9b",) if claim == "lease_roles" else ("d1-2b",)
-        with channel.runtime.lease(roles) as provider:
-            if claim == "lazy_lookup":
-                provider.endpoints["qwen35-9b"]
+        with channel.runtime.lease(("qwen35-9b",)) as provider:
+            turn = threading.Thread(target=_review_in_flight, args=(provider, errors))
+            turn.start()
             leased.set()
-            release.wait(30)
+            turn.join(20)
+            # The lease cannot go on with Qwen after the conversation took it.
+            with pytest.raises(mr.ProviderError, match="lease ended"):
+                provider.endpoints["qwen35-9b"]
+            errors.append(("preempted", provider.preempted))
+            release.wait(20)
 
-    started = time.monotonic()
     worker = threading.Thread(target=background)
     worker.start()
     assert leased.wait(10)
-    rest, interrupted, elapsed = _cut_stream(response, started)
-    # The stream in flight ends without its normal end (the client sees an interrupted response, not a
-    # complete one that happens to lack [DONE]), well before its own 10 seconds.
-    assert interrupted and b"[DONE]" not in first + rest and elapsed < 8
+    time.sleep(0.5)  # the turn is with the model
+    assert not channel.runtime.take_preempted()
+    started = time.monotonic()
+    result = {}
+    client = threading.Thread(target=lambda: result.update(response=request(channel, "POST", "/v1/chat/completions", chat())[1]))
+    client.start()
+    # The review turn in flight is cut at once, not after its own time limit.
+    assert _wait_for(lambda: len(errors) == 2, 8) and time.monotonic() - started < 8
+    assert errors[0] == ("model transport or response failed",) and errors[1] == ("preempted", True)
     assert _wait_for(lambda: list(lab.bin.glob("cut-*.json")))
-    # New requests during the lease are told to come back shortly.
-    _, busy = request(channel, "POST", "/v1/chat/completions", chat())
-    assert busy.status == 429 and 0 < int(busy.getheader("Retry-After")) <= 10
+    # The queue is told once, and holds its work back while the conversation is fresh.
+    assert channel.runtime.take_preempted() and not channel.runtime.take_preempted()
+    assert channel.runtime.background_blocked()
     release.set()
     worker.join(10)
-    lab.modes()
-    _, after = request(channel, "POST", "/v1/chat/completions", chat())
-    assert after.status == 200
+    client.join(20)
 
 
-def test_a_claim_before_the_request_reaches_qwen_still_cuts_it(channel, lab, monkeypatch):
-    lab.modes(**{"qwen35-9b": {"stream_chunks": 40, "chunk_seconds": 0.25}})
-    request(channel, "POST", "/v1/chat/completions", chat())[1].read()  # Qwen loaded
-    connecting, go = threading.Event(), threading.Event()
-
-    class Gated(agent_model.HTTPConnection):
-        def connect(self):
-            connecting.set()
-            go.wait(10)
-            super().connect()
-
-    monkeypatch.setattr(agent_model, "HTTPConnection", Gated)
-    result = {}
-    client = threading.Thread(target=lambda: result.update(
-        response=request(channel, "POST", "/v1/chat/completions", chat(stream=True))[1]))
-    client.start()
-    assert connecting.wait(10)
-    with channel.runtime.lease(("qwen35-9b",)):
-        go.set()
-        client.join(10)
-        response = result["response"]
-        assert response.status == 503 and 0 < int(response.getheader("Retry-After")) <= 10
+def test_a_review_does_not_take_qwen_from_a_conversation(channel, lab):
+    lab.modes(**{"qwen35-9b": {"stream_chunks": 12, "chunk_seconds": 0.25}})
+    _, response = request(channel, "POST", "/v1/chat/completions", chat(stream=True))
+    assert response.status == 200 and b"data:" in response.read1(65536)
+    # A lease that names Qwen, or that looks it up later, gives way: nothing is cut.
+    with pytest.raises(mr.ProviderError, match="lease ended"):
+        with channel.runtime.lease(("qwen35-9b",)):
+            pass
+    with channel.runtime.lease(("d1-2b",)) as provider:
+        with pytest.raises(mr.ProviderError, match="lease ended"):
+            provider.endpoints["qwen35-9b"]
+    assert channel.runtime.take_preempted()
+    assert b"[DONE]" in response.read()
+    assert not list(lab.bin.glob("cut-*.json"))
 
 
-def test_a_cut_before_the_answer_starts_is_a_503_to_retry(channel, lab):
-    lab.modes(**{"qwen35-9b": {"hang": True}})  # a stub reads its modes when it starts
-    result = {}
-    client = threading.Thread(target=lambda: result.update(
-        response=request(channel, "POST", "/v1/chat/completions", chat())[1]))
-    client.start()
-    process = lambda: channel.runtime._processes.get("qwen35-9b")
-    assert _wait_for(lambda: process() is not None and process().build is not None, 10)
-    time.sleep(0.5)  # the request waits on the model (a long prompt being read)
-    started = time.monotonic()
-    with channel.runtime.lease(("qwen35-9b",)):
-        client.join(10)
-    response = result["response"]
-    assert response.status == 503 and 0 < int(response.getheader("Retry-After")) <= 10
-    assert time.monotonic() - started < 5  # the model notices within its one-second poll
+def test_batch_work_yields_to_a_conversation_and_to_a_review(channel, lab, monkeypatch):
+    runtime = channel.runtime
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append("batch"), kind="batch")
+    with runtime.front(10, kind="batch"):
+        # A conversation cuts batch work in flight; a second batch request is refused while it runs.
+        with runtime.front(10):
+            assert cuts == ["batch"]
+            with pytest.raises(mr.FrontBusy):
+                with runtime.front(1, kind="batch"):
+                    pass
+    # The conversation has only just ended.
+    with pytest.raises(mr.FrontBusy):
+        with runtime.front(1, kind="batch"):
+            pass
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    with runtime.front(10):
+        pass
+    with runtime.front(10, kind="batch"):
+        pass
+    # A lease refuses batch work, and a review that takes Qwen cuts what is in flight.
+    with runtime.lease(("d1-2b",)) as provider:
+        with pytest.raises(mr.FrontBusy):
+            with runtime.front(1, kind="batch"):
+                pass
+    del cuts[:]
+    with runtime.front(10, kind="batch"):
+        worker = threading.Thread(target=lambda: runtime.lease(("qwen35-9b",)).__enter__())
+        worker.start()
+        assert _wait_for(lambda: cuts == ["batch"])
+    with pytest.raises(ValueError):
+        runtime.on_front_yield(lambda: None, kind="review")
 
 
 def test_foreground_use_keeps_the_models_loaded_until_it_ends(channel, lab, monkeypatch):

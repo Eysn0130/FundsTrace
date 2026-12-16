@@ -10,7 +10,7 @@ import math
 import re
 from socket import SHUT_RDWR
 import sys
-from threading import Timer
+from threading import Lock, Timer
 from time import monotonic
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -473,6 +473,32 @@ class _LoopbackProvider:
     def __init__(self, endpoints):
         self.endpoints = endpoints
         self.deadline = monotonic() + _SECONDS
+        # The connections of requests in flight, so that a conversation which needs the model can cut them.
+        self._flights, self._flight_lock = set(), Lock()
+        self.preempted = False
+
+    def preempt(self):
+        """End this lease's use of the models now: requests in flight are cut and no later one starts.
+
+        The runtime calls this when the foreground conversation takes the model. The interrupted item
+        is asked again later; nothing it produced so far is a result.
+        """
+        with self._flight_lock:
+            self.preempted = True
+            self.deadline = monotonic()
+            flights = list(self._flights)
+        for sock in flights:
+            _shutdown(sock)
+
+    def _flying(self, sock):
+        with self._flight_lock:
+            if self.preempted:
+                raise ProviderError("model lease ended")
+            self._flights.add(sock)
+
+    def _landed(self, sock):
+        with self._flight_lock:
+            self._flights.discard(sock)
 
     def business_decision(self, tag, view):
         # Keep the original text once. D3 evaluates one encoded prompt per
@@ -531,7 +557,9 @@ class _LoopbackProvider:
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
             conn.connect()
-            timer = Timer(self._remaining(), _shutdown, args=(conn.sock,))
+            sock = conn.sock
+            self._flying(sock)
+            timer = Timer(self._remaining(), _shutdown, args=(sock,))
             timer.daemon = True
             timer.start()
             try:
@@ -549,6 +577,7 @@ class _LoopbackProvider:
                 self._remaining()
             finally:
                 timer.cancel()
+                self._landed(sock)
             if len(data) > _MAX_BYTES:
                 raise ProviderError("model response too large")
             value = json.loads(data)
