@@ -609,7 +609,8 @@ else {
       startupTime('backend-ready');
       // The data service moves a deleted case's knowledge library to knowledge/removed (at the deletion, and any left
       // over at its start); Main sends each to the Recycle Bin as it appears, as it does with Agent conversations.
-      if (knowledgeDataDir) watchRemovedKnowledge(knowledgeDataDir);
+      // Nothing while the knowledge base is closed: no folder, no watch.
+      if (KNOWLEDGE_ENTRY && knowledgeDataDir) watchRemovedKnowledge(knowledgeDataDir);
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {

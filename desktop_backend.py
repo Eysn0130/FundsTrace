@@ -300,9 +300,14 @@ def main():
                 with imports._source(original, snapshot=True) as source:
                     bound.bind(source)
         book_scope.active = bound
-    from app.services.knowledge import desktop as knowledge_desktop
-    # Without an engine (source runs) the page opens and reports the engine unavailable.
-    knowledge = knowledge_desktop.attach(app, bootstrap.get("knowledgeEngine"), bootstrap.get("knowledgeNode"))
+    from app.services.knowledge import ENTRY_OPEN as KNOWLEDGE_OPEN
+    knowledge = None
+    # While the knowledge base is closed nothing of it runs: no engine digest, library, lock or routes, and nothing
+    # in the data folder (the entry script stays the empty one). The packaging checks the engine's digest.
+    if KNOWLEDGE_OPEN:
+        from app.services.knowledge import desktop as knowledge_desktop
+        # Without an engine (source runs) the page opens and reports the engine unavailable.
+        knowledge = knowledge_desktop.attach(app, bootstrap.get("knowledgeEngine"), bootstrap.get("knowledgeNode"))
     import uvicorn
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

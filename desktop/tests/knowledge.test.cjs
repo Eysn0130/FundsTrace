@@ -124,6 +124,9 @@ test('知识库查证 is offered only when the knowledge entry is open, as the w
   assert.equal(KNOWLEDGE_ENTRY, false, 'closed until the local embedding model is in place');
   const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
   // The bridge module is not even imported while closed: no Host gets the knowledge model or preset.
-  assert.match(source, /const \{ homeRoute \} = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture\n\s+\? await import\(/);
+  assert.match(source, /const \{ homeRoute \} = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture\r?\n\s+\? await import\(/);
   assert.equal(source.match(/home-bridge\.mjs/g).length, 1);
+  // Nor is the removed-libraries folder created or watched.
+  assert.match(source, /if \(KNOWLEDGE_ENTRY && knowledgeDataDir\) watchRemovedKnowledge\(knowledgeDataDir\);/);
+  assert.equal(source.match(/watchRemovedKnowledge\(/g).length, 2, 'defined once, called once');
 });
