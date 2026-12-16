@@ -327,9 +327,12 @@ def test_a_placeholder_counterparty_account_is_no_number(client, make_case, data
     case = make_case(mark)
     view = preview(client, case, lines(head, *rows))
     complete(client, case, view)
+    # The stored counterparty keeps the original text (readers treat it as blank);
+    # the identity cell records the column as present and blank.
     [flow] = database.q("select payer_account,payee_account from flows where case_id=?", [case])
-    assert flow["payer_account"] == "" and flow["payee_account"] == "SYN-ACCT-01"
-    assert _cells(client, case)[1]["counter"]["account"] == {"column": 3, "value": ""}
+    assert flow["payer_account"] == mark and flow["payee_account"] == "SYN-ACCT-01"
+    cells = _cells(client, case)[1]["counter"]
+    assert cells["account"] == {"column": 3, "value": ""} and cells["key_from"] is None
 
 
 @pytest.mark.parametrize("mark", ["-", "无"])

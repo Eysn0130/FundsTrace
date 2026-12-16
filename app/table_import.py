@@ -5134,8 +5134,6 @@ def _field(row, candidates, name, issues, *, normalize=None):
                 except (ValueError, OverflowError):
                     issues.append("unsafe_account_number")
         text = _text(value)
-        if name in ACCOUNT_CARD_FIELDS and _identity_placeholder(text):
-            text = ""
         if text and candidate.get("ordinary_checks"):
             for index, heading in candidate["ordinary_checks"]:
                 other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
@@ -5395,7 +5393,7 @@ def _identity_pair(row, candidates, field, issues, trace=None):
         rest = {**candidates, field: [item for item in candidates[field] if not item.get("own_mixed")]}
         account, card = _identity_pair(row, rest, field, issues, trace) if rest[field] else ("", "")
         value = _text(_field(row, {field: mixed}, field, issues))
-        if not value:
+        if not value or _identity_placeholder(value):
             return account, card
         # The shape only labels the value (card or not); it is never evidence
         # that a card belongs to an account (identity rules decide that).
@@ -5410,6 +5408,8 @@ def _identity_pair(row, candidates, field, issues, trace=None):
     pair = _identity_pair_plain(row, candidates, field, issues, trace)
     if field != "self_account":
         return pair
+    # v6: an own placeholder keys no row; the row then misses its own identity.
+    pair = tuple("" if _identity_placeholder(value) else value for value in pair)
     # A newly read own heading (v6) may hold a name: a value with no digit keys no row.
     new = {_text(_value(row, item)) for name in ("self_account", "self_card") for item in candidates.get(name, ())
            if item.get("basis") == table_structure_reading.OWN_IDENTITY_BASIS}
@@ -9097,11 +9097,13 @@ def reported_endpoint_columns(headers, *, profile=VOUCHER_REFERENCE_PROFILE):
     return candidates
 
 
-def _endpoint_state(value):
+def _endpoint_state(value, *, own=False):
     literal = unicodedata.normalize("NFKC", _text(value))
-    if not literal or _identity_placeholder(literal):
+    # v6: an own placeholder or zeros written with separators state no own number.
+    # A counterparty cell keeps its stored text; readers treat a placeholder as blank.
+    if not literal or own and _identity_placeholder(literal):
         return "未给"
-    if re.fullmatch(r"0+", literal) or table_structure_reading.own_identity_headings() and re.fullmatch(
+    if re.fullmatch(r"0+", literal) or own and table_structure_reading.own_identity_headings() and re.fullmatch(
             r"0+(?:[\s\-]+0+)*", literal.strip()):
         return "全零"
     if "*" in literal:
@@ -9453,7 +9455,7 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
         disagreements = {}
         for role in roles:
             items = groups[role]
-            states = [(item, _endpoint_state(_value(row, item))) for item in items]
+            states = [(item, _endpoint_state(_value(row, item), own=side == "self")) for item in items]
             # Independently printed partial literals remain evidence. They
             # cannot be completed from visible digits in a different cell.
             reported[role] = {_text(_value(row, item)) for item, state in states
