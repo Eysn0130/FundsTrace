@@ -707,8 +707,10 @@ def test_first_answer_cannot_authorize_another_call_after_a_preview_ends(client,
         release.set()
     assert import_queue.settle(client.app, 10)
     assert len(seen) == 1
-    assert db.q_raw("select outcome,reason from model_attempts where case_id=? and reason='stale'", [cid]) == [
-        {"outcome": "stale", "reason": "stale"}]
+    # Switching cases cuts the running call at once and says so; an expired preview is found stale by the domain.
+    reason = "case_changed" if stop == "switch" else "stale"
+    assert db.q_raw("select outcome,reason from model_attempts where case_id=? and outcome='stale'", [cid]) == [
+        {"outcome": "stale", "reason": reason}]
     assert not db.q_raw("select 1 from model_attempts where case_id=? and outcome='adopted'", [cid])
     assert not db.q_raw("select 1 from flows where case_id=?", [cid])
 

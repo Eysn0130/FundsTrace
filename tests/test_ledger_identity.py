@@ -167,6 +167,89 @@ def test_exports_that_date_interest_a_day_apart_and_repeat_numbers_are_one_ledge
     assert len(joined) == 1 and held == {}
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
     assert row["shared"] == len(rows) - 8 and "shifted=8" in row["detail"]
+    # The postings the exports date a day apart count once like the rest.
+    assert legs == {"records": 2 * len(rows), "legs": len(rows), "held": 0}
+
+
+def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_case):
+    """The card's export leaves the serial off four rows and numbers two others in its own way. The
+    exports are one ledger with each of them taken once, and so each counts once."""
+    cid = make_case("identity two writings")
+    rows = _busy(240)
+    other = [(stamp, counter, side, amount, balance,
+              "" if 10 <= position < 14 else f"SYN-K-{position}" if position in (20, 21) else number)
+             for position, (stamp, counter, side, amount, balance, number) in enumerate(rows)]
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, other))
+    joined, held, legs = _read(cid)
+    [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
+    assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
+    assert legs == {"records": 480, "legs": 240, "held": 0}
+
+
+def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_once(client, make_case):
+    """One sheet lists the postings under the account and again under the card (two queries pasted into
+    one table). They are one ledger, and each posting is one, as with two files."""
+    cid = make_case("identity one table")
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, _busy())
+    _, card = _book("card.csv", "本方账号", CARD, _busy())
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 120, "legs": 60, "held": 0}
+
+
+def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
+    """Each number's rows state one posting twice, the counterparty by two of its numbers. The
+    balance before it and the row after it show one posting. At the end of the ledger nothing follows to
+    show it: held."""
+    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 140, "held": 4})):
+        cid = make_case(f"identity printed twice {position}")
+        rows = _busy(140)
+        stamp, _, *rest = rows[position]
+        rows = rows[:position] + [(stamp, THIRD, *rest)] + rows[position:]
+        _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+        _, card = _book("card.csv", "本方账号", CARD, rows)
+        register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+        joined, held, found = _read(cid)
+        assert len(joined) == 1 and held == {} and found == legs
+        assert {row["held"] for row in db.q_raw("select held from ledger_leg_folds where case_id=? and held is not null",
+                                                [cid])} == ({"leg_repeats_in_source"} if legs["held"] else set())
+
+
+def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):
+    """One table states two payments of one amount at one instant, each row printing the balance after
+    both. The balance before them is not the one a single posting starts from: held, though the next
+    row starts from the balance they print."""
+    cid = make_case("identity instant total")
+    rows = _busy(140)
+    stamp, _, side, amount, balance, number = rows[70]
+    step = amount if side == "借" else -amount
+    rows = (rows[:70] + [(stamp, counter, side, amount, balance - step, number) for counter in (PAYER, THIRD)]
+            + [(*row[:4], row[4] - step, row[5]) for row in rows[71:]])
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+    _, card = _book("card.csv", "本方账号", CARD, rows)
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    joined, held, found = _read(cid)
+    assert len(joined) == 1 and held == {} and found == {"records": 282, "legs": 140, "held": 4}
+    assert {row["held"] for row in db.q_raw(
+        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+
+
+@pytest.mark.parametrize("column,second,held", [("本方卡号", CARD, 0), ("本方账号", "6230-0000-0000-0101", 2)])
+def test_only_numbers_the_comparison_joined_count_once_without_the_balance_before(client, make_case, column, second, held):
+    """Two exports of one ledger, both missing the rows before one posting. Under an account and a card
+    that the comparison of the exports read as one ledger, the posting counts once. Under one account
+    written two ways nothing was compared: without the balance it starts from, it is held."""
+    cid = make_case(f"identity gap {column}")
+    rows = _busy(140)
+    rows = rows[:70] + rows[73:]
+    register(client, cid, _book("one.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("two.csv", column, second, rows))
+    joined, _, found = _read(cid)
+    assert len(joined) == (0 if held else 1) and found == {"records": 274, "legs": 137, "held": held}
+    assert {row["held"] for row in db.q_raw(
+        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == (
+            {"leg_no_prior_balance"} if held else set())
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
