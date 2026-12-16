@@ -456,3 +456,54 @@ def test_a_small_ledger_the_same_throughout_meets_the_lower_bar():
     # Legs not written to the second count under twice the number, each with one place in its day.
     assert _twice(_busy(39), whole, date_only=True) == ("open", "copy_short_rows", 39, 0, 0)
     assert _twice(_busy(40), whole, date_only=True) == ("same", None, 40, 0, 0)
+
+
+def _places(rows, **ledgers):
+    return [tuple(place) for place in account_identity.placed(rows, ledgers)]
+
+
+def test_a_record_under_a_shared_card_is_the_ledgers_that_states_the_same_posting():
+    """One card, two accounts: a row that writes only the card and repeats a leg of one account's ledger."""
+    current, savings = _export(_busy(12)), _export(_busy(12, opening=500), serial="SYN-S-{:03d}")
+    assert _places([current[3], savings[4], current[8]], a=current, b=savings) == [
+        ("a", "row_coincides"), ("b", "row_coincides"), ("a", "row_coincides")]
+    # Both ledgers state the instant, the amount and the balance: the row is neither's.
+    twin = savings[:4] + [current[3]._replace(serial="SYN-S-900")] + savings[5:]
+    assert _places([current[3]], a=current, b=twin) == [(None, "card_row_two_places")]
+    # Another serial is another posting; a serial one side leaves out is no proof of one.
+    assert _places([current[3]._replace(serial="SYN-L-900"), current[4]._replace(serial=None)], a=current, b=savings) == [
+        (None, "card_row_serial_differs"), (None, "card_row_serial_unwritten")]
+    # A zero amount, a leg without a balance and a record that is not read take no part.
+    assert _places([current[3]._replace(amount=Decimal(0)), current[3]._replace(balance=None), None],
+                   a=current, b=savings) == [(None, "card_row_not_read")] * 3
+    # A leg neither ledger states, at no balance of theirs.
+    assert _places(_export([("7", "90007")]), a=current, b=savings) == [(None, "card_row_unplaced")]
+
+
+def test_records_that_carry_a_ledgers_balance_between_two_of_its_rows_are_its_own():
+    """The account's rows leave a balance the next of them does not start from; the card's rows run from the
+    one to the other."""
+    rows, other = _busy(12), _export(_busy(12, opening=500), serial="SYN-S-{:03d}")
+    full = _export(rows)
+    holed = _export(rows[:5] + [None, None] + rows[7:])
+    assert _places(full[5:7], a=holed, b=other) == [("a", "row_carried")] * 2
+    # Written to the day only, a record stands anywhere in its day.
+    by_day = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=0)), to_second=False) for leg in full[5:7]]
+    assert _places(by_day, a=holed, b=other) == [("a", "row_carried")] * 2
+    # One end alone proves nothing: the run must reach the balance the next row starts from.
+    assert _places(full[5:6], a=holed, b=other) == [(None, "card_row_unplaced")]
+    assert _places(full[10:], a=_export(rows[:10]), b=other) == [(None, "card_row_unplaced")] * 2
+    # A record outside the days between the two rows carries nothing.
+    late = [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(days=30))) for leg in full[5:7]]
+    assert _places(late, a=holed, b=other) == [(None, "card_row_unplaced")] * 2
+    # A second record that could stand in the run leaves the run unproved.
+    rival = full[6]._replace(serial="SYN-L-901", amount=full[6].amount + full[6].direction,
+                             balance=full[6].balance + 1)
+    assert _places([*full[5:7], rival], a=holed, b=other) == [(None, "card_row_unplaced")] * 3
+    # Two ledgers that the same records would carry: neither.
+    assert _places(full[5:7], a=holed, b=_export(rows[:5] + [None, None] + rows[7:], serial="SYN-T-{:03d}")) == [
+        (None, "card_row_two_places")] * 2
+    # Rows that come back to the balance they started from are needed by no ledger.
+    level = [("100", "1100"), ("40", "1140"), ("-40", "1100"), ("5", "1105")]
+    assert _places(_export(level)[1:3], a=_export([level[0], None, None, level[3]]), b=other) == [
+        (None, "card_row_unplaced")] * 2

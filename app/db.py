@@ -701,6 +701,14 @@ create table if not exists ledger_leg_folds (
     case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar,
     primary key (case_id, flow_id)
 );
+-- Records that write only a card rows state beside two accounts
+-- (account_identity.placed). ledger is the account's ledger the record
+-- belongs to, null where no rule places it, and basis says by what or why not.
+-- Derived, never packaged.
+create table if not exists ledger_row_places (
+    case_id integer not null, flow_id bigint not null, card varchar not null, ledger varchar,
+    basis varchar not null, primary key (case_id, flow_id)
+);
 -- The identity policy each case was last read under (account_identity.ensure_all).
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null

@@ -18,10 +18,17 @@ other reading, that they are two ledgers:
     Two exports of one ledger under two identifiers: the same legs, and
     everything either export adds fits the one balance chain.
 
-A name only ever keeps identifiers apart. ``bridges`` and ``copies`` are pure.
-``refresh`` reads a case with them and stores what it finds in derived
-tables: the identities, every coinciding pair with its verdict or the reason
-no rule joins it, and the records that state one leg more than once.
+``placed``
+    A card that rows write beside two accounts is a medium of several
+    ledgers and is joined to none. A record that writes only the card is one
+    ledger's all the same: the one that states the same posting, or whose
+    balance the record carries from one of its rows to the next.
+
+A name only ever keeps identifiers apart. ``bridges``, ``copies`` and
+``placed`` are pure. ``refresh`` reads a case with them and stores what it
+finds in derived tables: the identities, every coinciding pair with its
+verdict or the reason no rule joins it, the ledger of each record under a
+shared card, and the records that state one leg more than once.
 """
 from bisect import bisect_left
 from collections import Counter
@@ -483,6 +490,108 @@ def copies(left, right, *, bar=BAR, whole=WHOLE):
 
 
 # ---------------------------------------------------------------------------
+# Records under a card that rows write beside two accounts (one card, several
+# ledgers): each is placed on its own evidence, a record at a time.
+
+ROW_COINCIDES, ROW_CARRIED = "row_coincides", "row_carried"
+
+
+class Place(NamedTuple):
+    """Where a record that writes only a shared card stands."""
+    # The ledger the record belongs to; None where it stays under the card.
+    ledger: object
+    # ``row_coincides`` or ``row_carried``; else why no rule places it.
+    basis: str
+
+
+def _posting(leg):
+    return leg.serial, leg.clock, leg.direction, leg.amount, leg.balance, leg.currency
+
+
+def _may_precede(one, other):
+    """Whether a row may stand at or before another: a time written to the day stands anywhere in it."""
+    return one[1] <= other[1] or other[2] and one[1].date() == other[1].date()
+
+
+def placed(rows, ledgers):
+    """The ledger of each leg stated under a shared card: one ``Place`` a leg.
+
+    ``rows`` are the legs of the records that write only the card (None: a
+    record whose time or direction is not read). ``ledgers`` maps each
+    account that rows write beside the card to the legs of its own ledger.
+
+    - ``row_coincides``: one of the ledgers, and no other, states the same
+      posting (serial, instant, direction, amount, balance). The record is
+      another observation of that leg.
+    - ``row_carried``: between two instants of one ledger whose balances do
+      not meet, the records run from the balance the first left to the
+      balance the second starts from, each from the balance of the one
+      before, and no other record could take a place in the run. Both ends
+      close, so the ledger moved by them and they are its own.
+
+    A record that two of the ledgers would hold, or that two runs would
+    take, is placed on neither (``card_row_two_places``). A zero amount and
+    a leg without a balance take no part (``card_row_not_read``). Where one
+    ledger holds the posting under another serial, or with the serial
+    written on one side only, the record is not placed and says so
+    (``card_row_serial_differs``, ``card_row_serial_unwritten``). Everything
+    else stays under the card (``card_row_unplaced``).
+    """
+    stated = {}
+    for key, legs in ledgers.items():
+        slots = stated[key] = {}
+        for leg in legs:
+            slots.setdefault(_posting(leg)[1:], set()).add(leg.serial)
+    places, waiting = [Place(None, "card_row_unplaced")] * len(rows), {}
+    for index, leg in enumerate(rows):
+        if leg is None or not leg.amount or leg.balance is None:
+            places[index] = Place(None, "card_row_not_read")
+            continue
+        holding = [(key, slots[_posting(leg)[1:]]) for key, slots in stated.items() if _posting(leg)[1:] in slots]
+        if len(holding) > 1:
+            places[index] = Place(None, "card_row_two_places")
+        elif holding and leg.serial in holding[0][1]:
+            places[index] = Place(holding[0][0], ROW_COINCIDES)
+        elif holding:
+            places[index] = Place(None, "card_row_serial_differs" if leg.serial and None not in holding[0][1]
+                                  else "card_row_serial_unwritten")
+        else:
+            waiting.setdefault((leg.currency, leg.clock[0], _before(leg)), []).append(index)
+    runs = []
+    for key, legs in ledgers.items():
+        # The balances the legs of each instant leave and start from.
+        instants = {}
+        for leg in legs:
+            ends, starts = instants.setdefault((leg.currency, leg.clock), (set(), set()))
+            ends.add(leg.balance)
+            starts.add(None if leg.balance is None else _before(leg))
+        ordered = sorted(instants)
+        for left, right in zip(ordered, ordered[1:]):
+            if (left[0], left[1][0]) != (right[0], right[1][0]) or None in instants[left][0] | instants[right][0]:
+                continue
+            left_open, target = instants[left][0] - instants[left][1], instants[right][1] - instants[right][0]
+            if len(left_open) != 1 or len(target) != 1 or left_open == target:
+                continue
+            (balance,), (target,), run, clock = left_open, target, [], left[1]
+            while run is not None and balance != target:
+                following = [index for index in waiting.get((left[0], clock[0], balance), ()) if index not in run
+                             and _may_precede(clock, rows[index].clock) and _may_precede(rows[index].clock, right[1])]
+                if len(following) != 1:
+                    run = None
+                else:
+                    run.append(following[0])
+                    balance, clock = rows[following[0]].balance, rows[following[0]].clock
+            if run:
+                runs.append((key, run))
+    taken = Counter(index for _, run in runs for index in run)
+    for key, run in runs:
+        place = Place(key, ROW_CARRIED) if all(taken[index] == 1 for index in run) else Place(None, "card_row_two_places")
+        for index in run:
+            places[index] = place
+    return places
+
+
+# ---------------------------------------------------------------------------
 # The case reading. The tables are derived. While nothing reads them they are
 # written only where the switch asks for it (enabled), after each write of the
 # case and in a transaction of their own (read_later), so that reading them
@@ -759,12 +868,66 @@ def _joined(case_id):
     return found, held
 
 
-def _leg_folds(case_id, joined):
+def _row_places(case_id, joined):
+    """``{flow: (card, ledger, basis)}``: the records under a card that rows write beside two accounts.
+
+    The candidates of a card are the accounts its rows name, read under
+    ``joined``. A card that two exports prove one ledger is read as that
+    ledger and has no record to place. The records are read once, the cards
+    that share a candidate together.
+    """
+    from . import db
+    classes = {ledger for ledger, _ in joined.values()}
+    shared = {row["card"]: sorted({joined.get(account, (account,))[0] for account in row["accounts"]})
+              for row in db.q_raw("""select card,list(account) accounts from card_account_bindings
+                  where case_id=? group by card having count(*)>1""", [case_id])
+              if row["card"] not in joined and row["card"] not in classes}
+    if not shared:
+        return {}
+    parent = {}
+
+    def find(key):
+        while parent.setdefault(key, key) != key:
+            parent[key] = key = parent[parent[key]]
+        return key
+
+    for card, ledgers in shared.items():
+        for ledger in ledgers:
+            parent[find(ledger)] = find(card)
+    keys, members, found = sorted(parent), sorted(joined), {}
+    parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
+
+    def settle(records):
+        _step()
+        for card in records.keys() & shared.keys():
+            legs = {ledger: [leg for _, leg in records.get(ledger, ()) if leg is not None] for ledger in shared[card]}
+            for (flow_id, _), place in zip(records[card], placed([leg for _, leg in records[card]], legs)):
+                found[flow_id] = (card, *place)
+
+    with db.raw_rows(f"""select o.*,c.part from (
+                select o.* replace(coalesce(l.ledger,o.k) as k) from ({_OWN}) o
+                left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k) o
+            join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k) order by c.part""",
+                     [case_id, members, [joined[member][0] for member in members], keys,
+                      [parts[find(key)] for key in keys]]) as rows:
+        part, records = None, {}
+        for row in rows:
+            if row["part"] != part:
+                settle(records)
+                part, records = row["part"], {}
+            records.setdefault(row["k"], []).append((
+                row["id"], _leg(row) if row["trade_time"] is not None and row["dir"] else None))
+        settle(records)
+    return found
+
+
+def _leg_folds(case_id, joined, places=None):
     """``{flow: (leg, held)}``: records of one ledger that state one leg more than once.
 
     One serial, instant, direction, amount, currency and balance on one
     ledger is one leg where the balance is a running one: it holds no second
-    posting. ``joined`` maps the keys read as one ledger. Only groups whose
+    posting. ``joined`` maps the keys read as one ledger and ``places`` the
+    records under a shared card to theirs. Only groups whose
     records differ in the own key as written (two exports of the ledger) or
     in the counterparty as written (one export naming the card, the other
     the account) are read here; rows equal in both stay with the import's
@@ -787,9 +950,11 @@ def _leg_folds(case_id, joined):
     """
     from . import db
     members = sorted(joined)
-    own = f"""select o.* replace(coalesce(l.ledger,o.k) as k) from ({_OWN}) o
-        left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
-    scope = [case_id, members, [joined[member][0] for member in members]]
+    moved = sorted(places or ())
+    own = f"""select o.* replace(coalesce(p.ledger,l.ledger,o.k) as k) from ({_OWN}) o
+        left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k
+        left join (select unnest(?::bigint[]) id,unnest(?::varchar[]) ledger) p on p.id=o.id"""
+    scope = [case_id, members, [joined[member][0] for member in members], moved, [places[flow_id] for flow_id in moved]]
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance,dir"
     repeated = db.q_raw(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
         group by h having count(*)>1
@@ -879,9 +1044,15 @@ def refresh(case_id):
         ("left_key", "varchar"), ("right_key", "varchar"), ("verdict", "varchar"), ("shared", "bigint"),
         ("detail", "varchar")), held)
     _step()
-    # Two exports repeat a leg only once they are one ledger: the repeated legs are read under the identities.
+    places = _row_places(case_id, found)
+    changed |= _store(case_id, "ledger_row_places", (
+        ("flow_id", "bigint"), ("card", "varchar"), ("ledger", "varchar"), ("basis", "varchar")), places)
+    _step()
+    # Two exports repeat a leg only once they are one ledger: the repeated legs are read under the identities
+    # and under the ledger of each record a shared card states.
     changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar")),
-                      _leg_folds(case_id, found))
+                      _leg_folds(case_id, found, {flow_id: ledger for flow_id, (_, ledger, _) in places.items()
+                                                  if ledger is not None}))
     db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
          "on conflict(case_id) do update set policy=excluded.policy", [case_id, POLICY])
     return changed

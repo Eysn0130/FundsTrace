@@ -103,6 +103,30 @@ def test_a_small_ledger_exported_twice_alike_is_read_as_one_under_the_lower_bar(
     assert (row["verdict"], row["shared"]) == ("same", 24) and row["detail"].endswith(" bar=whole")
 
 
+def test_records_under_a_card_of_two_accounts_are_placed_a_record_at_a_time(client, make_case):
+    """One card, a current account and a savings account: the accounts' export writes the card beside
+    each, and an export of the card alone states postings of the current account once more, two that the
+    account's export lacks, and one that is nobody's. The card is joined to neither account."""
+    cid = make_case("identity shared card")
+    current, savings = _busy(14), [(stamp + timedelta(minutes=3), counter, side, amount, balance - 15000, f"SYN-S-{number}")
+                                   for number, (stamp, counter, side, amount, balance, _) in enumerate(_busy(6))]
+    head = "交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号"
+    lines = [f"{stamp:%Y-%m-%d %H:%M:%S},{own},{CARD},李四,{counter},张三,{side},{amount:.2f},{balance:.2f},{number}"
+             for own, rows in ((ACCOUNT, current[:5] + current[7:]), (THIRD, savings))
+             for stamp, counter, side, amount, balance, number in rows]
+    register(client, cid, ("accounts.csv", "\n".join([head, *lines, ""]).encode()))
+    stray = (START + timedelta(days=1, minutes=1), PAYER, "贷", Decimal("3"), Decimal("777"), "SYN-X-1")
+    register(client, cid, _book("card.csv", "本方卡号", CARD, [*current[2:4], *current[5:7], stray]))
+    joined, _, legs = _read(cid)
+    places = {(row["ledger"], row["basis"]): row["records"] for row in db.q_raw(
+        """select ledger,basis,count(*) records from ledger_row_places where case_id=? and card=? group by all""",
+        [cid, CARD])}
+    assert joined == {} and places == {(ACCOUNT, "row_coincides"): 2, (ACCOUNT, "row_carried"): 2,
+                                       (None, "card_row_unplaced"): 1}
+    # The postings stated twice count once under the account; the two the account lacked stand once.
+    assert legs == {"records": 4, "legs": 2, "held": 0}
+
+
 def test_two_holders_are_never_one_ledger(client, make_case):
     """Two accounts a script runs alike, under two names: the name keeps them apart."""
     cid = make_case("identity names")
@@ -286,6 +310,7 @@ def test_a_case_written_before_the_policy_is_read_after_start(client, make_case)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     before = _read(cid)
     with db.transaction():
-        for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state"):
+        for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_row_places",
+                      "ledger_identity_state"):
             db.x(f"delete from {table} where case_id=?", [cid])
     assert _read(cid) == before and len(before[0]) == 1

@@ -39,6 +39,12 @@ select verdict, detail like '% bar=whole' by_whole, count(*) pairs, sum(shared) 
 from ledger_identity_pairs
 where case_id=? and (verdict='same' or (detail like '% only=0/0%' and shared between 20 and 49))
 group by all order by pairs desc;
+-- 6 一卡多户按行归属：每张共用卡下只写了卡号的记录落在哪一类
+select basis, count(*) records, count(distinct card) cards, count(distinct ledger) ledgers
+from ledger_row_places where case_id=? group by basis order by records desc;
+-- 每张共用卡有几个候选账号
+select accounts, count(*) cards from (select card, count(*) accounts from card_account_bindings
+    where case_id=? group by card having count(*)>1) group by accounts order by accounts;
 ```
 
 ## 请核对
