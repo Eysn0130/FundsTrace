@@ -208,10 +208,15 @@ def test_a_returned_payment_beside_a_missing_one_is_not_paired_by_the_order(prov
 
 
 def test_an_established_pair_with_an_early_receipt_refutes_the_order_for_these_two_ledgers(proved, database):
-    # The rules folded the 77.00 transfer by its shared serial, though its receipt is booked a minute early.
-    assert database.q("""select 1 from mirror_pairs m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
-                         where m.flow_id<>m.peer_id and f.amount=77 and f.self_account=?""",
-                      [CELLS["order_refuted"].account("A")])
+    # The 77.00 transfer's receipt is booked a minute early. Since mirror pairs v31 its shared serial proves
+    # nothing (number_ahead); the user's "same" still establishes it, stored as the pair below.
+    cell = CELLS["order_refuted"]
+    found = database.q("""select case_id, id, self_account from effective_flows where amount=77 and self_account in (?, ?)""",
+                       [cell.account("A"), cell.account("B")])
+    assert len(found) == 2 and not database.q("select 1 from mirror_pairs where flow_id in (?, ?)", [found[0]["id"], found[1]["id"]])
+    payer, payee = sorted(found, key=lambda row: row["self_account"] != cell.account("A"))
+    database.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'decided_same'),(?,?,?,?,'decided_same')""",
+               [payer["case_id"], payee["id"], payer["id"], payer["id"], payer["case_id"], payer["id"], payer["id"], payee["id"]])
     outcome, pairs = proved("order_refuted")
     assert not outcome.proved and outcome.reason == "clock_order_refuted" and outcome.numbers["both_closed"] == 1
     # Without such a pair the same two transfers are proved.
