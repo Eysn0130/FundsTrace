@@ -702,7 +702,7 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale,
   // A refresh that failed is told apart from one still waiting (it is retried after a pause).
   const failed = traceStale && state.traceRefreshFailures > 0;
   // Exports of one ledger were not joined this time and may count twice; the next write or start reads them again.
-  const unread = { memory: '本案未做重复导出合并（内存不足），下次导入或重新打开时重算', failed: '本案未做重复导出合并（核对失败），下次导入或重新打开时重算' }[ledgersUnread] || '';
+  const unread = { pending: '正在核对重复导出，完成后自动更新', memory: '本案未做重复导出合并（内存不足），下次导入或重新打开时重算', failed: '本案未做重复导出合并（核对失败），下次导入或重新打开时重算' }[ledgersUnread] || '';
   const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : '', unread].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
@@ -3952,6 +3952,20 @@ async function loadGraph(retry = true, context = caseContext()) {
   updateHeader();
   publishedGraphSequence = read.sequence;
   refreshStaleTracing(g, context);
+  awaitLedgerJoin(g, context);
+}
+
+/* Exports of one ledger are joined in the background; the canvas reads again every 10 seconds
+ * until the case says it is done, so the "checking" note goes away on its own. */
+function awaitLedgerJoin(graph, context) {
+  if (graph?.ledgers_unread !== 'pending' || graph?.trace_stale) return;
+  const key = `${context.caseId}:${context.generation}`;
+  if (state.ledgerJoinWait === key) return;
+  state.ledgerJoinWait = key;
+  setTimeout(() => {
+    if (state.ledgerJoinWait === key) state.ledgerJoinWait = null;
+    if (isCurrentCase(context)) void loadGraph(true, context);
+  }, 10000);
 }
 
 /* A case whose traced steps wait for a re-decision (a new rule, or a failed
