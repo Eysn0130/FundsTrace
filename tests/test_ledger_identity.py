@@ -1,8 +1,7 @@
 """Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v1).
 
-Every case is synthetic. Stored only: no reader of the case uses these tables yet, so the canvas and the
-totals still count as before. The reading is switched on here; where it is, a case is read after each
-write, in the background.
+Every case is synthetic. A case is read after each write that changes its records. What the canvas and
+the totals make of the reading is in test_ledger_identity_readers.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -36,13 +35,6 @@ def _book(name, column, own, rows, *, holder="李四", serial=True):
     lines = [f"{stamp:%Y-%m-%d %H:%M:%S},{own},{holder},{counter},张三,{side},{amount:.2f},{balance:.2f}"
              + (f",{number}" if serial else "") for stamp, counter, side, amount, balance, number in rows]
     return name, "\n".join([head, *lines, ""]).encode()
-
-
-@pytest.fixture(autouse=True)
-def switched_on():
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("FUND_LEDGER_IDENTITY", "shadow")
-        yield
 
 
 def _read(cid):
@@ -295,7 +287,7 @@ def test_a_posting_that_names_its_own_ledger_is_no_transfer_between_two(client, 
 
 
 def test_reading_the_identities_never_fails_an_import(client, make_case, monkeypatch):
-    """Stored only: a failure in this reading leaves the import committed and the case unread."""
+    """A failure in this reading leaves the import committed and the case unread, each record counted as written."""
     cid = make_case("identity failure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
 
@@ -304,13 +296,13 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     monkeypatch.setattr(account_identity, "_joined", broken)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["observation_count"] == 120
-    assert _read(cid)[0] == {} and not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    assert _read(cid)[0] == {} and account_identity.unread(cid) == "failed"
     monkeypatch.undo()
     assert len(_read(cid)[0]) == 1
 
 
-def test_the_identities_are_not_read_unless_switched_on(client, make_case, monkeypatch):
-    monkeypatch.delenv("FUND_LEDGER_IDENTITY")
+def test_the_identities_are_not_read_where_switched_off(client, make_case, monkeypatch):
+    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "off")
     cid = make_case("identity off")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))

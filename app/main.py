@@ -1010,8 +1010,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
     # Why records written to a masked, scientific-notation or differently spelled number are read on a node (F15/F12).
     from . import account_keys
     readings = account_keys.node_readings(case_id, sorted({node["account"] for node in nodes}))
+    # Which numbers two exports prove one ledger, and what may still be counted twice (account_identity).
+    from . import account_identity
+    ledgers = account_identity.node_marks(case_id, {node["account"] for node in nodes})
     for node in nodes:
-        node["identity_basis"] = readings.get(node["account"], [])
+        marks = ledgers.get(node["account"], {})
+        node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
+        node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
+    ledgers_unread = account_identity.unread(case_id)
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     from . import source_ledger
@@ -1021,7 +1027,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
             "case_event_summary": event_resolution.summary(case_id),
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
-            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
+            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus,
+            # Why exports of one ledger are not joined in this case ("memory", "failed"), else None.
+            "ledgers_unread": ledgers_unread}
     from .services import book_scope
     product = decisions.product_cards(app.state)
     from . import mirror_pairs
