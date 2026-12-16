@@ -404,3 +404,49 @@ def test_nested_withdrawal_failed_case_check_marks_outer_transaction_rollback_on
     with pytest.raises(db.TransactionRollbackError), db.transaction():
         with pytest.raises(ServiceError, match="案件不存在"):
             imports.withdraw_batch(2147483648, 1)
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_a_write_short_of_memory_asks_the_local_models_to_make_way(database, monkeypatch, released):
+    from contextlib import contextmanager
+
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    events = []
+
+    @contextmanager
+    def hold():
+        events.append("hold")
+        if released:
+            monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+        yield released
+        events.append("release")
+
+    monkeypatch.setattr(db, "_memory_relief", hold)
+    with db.memory_headroom("test") as limit:
+        assert events == [] and limit == GiB  # an ordinary write never asks
+    with db.memory_headroom("test", relieve=True) as limit:
+        assert events == ["hold"]
+        assert limit == (4 * GiB if released else GiB)
+    assert events == ["hold", "release"]
+    assert db._current_limit(db.con()) == GiB
+
+
+def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+
+    def unexpected():
+        raise AssertionError("the models were asked to make way")
+
+    monkeypatch.setattr(db, "_memory_relief", unexpected)
+    with db.memory_headroom("test", relieve=True) as limit:
+        assert limit == 4 * GiB
+
+
+def test_only_a_large_write_asks_the_models_to_make_way(database, make_case, monkeypatch):
+    cid = make_case("Synthetic write size")
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 400_000)
+    assert not upgrade_reread.large_write(cid)
+    assert upgrade_reread.large_write(cid, incoming=20_000)

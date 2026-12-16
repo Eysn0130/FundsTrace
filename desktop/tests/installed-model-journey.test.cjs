@@ -74,9 +74,11 @@ const frozen = vm.compileFunction(
   source.slice(source.indexOf('async function checkFrozenBackend()'), source.indexOf('async function run()'))
     .replace('import.meta.url', '"file:///synthetic/installed-model-journey.mjs"') + '\nreturn checkFrozenBackend();',
   ['assert', 'phase', 'evaluate', 'until', 'console', 'execFile', 'promisify', 'fileURLToPath',
-    'child', 'install', 'root', 'path', 'files']);
+    'child', 'install', 'root', 'path', 'files', 'os']);
 
-function installedPreview(reviewed) {
+const GIB = 2 ** 30;
+
+function installedPreview(reviewed, memory = 32 * GIB) {
   const install = 'C:\\SYN 安装\\FTModelTest', root = 'C:\\SYN 用户\\FundsTrace\\models';
   const files = require('../model-manifest.json').files;
   const revision = 'af'.repeat(16);
@@ -99,7 +101,9 @@ function installedPreview(reviewed) {
       })),
     ],
   };
-  const observed = files.slice(0, reviewed ? 3 : 2).map(({id, name}, index) => ({
+  // Under 24 GiB the two first-answer models are stopped before the review model loads.
+  const loaded = reviewed && memory < 24 * GIB ? files.slice(2, 3) : files.slice(0, reviewed ? 3 : 2);
+  const observed = loaded.map(({id, name}, index) => ({
     pid: 300 + index, parent: 222, alias: id, weight: path.win32.join(root, name),
   })).reverse();
   const evidence = { backend: 222, servers: observed };
@@ -130,7 +134,7 @@ function installedPreview(reviewed) {
     return { stdout: JSON.stringify(evidence) };
   };
   const run = () => frozen(assert, () => {}, evaluate, until, { log() {} }, inspect, fn => fn, url => url.pathname,
-    { pid: 111 }, install, root, path.win32, files);
+    { pid: 111 }, install, root, path.win32, files, { totalmem: () => memory });
   return { run, calls, reply, direction, evidence, stats };
 }
 
@@ -189,6 +193,21 @@ test('installed process roles and weights must match the receipt and share one b
   const extra = installedPreview(false);
   extra.evidence.servers = installedPreview(true).evidence.servers;
   await assert.rejects(extra.run(), { code: 'ERR_ASSERTION' });
+});
+
+test('under 24 GiB the installed check expects one model group at a time', async () => {
+  // After a review only Qwen is loaded; without one, the two first-answer models.
+  await installedPreview(true, 16 * GIB).run();
+  await installedPreview(false, 16 * GIB).run();
+  // The three together on such a machine are a defect, and so is a first-answer model left beside Qwen.
+  const together = installedPreview(true, 16 * GIB);
+  together.evidence.servers = installedPreview(true).evidence.servers;
+  await assert.rejects(together.run(), { code: 'ERR_ASSERTION' });
+  // At 24 GiB and above the three stay together.
+  await installedPreview(true, 24 * GIB).run();
+  const alone = installedPreview(true, 24 * GIB);
+  alone.evidence.servers = installedPreview(true, 16 * GIB).evidence.servers;
+  await assert.rejects(alone.run(), { code: 'ERR_ASSERTION' });
 });
 
 test('the Windows probe checks the owned executable, CPU command and all model DLLs including Qwen',

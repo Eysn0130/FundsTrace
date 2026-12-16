@@ -81,3 +81,36 @@ def test_numbered_row_relabelled_as_unnumbered_is_rejected(client, database, mak
     with pytest.raises(HTTPException) as failure:
         case_packages.import_package(_archive(members))
     assert failure.value.status_code == 400
+
+
+def test_placeholder_number_beside_a_voucher_round_trips(client, database, make_case):
+    cid = make_case("Synthetic placeholder with voucher")
+    rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": "95.00",
+                                          "交易流水号": "-", "凭证号": "SYN-VOUCHER"})]
+    view = preview(client, cid, source(rows)[1], "synthetic.zip")
+    assert complete(client, cid, view)["stage"] == "done"
+    basis = database.q_raw("""select json_extract_string(details_json,'$.trade_no_basis') b from import_records
+        where case_id=? and disposition='imported' order by record_no desc limit 1""", [cid])[0]["b"]
+    assert basis == "legacy_voucher_fallback"
+    package, _ = case_packages.export_package(cid)
+    restored = case_packages.import_package(package)["case_id"]
+    count = "select count(*) n from effective_flows where case_id=?"
+    assert database.q_raw(count, [restored]) == database.q_raw(count, [cid])
+
+
+def test_a_restore_short_of_memory_while_writing_reports_it_and_leaves_no_case(client, database, make_case, monkeypatch):
+    import duckdb
+
+    from app import event_resolution
+
+    cid = make_case("Synthetic restore short of memory")
+    package, _ = case_packages.export_package(cid)
+    before = database.q_raw("select * from cases order by id")
+
+    def short(*args, **kwargs):
+        raise duckdb.OutOfMemoryException("Out of Memory Error: synthetic")
+
+    monkeypatch.setattr(event_resolution, "rebuild", short)
+    response = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)})
+    assert response.status_code == 507 and "内存不足" in response.json()["detail"]
+    assert database.q_raw("select * from cases order by id") == before

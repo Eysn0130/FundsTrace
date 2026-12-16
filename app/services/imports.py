@@ -3551,8 +3551,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
         # imports need the same bounded headroom until the receipt commits.
-        budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("import")
         from . import upgrade_reread
+        budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
+            "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
         with (budget as limit,
@@ -4607,8 +4608,8 @@ def _withdrawal(case_id):
             yield _cid(case_id)
             return
         try:
-            limit = stack.enter_context(db.memory_headroom("import"))
             cid = _cid(case_id)
+            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:
             db._read_admission.release()

@@ -4,7 +4,7 @@ import datetime
 import decimal
 import json
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import duckdb
 
@@ -129,11 +129,16 @@ def memory_bytes(text):
     return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
 
 
-def _write_growth():
-    # Leave at least half of what is available, and at least 1 GiB, for
-    # Python, the local models and other applications. Unknown means no loan.
+def spare_memory():
+    """Memory another buffer may borrow now: at most half of what is available,
+    leaving at least 1 GiB for Python, the local models and other applications.
+    Unknown means none."""
     available = write_resources.available_bytes() or 0
     return max(0, min(available // 2, available - 1024**3))
+
+
+def _write_growth():
+    return spare_memory()
 
 
 def headroom_bytes(current, *, used=0, growth=None):
@@ -183,8 +188,19 @@ def _current_limit(c):
     return memory_bytes(text)
 
 
+# A context factory that releases other local memory for one long write
+# (the local models: model_runtime.hold_for_write); it yields True once released.
+_memory_relief = None
+
+
+def set_memory_relief(factory):
+    """Install (or clear, with None) the release for long writes short of memory."""
+    global _memory_relief
+    _memory_relief = factory
+
+
 @contextmanager
-def memory_headroom(reason: str):
+def memory_headroom(reason: str, *, relieve=False):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
@@ -209,6 +225,7 @@ def memory_headroom(reason: str):
             yield _active_headroom[0]
             return
         c = con()
+        relief = ExitStack()
         with _read_admission:
             text = _limit_text(c)
             previous = _current_limit(c)
@@ -217,6 +234,22 @@ def memory_headroom(reason: str):
             if growth and previous >= 1024**3:
                 used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
             target = headroom_bytes(previous, used=used, growth=growth)
+            # A large write (``relieve``) short of the full loan asks the local
+            # models to make way first, held until it ends, then measures again.
+            # Ordinary writes never do: the background review would reload.
+            if (relieve and _memory_relief is not None and previous >= 1024**3
+                    and target < headroom_bytes(previous, used=previous, growth=HEADROOM_CAP)):
+                try:
+                    released = relief.enter_context(_memory_relief())
+                except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
+                    released = False
+                    from . import diagnostics
+                    diagnostics.record("memory_relief_failed", error=error, code=reason)
+                if released:
+                    growth = _write_growth()
+                    if growth:
+                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                    target = headroom_bytes(previous, used=used, growth=growth)
             # Allow one worker per spare 512 MiB, bounded by both actual
             # physical headroom and the unoccupied part of the DuckDB budget.
             workers = max(1, min(growth, target - used) // (512 * 1024**2))
@@ -232,6 +265,7 @@ def memory_headroom(reason: str):
             yield target
         finally:
             _active_headroom = None
+            relief.close()
             if target != previous:
                 raised_text = None
                 try:

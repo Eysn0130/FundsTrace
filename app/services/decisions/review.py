@@ -21,7 +21,7 @@ from . import gates
 
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
-REVIEW_VERSION = "review-agent-v6-qwen35-9b-no-thinking"
+REVIEW_VERSION = "review-agent-v7-qwen35-9b-no-thinking-staged-time"
 RECHECK = "qwen35-9b"
 
 

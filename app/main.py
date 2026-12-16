@@ -3194,6 +3194,32 @@ async def import_case(file: UploadFile = File(...)):
     return await run_in_threadpool(import_package, file.file)
 
 
+@app.post("/api/cases/import-jobs", status_code=202)
+async def start_case_import(file: UploadFile = File(...)):
+    """Restore a package as /api/cases/import does, in the background (stage and elapsed time)."""
+    from .services import case_package_jobs
+    return await run_in_threadpool(case_package_jobs.start, file.file)
+
+
+@app.get("/api/cases/import-jobs")
+def case_import_jobs():
+    from .services import case_package_jobs
+    return case_package_jobs.status()
+
+
+@app.get("/api/cases/import-jobs/{job_id}")
+def case_import_job(job_id: str):
+    from .services import case_package_jobs
+    return case_package_jobs.status(job_id)
+
+
+@app.delete("/api/cases/import-jobs/{job_id}")
+def dismiss_case_import_job(job_id: str):
+    """The user has seen this finished restore's outcome: GET no longer reports it as last."""
+    from .services import case_package_jobs
+    return case_package_jobs.dismiss(job_id)
+
+
 # Windows MIME registrations can classify ES modules as non-executable content.
 mimetypes.add_type("text/javascript", ".mjs")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
