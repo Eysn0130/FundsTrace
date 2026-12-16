@@ -1937,6 +1937,10 @@ def _feedback_profile(session):
     return request.get("_feedback_profile", feedback_import.IDENTITY_PROFILE)
 
 
+IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column", "account_value", "card_column",
+                    "card_value", "joined_column", "joined_value", "joined_shape", "key_from", "others_json"]
+
+
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
     refs = plan["_plan_store"].mapping() if plan.get("_plan_store") is not None else {}
@@ -1962,6 +1966,7 @@ def _write_feedback_journal(cid, source_id, plan):
     # caller's import transaction also rolls back earlier chunks on a late
     # sequence/link/count failure; no receipt is published before this returns.
     accepted_count = 0
+    identity_rows = []
     for number, record in enumerate(plan["records"], 1):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
@@ -1969,7 +1974,11 @@ def _write_feedback_journal(cid, source_id, plan):
             if record["record_no"] not in refs:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
-        details = _json(record["details"])
+        # A staged record hands out copies: take the cells from one copy and encode that copy.
+        record_details = dict(record["details"])
+        if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
+            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
+        details = _json(record_details)
         size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:
             raise importer.ImportError("来源语义元数据超出处理范围")
@@ -1983,6 +1992,9 @@ def _write_feedback_journal(cid, source_id, plan):
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()
+    if identity_rows:
+        db.insert_dataframe("import_identity_cells", importer.pd.DataFrame(identity_rows, columns=IDENTITY_COLUMNS),
+                            IDENTITY_COLUMNS)
 
 
 class _PreviewCancelled(Exception):

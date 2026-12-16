@@ -208,13 +208,26 @@ def install_source_views(connection):
         case_id bigint not null,flow_id bigint not null,role varchar not null,
         own_account varchar not null,own_card varchar not null,
         primary key(case_id,flow_id,role,own_account,own_card))""")
-    # v6 (identity-cells-v1): a counterparty account and card written on the
-    # same row, per flow, for the identity rules to read without parsing row
-    # details. Co-occurrence only: nothing here binds the two numbers.
-    connection.execute("""create table if not exists flow_counter_cards (
-        case_id bigint not null,flow_id bigint not null,role varchar not null,
-        counter_account varchar not null,counter_card varchar not null,
-        primary key(case_id,flow_id,role,counter_account,counter_card))""")
+    # v6 (identity-cells-v1): each interpreted row's own and counterparty
+    # account, card and joined cells, by physical column (table_import.
+    # identity_cells), written with the import records and removed with them.
+    connection.execute("""create table if not exists import_identity_cells (
+        case_id integer not null,source_id varchar not null,record_no bigint not null,side varchar not null,
+        account_column integer,account_value varchar,card_column integer,card_value varchar,
+        joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
+        primary key(case_id,source_id,record_no,side))""")
+    # A counterparty account and card written on the same row, per flow: read
+    # through the flows that stand, so a withdrawn source leaves nothing behind.
+    # Co-occurrence only: nothing here binds the two numbers.
+    connection.execute("""create or replace view flow_counter_cards as
+        select distinct f.case_id,f.flow_id,
+            case when w.payee_account in (c.account_value,c.card_value) then 'payee'
+                when w.payer_account in (c.account_value,c.card_value) then 'payer' else 'counter' end role,
+            c.account_value counter_account,c.card_value counter_card
+        from import_identity_cells c join flow_sources f
+          on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
+        join flows w on w.case_id=f.case_id and w.id=f.flow_id
+        where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
     refresh_index(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
@@ -321,7 +334,6 @@ def refresh_cards(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
-    _refresh_counter_cards(connection, case_id, source_id)
     for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
         connection.execute("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with _card_inputs as materialized (
@@ -346,42 +358,6 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
-
-
-_COUNTER_CELL = "json_extract_string(json_extract_string(r.details_json,'$.identity_cells'),'$.counter.{}.value')"
-
-
-def _refresh_counter_cards(connection, case_id=None, source_id=None):
-    """The counterparty account and card each row states together (identity_cells)."""
-    where, parameters = [], []
-    if case_id is not None:
-        where.append("r.case_id=?")
-        parameters.append(case_id)
-    if source_id is not None:
-        where.append("r.source_id=?")
-        parameters.append(source_id)
-    clause = (" and " + " and ".join(where)) if where else ""
-    if source_id is None:
-        connection.execute("delete from flow_counter_cards" + (" where case_id=?" if case_id is not None else ""),
-                           [case_id] if case_id is not None else [])
-    else:
-        connection.execute("""delete from flow_counter_cards c where exists(
-            select 1 from flow_sources f where f.case_id=c.case_id and f.flow_id=c.flow_id
-              and f.case_id=? and f.source_id=?)""", [case_id, source_id])
-    connection.execute(f"""insert into flow_counter_cards(case_id,flow_id,role,counter_account,counter_card)
-        with _cells as materialized (
-            select r.case_id,r.source_id,r.record_no,{_COUNTER_CELL.format('account')} account,
-                {_COUNTER_CELL.format('card')} card
-            from import_records r where contains(r.details_json,'identity_cells'){clause})
-        select distinct f.case_id,f.flow_id,
-            case when w.payee_account in (c.account,c.card) then 'payee'
-                when w.payer_account in (c.account,c.card) then 'payer' else 'counter' end,
-            c.account,c.card
-        from _cells c join flow_sources f
-          on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
-        join flows w on w.case_id=f.case_id and w.id=f.flow_id
-        where nullif(c.account,'') is not null and nullif(c.card,'') is not null
-        on conflict(case_id,flow_id,role,counter_account,counter_card) do nothing""", parameters)
 
 
 def install_visible_view(connection, projection_sql):

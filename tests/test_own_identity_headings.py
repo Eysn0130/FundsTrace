@@ -114,7 +114,7 @@ def test_an_earlier_reading_replays_without_the_new_headings():
 CARD = "6222000011112223"        # 16 digits, passes the card check digit (synthetic)
 CARD19 = "6217000011112222337"   # 19 digits, passes it too: read as a card
 ACCOUNT = "6222000011112220"     # 16 digits failing the check digit: an account
-SHORT = "SYN-AC"
+SHORT = "SYN-AC1"
 
 
 def _flows(client, case, view):
@@ -180,10 +180,19 @@ def test_a_masked_counterparty_account_never_yields_to_the_card(client, make_cas
     assert flows["50.00"]["payee_account"] != CNT_CARD
 
 
-def _cells(client, case, view):
-    import json
-    records = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()["items"]
-    return {record["source_row"]: json.loads(record["details"]["identity_cells"]) for record in records}
+def _cells(client, case, view=None):
+    """{record_no: {side: {...}}} from the narrow identity table."""
+    from app import db
+    cells = {}
+    for row in db.q_raw("""select * from import_identity_cells where case_id=? order by record_no, side""", [case]):
+        cell = lambda name: None if row[name + "_column"] is None else {"column": row[name + "_column"],
+                                                                        "value": row[name + "_value"]}
+        joined = cell("joined")
+        if joined is not None:
+            joined["shape"] = row["joined_shape"]
+        cells.setdefault(row["record_no"], {})[row["side"]] = {
+            "account": cell("account"), "card": cell("card"), "joined": joined, "key_from": row["key_from"]}
+    return cells
 
 
 def test_each_row_registers_its_own_and_counterparty_cells(client, make_case):
@@ -192,10 +201,10 @@ def test_each_row_registers_its_own_and_counterparty_cells(client, make_case):
             ["", CARD, "2024-01-06 09:00:00", "", "王五", "付", "20.00", "CNY", "1080.00"]]
     case = make_case()
     registered = register(client, case, ("cells.csv", lines(head, *rows)))
-    import json
-    cells = {number: json.loads(record["details"]["identity_cells"]) for number, record in registered["rows"].items()}
-    first, second = cells[2], cells[3]
-    assert first["policy"] == "identity-cells-v1"
+    # The cells live in their own table, never in the row details.
+    assert not any("identity_cells" in record["details"] for record in registered["rows"].values())
+    cells = _cells(client, case)
+    first, second = cells[1], cells[2]
     assert first["self"]["account"] == {"column": 1, "value": "SYN-ACCT"}
     assert first["self"]["card"] == {"column": 2, "value": CARD}
     assert first["self"]["key_from"] == "account" and first["counter"]["key_from"] == "account"
@@ -210,9 +219,9 @@ def test_a_joined_cell_records_its_shape(client, make_case):
     view = preview(client, case, lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], [ACCOUNT, *ROWS[1]]))
     complete(client, case, view)
     cells = _cells(client, case, view)
-    assert cells[2]["self"]["joined"] == {"column": 1, "value": CARD, "shape": "card"}
-    assert cells[2]["self"]["key_from"] == "joined"
-    assert cells[3]["self"]["joined"]["shape"] == "account"
+    assert cells[1]["self"]["joined"] == {"column": 1, "value": CARD, "shape": "card"}
+    assert cells[1]["self"]["key_from"] == "joined"
+    assert cells[2]["self"]["joined"]["shape"] == "account"
 
 
 def test_a_counterparty_account_and_card_on_one_row_are_listed_per_flow(client, make_case):
@@ -243,7 +252,7 @@ def test_a_blank_own_cell_between_rows_of_one_account_is_filled_by_the_chain(cli
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
     complete(client, case, view)
     cells = _cells(client, case, view)
-    assert cells[3]["self"]["key_from"] == "balance_fill"
+    assert cells[2]["self"]["key_from"] == "balance_fill"
     flows = {row["amount"]: row for row in
              client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
     assert flows["20.00"]["self_account"] == "SYN-ACCT-01"
@@ -257,3 +266,55 @@ def test_a_blank_own_cell_between_rows_of_one_account_is_filled_by_the_chain(cli
 def test_a_blank_own_cell_the_chain_does_not_carry_stays_waiting(client, make_case, cells, balances):
     view = preview(client, make_case(str(cells) + str(balances)), _s8(cells, balances=balances))
     assert view["table_summary"]["reason_counts"].get("missing_identity") == 1
+
+
+
+def test_a_value_with_no_digit_never_keys_its_row(client, make_case):
+    for heading in ("客户账户", "账/卡号"):
+        content = lines([heading, *TAIL], [CARD, *ROWS[0]], ["张三", *ROWS[1]])
+        view = preview(client, make_case(heading), content)
+        assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "own_identity_without_digits": 1}
+
+
+@pytest.mark.parametrize("head", [
+    # A payment institution's feedback: merchant order number and status beside a counterparty account.
+    ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称", "商户单号", "交易状态"],
+    ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称", "交易单号", "交易状态"],
+])
+def test_a_payment_institution_layout_keeps_its_guard(client, make_case, head):
+    row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户", "SYN-ORDER-1", "成功"]
+    view = preview(client, make_case(str(head)), lines(head, row))
+    assert view["table_summary"]["accepted"] == 0
+
+
+@pytest.mark.parametrize("name", ["微信支付账单流水.csv", "支付宝交易明细.csv"])
+def test_a_wallet_bill_keeps_its_guard(client, make_case, name):
+    head = ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称"]
+    row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户"]
+    view = preview(client, make_case(name), lines(head, row), filename=name)
+    assert view["table_summary"]["accepted"] == 0
+
+
+def _pairs(case):
+    from app import db
+    return db.q_raw("select counter_account,counter_card from flow_counter_cards where case_id=?", [case])
+
+
+def test_the_identity_tables_follow_their_source_and_case(client, make_case, database):
+    from app import case_packages, db
+    from test_cross_source_support import cold_reopen, withdraw
+    rows = [f"2026-01-02 10:00:00,{OWN},张三,{CNT_ACCOUNT},{CNT_CARD},李四,借,100.00,900.00"]
+    case = make_case()
+    source = register(client, case, ("life.csv", ("\n".join([P1_HEAD, *rows]) + "\n").encode()))
+    assert len(_pairs(case)) == 1
+    # Cold start keeps both; a case package carries neither (the identity rules then fall back).
+    cold_reopen(database)
+    assert len(_pairs(case)) == 1
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    assert _pairs(restored) == [] and client.get(f"/api/v1/cases/{restored}/stats").status_code == 200
+    # Withdrawing the source leaves no counterparty pair behind.
+    assert withdraw(client, case, source) == 200
+    assert _pairs(case) == []
+    # Deleting the case removes its identity cells.
+    assert client.delete(f"/api/cases/{case}").status_code in (200, 204)
+    assert db.q_raw("select count(*) n from import_identity_cells where case_id=?", [case])[0]["n"] == 0
