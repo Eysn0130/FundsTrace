@@ -975,6 +975,33 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def _with_ledger_legs(case_id, folds):
+    """``folds`` with the records that state one leg of one ledger more than once (two exports of the
+    ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
+    record that states it most fully. A class that holds such a leg and records judged one here is one
+    class, kept under the leg's record."""
+    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
+        [case_id])]
+    if not legs:
+        return folds
+    if not folds:
+        return legs
+    parent = {}
+
+    def find(flow_id):
+        while parent.setdefault(flow_id, flow_id) != flow_id:
+            parent[flow_id] = flow_id = parent[parent[flow_id]]
+        return flow_id
+
+    for flow_id, kept in (*folds, *legs):
+        parent[find(flow_id)] = find(kept)
+    kept = {}
+    for flow_id, leg in (*legs, *folds):
+        kept.setdefault(find(flow_id), leg)
+    return [(flow_id, kept[find(flow_id)]) for flow_id in sorted(parent)]
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     groups, rows = _groups(case_id)
@@ -1005,6 +1032,7 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds = _with_ledger_legs(case_id, folds)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},

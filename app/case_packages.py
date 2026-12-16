@@ -2810,6 +2810,14 @@ def _validate_package(content, directory):
 
 
 def import_package(content):
+    result = _import_package(content)
+    # Which numbers are one ledger is read from the restored case once the restore has committed.
+    from . import account_identity
+    account_identity.read_now(result["case_id"])
+    return result
+
+
+def _import_package(content):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))
         photo_root = db.DATA_DIR / "photos"

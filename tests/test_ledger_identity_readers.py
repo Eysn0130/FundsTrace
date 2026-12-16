@@ -1,0 +1,210 @@
+"""What the canvas, the totals and the lookups make of the ledgers a case reads as one (E line).
+
+One ledger exported twice, under its account number and under its card number, is one node and each
+of its postings one payment. Until a case is read, and where the read fails, every reader counts each
+record as written. All data is synthetic.
+"""
+import pytest
+
+from app import account_identity, db
+from test_cross_source_support import cold_reopen, register, withdraw
+from test_ledger_identity import ACCOUNT, CARD, COUNTERS, _book, _busy
+
+
+def _canvas(client, cid):
+    ids = [int(row["id"]) for row in db.q_raw("select id from flows where case_id=? order by id", [cid])]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    return {"nodes": sorted(node["account"] for node in graph["nodes"]),
+            "edges": sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]),
+            "unread": graph["ledgers_unread"],
+            "marks": {node["account"]: node["possible_repeats"] for node in graph["nodes"]
+                      if node["possible_repeats"] != {"accounts": [], "legs": 0}}}
+
+
+def _totals(client, cid):
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    return stats["funds"]["count"], stats["funds"]["observation_count"], stats["amount_totals"]
+
+
+def _exported(client, cid):
+    """The tracked workbook's postings: time, serial, ends, amount and currency, one row a posting."""
+    import io
+    from openpyxl import load_workbook
+    _canvas(client, cid)
+    book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content),
+                         read_only=True)
+    head, *rows = book["追踪流水"].values
+    columns = [head.index(name) for name in ("交易时间", "交易流水号", "付款账号", "收款账号", "交易金额", "币种")]
+    return sorted(tuple(row[index] for index in columns) for row in rows)
+
+
+def _two_exports(client, cid, rows=None, *, serial=True):
+    rows = rows or _busy()
+    return (register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows, serial=serial)),
+            register(client, cid, _book("card.csv", "本方卡号", CARD, rows, serial=serial)))
+
+
+def test_two_exports_of_one_ledger_are_one_node_and_each_posting_one_payment(client, make_case):
+    cid, once = make_case("readers one"), make_case("readers once")
+    register(client, once, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    _two_exports(client, cid)
+    canvas, alone = _canvas(client, cid), _canvas(client, once)
+    assert CARD not in canvas["nodes"] and canvas == alone
+    count, observations, totals = _totals(client, cid)
+    assert (count, totals) == _totals(client, once)[::2] and observations == 120
+    [node] = [node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]
+              if node["account"] == ACCOUNT]
+    assert any(CARD in sentence for sentence in node["identity_basis"])
+
+
+@pytest.mark.parametrize("state", ["waiting", "memory", "failed"])
+def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, state):
+    """Waiting for its read, or after a read that ran out of memory or failed: the import stands, the
+    canvas and the totals read as with the identities switched off, and the case says why."""
+    off, cid = make_case("readers off"), make_case(f"readers {state}")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "off")
+        _two_exports(client, off)
+        expected = _canvas(client, off), _totals(client, off)
+
+    def broken(case_id):
+        raise MemoryError("synthetic") if state == "memory" else RuntimeError("synthetic")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read" if state == "waiting" else "_joined",
+                      (lambda case_id: None) if state == "waiting" else broken)
+        _two_exports(client, cid)
+        assert account_identity.wait_idle(120)
+        canvas = _canvas(client, cid)
+        assert canvas.pop("unread") == (None if state == "waiting" else state) and expected[0].pop("unread") is None
+        assert (canvas, _totals(client, cid)) == expected and CARD in canvas["nodes"]
+        assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
+    # The next start reads the case.
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert CARD not in canvas["nodes"] and canvas["unread"] is None
+
+
+def test_a_cold_open_reads_the_ledgers_as_before(client, database, make_case):
+    cid = make_case("readers cold")
+    _two_exports(client, cid)
+    before = _canvas(client, cid), _totals(client, cid)
+    cold_reopen(database)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    assert (_canvas(client, cid), _totals(client, cid)) == before and CARD not in before[0]["nodes"]
+
+
+@pytest.mark.parametrize("kept", [0, 1])
+def test_a_withdrawn_export_leaves_the_other_as_written_and_comes_back_joined(client, make_case, kept):
+    cid, alone = make_case(f"readers withdrawal {kept}"), make_case(f"readers alone {kept}")
+    books = _book("acc.csv", "本方账号", ACCOUNT, _busy()), _book("card.csv", "本方卡号", CARD, _busy())
+    register(client, alone, books[kept])
+    sources = [register(client, cid, book) for book in books]
+    joined = _canvas(client, cid), _totals(client, cid)
+    assert withdraw(client, cid, sources[1 - kept]) == 200
+    assert (_canvas(client, cid), _totals(client, cid)) == (_canvas(client, alone), _totals(client, alone))
+    assert (CARD, ACCOUNT)[kept] not in _canvas(client, cid)["nodes"]
+    assert not db.q_raw("select 1 from ledger_identities where case_id=? union all "
+                        "select 1 from same_side_folds where case_id=?", [cid, cid])
+    register(client, cid, books[1 - kept])
+    assert (_canvas(client, cid), _totals(client, cid)) == joined
+
+
+def test_a_package_round_trip_reads_the_ledgers_alike(client, make_case):
+    cid = make_case("readers package")
+    _two_exports(client, cid)
+    before = _canvas(client, cid), _totals(client, cid)
+    restored = client.post("/api/cases/import", files={
+        "file": ("ledgers.fundcase", client.get(f"/api/cases/{cid}/export").content)})
+    assert restored.status_code == 200, restored.text
+    new = restored.json()["case_id"]
+    assert (_canvas(client, new), _totals(client, new)) == before and CARD not in before[0]["nodes"]
+
+
+@pytest.mark.parametrize("full_first", [False, True])
+def test_a_posting_one_export_writes_in_full_is_shown_as_that_export_writes_it(client, make_case, full_first):
+    """The account export leaves the serial and the counterparty off four rows that the card export
+    writes in full. Whichever comes first, the canvas shows those postings with their counterparty, as a
+    case holding only the full export does, and the lookup of an edge still lists both records."""
+    cid, alone = make_case(f"readers fullest {full_first}"), make_case(f"readers full only {full_first}")
+    rows = _busy(240)
+    less = [(stamp, "", side, amount, balance, "") if 10 <= number < 14 else row
+            for number, row in enumerate(rows) for stamp, _, side, amount, balance, _ in [row]]
+    books = _book("acc.csv", "本方账号", ACCOUNT, less), _book("card.csv", "本方卡号", CARD, rows)
+    register(client, alone, _book("acc.csv", "本方账号", ACCOUNT, rows))
+    for book in books[::-1] if full_first else books:
+        register(client, cid, book)
+    assert (_canvas(client, cid), _totals(client, cid)[::2]) == (_canvas(client, alone), _totals(client, alone)[::2])
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert all(len(edge["ids"]) == 2 * edge["cnt"] for edge in graph["edges"])
+    assert sum(edge["cnt"] for edge in graph["edges"]) == 240
+
+
+def test_exports_that_coincide_without_being_joined_are_marked_on_both_nodes(client, make_case):
+    """Thirty rows alike without serials are too few for the rule: two nodes, every record counted where it is written,
+    and each node says which other number may be the same ledger and how many records coincide."""
+    cid = make_case("readers short")
+    _two_exports(client, cid, _busy(30), serial=False)
+    canvas = _canvas(client, cid)
+    assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 60
+    assert canvas["marks"] == {ACCOUNT: {"accounts": [{"account": CARD, "records": 30}], "legs": 0},
+                               CARD: {"accounts": [{"account": ACCOUNT, "records": 30}], "legs": 0}}
+    nodes = {node["account"]: node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]}
+    assert any("30 笔逐笔相同" in sentence and CARD in sentence for sentence in nodes[ACCOUNT]["identity_basis"])
+
+
+def test_a_repeated_leg_that_is_held_is_marked_on_its_node_and_counts_as_written(client, make_case):
+    """The last row of the ledger is printed twice under each number, with two counterparties, and
+    nothing follows to show one posting: the four records each count, and the node says so."""
+    from test_ledger_identity import THIRD
+    cid = make_case("readers held")
+    rows = _busy(140)
+    stamp, _, *rest = rows[139]
+    rows = rows[:139] + [(stamp, THIRD, *rest)] + rows[139:]
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+    _, card = _book("card.csv", "本方账号", CARD, rows)
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    canvas = _canvas(client, cid)
+    # One table writes both numbers in its account column: the ledger is named by the lower.
+    assert ACCOUNT not in canvas["nodes"] and canvas["marks"] == {CARD: {"accounts": [], "legs": 1}}
+    assert _totals(client, cid)[0]["upper"] == 139 + 4
+
+
+def test_a_posting_that_names_another_number_of_its_ledger_names_no_counterparty(client, make_case):
+    """The card export writes one row whose counterparty is the account: joined, the ledger did not
+    pay itself. No edge runs from the node to itself."""
+    from datetime import timedelta
+    from decimal import Decimal
+    cid = make_case("readers own number")
+    rows = _busy()
+    stamp, _, _, _, balance, _ = rows[-1]
+    own = rows + [(stamp + timedelta(hours=1), ACCOUNT, "借", Decimal("12.00"), balance - 12, "SYN-L-OWN")]
+    _two_exports(client, cid, own)
+    canvas = _canvas(client, cid)
+    assert CARD not in canvas["nodes"] and all(source != target for source, target, *_ in canvas["edges"])
+    assert not db.q_raw("select 1 from effective_flows where case_id=? and payer_account=payee_account "
+                        "and payer_account<>''", [cid])
+    assert _totals(client, cid)[0]["upper"] == 61
+
+
+def test_a_pair_a_check_sets_apart_stays_two_nodes_marked(client, make_case, monkeypatch):
+    """A check a joined pair must also pass: the two stay apart, every record counts where it is
+    written, and both nodes say how many records coincide."""
+    monkeypatch.setattr(account_identity, "SET_APART", (lambda left, right: "set_apart_synthetic",))
+    cid = make_case("readers set apart")
+    _two_exports(client, cid)
+    canvas = _canvas(client, cid)
+    assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 120
+    assert canvas["marks"][ACCOUNT] == {"accounts": [{"account": CARD, "records": 60}], "legs": 0}
+    assert db.q_raw("select verdict from ledger_identity_pairs where case_id=?", [cid]) == [
+        {"verdict": "set_apart_synthetic"}]
+
+
+def test_the_export_counts_as_the_canvas(client, make_case):
+    """The workbook export of a case holding both exports lists each posting once, as for one export."""
+    cid, alone = make_case("readers export"), make_case("readers export alone")
+    register(client, alone, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    _two_exports(client, cid)
+    assert _exported(client, cid) == _exported(client, alone)

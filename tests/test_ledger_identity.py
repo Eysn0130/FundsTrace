@@ -1,8 +1,7 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v1).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v2).
 
-Every case is synthetic. Stored only: no reader of the case uses these tables yet, so the canvas and the
-totals still count as before. The reading is switched on here; where it is, a case is read after each
-write, in the background.
+Every case is synthetic. A case is read after each write that changes its records. What the canvas and
+the totals make of the reading is in test_ledger_identity_readers.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -36,13 +35,6 @@ def _book(name, column, own, rows, *, holder="李四", serial=True):
     lines = [f"{stamp:%Y-%m-%d %H:%M:%S},{own},{holder},{counter},张三,{side},{amount:.2f},{balance:.2f}"
              + (f",{number}" if serial else "") for stamp, counter, side, amount, balance, number in rows]
     return name, "\n".join([head, *lines, ""]).encode()
-
-
-@pytest.fixture(autouse=True)
-def switched_on():
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("FUND_LEDGER_IDENTITY", "shadow")
-        yield
 
 
 def _read(cid):
@@ -83,9 +75,10 @@ def test_exports_without_serials_meet_the_same_bar(client, make_case):
 
 
 def test_too_short_a_coincidence_is_stored_open_with_its_reason(client, make_case):
+    """Without a serial column the short coincidence stays open."""
     cid = make_case("identity short")
-    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12)))
-    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12)))
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12), serial=False))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12), serial=False))
     joined, held, legs = _read(cid)
     assert joined == {} and set(held.values()) == {"copy_short_rows"} and legs["records"] == 0
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
@@ -167,6 +160,89 @@ def test_exports_that_date_interest_a_day_apart_and_repeat_numbers_are_one_ledge
     assert len(joined) == 1 and held == {}
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
     assert row["shared"] == len(rows) - 8 and "shifted=8" in row["detail"]
+    # The postings the exports date a day apart count once like the rest.
+    assert legs == {"records": 2 * len(rows), "legs": len(rows), "held": 0}
+
+
+def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_case):
+    """The card's export leaves the serial off four rows and numbers two others in its own way. The
+    exports are one ledger with each of them taken once, and so each counts once."""
+    cid = make_case("identity two writings")
+    rows = _busy(240)
+    other = [(stamp, counter, side, amount, balance,
+              "" if 10 <= position < 14 else f"SYN-K-{position}" if position in (20, 21) else number)
+             for position, (stamp, counter, side, amount, balance, number) in enumerate(rows)]
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, other))
+    joined, held, legs = _read(cid)
+    [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
+    assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
+    assert legs == {"records": 480, "legs": 240, "held": 0}
+
+
+def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_once(client, make_case):
+    """One sheet lists the postings under the account and again under the card (two queries pasted into
+    one table). They are one ledger, and each posting is one, as with two files."""
+    cid = make_case("identity one table")
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, _busy())
+    _, card = _book("card.csv", "本方账号", CARD, _busy())
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 120, "legs": 60, "held": 0}
+
+
+def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
+    """Each number's rows state one posting twice, the counterparty by two of its numbers. The
+    balance before it and the row after it show one posting. At the end of the ledger nothing follows to
+    show it: held."""
+    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 140, "held": 4})):
+        cid = make_case(f"identity printed twice {position}")
+        rows = _busy(140)
+        stamp, _, *rest = rows[position]
+        rows = rows[:position] + [(stamp, THIRD, *rest)] + rows[position:]
+        _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+        _, card = _book("card.csv", "本方账号", CARD, rows)
+        register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+        joined, held, found = _read(cid)
+        assert len(joined) == 1 and held == {} and found == legs
+        assert {row["held"] for row in db.q_raw("select held from ledger_leg_folds where case_id=? and held is not null",
+                                                [cid])} == ({"leg_repeats_in_source"} if legs["held"] else set())
+
+
+def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):
+    """One table states two payments of one amount at one instant, each row printing the balance after
+    both. The balance before them is not the one a single posting starts from: held, though the next
+    row starts from the balance they print."""
+    cid = make_case("identity instant total")
+    rows = _busy(140)
+    stamp, _, side, amount, balance, number = rows[70]
+    step = amount if side == "借" else -amount
+    rows = (rows[:70] + [(stamp, counter, side, amount, balance - step, number) for counter in (PAYER, THIRD)]
+            + [(*row[:4], row[4] - step, row[5]) for row in rows[71:]])
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+    _, card = _book("card.csv", "本方账号", CARD, rows)
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    joined, held, found = _read(cid)
+    assert len(joined) == 1 and held == {} and found == {"records": 282, "legs": 140, "held": 4}
+    assert {row["held"] for row in db.q_raw(
+        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+
+
+@pytest.mark.parametrize("column,second,held", [("本方卡号", CARD, 0), ("本方账号", "6230-0000-0000-0101", 2)])
+def test_only_numbers_the_comparison_joined_count_once_without_the_balance_before(client, make_case, column, second, held):
+    """Two exports of one ledger, both missing the rows before one posting. Under an account and a card
+    that the comparison of the exports read as one ledger, the posting counts once. Under one account
+    written two ways nothing was compared: without the balance it starts from, it is held."""
+    cid = make_case(f"identity gap {column}")
+    rows = _busy(140)
+    rows = rows[:70] + rows[73:]
+    register(client, cid, _book("one.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("two.csv", column, second, rows))
+    joined, _, found = _read(cid)
+    assert len(joined) == (0 if held else 1) and found == {"records": 274, "legs": 137, "held": held}
+    assert {row["held"] for row in db.q_raw(
+        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == (
+            {"leg_no_prior_balance"} if held else set())
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
@@ -212,7 +288,7 @@ def test_a_posting_that_names_its_own_ledger_is_no_transfer_between_two(client, 
 
 
 def test_reading_the_identities_never_fails_an_import(client, make_case, monkeypatch):
-    """Stored only: a failure in this reading leaves the import committed and the case unread."""
+    """A failure in this reading leaves the import committed and the case unread, each record counted as written."""
     cid = make_case("identity failure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
 
@@ -221,13 +297,13 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     monkeypatch.setattr(account_identity, "_joined", broken)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["observation_count"] == 120
-    assert _read(cid)[0] == {} and not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    assert _read(cid)[0] == {} and account_identity.unread(cid) == "failed"
     monkeypatch.undo()
     assert len(_read(cid)[0]) == 1
 
 
-def test_the_identities_are_not_read_unless_switched_on(client, make_case, monkeypatch):
-    monkeypatch.delenv("FUND_LEDGER_IDENTITY")
+def test_the_identities_are_not_read_where_switched_off(client, make_case, monkeypatch):
+    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "off")
     cid = make_case("identity off")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
@@ -278,3 +354,32 @@ def test_a_case_written_before_the_policy_is_read_after_start(client, make_case)
         for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state"):
             db.x(f"delete from {table} where case_id=?", [cid])
     assert _read(cid) == before and len(before[0]) == 1
+
+
+def test_the_same_rows_with_issued_debit_serials_are_one_ledger_without_the_bar(client, make_case):
+    """Advisor ruling of 2026-12-16: twelve rows alike, balances included, and the debits carry the
+    serials the bank issued, once each and alike in both exports."""
+    cid = make_case("identity issued")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12)))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12)))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 24, "legs": 12, "held": 0}
+    [row] = db.q_raw("select detail from ledger_identity_pairs where case_id=?", [cid])
+    assert row["detail"].endswith(" bar=issued")
+
+
+@pytest.mark.parametrize("how", ["debits_differ", "no_serials", "row_numbers"])
+def test_two_ledgers_paid_alike_are_not_joined_without_issued_debit_serials(client, make_case, how):
+    """Counterexamples of the ruling: one payer credits two accounts alike, row for row. Their
+    debits carry serials of their own; or the tables have no serial column; or the serial column
+    counts the rows."""
+    cid = make_case(f"identity alike {how}")
+    rows = _busy(12)
+    if how == "row_numbers":
+        rows = [(*row[:5], str(number + 1)) for number, row in enumerate(rows)]
+    theirs = [(*row[:5], "SYN-M-" + row[5]) if row[2] == "借" else row
+              for row in rows] if how == "debits_differ" else rows
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows, serial=how != "no_serials"))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, theirs, serial=how != "no_serials"))
+    joined, held, _ = _read(cid)
+    assert joined == {} and len(held) == 1

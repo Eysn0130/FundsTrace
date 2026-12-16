@@ -706,7 +706,7 @@ create table if not exists account_partial_matches (
     primary key (case_id, flow_id, raw, account)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v1). Each member is read as the ledger key of its class and
+-- ledger-identity-v2). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -721,13 +721,22 @@ create table if not exists ledger_identity_pairs (
 );
 -- Records that state one leg of one ledger more than once (two exports of
 -- the ledger, or exports writing the counterparty in two ways). leg names the
--- group by its first record. held is null where the group counts once, else
--- the reason the ledger does not show it to be one posting. Derived.
+-- group by the record that states it most fully. held is null where the group
+-- counts once, else the reason the ledger does not show it to be one posting
+-- (the canvas marks such a group as possibly counted twice). ledger is the
+-- ledger key. payer and payee, on a record counted with another, are the ends
+-- its leg's record states, by the keys before ledgers are joined. Derived.
 create table if not exists ledger_leg_folds (
-    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar,
-    primary key (case_id, flow_id)
+    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar, ledger varchar,
+    payer varchar, payee varchar, primary key (case_id, flow_id)
 );
+alter table ledger_leg_folds add column if not exists ledger varchar;
+alter table ledger_leg_folds add column if not exists payer varchar;
+alter table ledger_leg_folds add column if not exists payee varchar;
 -- The identity policy each case was last read under (account_identity.ensure_all).
+-- A write that changes the records of a case removes its row with the write, and
+-- the identities stand for no reader until the case is read again
+-- (standing_ledger_identities, standing_ledger_leg_folds).
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );
@@ -1203,17 +1212,50 @@ def con():
                 # Resolve card-to-account competition once per statement;
                 # retaining three copies of the underlying million-row
                 # joins can exhaust the import transaction's memory.
-                effective_projection = f"""
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                # The three account keys of a record, read by the typed endpoints, the card map, the
+                # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
+                account_keys_sql = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
                         else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
                       case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
                           or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
                         else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account,
+                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account"""
+                endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
+                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
+                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'"""
+                key_joins = """left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
+                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
+                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
+                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
+                      and pp.raw=f.payer_account
+                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
+                      and qp.raw=f.payee_account
+                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
+                      and sp.raw=f.self_account
+                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
+                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
+                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                # The identities and repeated legs a reader may use: those of a case read under the
+                # current policy since its records last changed (account_identity).
+                from . import account_identity
+                for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds"):
+                    candidate.execute(f"""create or replace view standing_{table} as
+                        select t.* from {table} t join ledger_identity_state s on s.case_id=t.case_id
+                        where s.policy='{account_identity.POLICY}'""")
+                # Keys that two exports prove one ledger are that ledger for every reader of
+                # effective_flows. A record of the ledger that names another of its numbers as the
+                # counterparty names no counterparty: the ledger did not pay itself. A record
+                # counted with another as one leg of the ledger has the ends that record states,
+                # so one posting has one pair of ends (the cells as written stay in raw_*).
+                effective_projection = f"""
+                    with aliases as materialized (select * from card_account_aliases), keyed as (
+                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
+                      {account_keys_sql},
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -1233,27 +1275,38 @@ def con():
                       case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy
                     from source_effective_flows f
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
-                    left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
-                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
-                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
+                    {endpoint_joins}
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
-                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
-                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
-                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
-                      and pp.raw=f.payer_account
-                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
-                      and qp.raw=f.payee_account
-                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
-                      and sp.raw=f.self_account
-                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
-                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
-                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
-                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
-                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
-                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                    {key_joins}), stated as (
+                    select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
+                      coalesce(lf.payee,k.payee_account) as payee_account)
+                    from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
+                      and lf.held is null and lf.payer is not null)
+                    select k.* replace(
+                      case when coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
+                          and k.payer_account<>k.payee_account and k.payee_account is not distinct from k.self_account
+                        then '' else coalesce(lp.ledger,k.payer_account) end as payer_account,
+                      case when coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
+                          and k.payer_account<>k.payee_account and k.payee_account is distinct from k.self_account
+                        then '' else coalesce(lq.ledger,k.payee_account) end as payee_account,
+                      coalesce(ls.ledger,k.self_account) as self_account)
+                    from stated k
+                    left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
+                    left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
+                    left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account"""
+                # The keys alone, for a reader that needs no number to show (account_identity): the card
+                # projection and the entities are not joined, which a case of millions of typed rows
+                # cannot afford to do twice under the interactive budget.
+                candidate.execute(f"""create or replace view ledger_key_flows as
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.* exclude(payer_account,payee_account,self_account),
+                      {account_keys_sql},
+                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                    from source_effective_flows f
+                    {endpoint_joins}
+                    {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
@@ -1275,9 +1328,14 @@ def con():
                     ), declarations as (
                       select case_id,account from main_accounts union select case_id,account from account_ids
                       union select case_id,account from account_photos
-                    ) select case_id,raw_account,entity_id account from unique_aliases
+                    ), keyed as (
+                      select case_id,raw_account,entity_id account from unique_aliases
                       union select d.case_id,d.account,d.account from declarations d
-                        where not exists(select 1 from unique_aliases a where a.case_id=d.case_id and a.raw_account=d.account)""")
+                        where not exists(select 1 from unique_aliases a where a.case_id=d.case_id and a.raw_account=d.account)
+                    ) select k.case_id,k.raw_account,coalesce(l.ledger,k.account) account from keyed k
+                        left join standing_ledger_identities l on l.case_id=k.case_id and l.member=k.account
+                      union select l.case_id,l.member,l.ledger from standing_ledger_identities l
+                        where not exists(select 1 from keyed k where k.case_id=l.case_id and k.raw_account=l.member)""")
                 candidate.execute("""create or replace view effective_account_ids as
                     with projected as (
                       select i.*,coalesce(s.account,i.account) projected_account from account_ids i
