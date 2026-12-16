@@ -9,13 +9,17 @@ from __future__ import annotations
 from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
+import errno
 import glob
+import gzip
 import hashlib
 from itertools import islice
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unicodedata
+import zlib
 
 from . import counterparty, db, table_direction_recheck, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
@@ -525,6 +529,78 @@ class _EndpointRows(list):
         self.staging.connection.execute("delete from resolution_endpoints")
         self.count = 0
 
+
+class _EvidenceReplay:
+    """One complete pass of admitted values, before contextualization mutates them."""
+    def __init__(self):
+        from .import_staging import PLAN_CHUNK_BYTES
+        self.max_record = PLAN_CHUNK_BYTES
+        self.stream = None
+        self.encoder = zlib.compressobj(level=1, wbits=31)  # gzip, read incrementally below
+        self.digest = hashlib.sha256()
+        self.count = None
+
+    def close(self):
+        self.encoder = None
+        if self.stream is not None:
+            self.stream.close()
+
+    def _write(self, block):
+        if not block:
+            return
+        try:
+            if self.stream is None:
+                # The optional stream must not fill (and invalidate) the shared
+                # SQLite indexes. Reserve most of the space for the actual rebuild.
+                from .import_staging import MAX_SPOOL_BYTES
+                self.limit = min(MAX_SPOOL_BYTES, shutil.disk_usage(db.DATA_DIR).free) // 8
+                self.stream = tempfile.TemporaryFile(buffering=0, prefix="funds-trace-resolution-", dir=db.DATA_DIR)
+            if self.stream.tell() + len(block) > self.limit:
+                self.close()
+            elif self.stream.write(block) != len(block):
+                raise ValueError("incomplete resolution replay write")
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                raise
+            self.close()
+
+    def append(self, scope, position, flow_id, path, family, value):
+        if self.encoder is None:
+            return
+        encoded = (_json([scope, position, flow_id, path, family, value]) + "\n").encode()
+        if len(encoded) > self.max_record:
+            self.close()
+            return
+        self.digest.update(encoded)
+        self._write(self.encoder.compress(encoded))
+
+    def finish(self, count):
+        if count and self.encoder is not None:
+            self._write(self.encoder.flush())
+        if self.encoder is None:
+            return False
+        self.encoder, self.count = None, count
+        return True
+
+    def __iter__(self):
+        if self.stream is None and self.count == 0:
+            return
+        digest, count = hashlib.sha256(), 0
+        self.stream.seek(0)
+        with gzip.GzipFile(fileobj=self.stream, mode="rb") as reader:
+            while encoded := reader.readline(self.max_record + 1):
+                count += 1
+                if count > self.count or len(encoded) > self.max_record:
+                    raise ValueError("invalid resolution replay")
+                digest.update(encoded)
+                scope, position, flow_id, path, family, value = json.loads(encoded)
+                data = json.loads(value)
+                data["_member_path"], data["_family"] = path, family
+                yield scope, position, flow_id, data
+        if count != self.count or digest.digest() != self.digest.digest():
+            raise ValueError("incomplete resolution replay")
+
+
 class _CaseEvidence:
     """Re-read the same transaction snapshot without retaining decoded rows."""
     def __init__(self, case_id):
@@ -533,6 +609,7 @@ class _CaseEvidence:
         self.staging = None
         self._validated_values = None
         self._range_state = None
+        self._replay = None
 
     @contextmanager
     def _fixed_ranges(self, staging):
@@ -568,6 +645,14 @@ class _CaseEvidence:
         return self._iterate(True)
 
     def _iterate(self, auxiliary_only):
+        replay = None if auxiliary_only else self._replay
+        if replay is not None:
+            if replay.count is not None:
+                yield from replay
+                return
+            # Only exhaustion can publish the snapshot. An abandoned first
+            # iterator leaves later passes on the normal SQL path.
+            self._replay = None
         auxiliary_filter = " and r.disposition='auxiliary'" if auxiliary_only else ""
         query = _EVIDENCE_QUERY + auxiliary_filter + " order by r.source_id,r.record_no"
         namespaces, records, auxiliary = {}, 0, 0
@@ -609,12 +694,16 @@ class _CaseEvidence:
                         if identity in seen:
                             continue
                         seen.add(identity)
+                    if replay is not None:
+                        replay.append(scope, position, flow_id, member_path, data["_family"], value)
                     records += 1
                     auxiliary += data["role"] != "transaction"
                     yield scope, position, flow_id, data
                 del rows
         if not auxiliary_only:
             self.record_count, self.auxiliary_count = records, auxiliary
+            if replay is not None and replay.finish(records):
+                self._replay = replay
 
 
 def _load(case_id):
@@ -624,7 +713,18 @@ def _load(case_id):
 def _compute(evidence, *, collect_endpoints=True, staging=None):
     """Replay all current declarations, so late conflicts revoke earlier links."""
     if isinstance(evidence, _CaseEvidence):
+        if evidence._range_state is not None and evidence.staging is staging:
+            replay = evidence._replay = _EvidenceReplay()
+            try:
+                return _project(evidence, collect_endpoints, staging)
+            finally:
+                evidence._replay = None
+                replay.close()
         evidence.staging = staging
+    return _project(evidence, collect_endpoints, staging)
+
+
+def _project(evidence, collect_endpoints, staging):
     evidence = contextualize(evidence)
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
