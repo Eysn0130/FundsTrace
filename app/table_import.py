@@ -5134,6 +5134,8 @@ def _field(row, candidates, name, issues, *, normalize=None):
                 except (ValueError, OverflowError):
                     issues.append("unsafe_account_number")
         text = _text(value)
+        if name in ACCOUNT_CARD_FIELDS and _identity_placeholder(text):
+            text = ""
         if text and candidate.get("ordinary_checks"):
             for index, heading in candidate["ordinary_checks"]:
                 other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
@@ -5221,6 +5223,22 @@ def _identity_cite(item, **extra):
 
 
 _SCIENTIFIC = re.compile(r"[+-]?[0-9](?:\.[0-9]+)?[eE][+-]?[0-9]+")
+
+
+_IDENTITY_PLACEHOLDERS = frozenset({"n/a", "na", "null", "none", "nil", "无", "空", "暂无", "无账号", "无卡号"})
+
+
+def _identity_placeholder(value):
+    """Whether an identity cell writes only a placeholder ("-", "—", "/", 无, N/A ...) under v6.
+
+    A local equivalent of app.account_keys.placeholder (C line); import it
+    instead once that is on main. A placeholder states no number: the cell is
+    read as blank, never as an original number or a ledger key.
+    """
+    if not table_structure_reading.own_identity_headings():
+        return False
+    norm = unicodedata.normalize("NFKC", "" if value is None else _text(value)).strip().casefold()
+    return bool(norm) and (norm in _IDENTITY_PLACEHOLDERS or not any(char.isalnum() for char in norm))
 
 
 def _literal_identity(text):
@@ -9081,9 +9099,10 @@ def reported_endpoint_columns(headers, *, profile=VOUCHER_REFERENCE_PROFILE):
 
 def _endpoint_state(value):
     literal = unicodedata.normalize("NFKC", _text(value))
-    if not literal:
+    if not literal or _identity_placeholder(literal):
         return "未给"
-    if re.fullmatch(r"0+", literal):
+    if re.fullmatch(r"0+", literal) or table_structure_reading.own_identity_headings() and re.fullmatch(
+            r"0+(?:[\s\-]+0+)*", literal.strip()):
         return "全零"
     if "*" in literal:
         return "部分遮蔽" if any(c.isalnum() for c in literal) else "遮蔽"
@@ -10242,7 +10261,8 @@ def _with_identity_cells(row, candidates, outcome):
         cards = [item for item in cards if item not in joined]
 
         def cell(item, **extra):
-            return {"column": item["index"] + 1, "value": _text(_value(row, item)), **extra}
+            text = _text(_value(row, item))
+            return {"column": item["index"] + 1, "value": "" if _identity_placeholder(text) else text, **extra}
 
         placed = [item for item in (*accounts, *cards, *joined) if item.get("index") is not None]
         stated = next((item for item in accounts if item.get("index") is None), None)
