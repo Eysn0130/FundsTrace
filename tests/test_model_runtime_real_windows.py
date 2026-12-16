@@ -113,12 +113,17 @@ def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_tur
         with runtime.lease(("qwen35-9b",)) as provider:
             leased.set()
             started = time.perf_counter()
-            try:
-                provider._request("qwen35-9b", "/completion", {
-                    "prompt": "Once upon a time", "n_predict": 7000, "ignore_eos": True, "temperature": 0})
-                seen["review"] = "answered"
-            except ProviderError as error:
-                seen["review"] = error.args[0]
+            seen["turns"] = 0
+            # The toy model may finish a turn in a second or two: keep the review at work until it is cut,
+            # in flight (the transport fails) or between two turns (the lease has ended).
+            while time.perf_counter() - started < 90:
+                try:
+                    provider._request("qwen35-9b", "/completion", {
+                        "prompt": "Once upon a time", "n_predict": 7000, "ignore_eos": True, "temperature": 0})
+                    seen["turns"] += 1
+                except ProviderError as error:
+                    seen["review"] = error.args[0]
+                    break
             seen["review_s"] = round(time.perf_counter() - started, 3)
             seen["preempted"] = provider.preempted
             ended.set()
@@ -130,7 +135,7 @@ def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_tur
         assert described["available"]
         worker.start()
         assert leased.wait(120)
-        time.sleep(3)  # the review turn is generating
+        time.sleep(2)  # the review is generating
         assert not ended.is_set()
         started = time.perf_counter()
         connection = HTTPConnection("127.0.0.1", app.state.agent_model.port, timeout=120)
@@ -144,8 +149,8 @@ def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_tur
         assert ended.wait(30)
         print(json.dumps({"conversation_served_s": round(served, 3), **seen}))
         assert response.status == 200 and answer["choices"][0]["message"] is not None
-        # The review's turn was cut, not left to finish its 7000 tokens, and the lease knows why.
-        assert seen["review"] == "model transport or response failed" and seen["preempted"] is True
+        # The review was cut, in a turn or between two, not left to run on, and the lease knows why.
+        assert seen["review"] in ("model transport or response failed", "model lease ended") and seen["preempted"] is True
         assert served < 20
         assert runtime.take_preempted() and runtime.background_blocked()
     finally:
