@@ -705,6 +705,32 @@ create table if not exists account_partial_matches (
     case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
     primary key (case_id, flow_id, raw, account)
 );
+-- Identifiers the originals prove to be one ledger (account_identity,
+-- ledger-identity-v1). Each member is read as the ledger key of its class and
+-- basis states the evidence in a sentence. Derived, never packaged.
+create table if not exists ledger_identities (
+    case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
+    primary key (case_id, member)
+);
+-- Every pair of ledger keys whose records coincide, as account_identity read
+-- it. verdict is same where a rule joins the pair, else the reason code.
+-- shared counts the coinciding records and detail holds counts only. Derived.
+create table if not exists ledger_identity_pairs (
+    case_id integer not null, left_key varchar not null, right_key varchar not null, verdict varchar not null,
+    shared bigint not null, detail varchar not null, primary key (case_id, left_key, right_key)
+);
+-- Records that state one leg of one ledger more than once (two exports of
+-- the ledger, or exports writing the counterparty in two ways). leg names the
+-- group by its first record. held is null where the group counts once, else
+-- the reason the ledger does not show it to be one posting. Derived.
+create table if not exists ledger_leg_folds (
+    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar,
+    primary key (case_id, flow_id)
+);
+-- The identity policy each case was last read under (account_identity.ensure_all).
+create table if not exists ledger_identity_state (
+    case_id integer primary key, policy varchar not null
+);
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (
