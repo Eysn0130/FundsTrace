@@ -1,10 +1,11 @@
 """Ordinary two-ledger review cards, with synthetic originals and a local stand-in."""
+from datetime import date
 import json
 
 import pytest
 
 from app import db, mirror_pairs
-from app.services.decisions import card_queue, pair_group, queue
+from app.services.decisions import card_queue, pair_group, pending_clock, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide
 from test_mirror_second_review import A, B, Z, book, row, state
@@ -36,6 +37,14 @@ def _books(client, make_case, mode="linked"):
                 row("11:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
         received = [row("09:00:00", B, Z, "贷", 1, 500), *received,
                     row("11:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
+    if mode == "extended":
+        paid[0][0] = "2041-02-01 09:00:00"
+        received[-1][0] = "2041-04-01 11:00:00"
+    if mode == "one-edge-missing":
+        received.pop()
+    if mode == "zoned":
+        for item in [*paid, *received]:
+            item[0] += "+08:00"
     if mode == "forced-empty":
         from test_feedback31_reference import payload, row as native
         paid[2][9] = ""  # Competing debit has a slip and a log number but no transaction ID.
@@ -385,15 +394,16 @@ def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_sli
         assert not pair_group._posting({**posting, "trade_no": serial}, True, (changed, cells, raw))
 
 
-def test_v1_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v2(client, make_case, local, monkeypatch):
+@pytest.mark.parametrize("prior", ["mirror-group-correspondence-v1", "mirror-group-correspondence-v2"])
+def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v3(client, make_case, local, monkeypatch, prior):
     cid, anchor, _, _ = _books(client, make_case, "forced")
     runtime = local()
     with monkeypatch.context() as former:
-        former.setattr(pair_group, "POLICY", "mirror-group-correspondence-v1")
+        former.setattr(pair_group, "POLICY", prior)
         runtime.response = "R4"
         review(client, cid, anchor)
         assert _settled(client, cid, "pair")["reason"] == "proof_failed"
-    assert pair_group.POLICY == "mirror-group-correspondence-v2"
+    assert pair_group.POLICY == "mirror-group-correspondence-v3"
     runtime.response = "R2"
     review(client, cid, anchor)
     assert queue.for_app(client.app).wait_idle(20)
@@ -405,3 +415,235 @@ def test_v1_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v2(client
     assert {(item["outcome"], item["reason"]) for item in attempts} == {
         ("undecided", "proof_failed"), ("undecided", "first_vote_unmeasured")}
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
+def _gaps(client, cid, *stamps):
+    rows = [row("2040-10-01 09:00:00", Z, A, "贷", 2, 100)]
+    for n, stamp in enumerate(stamps):
+        gap = row(stamp, A, B, "借", 43, 957, f"SN-GAP-{n}")
+        gap[1] = ""  # no usable own account
+        rows.append(gap)
+    source = register(client, cid, book("gap.csv", rows))
+    assert [r["disposition"] for r in source["rows"].values()] == ["imported"] + ["unresolved"] * len(stamps)
+    return source
+
+
+def test_only_distant_original_days_allow_the_ordinary_pair_to_settle(client, database, make_case, local, monkeypatch):
+    cid, anchor, peer, _ = _books(client, make_case)
+    _gaps(client, make_case("SYN other case"), "2041-03-02 10:00:20")
+    # Physical rows 3 and 4, journal ordinals 2 and 3. Keep both unknown postings in the journal.
+    source = _gaps(client, cid, "2041-01-01 10:00:00.123456", "2041-03-13")
+    assert state(client, cid) == (7, "92.00", 1)
+    runtime = _runtime(local, monkeypatch)
+    opened = review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["outcome"] == "adopted"
+    receipt = _refresh(client, cid, anchor, opened).raise_for_status().json()["review"]["pair_check_receipt"]
+    assert receipt["member_ids"] == [str(anchor), str(peer)]
+    assert len(runtime.seen) == 2 and all("SN-GAP" not in material for _, material, _ in runtime.seen)
+    cold_reopen(database)
+    assert state(client, cid) == (6, "49.00", 0)
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 2}]
+    assert withdraw(client, cid, source) == 200
+    assert not mirror_pairs.valid_decision_ids(cid)
+    assert state(client, cid) == (6, "90.00", 1)
+
+
+@pytest.mark.parametrize("mode,stamp", [
+    ("linked", "2041-03-02 10:00:44.999999"),
+    ("linked", "2041-03-12 23:59:59.999999"),  # still a candidate in the ten-day group
+    ("extended", "2041-01-30 00:00:00"),    # two days before the payer's first witness
+    ("extended", "2041-04-03 23:59:59.999999"),  # two days after the payee's last witness
+    ("linked", ""),
+    ("linked", "2041-01-01 10:00:00+08:00"),
+    ("extended", "2041-02-10"),
+    ("extended", "2041-03-20"),
+    ("zoned", "2041-01-01"),
+    ("one-edge-missing", "2041-01-01"),
+    ("ambiguous", "2041-01-01"),
+])
+def test_the_entire_pair_and_both_bookends_must_exclude_every_gap(
+        client, make_case, local, monkeypatch, mode, stamp):
+    cid, anchor, _, _ = _books(client, make_case, mode)
+    _gaps(client, cid, "2040-12-01 10:00:00", stamp)
+    before = state(client, cid)
+    assert before[2] == 1
+    _runtime(local, monkeypatch)
+    assert review(client, cid, anchor)["review"]["model_check"]["domain"] == "pair"
+    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert state(client, cid) == before
+    assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("damage", ["package", "changed", "wrong_position", "false_date", "prior_conflict"])
+def test_a_journal_claim_cannot_exclude_a_rival_without_the_matching_local_cell(
+        client, make_case, local, monkeypatch, damage):
+    from test_cases import exported, import_package
+
+    cid = make_case("SYN original gap")
+    source = _gaps(client, cid, "10:00:15" if damage == "false_date" else "2041-01-01")
+    if damage == "package":
+        cid = import_package(client, exported(client, cid)).raise_for_status().json()["case_id"]
+    elif damage == "changed":
+        path = db.DATA_DIR / "uploads" / (source["source_id"] + ".csv")
+        path.write_bytes(path.read_bytes().replace(b"2041-01-01", b"2041-03-02"))
+    elif damage == "prior_conflict":
+        db.x("""update import_records set reason_code='registered_original_unreadable'
+                where case_id=? and disposition='unresolved'""", [cid])
+    elif damage == "wrong_position":
+        db.x("update import_records set source_row=2 where case_id=? and disposition='unresolved'", [cid])
+    else:
+        db.x("""update import_records set details_json=replace(details_json, '2041-03-02', '2041-01-01')
+                where case_id=? and disposition='unresolved'""", [cid])
+    _, anchor, _, _ = _books(client, lambda _: cid)
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert state(client, cid) == (7, "92.00", 1)
+
+
+def test_a_split_clock_cannot_supply_the_missing_day_even_if_its_digits_look_like_a_date(
+        client, make_case, local, monkeypatch):
+    from test_mirror_second_review import HEAD
+
+    cid, anchor, _, _ = _books(client, make_case)
+    filler = row("", Z, A, "贷", 2, 100)
+    filler[0] = "20401001"
+    gap = row("", A, B, "借", 43, 957)
+    split = book("split.csv", [[*filler, "090000"], [*gap, "20410101"]],
+                 head=["交易日期(YYYYMMDD)", *HEAD[1:], "交易时分秒(HHMMSS)"])
+    source = register(client, cid, split)
+    assert source["rows"][2]["disposition"] == "imported"
+    assert source["rows"][3]["disposition"] == "unresolved"
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert state(client, cid) == (7, "92.00", 1)
+
+
+def _count_snapshots(monkeypatch):
+    from app.services import imports
+
+    seen = []
+    original = imports.get_source_file
+
+    def snapshot(case, identifier):
+        seen.append((case, identifier))
+        return original(case, identifier)
+
+    monkeypatch.setattr(imports, "get_source_file", snapshot)
+    return seen
+
+
+def test_gap_days_stream_past_the_page_limit_and_check_the_last_journal_batch(client, make_case, monkeypatch):
+    from app import import_originals
+    from test_mirror_second_review import HEAD
+
+    cid = make_case("SYN multi-page gap dates")
+    # 1,025 gaps cross db.raw_rows' 1,024-row boundary. Their complete
+    # source rows exceed the viewer page limit, but each date is short.
+    filler = row("2040-10-01 09:00:00", Z, A, "贷", 2, 100)
+    gap = row("20410101123456", A, B, "借", 43, 957)
+    gap[1] = ""
+    last = ["2041-03-02", *gap[1:]]
+    raw = book("large.csv", [[*r, "x" * 2048] for r in [filler, *([gap] * 1024), last]], head=[*HEAD, "附记"])
+    assert len(raw[1]) > import_originals.MAX_PAGE_BYTES
+    source = register(client, cid, raw, timeout=60)["source_id"]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'",
+                    [cid]) == [{"n": 1025}]
+    seen = _count_snapshots(monkeypatch)
+    assert pending_clock.outside_window(cid, date(2041, 5, 1), date(2041, 5, 20))
+    assert seen == [(cid, source)]
+    # Make only the very last journal claim look distant from the money.
+    # The local cell still shows March 2, so it remains a competitor.
+    db.x("""update import_records set details_json=replace(details_json, '2041-03-02', '2041-01-01')
+            where case_id=? and source_row=1027""", [cid])
+    assert not pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3))
+    assert seen == [(cid, source)] * 2
+
+
+def test_over_budget_gaps_are_unfinished_and_never_excluded(client, make_case, local, monkeypatch):
+    cid, anchor, _, _ = _books(client, make_case)
+    assert pending_clock.outside_window(cid, None, None)
+    _gaps(client, cid, "20410101123456", "2041-06-01 11:34:22")
+    assert not pending_clock.outside_window(cid, None, None)
+    assert not pending_clock.over_budget(cid)
+    with monkeypatch.context() as narrow:
+        narrow.setattr(pending_clock, "MAX_BYTES", 1)
+        assert pending_clock.over_budget(cid)
+        assert not pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3))
+    monkeypatch.setattr(pending_clock, "MAX_PENDING", 1)
+    assert pending_clock.over_budget(cid)
+    assert not pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3))
+    runtime = _runtime(local, monkeypatch)
+    assert review(client, cid, anchor)["review"]["model_check"]["state"] == "unresolved"
+    result = _settled(client, cid, "pair")
+    assert (result["outcome"], result["reason"]) == ("over_budget", "input_over_budget")
+    assert registry.reason_class(result["reason"]) == "unfinished"
+    assert not runtime.seen and state(client, cid) == (7, "92.00", 1)
+
+
+def test_two_gap_members_use_one_source_snapshot_and_their_own_physical_rows(client, make_case, monkeypatch):
+    from test_folder_evidence import archive
+    from test_proven_destinations import B as peer, imported
+    from test_trace_proof_grades import ledger
+
+    cid = make_case("SYN separate member clocks")
+    members = []
+    for name, stamp in (("a.csv", "20260102113422"), ("b.csv", "2026-06-01 11:34:22")):
+        content = ledger(-100, ("2026-05-01 09:00:00", peer, "进", "100.03"))
+        content += f"{stamp},,合成甲,{peer},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+        members.append((name, content))
+    source = imported(client, cid, archive(members), "gaps.zip")["result"]["source_id"]
+    assert db.q_raw("""select member_path,source_row from import_records where case_id=?
+                        and disposition='unresolved' order by member_path""", [cid]) == [
+        {"member_path": name, "source_row": 4} for name, _ in members]
+    seen = _count_snapshots(monkeypatch)
+    assert pending_clock.outside_window(cid, date(2026, 4, 28), date(2026, 5, 4))
+    assert seen == [(cid, source)]
+    assert not pending_clock.outside_window(cid, date(2026, 5, 1), date(2026, 6, 1))
+    monkeypatch.setattr(pending_clock, "MAX_MEMBERS", 1)
+    assert pending_clock.over_budget(cid)
+    assert not pending_clock.outside_window(cid, date(2026, 4, 28), date(2026, 5, 4))
+
+
+@pytest.mark.parametrize("stamp,excludable", [("2041-01-01", True), (date(2041, 1, 1), False)])
+def test_excel_must_supply_the_literal_day_in_the_original_cell(client, make_case, stamp, excludable):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from test_mirror_second_review import HEAD
+
+    cid = make_case("SYN Excel clock")
+    source = Workbook()
+    sheet = source.active
+    sheet.append(HEAD)
+    sheet.append(row("2040-10-01 09:00:00", Z, A, "贷", 2, 100))
+    gap = row("", A, B, "借", 43, 957, "SN-GAP", "SYN missing owner")
+    gap[0], gap[1] = stamp, ""
+    sheet.append(gap)
+    output = BytesIO()
+    source.save(output)
+    journal = register(client, cid, ("gaps.xlsx", output.getvalue()))
+    assert journal["rows"][3]["disposition"] == "unresolved"
+    assert pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3)) is excludable
+
+
+@pytest.mark.parametrize("tail, expected", [(["", ""], True), (["", "SYN extra"], False),
+                                            (["", "=1"], False), ([None, ""], False)])
+def test_xlsx_missing_trailing_headings_require_explicitly_empty_slots(client, make_case, tail, expected):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from test_mirror_second_review import HEAD
+
+    cid = make_case("SYN clock with unlabelled trailing slots")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(HEAD)
+    sheet.append([*row("2040-10-01 09:00:00", Z, A, "贷", 2, 100), "SYN-X", "SYN-Y"])
+    gap = row("2041-01-01 09:00:00", A, B, "借", 43, 957, "SN-GAP", "SYN missing owner")
+    gap[1] = ""
+    sheet.append([*gap, *tail])
+    output = BytesIO()
+    workbook.save(output)
+    journal = register(client, cid, ("SYN-gaps.xlsx", output.getvalue()))
+    assert journal["rows"][3]["disposition"] == "unresolved"
+    assert pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3)) is expected

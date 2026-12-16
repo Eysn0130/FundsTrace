@@ -13,14 +13,15 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_import, transaction_time
-from .. import import_report, trace_group_evidence, trace_review, tracing
+from ... import event_resolution, source_ledger, table_financial, table_import, transaction_time
+from ...table_mapping import ACCOUNT_CARD_FIELDS
+from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, evidence_trace, registry
+from . import card_queue, evidence_trace, import_queue, registry
 
 
 POLICY = "trace-balance-route-v1"
-_REVIEW_VERSION = "trace-window-evidence-v2"
+_REVIEW_VERSION = "trace-window-evidence-v3"
 _SESSION = uuid4().hex
 _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
@@ -145,6 +146,71 @@ def _split_amount_matches(header, line, columns, ledger, amount):
     return True
 
 
+def _confirmed_money(case_id, first, last, header, region, columns):
+    """Restore only confirmed financial positions. Re-derive their roles and scales from this physical header."""
+    member, scope = first["member_path"], int(first["header_scope"])
+    profile = first["parser_version"]
+    sessions = db.q_raw("""select request_json, json_extract_string(result_json,'$.model_mapping') used_columns
+        from import_sessions where case_id=? and import_id=? and sha256=? and stage='done'""",
+        [case_id, first["source_id"], first["sha256"]])
+    if not sessions or not sessions[0]["used_columns"]:
+        return
+    request = json.loads(sessions[0]["request_json"] or "{}")
+    if (import_column_decision.receipt(request) != json.loads(sessions[0]["used_columns"])
+            or any(e.get("basis") == "manual_override" and e["field"] in ACCOUNT_CARD_FIELDS
+                   for e in region)):
+        return
+    names = [cell["value"] for cell in header]
+    digest = import_queue._header_digest(dict(enumerate(names, 1)))
+    labels = table_import._columns(names, profile)
+    financial = {*table_financial.MONEY_FIELDS, "currency"}
+    chosen = {}
+    for item in import_column_decision.frozen(request):
+        field, number = item["field"], item["column"]
+        if (item["member_path"], item["header_row"]) != (member, scope) or field not in financial:
+            continue
+        decision = item.get("decision") or {}
+        origin = decision.get("scope") or {}
+        if (field in chosen or item["basis"] != import_column_decision.CONFIRMED
+                or not item["model_suggested"] or item["decided_by"] != import_column_decision.DECIDED_BY
+                or origin.get("source_sha256") != first["sha256"] or origin.get("member_path") != member
+                or origin.get("header_row") != scope or type(origin.get("region_last_row")) is not int
+                or origin["region_last_row"] < last or decision.get("header_sha256") != digest
+                or decision.get("field") != field or decision.get("column") != number
+                or type(number) is not int or not 1 <= number <= len(header)
+                or item.get("heading_sha256") != import_queue._heading_digest(names[number - 1])):
+            return
+        chosen[field] = (number, item["basis"])
+    try:
+        table_import._inject_model_columns(columns, names, labels, chosen, profile, query_owner=False)
+    except table_import.ModelColumnError:
+        return
+    # Another physical heading can compete even when the user selected
+    # only one and both columns happen to contain the very same values.
+    fields = {"currency", "balance"} | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
+    if financial.intersection(columns) != fields or any(table_import._unbound_currency_columns(names, columns)):
+        return
+    for index, name in enumerate(names):
+        for field in financial.intersection(table_import._model_confirm_headings(name, profile)):
+            if field not in fields or not columns[field] or columns[field][0]["index"] != index:
+                return
+    fields.update(field + "_unit" for field in table_financial.MONEY_FIELDS if columns.get(field + "_unit"))
+    for field in fields:
+        registered = [e for e in region if e["field"] == field]
+        if len(registered) != 1 or len(columns.get(field, ())) != 1:
+            return
+        [proof], [column] = registered, columns[field]
+        index = column["index"]
+        if (not header[index]["present"] or header[index]["kind"] != "text"
+                or proof.get("candidate_count") != "1" or proof.get("column_index") != str(index + 1)
+                or proof.get("column") != labels[index] or proof.get("unit") != column["unit"]
+                or proof.get("unit_factor") != str(column["factor"])
+                or proof.get("basis") != table_import._mapping_basis(column)):
+            return
+    if balance_chain.eligible_heading(names[columns["balance"][0]["index"]]):
+        return fields
+
+
 def _book(case_id, revision, rows, locators):
     """Read every posting from the same physical area and verify its registered cells."""
     ids = [row["id"] for row in rows]
@@ -174,6 +240,13 @@ def _book(case_id, revision, rows, locators):
     if not header:
         return
     columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
+    confirmed = None
+    if any(e["field"] in table_financial.MONEY_FIELDS and e.get("basis") == "manual_override"
+           and not columns.get(e["field"]) for e in region):
+        last = max(loc["source_row"] for _, loc in entries)
+        confirmed = _confirmed_money(case_id, first, last, header, region, columns)
+        if not confirmed:
+            return
     split = not columns.get("amount")
     money_fields = [("balance", table_import._balance_money)]
     if not split:
@@ -195,7 +268,23 @@ def _book(case_id, revision, rows, locators):
         line = cells[loc["source_row"]]
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
-        if split and not _split_amount_matches(header, line, columns, raw, row["amount"]):
+        current = columns
+        if confirmed:
+            if (len(line) != len(header) or not raw["source_currency"]
+                    or raw["reported_status"] not in {"unknown", "source_reported_success"}):
+                return
+            for field in confirmed:
+                cell = line[columns[field][0]["index"]]
+                if (not cell["present"] or cell["kind"] not in {"text", "number"}
+                        or cell.get("header_row") != raw["header_scope"] or cell["fields"] != [field]):
+                    return
+            values = [cell["value"] for cell in line]
+            current, issues = table_import._financial_candidates(values, columns)
+            if (issues or table_import._written_currency(values, current) != raw["source_currency"]
+                    or any(c.get("unit_currency") and c["unit_currency"] != raw["source_currency"]
+                           for field in table_financial.MONEY_FIELDS for c in current.get(field, ()))):
+                return
+        if split and not _split_amount_matches(header, line, current, raw, row["amount"]):
             return
         if two_ended:
             # Neither a different section's heading nor a saved manual
@@ -216,9 +305,9 @@ def _book(case_id, revision, rows, locators):
                         or table_import._text(line[index]["value"]) != row["raw_" + field]):
                     return
         for field, read_money in money_fields:
-            if len(columns.get(field, ())) != 1:
+            if len(current.get(field, ())) != 1:
                 return
-            [column] = columns[field]
+            [column] = current[field]
             if column["index"] >= len(line):
                 return
             cell = line[column["index"]]
@@ -298,30 +387,13 @@ def _outside_window(case_id, account, rows):
         low = prior["stamp"].date()
         high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
                                                ledger_navigation._minutes(case_id, boundary))[1].date()
-    with db.raw_rows("""select json_extract_string(r.details_json,'$.source_time_evidence') times,
-            json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
-            json_extract_string(r.details_json,'$.validation_issues') issues, r.reason_code
-            from import_records r left join import_source_operations o
-              on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
-            [case_id]) as records:
-        for record in records:
-            values = json.loads(record["times"] or "{}").get("values", [])
-            if (low is None or high is None or record["limited"] or len(values) != 1
-                    or "time" in (record["issues"] or "") or "time" in (record["reason_code"] or "")):
-                return False
-            [entry] = values
-            raw = entry.get("raw")
-            # A time_part cell can also have the role transaction. Never
-            # reinterpret its digits as a remote date to exclude a rival.
-            if (entry.get("role") != "transaction" or entry.get("basis") != "source_wall_clock"
-                    or entry.get("column") not in {"交易时间", "交易日期时间", "交易日期", "交易发生日期"}
-                    or not isinstance(raw, str) or not raw or raw != entry.get("wall_clock")):
-                return False
-            clock = table_import._time(raw)
-            if not clock or (low - clock.date()).days <= 2 and (clock.date() - high).days <= 2:
-                return False
-    return True
+    from datetime import timedelta
+    from ... import mirror_pairs
+    from . import pending_clock
+    if low is not None and high is not None:
+        low = mirror_pairs._shift(low, timedelta(days=-2))
+        high = mirror_pairs._shift(high, timedelta(days=2))
+    return pending_clock.outside_window(case_id, low, high, trace=True)
 
 
 def _proof(case_id, rows, verdicts, *, share_only=False):
@@ -567,6 +639,14 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         window = _read(case_id, anchor_id, revision)
         if not window or window.material is None or rule_result(case_id, window):
             return
+        from . import pending_clock
+        if pending_clock.over_budget(case_id):
+            position = registry.trace_position(canvas_id, anchor_id, "target")
+            if not check_only:
+                binding = sha256(f"{_REVIEW_VERSION}:{window.digest}:{ticket['tracked_at']}:limit".encode()).hexdigest()
+                registry.record(case_id, "trace", position, binding_sha256=binding,
+                                reason="input_over_budget", outcome="over_budget")
+            return {"domain": "trace", "position": position, "state": "unresolved"}
         material, digest = window.material, window.digest
         positions = [entry["原行"] for entry in material["全部候选出账"]]
         options = {f"R{index}": f"仅原第{number}行的出账全部来自本笔" for index, number in enumerate(positions, 1)}

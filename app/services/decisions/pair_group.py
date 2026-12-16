@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
                  table_import, time_precision, transaction_time)
 from .. import trace_review
-from . import card_queue, evidence_pair, registry
+from . import card_queue, evidence_pair, pending_clock, registry
 from .evidence import Unavailable
 
-POLICY = "mirror-group-correspondence-v2"
+POLICY = "mirror-group-correspondence-v3"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
 
@@ -158,10 +158,7 @@ def _proof(case_id, group, pair, originals):
     if db.q_raw("""select 1 from event_members where case_id=? and flow_id in (select unnest(?::bigint[]))
                    and status in ('confirmed','conflict')
         union all select 1 from same_side_group_members where case_id=? and flow_id in (select unnest(?::bigint[]))
-        union all select 1 from import_records r join import_source_operations o
-            on o.case_id=r.case_id and o.source_id=r.source_id and o.active
-            where r.case_id=? and r.disposition in ('unresolved','review') limit 1""",
-                [case_id, list(ids), case_id, list(ids), case_id]):
+        limit 1""", [case_id, list(ids), case_id, list(ids)]):
         return None
     graph = {p["id"]: {q["id"] for q in group.payees if mirror_pairs._may_meet(p, q, group.dated)}
              for p in group.payers}
@@ -198,7 +195,7 @@ def _proof(case_id, group, pair, originals):
     # The original bytes of every contributing member must have verified.
     first = group.payers[0]
     low, high = mirror_pairs.proof_window((mirror_pairs._reach(row, group.dated), False) for row in group.rows.values())
-    spans, witnesses = [], set()
+    spans, witnesses, days = [], set(), set()
     for side in (group.payers, group.payees):
         offsets = {row["trade_time"] - mirror_pairs._clock(row) for row in side}
         if len(offsets) != 1:
@@ -212,11 +209,24 @@ def _proof(case_id, group, pair, originals):
                             for key, row in books.items() if span[2] <= row["trade_time"] <= span[3]):
             return None
         witnesses.update(books)
+        days.update(row["trade_time"].date() for row in books.values())
     sources = evidence_pair._sources(case_id, sorted(witnesses))
     verified = {(item["source_id"], item["member_path"]) for item, _, _ in originals.values()}
     if (not ids <= witnesses or witnesses != sources.keys()
             or any((s, m) not in verified for s, _, m in sources.values())
             or not all(balance_chain.closed_by_time(case_id, spans))):
+        return None
+    # A gap may be a rival anywhere in the pending group, or break a
+    # balance link at either bookend. Keep two days around those links for
+    # unknown offsets and day precision. Never mix in a zoned ledger.
+    start = end = None
+    if first["trade_time_utc"] is None:
+        postings = [row["trade_time"].date() for row in group.rows.values()]
+        start = min(mirror_pairs._shift(min(days), -2 * mirror_pairs.DAY),
+                    mirror_pairs._shift(min(postings), -mirror_pairs.PENDING_DAYS))
+        end = max(mirror_pairs._shift(max(days), 2 * mirror_pairs.DAY),
+                  mirror_pairs._shift(max(postings), mirror_pairs.PENDING_DAYS))
+    if not pending_clock.outside_window(case_id, start, end):
         return None
     return {"policy": POLICY, "revision": mirror_pairs._model_revision(case_id),
             "group_key": mirror_pairs.group_key(ids), "records": len(ids),
@@ -275,6 +285,8 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
+        if pending_clock.over_budget(case_id):
+            return unavailable("input_over_budget")
         try:
             records = evidence_pair.load(case_id, members, neighbours=False).records
         except Unavailable:

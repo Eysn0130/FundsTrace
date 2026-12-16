@@ -250,13 +250,16 @@ def test_old_requests_upgrade_and_packages_never_grant_local_route_authority(cli
     assert step["status"] == "pending" and "route_result" not in step
 
 
-@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("split,confirmed", [(True, False), (False, False), (True, True)])
 @pytest.mark.usefixtures("rule_miss")
 def test_disagreement_or_weak_agreement_uses_the_same_question_then_bound_tools(
-        client, make_case, local, monkeypatch, split):
+        client, make_case, local, monkeypatch, split, confirmed):
     from test_official_review_tools import agent_review, calls as tool_call, gate as gateway
 
-    cid, anchor, out, _ = _case(client, make_case)
+    if confirmed:
+        cid, anchor, out, _, _ = _confirmed_book(client, make_case, local)
+    else:
+        cid, anchor, out, _ = _case(client, make_case)
     runtime = _measured(monkeypatch, local)
     runtime.host = runtime
     runtime.available = lambda: None
@@ -283,6 +286,10 @@ def test_disagreement_or_weak_agreement_uses_the_same_question_then_bound_tools(
     trace(client, cid, anchor)
     row = _ended(client, cid, anchor)
     assert len(answers) == 2 and answers[0] == answers[1] and len(reviews) == 2
+    if confirmed:
+        packet = json.loads(answers[0][0])
+        assert [r["列号、表头、原值"][6] for r in packet["全部候选出账"]] == [
+            [7, "账面余额（分）", "8002"], [7, "账面余额（分）", "5000"]]
     assert row["outcome"] == "adopted" and json.loads(row["counts_json"])["review_tool_calls"] == 1
     message = runtime.turns[-1]["messages"][-1]
     assert message["role"] == "tool" and "原第5行 30.02至30.02" in message["content"]
@@ -789,6 +796,127 @@ def test_only_an_independently_dated_gap_outside_the_full_window_can_be_excluded
     assert bool(graph(client, cid)["trace_pending"]) is not proved
 
 
+@pytest.mark.parametrize("change", ["intact", "changed", "missing", "package"])
+def test_remote_unposted_day_must_be_verified_in_its_own_source(client, make_case, change):
+    from test_cases import exported, import_package
+
+    cid = make_case("SYN remote day independent original")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "10.00"))
+    gap = raw.splitlines(keepends=True)[0] + f"2026-02-01 09:00:00,,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    gap_job = imported(client, cid, gap, "SYN-remote.csv")
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    if change == "package":
+        cid = int(import_package(client, exported(client, cid)).raise_for_status().json()["case_id"])
+    imported(client, cid, raw, "SYN-closed.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    path = db.DATA_DIR / "uploads" / (gap_job["result"]["source_id"] + ".csv")
+    if change == "changed":
+        path.write_bytes(gap.replace(b"2026-02-01", b"2026-05-01"))
+    elif change == "missing":
+        path.rename(path.with_suffix(".missing"))
+    _reopen()
+    result = trace(client, cid, anchor)
+    expected = [ids[A, C, "20.01"], ids[A, D, "30.02"]] if change == "intact" else []
+    assert result["picked_ids"] == expected
+    assert bool(graph(client, cid)["trace_pending"]) == (change != "intact")
+
+
+@pytest.mark.parametrize("kind", ["distant", "near", "changed", "different_conflict"])
+def test_unresolved_support_has_a_date_but_no_authority_to_decide_a_pair(client, make_case, kind):
+    from datetime import date
+    from app.services import import_posting_overlap
+    from app.services.decisions import pending_clock
+    from test_cross_source_support import register
+
+    cid = make_case("SYN witnessed overlap day")
+    stamp = "2026-05-01 09:45:00" if kind == "near" else "2026-02-01 10:15:00"
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "10.00"))
+    # Keep A's own book on one clock. A separate ledger reports the same
+    # transaction number and facts twice, with different summaries.
+    head = raw.splitlines()[0] + ",交易流水号\n".encode()
+    line = f"{stamp},SYN-X-001,合成辛,SYN-Y-002,合成壬,出,12.00,CNY,0.00,"
+    extra = head + f"{line}转账,SYN-PAY-001\n".encode()
+    newer = head + f"{line}跨行转账,SYN-PAY-001\n".encode()
+    first = register(client, cid, ("SYN-old.csv", extra))
+    prior = register(client, cid, ("SYN-extra.csv", newer))
+    assert first["rows"][2]["disposition"] == "imported"
+    source = prior["source_id"]
+    item = prior["rows"][2]
+    assert (item["disposition"], item["reason_code"], item["flow_id"]) == ("unresolved", "conflicting_field", None)
+    details = item["details"]
+    assert details["counterparty_basis"] == import_posting_overlap.BASIS
+    if kind == "different_conflict":
+        details["counterparty_basis"] = "SYN different basis"
+        db.x("update import_records set details_json=? where case_id=? and source_id=?", [json.dumps(details), cid, source])
+    if kind == "changed":
+        path = db.DATA_DIR / "uploads" / (source + ".csv")
+        path.write_bytes(newer.replace(b"2026-02-01", b"2026-05-01"))
+    bounds = (date(2026, 4, 28), date(2026, 5, 4))
+    assert not pending_clock.outside_window(cid, *bounds)
+    assert pending_clock.outside_window(cid, *bounds, trace=True) is (kind == "distant")
+    imported(client, cid, raw, "SYN-closed.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == (
+        [ids[A, C, "20.01"], ids[A, D, "30.02"]] if kind == "distant" else [])
+
+
+def _route_with_separate_gap(client, make_case):
+    cid = make_case("SYN retained receipt and a separate missing identity")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"),
+                 ("2026-05-02 12:00:00", B, "进", "10.00"))
+    gap = raw.splitlines(keepends=True)[0] + f"2026-02-01 09:00:00,,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    source = imported(client, cid, gap, "SYN-remote.csv")["result"]["source_id"]
+    imported(client, cid, raw, "SYN-window.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    return cid, ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]], source
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_cold_start_rechecks_the_original_day_behind_a_v8_receipt(client, make_case, monkeypatch, keep):
+    from app.services import tracing
+
+    with monkeypatch.context() as old:
+        old.setattr(tracing, "TRACE_POLICY", "trace-window-v8")
+        cid, anchor, out, source = _route_with_separate_gap(client, make_case)
+        assert trace(client, cid, anchor)["picked_ids"] == out
+    if not keep:
+        path = db.DATA_DIR / "uploads" / (source + ".csv")
+        path.rename(path.with_suffix(".missing"))
+    _reopen()
+    assert tracing.needs_refresh(cid)
+    tracing.refresh_all()
+    view = graph(client, cid)
+    assert not view["trace_stale"]
+    assert set(view["tracked_ids"]) == {int(anchor), *([int(n) for n in out] if keep else [])}
+    assert bool(view["trace_pending"]) is not keep
+    assert bool(tracing.route_receipt(cid, 0, int(anchor))) is keep
+
+
+def test_unfinished_gap_scan_never_launches_the_judges(client, make_case, local, monkeypatch):
+    from app.services.decisions import pending_clock
+
+    cid, anchor, _, _ = _route_with_separate_gap(client, make_case)
+    runtime = local()
+    monkeypatch.setattr(pending_clock, "MAX_PENDING", 0)
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    row = _ended(client, cid, anchor)
+    assert (row["outcome"], row["reason"]) == ("over_budget", "input_over_budget")
+    assert not runtime.seen and graph(client, cid)["trace_pending"]
+
+
 def test_clock_only_cell_cannot_supply_a_distant_date_for_an_unresolved_debit(client, make_case):
     cid = make_case("SYN clock without date")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
@@ -1082,5 +1210,98 @@ def test_split_columns_require_the_same_source_and_complete_window(client, make_
     assert trace(client, cid, anchor)["picked_ids"] == []
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+
+
+def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
+    from test_automatic_table_import import preview
+    from test_folder_evidence import complete
+    from test_import_column_decision import repreview
+    from test_import_open_fields import _confirm, _decisions
+
+    cid = make_case("SYN user-confirmed ledger")
+    runtime = local()
+    runtime.response = field
+    if field == "balance":
+        raw = ("交易时间,本方账号,对方账号,收付标志,交易金额（分）,交易币种,账面余额（分）\n"
+               f"2026-04-30 09:00:00,{A},{B},出,100,CNY,0\n"
+               f"2026-05-01 09:00:00,{A},{B},进,10003,CNY,10003\n"
+               f"2026-05-01 10:00:00,{A},{C},出,2001,CNY,8002\n"
+               f"2026-05-01 11:00:00,{A},{D},出,3002,CNY,5000\n")
+    elif field == "expense_amt":
+        raw = _split_book(mixed=problem == "mixed").replace("支出金额", "出账数额")
+    else:
+        raw = _split_book().replace("收入金额", "入账数额").replace("CNY", "USD")
+    if problem == "duplicate":
+        raw = "".join(f"{line},{line.split(',')[-1]}\n" for line in raw.splitlines())
+    elif problem == "currency":
+        raw = raw.replace("3002,CNY,", "3002,,")
+    view = preview(client, cid, raw.encode())
+    column = {"balance": 7, "expense_amt": 6, "income_amt": 5}[field]
+    [decision] = [d for d in _decisions(client, cid, view) if d["column"] == column]
+    assert decision["field"] == field and decision["admission"] == "confirm_required"
+    revised = repreview(client, cid, view, column_decisions=_confirm([decision])).raise_for_status().json()
+    job = complete(client, cid, revised, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 4
+    [used] = job["result"]["model_mapping"]
+    assert (used["field"], used["column"], used["basis"], used["decided_by"]) == (
+        field, column, "manual_override", "two_plus_one")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    _reopen()
+    ids = rows_by(client, cid)
+    runtime.seen.clear()
+    return cid, ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]], job, runtime
+
+
+@pytest.mark.parametrize("field", ["balance", "expense_amt", "income_amt"])
+def test_confirmed_money_column_used_by_route(client, make_case, local, field):
+    cid, anchor, out, job, runtime = _confirmed_book(client, make_case, local, field)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == out
+    _reopen()
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["route_actor"] == "rule" and step["route_result"] == "destination"
+    assert step["proof"]["currency"] == ("USD" if field == "income_amt" else "CNY")
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    assert [(r["source_row"], r["lower"], r["upper"]) for r in step["proof"]["allocations"]] == [
+        (4, "20.01", "20.01"), (5, "30.02", "30.02")]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    source = job["result"]["source_id"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert not graph(client, cid)["tracked_ids"]
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "currency", "scope", "scale", "identity", "original"])
+def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, make_case, local, problem):
+    cid, anchor, _, job, runtime = _confirmed_book(client, make_case, local, problem=problem)
+    source = job["result"]["source_id"]
+    if problem == "original":
+        path = db.DATA_DIR / "uploads" / (source + ".csv")
+        path.write_bytes(path.read_bytes().replace(b"3002,CNY,5000", b"3002,CNY,5001"))
+    elif problem in {"scope", "scale", "identity"}:
+        [session] = db.q_raw("select result_json from import_sessions where import_id=?", [source])
+        receipt = json.loads(session["result_json"])
+        fields = {e["field"]: e for e in receipt["table_summary"]["mapping_evidence"]}
+        if problem == "scope":
+            receipt["model_mapping"][0]["header_row"] = 2
+        elif problem == "scale":
+            fields["balance"]["unit_factor"] = "1"
+        else:
+            fields["self_account"]["basis"] = "manual_override"
+        db.x("update import_sessions set result_json=? where import_id=?", [json.dumps(receipt), source])
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert "route_result" not in step and "conditional_range" not in step
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+
+
+def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, local):
+    cid, anchor, out, _, runtime = _confirmed_book(client, make_case, local, "expense_amt", problem="mixed")
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["conditional_range"] and step["row_ids"] == out and step["status"] == "pending"
+    assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
