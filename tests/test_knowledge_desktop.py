@@ -43,12 +43,24 @@ def test_models_offer_only_the_product_qwen_through_the_foreground_forwarder(mon
     assert models.available() == "runtime_absent"
     assert models.embedding_model_id is None
     app.state.model_runtime = SimpleNamespace(front=lambda wait: None)
-    monkeypatch.setattr(agent_model, "describe", lambda _app: {
-        "available": True, "baseUrl": "http://127.0.0.1:41234/v1", "model": model_runtime.RECHECK, "apiKey": "k"})
+    ports = {"chat": 41234, "batch": 41235}
+    routes = {kind: {"available": True, "baseUrl": f"http://127.0.0.1:{port}/v1", "model": model_runtime.RECHECK,
+                     "apiKey": kind, "embedding": "qwen3-embedding-06b"} for kind, port in ports.items()}
+    monkeypatch.setattr(agent_model, "route", lambda _app, kind="chat": routes[kind])
     assert models.chat_models() == {"9b": model_runtime.RECHECK}
     assert models.available() is None
-    assert models.upstream_spec("batch") == {"kind": "loopback", "port": 41234, "key": "k"}
-    monkeypatch.setattr(agent_model, "describe", lambda _app: {"available": False, "reason": "models_missing"})
+    assert models.batch_ready() is True
+    assert models.embedding_model_id == "qwen3-embedding-06b"
+    # Questions go through the knowledge chat tier; indexing and extraction through the batch tier.
+    assert models.upstream_spec("foreground") == {"kind": "loopback", "port": 41234, "key": "chat"}
+    assert models.upstream_spec("batch") == {"kind": "loopback", "port": 41235, "key": "batch"}
+    routes["batch"] = {"available": False, "reason": "front_busy"}
+    assert models.available() is None
+    assert models.batch_ready() is False
+    assert models.embedding_model_id is None
+    with pytest.raises(RuntimeError):
+        models.upstream_spec("batch")
+    routes["chat"] = {"available": False, "reason": "models_missing"}
     assert models.available() == "models_missing"
     with pytest.raises(RuntimeError):
         models.upstream_spec("foreground")

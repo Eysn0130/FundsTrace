@@ -112,9 +112,8 @@ def open_upstream(spec, priority):
         raise ValueError("Unknown model upstream")
     port, key = spec["port"], spec["key"]
 
-    # TODO(model_runtime): send `priority` to the forwarder once model_runtime has priority
-    # classes: questions are foreground, Wiki synthesis and embeddings are a preemptible
-    # "batch" class whose requests the runtime may refuse or cut for the 2+1 lease.
+    # The host hands out one forwarder per tier (questions "foreground", indexing and Wiki "batch"); the header
+    # only labels the request.
     def upstream(role, path, body):
         connection = HTTPConnection(LOOP, port, timeout=21600)
         try:

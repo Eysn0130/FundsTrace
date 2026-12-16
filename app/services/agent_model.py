@@ -11,6 +11,10 @@ using Qwen cuts that turn; the 2+1 item is asked again once the conversation has
 while (model_runtime.front). Requests are refused with 429 and Retry-After only while a large
 database write holds the models' memory. A cold start that outlasts the wait gets 503 with
 Retry-After while the load goes on; the Harness's own retry picks the request up again.
+
+The knowledge base has forwarders of its own, one per tier (`route(app, kind, knowledge=True)`): "chat" for its
+questions and "batch" for indexing and Wiki extraction, below the 2+1 review (kind "batch" is model_runtime's lowest tier). They also answer
+`POST /v1/embeddings` from the embed role. Each has its own port and key.
 """
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +29,8 @@ from threading import Event, Lock, Thread
 from . import model_runtime
 
 MODEL = model_runtime.RECHECK
+EMBED_MODEL = model_runtime.EMBED
+KINDS = ("chat", "batch")
 # A cold Qwen start can take longer than a client should hang: answer 503 before 30 seconds.
 LOAD_WAIT_SECONDS = 25
 BUSY_RETRY_SECONDS = 2
@@ -51,20 +57,37 @@ class _Server(ThreadingHTTPServer):
 
 
 class AgentModel:
-    def __init__(self, runtime):
+    def __init__(self, runtime, kind="chat", knowledge=False):
+        if kind not in KINDS:
+            raise ValueError("Unknown tier")
         self._runtime = runtime
+        self.kind, self.knowledge = kind, knowledge
         self.key = secrets.token_urlsafe(32)
         self._lock = Lock()
         self._flights = set()
         self._server = _Server(("127.0.0.1", 0), _handler(self))
         self.port = self._server.server_port
         self._hosts = {f"127.0.0.1:{self.port}".encode(), f"localhost:{self.port}".encode()}
-        runtime.on_front_yield(self._cut)
+        # Each model cuts only its own requests in flight.
+        runtime.on_front_yield(lambda: self._cut(MODEL), kind=kind)
+        if knowledge:
+            runtime.on_front_yield(lambda: self._cut(EMBED_MODEL), kind=kind, role=model_runtime.EMBED)
         Thread(target=self._server.serve_forever, daemon=True, name="agent-model").start()
 
     def describe(self):
-        return _unavailable(self._runtime) or {"available": True, "baseUrl": f"http://127.0.0.1:{self.port}/v1",
-                                               "model": MODEL, "apiKey": self.key}
+        unavailable = _unavailable(self._runtime, self.kind)
+        if unavailable:
+            return unavailable
+        result = {"available": True, "baseUrl": f"http://127.0.0.1:{self.port}/v1", "model": MODEL, "apiKey": self.key}
+        if self.knowledge:
+            # The embed role is ready on its own (its weights are the fourth download).
+            result["embedding"] = _unavailable(self._runtime, self.kind, EMBED_MODEL) is None and EMBED_MODEL or None
+        return result
+
+    def front(self, wait, embedding=False):
+        if embedding:
+            return self._runtime.embed(wait, kind=self.kind)
+        return self._runtime.front(wait, kind=self.kind)
 
     def close(self):
         self._cut()
@@ -75,8 +98,8 @@ class AgentModel:
     # waiting, connecting, or streaming. Its socket is held here, not through http.client, which drops
     # its own reference once a response is read to the connection's close.
 
-    def _begin(self):
-        flight = _Flight()
+    def _begin(self, role=MODEL):
+        flight = _Flight(role)
         with self._lock:
             self._flights.add(flight)
         return flight
@@ -90,24 +113,25 @@ class AgentModel:
         with self._lock:
             self._flights.discard(flight)
 
-    def _cut(self):
+    def _cut(self, role=None):
         with self._lock:
-            for flight in self._flights:
+            flights = [flight for flight in self._flights if role is None or flight.role == role]
+            for flight in flights:
                 flight.cut = True
-            sockets = [flight.sock for flight in self._flights]
+            sockets = [flight.sock for flight in flights]
         for sock in sockets:
             _abort(sock)
 
 
 class _Flight:
-    __slots__ = ("sock", "cut")
+    __slots__ = ("sock", "cut", "role")
 
-    def __init__(self):
-        self.sock, self.cut = None, False
+    def __init__(self, role=MODEL):
+        self.sock, self.cut, self.role = None, False, role
 
 
-def _unavailable(runtime):
-    reason = runtime.front_reason()
+def _unavailable(runtime, kind="chat", role=None):
+    reason = runtime.front_reason(kind=kind, role=role or MODEL)
     if reason is None:
         return None
     return {"available": False, "reason": reason if reason in UNAVAILABLE else "runtime_failed"}
@@ -199,11 +223,14 @@ def _handler(gateway):
             if self.path.split("?", 1)[0] != "/v1/models":
                 return self._not_found()
             if self._allowed():
+                models = [MODEL, EMBED_MODEL] if gateway.knowledge else [MODEL]
                 self._reply(200, {"object": "list", "data": [
-                    {"id": MODEL, "object": "model", "owned_by": "fundstrace"}]})
+                    {"id": name, "object": "model", "owned_by": "fundstrace"} for name in models]})
 
         def do_POST(self):
-            if self.path.split("?", 1)[0] != "/v1/chat/completions":
+            path = self.path.split("?", 1)[0]
+            embedding = gateway.knowledge and path == "/v1/embeddings"
+            if path != "/v1/chat/completions" and not embedding:
                 return self._not_found()
             if not self._allowed():
                 return
@@ -218,10 +245,10 @@ def _handler(gateway):
                 self.close_connection = True
                 return self._error(413 if length > MAX_BODY else 400, "invalid_request", "Request body size")
             body = self.rfile.read(length)
-            flight = gateway._begin()
+            flight = gateway._begin(EMBED_MODEL if embedding else MODEL)
             try:
-                with gateway._runtime.front(LOAD_WAIT_SECONDS) as port:
-                    self._forward(port, body, flight)
+                with gateway.front(LOAD_WAIT_SECONDS, embedding) as port:
+                    self._forward(port, body, flight, path)
             except model_runtime.FrontBusy:
                 self._error(429, "rate_limit", "The local model has given its memory to a large write",
                             BUSY_RETRY_SECONDS)
@@ -232,7 +259,7 @@ def _handler(gateway):
             finally:
                 gateway._end(flight)
 
-        def _forward(self, port, body, flight):
+        def _forward(self, port, body, flight, path="/v1/chat/completions"):
             upstream = HTTPConnection("127.0.0.1", port, timeout=UPSTREAM_TIMEOUT)
             headers = {"Content-Type": self.headers.get("Content-Type", "application/json"),
                        "Accept": self.headers.get("Accept", "*/*")}
@@ -250,7 +277,7 @@ def _handler(gateway):
                                     daemon=True, name="agent-model-client")
                     thread.start()
                     watcher = thread
-                upstream.request("POST", "/v1/chat/completions", body=body, headers=headers)
+                upstream.request("POST", path, body=body, headers=headers)
                 response = upstream.getresponse()
                 # llama-server answers an empty 200 to a client that went away: after a cut, that is not an answer.
                 if flight.cut:
@@ -294,6 +321,22 @@ def _handler(gateway):
 _LOCK = Lock()
 
 
+def route(app, kind="chat", knowledge=True):
+    """The knowledge base's forwarder for one tier, {available, baseUrl, model, apiKey, embedding}. Started on
+    first use, never a model; each tier has its own port and key."""
+    runtime = model_runtime.current(app)
+    if not hasattr(runtime, "front"):
+        return {"available": False, "reason": "runtime_absent"}
+    with _LOCK:
+        routes = app.state.__dict__.setdefault("knowledge_models", {})
+        gateway = routes.get((kind, knowledge))
+        if gateway is None:
+            if unavailable := _unavailable(runtime, kind):
+                return unavailable
+            gateway = routes[(kind, knowledge)] = AgentModel(runtime, kind, knowledge)
+    return gateway.describe()
+
+
 def describe(app):
     """Main's view (GET /__desktop/agent-model). Starts the forwarder on first use, never a model."""
     runtime = model_runtime.current(app)
@@ -311,4 +354,6 @@ def describe(app):
 def close(app):
     gateway = getattr(app.state, "agent_model", None)
     if gateway is not None:
+        gateway.close()
+    for gateway in getattr(app.state, "knowledge_models", {}).values():
         gateway.close()
