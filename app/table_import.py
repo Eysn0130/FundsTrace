@@ -9341,6 +9341,15 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
             # names. It cannot independently dismiss a competing account.
             conflicts.extend(item["index"] + 1 for role in ("银行账号", "账卡号") for item in groups[role])
         selected = usable[primary]
+        # v6 (P1): a row whose account cell is not given keys its endpoint by
+        # the independently reported card, as a card-only table does. A
+        # written, masked or competing account never yields to the card.
+        card_key = primary == "卡号"
+        if (not selected and not card_key and table_structure_reading.own_identity_headings()
+                and all(_endpoint_state(_value(row, item)) == "未给" for role in roles if role != "卡号"
+                        for item in groups[role])
+                and usable.get("卡号") and not disagreements.get("卡号")):
+            selected, card_key = usable["卡号"], True
         if side == "counter":
             if endpoint_notes:
                 selected = []
@@ -9349,13 +9358,13 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
                 # competes. Keep only independently verified facts for this row.
                 selected = []
                 evidence.append("未核原列可能影响本笔对手，资金对侧留空")
-            elif primary == "卡号":
+            elif card_key:
                 gaps = [index + 1 for index, kind in enumerate(scope) if kind in {"possible", "unclassified"}]
                 if not scope or gaps:
                     selected = []
                     cited = "、".join(f"C{i}" for i in gaps[:4])
                     evidence.append(f"{cited}职责未覆盖，无法核准仅报交易卡号")
-        financial[side + "_account"] = selected if primary != "卡号" else []
+        financial[side + "_account"] = selected if not card_key else []
         # When the bank-account or mixed field was requested but is absent,
         # a separately reported card is source material only. Also keep the
         # ordinary name fallback from populating an unsupported endpoint.
@@ -9366,6 +9375,8 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
                 financial.update(counter_name=[], counter_bank=[])
         if primary == "卡号" and selected:
             evidence.append(f"{label}按独立原报卡号作账面标识")
+        elif card_key and selected:
+            evidence.append(f"{label}{primary}本行未给，按独立原报卡号作账面标识")
         elif primary == "账卡号" and selected:
             evidence.append(f"{label}使用未细分的原报账卡号")
         elif primary == "银行账号" and groups["卡号"]:
