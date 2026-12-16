@@ -3032,6 +3032,17 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             if column in pending:
                 pending[column] = pending[column].map(timestamp_text)
         pending.to_excel(w, index=False, sheet_name="待调取账号")
+        # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        cards = []
+        for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
+            listed = [str(card) for card in item.get("cards") or [] if card]
+            if not listed:
+                continue
+            shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
+            cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
+                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+        if cards:
+            pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
         if snapshot:
             events = snapshot.get("case_event_summary")
             pd.DataFrame([
