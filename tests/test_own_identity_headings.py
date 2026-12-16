@@ -40,15 +40,15 @@ def test_an_own_identity_heading_names_the_owner(client, make_case, heading, fie
 
 
 @pytest.mark.parametrize("heading,field", [
-    ("本方账户", "self_account"), ("客户账户", "self_account"), ("已调单账户", "self_account"),
-    ("公司卡号", "self_card")])
+    ("已调单账号", "self_account"), ("公司卡号", "self_card"), ("客户卡号", "self_card")])
 def test_an_own_role_word_before_an_identity_word_names_the_owner(client, make_case, heading, field):
     view = preview(client, make_case(heading), table(heading))
     assert {f for f, _ in own(view)} == {field}, own(view)
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
 
 
-@pytest.mark.parametrize("heading", ["客户号", "子账号", "记账账号", "账户性质", "收款账号", "付款卡号"])
+@pytest.mark.parametrize("heading", ["客户号", "子账号", "记账账号", "账户性质", "收款账号", "付款卡号",
+                                     "交易账户", "客户账户"])
 def test_other_words_around_an_identity_word_are_not_an_own_column(client, make_case, heading):
     view = preview(client, make_case(heading), table(heading))
     assert not own(view)
@@ -255,7 +255,7 @@ def test_a_blank_own_cell_the_chain_does_not_carry_stays_waiting(client, make_ca
 
 
 def test_a_value_with_no_digit_never_keys_its_row(client, make_case):
-    for heading in ("客户账户", "账/卡号"):
+    for heading in ("公司账号", "账/卡号"):
         content = lines([heading, *TAIL], [CARD, *ROWS[0]], ["张三", *ROWS[1]])
         view = preview(client, make_case(heading), content)
         assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "own_identity_without_digits": 1}
