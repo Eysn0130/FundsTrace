@@ -1,0 +1,121 @@
+"""The installed desktop's knowledge base: engine, models, cases and Harness, as the desktop bootstrap names them.
+
+Nothing here fails the backend's start. Without a checked engine, the product
+Qwen or the reviewed Harness, the page opens and reports what is unavailable.
+"""
+import os
+from pathlib import Path
+import sys
+import threading
+from urllib.parse import urlsplit
+
+from ... import db, paths as app_paths
+from .. import agent_model, model_runtime
+from . import engine as engine_files, routes
+from .service import KnowledgeService
+
+
+class EngineCheck:
+    """The engine folder, usable once its executable matches the digest Main was given. Checked once, off the start."""
+
+    def __init__(self, entry):
+        self.folder = Path(entry["path"]) if entry else app_paths.BUNDLE_DIR / "knowledge-engine"
+        self._expected = entry["sha256"] if entry else None
+        self._result = None if entry else False
+        self._done = threading.Event()
+        if entry:
+            threading.Thread(target=self._check, daemon=True, name="knowledge-engine-check").start()
+        else:
+            self._done.set()
+
+    def _check(self):
+        try:
+            engine_files.verify(self.folder / engine_files.EXECUTABLE, self._expected)
+            self._result = True
+        except (OSError, ValueError):
+            self._result = False
+        finally:
+            self._done.set()
+
+    def reason(self):
+        if not self._done.is_set():
+            return "engine_checking"
+        return None if self._result else "engine_unavailable"
+
+
+class ProductModels:
+    """models.KnowledgeModels over the desktop's model runtime: the product Qwen is the one chat model."""
+
+    # TODO(embedding): the embedding role arrives in a later change; libraries stay keyword-only until then.
+    embedding_model_id = None
+    params = None
+
+    def __init__(self, app, engine):
+        self._app = app
+        self._engine = engine
+
+    def _route(self):
+        return agent_model.describe(self._app)
+
+    def engine_reason(self):
+        """Why the engine cannot run now (history checks start it), or None."""
+        return self._engine.reason()
+
+    def available(self):
+        if reason := self._engine.reason():
+            return reason
+        route = self._route()
+        return None if route.get("available") else route.get("reason") or "runtime_absent"
+
+    def batch_ready(self):
+        # Wiki extraction (long batches) waits for model_runtime's batch tier: foreground chat, then the 2+1 review,
+        # then the knowledge base. Until then the knowledge base indexes, answers questions and exports.
+        return False
+
+    def chat_models(self):
+        # Only an installed runtime offers the product Qwen; there is no second size.
+        return {"9b": model_runtime.RECHECK} if hasattr(model_runtime.current(self._app), "front") else {}
+
+    def upstream_spec(self, priority):
+        # The foreground agent's forwarder: it answers 429/503 with Retry-After while the 2+1 review
+        # holds Qwen, which the relay treats as Yield.
+        # TODO(model_runtime): the batch priority class plugs in here after D1's model_runtime change.
+        route = self._route()
+        if not route.get("available"):
+            raise RuntimeError("Local model unavailable")
+        return {"kind": "loopback", "port": urlsplit(route["baseUrl"]).port, "key": route["apiKey"]}
+
+
+def _case(case_id):
+    # created_at as /api/cases gives it: the Agent's case incarnation key (id-created_at) must match the library's.
+    rows = db.q("SELECT id, created_at FROM cases WHERE id = ?", [int(case_id)])
+    return (rows[0]["id"], rows[0]["created_at"]) if rows else None
+
+
+def attach(app, engine=None, node=None):
+    """Mount /api/knowledge on `app` and return the service, or None when its libraries cannot be opened.
+
+    `engine` is the bootstrap's {"path", "sha256"} (None: no engine with this run), `node` the Harness's
+    Node for the Markdown link helper. Questions use the background review's checked Harness tree."""
+    if node:
+        # The workers inherit it; it names a file of the installation, never a secret.
+        os.environ["FUNDS_TRACE_NODE"] = node
+    check = EngineCheck(engine)
+
+    def harness():
+        locations = getattr(model_runtime.current(app), "review_locations", None)
+        return locations() if locations else None
+
+    try:
+        service = KnowledgeService(check.folder, ProductModels(app, check), _case, harness=harness)
+    except (OSError, RuntimeError, ValueError):
+        print("FundsTrace knowledge base unavailable.", file=sys.stderr, flush=True)
+        return None
+    try:
+        service.retire_deleted()
+    except OSError:
+        pass
+    routes.attach(app, service)
+    # DELETE /api/cases/{id} hands the deleted case to the knowledge base (app/main.py).
+    app.state.knowledge = service
+    return service
