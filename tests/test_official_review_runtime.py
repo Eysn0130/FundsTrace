@@ -720,36 +720,48 @@ def test_not_found_counts_as_refused_only_after_the_resolver_control(dns, resolv
     assert isolation._probe_outcome({"outcome": "error", "code": "ENOTFOUND"}, resolver={"outcome": "resolved"}) == "error"
 
 
-@pytest.mark.parametrize("configured, refusal", [
-    (None, None), ("empty", "local_dumps_configured"), ("other", "local_dumps_configured"),
-    ("global", "local_dumps_configured"), ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
+@pytest.mark.parametrize("machine, own, outcome", [
+    (None, None, "absent"),
+    ({}, None, "local_folder"),                                   # the key alone: WER's default local folder
+    ({"DumpFolder": r"D:\dumps"}, None, "local_folder"),
+    ({"DumpFolder": r"\\SYN-host\share"}, None, "local_dumps_configured"),
+    ({"DumpFolder": r"N:\dumps"}, None, "local_dumps_configured"),  # a mapped network drive
+    ({"DumpFolder": "SYN relative"}, None, "local_dumps_configured"),
+    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpCount": 0}, "off_for_review"),
+    ({"DumpCount": 0}, None, "off_for_review"),
+    ({}, {"DumpFolder": r"\\SYN-host\share"}, "local_dumps_configured"),
+    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpFolder": r"C:\dumps"}, "local_folder"),
+    ("denied", None, "local_dumps_unknown"),
 ])
-def test_local_dump_policy_is_checked_separately_from_crash_reporting(monkeypatch, configured, refusal):
-    """The key alone switches dumps on for every program: no value or a subkey for another program is enough."""
-    from contextlib import nullcontext
+def test_local_dumps_stop_the_review_only_when_a_dump_could_leave_the_computer(monkeypatch, machine, own, outcome):
+    """W2 runner evidence: the key dumps every program, also with WER off by policy; DumpCount 0 for the
+    review's Node stops it. A dump in a fixed local folder stays with the case data; a share does not."""
     base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+    keys = {base: machine, base + "\\" + isolation.NODE_NAME: own}
 
     def open_key(root, path):
         assert root == "HKLM"
-        if configured == "denied":
+        if machine == "denied":
             raise PermissionError("SYN path not for diagnostics")
-        if configured is None or path != base:
+        if keys.get(path) is None:
             raise FileNotFoundError
         return nullcontext(path)
 
-    def value(path, key):
-        if configured == "global" and path == base and key == "DumpFolder":
-            return "SYN private path", 1
-        raise FileNotFoundError
+    def value(path, name):
+        if name not in keys[path]:
+            raise FileNotFoundError
+        return keys[path][name], 1
 
+    from contextlib import nullcontext
     monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key,
                                                             QueryValueEx=value))
-    if refusal:
+    monkeypatch.setattr(isolation, "_on_fixed_local_drive", lambda folder: folder[:2].upper() in ("C:", "D:"))
+    if outcome.startswith("local_dumps_"):
         with pytest.raises(isolation.Unavailable) as stopped:
             isolation._check_local_dumps()
-        assert stopped.value.reason == refusal and not stopped.value.facts
+        assert stopped.value.reason == outcome and not stopped.value.facts
     else:
-        isolation._check_local_dumps()
+        assert isolation._check_local_dumps() == outcome
 
 
 def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):

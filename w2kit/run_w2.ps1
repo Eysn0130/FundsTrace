@@ -293,6 +293,8 @@ if ($FailFast) {
         # exclusion of the review's Node name itself is observed. The key is this runner's own; put back after.
         if ($DumpsBackup) {
             & reg.exe import $DumpsBackup | Out-Null
+            # Dumps sent to a share would leave the computer: the product must refuse (the test address, unrouted).
+            Set-ItemProperty -LiteralPath $Dumps -Name DumpFolder -Value '\\203.0.113.7\w2dumps' -Type ExpandString
             $Summary.failfast_dumps_exit = Invoke-AsNormalUser 'w2-failfast-dumps' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
                 '--out', $Out, '--label', 'failfast-dumps', '--phases', 'failfast')
             Remove-Item -LiteralPath $Dumps -Recurse -Force

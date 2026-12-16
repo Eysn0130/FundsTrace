@@ -815,24 +815,65 @@ NODE_NAME = "fundstrace-review-node.exe"
 
 
 def _check_local_dumps():
-    """WER upload exclusions do not prevent local user-mode crash dumps.
+    """Refuse a review whose crash dump could be written outside this computer.
 
-    The LocalDumps key enables dumps for every program by its mere presence:
-    without values WER uses its defaults (minidumps in the user's CrashDumps
-    folder), and a subkey for another program does not switch the rest off.
-    Measured on windows-2022 and windows-2025 (2026-12-16): an empty key, and a
-    fail-fast crash of the review's Node name inside the container left a dump.
-    Read only presence. Never record a folder or change the machine's dump policy.
+    W2 runner evidence (windows-2022 and windows-2025, 2026-12-16), fail-fast crashes:
+    - the LocalDumps key dumps every program by its presence alone, with or without
+      values, with a subkey for another program only, and also while WER is switched
+      off by machine policy; the per-user WER exclusion and a per-user LocalDumps
+      entry do not stop it;
+    - a machine-wide LocalDumps subkey for the review's Node with DumpCount 0 does;
+    - an ordinary crash (access violation) inside the container leaves no dump: the
+      Job ends it before WER.
+    A dump in a local folder stays on this computer with the case data it was made
+    from; a dump folder on a network share does not. So the review runs when there is
+    no key, when the review's Node is switched off (DumpCount 0), or when the folder
+    in force is on a fixed local drive; otherwise it stops. Reads presence and drive
+    type only; never records a folder or changes the machine's dump policy.
     """
     import winreg
 
+    base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+
+    def values(path):
+        found = {}
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            for name in ("DumpFolder", "DumpCount"):
+                try:
+                    found[name] = winreg.QueryValueEx(key, name)[0]
+                except FileNotFoundError:
+                    pass
+        return found
+
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"):
-            raise Unavailable("local_dumps_configured")
+        machine = values(base)
     except FileNotFoundError:
-        return
+        return "absent"
     except OSError:
         raise Unavailable("local_dumps_unknown") from None
+    try:
+        own = values(base + "\\" + NODE_NAME)
+    except FileNotFoundError:
+        own = {}
+    except OSError:
+        raise Unavailable("local_dumps_unknown") from None
+    if own.get("DumpCount", machine.get("DumpCount")) == 0:
+        return "off_for_review"
+    folder = own.get("DumpFolder", machine.get("DumpFolder"))
+    if folder is None:
+        return "local_folder"  # WER's default, the user's own CrashDumps folder
+    if not isinstance(folder, str) or not _on_fixed_local_drive(os.path.expandvars(folder)):
+        raise Unavailable("local_dumps_configured")
+    return "local_folder"
+
+
+def _on_fixed_local_drive(folder):
+    """True only for an absolute drive-letter path on a fixed local disk (DRIVE_FIXED)."""
+    if len(folder) < 3 or not folder[0].isalpha() or folder[1:3] not in (":\\", ":/"):
+        return False
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetDriveTypeW.restype, kernel.GetDriveTypeW.argtypes = ctypes.c_uint, (LPCWSTR,)
+    return kernel.GetDriveTypeW(folder[:2] + "\\") == 3
 
 
 def exclude_from_crash_reports(executable):
@@ -889,8 +930,8 @@ class Container:
         files and prepares again, so the access entries are added where they were lost.
         """
         self._prepared = None
-        _check_local_dumps()
-        facts = {}
+        local_dumps = _check_local_dumps()
+        facts = {"local_dumps": local_dumps}
         started = time.monotonic()
         try:
             sid, expected = container_sid(self.name)
