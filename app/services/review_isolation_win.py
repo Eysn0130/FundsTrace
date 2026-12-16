@@ -815,7 +815,7 @@ NODE_NAME = "fundstrace-review-node.exe"
 
 
 def _check_local_dumps():
-    """Refuse a review whose crash dump could be written outside this computer.
+    """Refuse a review whose crash dump could be written outside this computer; returns the state.
 
     W2 runner evidence (windows-2022 and windows-2025, 2026-12-16), fail-fast crashes:
     - the LocalDumps key dumps every program by its presence alone, with or without
@@ -826,11 +826,17 @@ def _check_local_dumps():
     - an ordinary crash (access violation) inside the container leaves no dump: the
       Job ends it before WER.
     A dump in a local folder stays on this computer with the case data it was made
-    from; a dump folder on a network share does not. So the review runs when there is
-    no key, when the review's Node is switched off (DumpCount 0), or when the folder
-    in force is on a fixed local drive; otherwise it stops. Reads presence and drive
-    type only; never records a folder or changes the machine's dump policy.
+    from; a dump folder on a network share does not. Read the least favourable way:
+    the review's Node counts as switched off only when the layer in force says
+    DumpCount 0 explicitly (its own subkey when there is one, else the global key);
+    otherwise every DumpFolder named in either layer, and WER's default folder, must
+    resolve to a fixed local drive. Never records a folder or changes the policy.
     """
+    return _local_dumps_policy()[0]
+
+
+def _local_dumps_policy():
+    """(state, folders): absent / off_for_review / local_folder, and the local folders a dump may land in."""
     import winreg
 
     base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
@@ -848,62 +854,86 @@ def _check_local_dumps():
     try:
         machine = values(base)
     except FileNotFoundError:
-        return "absent"
+        return "absent", []
     except OSError:
         raise Unavailable("local_dumps_unknown") from None
     try:
         own = values(base + "\\" + NODE_NAME)
     except FileNotFoundError:
-        own = {}
+        own = None
     except OSError:
         raise Unavailable("local_dumps_unknown") from None
-    if own.get("DumpCount", machine.get("DumpCount")) == 0:
-        return "off_for_review"
-    folder = own.get("DumpFolder", machine.get("DumpFolder"))
-    if folder is None:
-        return "local_folder"  # WER's default, the user's own CrashDumps folder
-    if not isinstance(folder, str) or not _on_fixed_local_drive(os.path.expandvars(folder)):
-        raise Unavailable("local_dumps_configured")
-    return "local_folder"
+    in_force = own if own is not None else machine
+    if "DumpCount" in in_force and in_force["DumpCount"] == 0:
+        return "off_for_review", []
+    named = [layer["DumpFolder"] for layer in (own or {}, machine) if "DumpFolder" in layer]
+    local = os.environ.get("LOCALAPPDATA")
+    folders = []
+    for folder in [*named, os.path.join(local, "CrashDumps") if local else None]:
+        resolved = _resolve_local_folder(folder)
+        if resolved is None:
+            raise Unavailable("local_dumps_configured")
+        folders.append(resolved)
+    return "local_folder", folders
 
 
-def clear_review_dumps():
-    """Delete crash dumps of the review's Node from WER's default per-user folder.
+def _resolve_local_folder(folder):
+    """The folder resolved through links and junctions when it lies on a fixed local drive, else None."""
+    if not isinstance(folder, str):
+        return None
+    folder = os.path.expandvars(folder)
+    if not _drive_path(folder):
+        return None
+    try:
+        resolved = os.path.realpath(folder)
+    except (OSError, ValueError):
+        return None
+    if resolved.startswith("\\\\?\\") and not resolved.upper().startswith("\\\\?\\UNC\\"):
+        resolved = resolved[4:]
+    if not _drive_path(resolved):
+        return None  # a share, a \\?\UNC path or anything else that is not a drive letter
+    return resolved if _on_fixed_local_drive(resolved) else None
 
-    Before each review: a fail-fast crash of an earlier review may have left one there
-    (see _check_local_dumps). Only files named after the review's Node, only in
-    %LOCALAPPDATA%\\CrashDumps; a file that cannot be removed is counted, not raised.
+
+def _drive_path(path):
+    return len(path) >= 3 and path[0].isalpha() and path[1:3] in (":\\", ":/")
+
+
+def clear_review_dumps(folders=None):
+    """Delete crash dumps of the review's Node from the local folders a dump may land in.
+
+    Before each review: a fail-fast crash of an earlier review may have left one (see
+    _check_local_dumps). Only files named after the review's Node; by default only
+    %LOCALAPPDATA%\\CrashDumps. A file that cannot be removed is counted, not raised.
     Returns (removed, left).
     """
-    local = os.environ.get("LOCALAPPDATA")
-    if not local or not os.path.isabs(local):
-        return 0, 0
-    folder = Path(local) / "CrashDumps"
+    if folders is None:
+        local = os.environ.get("LOCALAPPDATA")
+        folders = [os.path.join(local, "CrashDumps")] if local and os.path.isabs(local) else []
     removed = left = 0
-    try:
-        entries = list(folder.iterdir())
-    except OSError:
-        return 0, 0
     prefix = NODE_NAME.lower() + "."
-    for entry in entries:
-        name = entry.name.lower()
-        if not (name.startswith(prefix) and name.endswith(".dmp")):
-            continue
+    for folder in dict.fromkeys(folders):
         try:
-            if entry.is_symlink() or not entry.is_file():
-                left += 1
-                continue
-            entry.unlink()
-            removed += 1
+            entries = list(Path(folder).iterdir())
         except OSError:
-            left += 1
+            continue
+        for entry in entries:
+            name = entry.name.lower()
+            if not (name.startswith(prefix) and name.endswith(".dmp")):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_file():
+                    left += 1
+                    continue
+                entry.unlink()
+                removed += 1
+            except OSError:
+                left += 1
     return removed, left
 
 
 def _on_fixed_local_drive(folder):
-    """True only for an absolute drive-letter path on a fixed local disk (DRIVE_FIXED)."""
-    if len(folder) < 3 or not folder[0].isalpha() or folder[1:3] not in (":\\", ":/"):
-        return False
+    """True only for a drive-letter path on a fixed local disk (DRIVE_FIXED)."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GetDriveTypeW.restype, kernel.GetDriveTypeW.argtypes = ctypes.c_uint, (LPCWSTR,)
     return kernel.GetDriveTypeW(folder[:2] + "\\") == 3
@@ -964,7 +994,8 @@ class Container:
         """
         self._prepared = None
         local_dumps = _check_local_dumps()
-        removed, left = clear_review_dumps()
+        # Where a dump may land: the named local folders as well as WER's default one.
+        removed, left = clear_review_dumps(_local_dumps_policy()[1] if local_dumps == "local_folder" else None)
         facts = {"local_dumps": local_dumps, "dumps_removed": removed, "dumps_left": left}
         started = time.monotonic()
         try:

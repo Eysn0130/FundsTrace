@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Bundle,
     [Parameter(Mandatory = $true)][string]$Installer,
     [string]$Work = 'C:\ft-w2',
-    [ValidateSet('runner', 'acceptance')][string]$Mode = 'runner',
+    [ValidateSet('runner', 'acceptance')][string]$Mode = 'acceptance',
     # Installed first, so the candidate goes on as an upgrade (item 10, upgrade then real uninstall).
     [string]$PreviousInstaller = '',
     [switch]$SkipInstall,
@@ -16,6 +16,11 @@ param(
     [switch]$DefenderPass,
     [switch]$Clean
 )
+# Runner mode switches firewall, audit, WER, LocalDumps and Defender settings: only on a disposable
+# GitHub-hosted machine, never on an acceptance PC (the maintainer's rule: its security settings stay as they are).
+if ($Mode -eq 'runner' -and -not ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted')) {
+    throw 'Runner mode changes system settings and runs only on a GitHub-hosted runner; use -Mode acceptance.'
+}
 $ErrorActionPreference = 'Stop'
 $Log = New-Item -ItemType Directory -Path $Work -Force
 Start-Transcript -LiteralPath (Join-Path $Work 'bootstrap.transcript.txt') -Append | Out-Null

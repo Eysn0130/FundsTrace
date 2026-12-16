@@ -464,6 +464,8 @@ def test_relay_reports_probe_errors_and_rejects_an_unterminated_status_line():
         dns.lookup = (_host, cb) => cb({code: 'EAI_SYSTEM'});
         await import('./desktop/review-runtime/relay.mjs');
     """
+    if shutil.which("node") is None:
+        pytest.skip("needs a developer Node on PATH to run the relay with synthetic sockets")
     result = subprocess.run(["node", "--input-type=module", "-e", stub], cwd=ROOT, capture_output=True,
                             text=True, timeout=10, check=True)
     check = json.loads(next(line[6:] for line in result.stdout.splitlines() if line.startswith("CHECK ")))
@@ -729,13 +731,17 @@ def test_not_found_counts_as_refused_only_after_the_resolver_control(dns, resolv
     ({"DumpFolder": "SYN relative"}, None, "local_dumps_configured"),
     ({"DumpFolder": r"\\SYN-host\share"}, {"DumpCount": 0}, "off_for_review"),
     ({"DumpCount": 0}, None, "off_for_review"),
+    ({"DumpCount": 0}, {}, "local_folder"),                       # own subkey in force, no DumpCount there
+    ({}, {"DumpCount": 1}, "local_folder"),
     ({}, {"DumpFolder": r"\\SYN-host\share"}, "local_dumps_configured"),
-    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpFolder": r"C:\dumps"}, "local_folder"),
+    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpFolder": r"C:\dumps"}, "local_dumps_configured"),  # every folder named
     ("denied", None, "local_dumps_unknown"),
 ])
 def test_local_dumps_stop_the_review_only_when_a_dump_could_leave_the_computer(monkeypatch, machine, own, outcome):
     """W2 runner evidence: the key dumps every program, also with WER off by policy; DumpCount 0 for the
-    review's Node stops it. A dump in a fixed local folder stays with the case data; a share does not."""
+    review's Node stops it. Read the least favourable way: only the layer in force switches the Node off,
+    and every folder named, plus WER's default one, must be local."""
+    from contextlib import nullcontext
     base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
     keys = {base: machine, base + "\\" + isolation.NODE_NAME: own}
 
@@ -752,16 +758,31 @@ def test_local_dumps_stop_the_review_only_when_a_dump_could_leave_the_computer(m
             raise FileNotFoundError
         return keys[path][name], 1
 
-    from contextlib import nullcontext
     monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key,
                                                             QueryValueEx=value))
-    monkeypatch.setattr(isolation, "_on_fixed_local_drive", lambda folder: folder[:2].upper() in ("C:", "D:"))
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\SYN\AppData\Local")
+    monkeypatch.setattr(isolation, "_resolve_local_folder",
+                        lambda folder: folder if folder[:2].upper() in ("C:", "D:") else None)
     if outcome.startswith("local_dumps_"):
         with pytest.raises(isolation.Unavailable) as stopped:
             isolation._check_local_dumps()
         assert stopped.value.reason == outcome and not stopped.value.facts
     else:
         assert isolation._check_local_dumps() == outcome
+
+
+@pytest.mark.parametrize("folder, resolved, expected", [
+    (r"C:\dumps", r"C:\dumps", r"C:\dumps"),
+    (r"C:\link", r"\\?\D:\real", r"D:\real"),                # a junction to another local drive
+    (r"C:\link", r"\\?\UNC\SYN-host\share", None),            # a junction or link to a share
+    (r"C:\link", r"\\SYN-host\share", None),
+    (r"%SYN_UNSET%\dumps", None, None),                        # not a drive path at all
+    (r"E:\dumps", r"E:\dumps", None),                          # a removable or network drive
+])
+def test_dump_folders_are_resolved_through_links_before_the_drive_check(monkeypatch, folder, resolved, expected):
+    monkeypatch.setattr(isolation.os.path, "realpath", lambda path: resolved)
+    monkeypatch.setattr(isolation, "_on_fixed_local_drive", lambda path: path[:2].upper() in ("C:", "D:"))
+    assert isolation._resolve_local_folder(folder) == expected
 
 
 def test_review_dumps_are_cleared_from_the_default_folder_only(monkeypatch, tmp_path):
@@ -778,6 +799,10 @@ def test_review_dumps_are_cleared_from_the_default_folder_only(monkeypatch, tmp_
     assert not any(path.exists() for path in ours) and all(path.exists() for path in others)
     monkeypatch.setenv("LOCALAPPDATA", "relative")
     assert isolation.clear_review_dumps() == (0, 0)
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / f"{isolation.NODE_NAME}.7.dmp").write_bytes(b"SYN")
+    assert isolation.clear_review_dumps([str(custom), str(custom), str(tmp_path / "missing")]) == (1, 0)
 
 
 def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):

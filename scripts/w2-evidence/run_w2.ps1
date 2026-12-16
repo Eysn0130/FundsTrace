@@ -1,6 +1,6 @@
 ﻿# W2 formal evidence, the administrator side. Windows PowerShell 5.1 or later.
 #
-# Two modes (advisor ruling R5, 2026-12-16):
+# Two modes (advisor ruling R5, 2026-12-16); acceptance is the default and runner refuses off a GitHub runner:
 #   -Mode runner      a disposable GitHub-hosted Windows machine. Everything that changes system
 #                     settings happens here only: firewall on / off / managed policy, audit and
 #                     pktmon capture, WER switched on for the fail-fast cells, Defender real-time
@@ -22,7 +22,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Python,
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$Installer = '',
-    [ValidateSet('runner', 'acceptance')][string]$Mode = 'runner',
+    [ValidateSet('runner', 'acceptance')][string]$Mode = 'acceptance',
     [string]$Phases = 'facts,matrix,failure,images',
     [switch]$NoCapture,
     [switch]$KeepFirewallOn,
@@ -32,6 +32,11 @@ param(
     # Real-time protection on for one prepare-and-review pass (the image switches it off by local policy).
     [switch]$DefenderPass
 )
+# Runner mode switches firewall, audit, WER, LocalDumps and Defender settings: only on a disposable
+# GitHub-hosted machine, never on an acceptance PC (the maintainer's rule: its security settings stay as they are).
+if ($Mode -eq 'runner' -and -not ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted')) {
+    throw 'Runner mode changes system settings and runs only on a GitHub-hosted runner; use -Mode acceptance.'
+}
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version 2
 $Kit = Split-Path -Parent $MyInvocation.MyCommand.Path
