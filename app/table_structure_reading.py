@@ -215,6 +215,8 @@ OWN_ACCOUNT_BASIS = "own_account_above_header"
 PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
 # v6: an exact own-account or own-card heading of importer.OWN_IDENTITY_SYNONYMS.
 OWN_IDENTITY_BASIS = "own_identity_heading"
+# v6 (S8): a blank own cell carried between two rows of one own key by the balance chain.
+BALANCE_FILL_BASIS = "own_account_balance_fill"
 _ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号", "客户帐号", "银行账号", "银行卡号", "交易账号",
                    "交易卡号", "账户号码", "帐户号码", "账号/卡号", "卡号/账号", "账户号", "帐户号", "账号", "帐号",
                    "卡号", "账户", "帐户")

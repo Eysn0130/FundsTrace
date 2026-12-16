@@ -1407,7 +1407,8 @@ _OWN_IDENTITY_PATTERN = re.compile(
 
 
 def _own_identity_heading(base):
-    found = _OWN_IDENTITY_PATTERN.fullmatch(base)
+    # Tiered own columns (本端, 查询, 交易, bare) belong to the same-class reading (I1).
+    found = base not in _IDENTITY_TIERS and _OWN_IDENTITY_PATTERN.fullmatch(base)
     if not found:
         return None
     return "self_card" if found["id"] == "卡号" else "self_account"
@@ -2324,7 +2325,7 @@ def _bank_query_merchant(names, found):
     table: a statement found by a bound card (支付账号) names no counterparty
     instrument column and keeps the payment-institution guard.
     """
-    return (table_structure_reading.own_identity_headings()
+    return (table_structure_reading.own_identity_headings() and identity_complement.active()
             and not _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
             and bool(found.get("counter_account") or found.get("counter_card")
                      or any(counter_instrument_role(name) for name in names)))
@@ -2356,6 +2357,7 @@ def _reading_roles(headers, found, *, family=False):
         pass
     elif (not found.get("self_account") and not found.get("self_card")
             and (len(queried) == 1 or len(queried) == 2 and table_structure_reading.own_identity_headings()
+                 and identity_complement.active()
                  and {_QUERY_OWNER_HEADINGS[names[index]] for index in queried} == {"self_account", "self_card"})
             and (not _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _bank_query_merchant(names, found))):
         # v6: a query account beside a query card is one owner's two instruments.
@@ -5678,6 +5680,64 @@ def _identity_balance_alert(plan, identity_rows):
                 record["details"][identity_complement.BALANCE_FIELD] = question
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.BALANCE_FIELD] = counted.get(identity_complement.BALANCE_FIELD, 0) + 1
+
+
+def _own_cells_blank(details):
+    """Whether the row's own account, card and joined cells are all blank (identity_cells)."""
+    try:
+        own = json.loads(details[IDENTITY_CELLS_FIELD])["self"]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return all(own.get(kind) is None or own[kind]["value"] == "" for kind in ("account", "card", "joined"))
+
+
+def _balance_fills(plan):
+    """{(member, source row): own key} for rows with blank own cells the chain carries (S8).
+
+    A run of such rows lies between two accepted rows of one own key in one
+    currency, the balance chain closes through all of them, and the run moved
+    the balance (account_identity.bridges). Nothing else is filled.
+    """
+    from . import account_identity
+
+    by_record = {result["_source_row"]: result for result in plan["rows"]}
+    members = defaultdict(list)
+    for record in plan["records"]:
+        members[record["member_path"]].append(record)
+    fills = {}
+    for member, records_of in members.items():
+        keys, entries, rows = [], [], []
+        for record in sorted(records_of, key=lambda item: item["source_row"]):
+            details = record.get("details") or {}
+            result = by_record.get(record["record_no"]) if record["disposition"] == "accepted" else None
+            key, entry = object(), balance_chain.Entry(None, ())
+            if result is not None and result.get("self_account"):
+                sign = _ledger_sign(result)
+                key = (result["self_account"], result["currency"])
+                entry = balance_chain.Entry(result.get("balance"), (sign * result["amount"],) if sign else ())
+            elif (record["disposition"] == "unresolved" and record.get("reason_code") == "missing_identity"
+                  and _own_cells_blank(details) and (facts := details.get(balance_chain.PENDING_FIELD))):
+                try:
+                    value = json.loads(facts)
+                    balance = Decimal(value["balance"]) if value.get("balance") is not None else None
+                    amount = Decimal(value["amount"]) if value.get("amount") is not None else None
+                except (ValueError, TypeError, ArithmeticError, KeyError):
+                    balance = amount = None
+                if balance is not None and amount:
+                    key, entry = None, balance_chain.Entry(balance, (amount, -amount))
+                    rows.append((record["source_row"], value.get("currency")))
+                    keys.append(key)
+                    entries.append(entry)
+                    continue
+            rows.append((record["source_row"], None))
+            keys.append(key)
+            entries.append(entry)
+        for bridge in account_identity.bridges(keys, entries):
+            account, currency = bridge.outer
+            if bridge.inner is None and all(rows[i][1] in (None, currency) for i in range(bridge.start, bridge.end + 1)):
+                for i in range(bridge.start, bridge.end + 1):
+                    fills[(member, rows[i][0])] = account
+    return fills
 
 
 def _ledger_sign(result):
@@ -10150,6 +10210,7 @@ def _with_identity_cells(row, candidates, outcome):
                              "card" if entry["card"] and entry["card"]["value"] == key else
                              "joined" if entry["joined"] and entry["joined"]["value"] == key else
                              ("file_name" if stated.get("basis") == table_structure_reading.NAMED_ACCOUNT_BASIS
+                              else "balance_fill" if stated.get("basis") == table_structure_reading.BALANCE_FILL_BASIS
                               else "above_header") if stated is not None and stated.get("source_component") == key else
                              None)
         sides[side] = entry
@@ -10198,7 +10259,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
           withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None,
           amount_sign=False, amount_sign_overrides=None, strict_pairing=frozenset(), chain_amounts=None,
-          chain_readings=None, chain_carry=None):
+          chain_readings=None, chain_carry=None, own_fills=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -11116,6 +11177,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if identity_fallback is not None:
                     row_money_candidates = {**row_money_candidates, "self_account": [
                         *row_money_candidates.get("self_account", ()), identity_fallback]}
+                if own_fills and (filled := own_fills.get((sheet["path"], index))):
+                    # S8: carried by the balance chain between two rows of one own key.
+                    row_money_candidates = {**row_money_candidates, "self_account": [
+                        *row_money_candidates.get("self_account", ()),
+                        {"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                         "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
+                         "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 sign_options = ({"off": sign_off, "card": sign_card,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
@@ -11677,6 +11745,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan[table_amount_sign.AFFECTED] = bool(overrides) or bool(sign_used) or any(
             fact["sign"] == "-" or fact["basis"] in {table_amount_sign.SIGN_BASIS, table_amount_sign.RUNNING_BASIS}
             for fact in sign_facts)
+    if own_fills is None and table_structure_reading.own_identity_headings() and (fills := _balance_fills(plan)):
+        # S8: read the source again with each carried row's own key.
+        plan["rows"].clear()
+        plan["records"].clear()
+        note_rows.clear()
+        for sheet in sheets:
+            sheet["rows"] = []
+        decoded = (None if arguments["decoded_csv"] is None
+                   else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "own_fills": fills})
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
     proven = {key: order for key, proof in day_month_proofs.items() if (order := _day_month_order(proof)) != "undecided"}
     if day_month_orders is None and proven:
