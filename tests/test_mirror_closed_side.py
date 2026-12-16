@@ -13,7 +13,7 @@ AMOUNT = Decimal("300.00")
 START = world.BASE
 
 
-def _cell(number, transfers, *, hide=(), extra=(), ends=True):
+def _cell(number, transfers, *, hide=(), extra=(), ends=True, days=7):
     """A world of 甲 -> 乙 transfers [(paid seconds, received seconds)] with bookends on both ledgers.
 
     `hide` names rows not rendered: ("payer", index) or ("payee", index) of a transfer, or "A-HEAD" / "B-TAIL"
@@ -26,8 +26,8 @@ def _cell(number, transfers, *, hide=(), extra=(), ends=True):
         cell.rows.append(world.Row(b, a, "贷", AMOUNT, "CNY", START + timedelta(seconds=received), f"SYN-{number:05d}-R{index}",
                                    "转账", index, "payee", hidden=("payee", index) in hide))
     for own, tag in ((a, "A"), (b, "B")):
-        for name, when, sign in (("FIRST", -8 * 86400, "借"), ("HEAD", -7 * 86400, "借"), ("TAIL", 7 * 86400, "贷"),
-                                 ("LAST", 8 * 86400, "贷")):
+        for name, when, sign in (("FIRST", -(days + 1) * 86400, "借"), ("HEAD", -days * 86400, "借"),
+                                 ("TAIL", days * 86400, "贷"), ("LAST", (days + 1) * 86400, "贷")):
             if ends or name in ("FIRST", "HEAD"):
                 cell.rows.append(world.Row(own, z, sign, Decimal("1.00"), "CNY", START + timedelta(seconds=when),
                                            f"SYN-{number:05d}-{tag}-{name}", hidden=f"{tag}-{name}" in hide))
@@ -66,6 +66,11 @@ CELLS = {
     "fewer_payments": _cell(12, [(0, 3), (60, 63)], hide={("payer", 1)}),
     # Each receipt's summary names the other payment's serial: a text may mislead, it never chooses.
     "names_other": _cell(14, [(0, 3), (60, 64)], extra=[("A", "Z", "借", "5.00", 20, True)]),
+    # The same serial, amount and ends on both records, booked thirty days apart: too far to be one transfer.
+    "same_serial_far": _cell(15, [(0, 30 * 86400)], days=40, extra=[("A", "Z", "借", "5.00", 20, True)]),
+    # A pair three seconds apart, and the payer's serial written again on a receipt thirty days later.
+    "serial_again": _cell(16, [(0, 3)], days=40,
+                          extra=[("A", "Z", "借", "5.00", 20, True), ("B", "A", "贷", "300.00", 30 * 86400, False)]),
     # Both bookings 121 seconds apart, twice: beyond the rules' tolerance, inside the horizon.
     "late_twice": _cell(13, [(0, 121), (8, 129)], extra=[("A", "Z", "借", "5.00", 20, True)]),
 }
@@ -75,6 +80,13 @@ _payees = {row.transfer: row for row in CELLS["names_other"].rows if row.side ==
 _payers = {row.transfer: row for row in CELLS["names_other"].rows if row.side == "payer"}
 for _index, _row in _payees.items():
     _row.summary = f"本次付款行交易流水号 {_payers[1 - _index].serial}"
+
+
+for _name in ("same_serial_far", "serial_again"):
+    # One serial on every record of the relation in these two worlds.
+    for _row in CELLS[_name].rows:
+        if AMOUNT == _row.amount and {_row.account[-1], (_row.peer or " ")[-1]} == {"A", "B"}:
+            _row.serial = f"SYN-{CELLS[_name].number:05d}-SAME"
 
 
 def _render(cells):
@@ -103,12 +115,15 @@ def proved(client, database, make_case):
     for name, blob in files.items():
         _import(client, cid, name, blob)
 
-    def run(name, **options):
+    def run(name, near=False, **options):
         cell = CELLS[name]
         a, b = cell.account("A"), cell.account("B")
         rows = database.q("""select id, self_account, cast(trade_time as varchar) stamp from effective_flows
             where case_id=? and payer_account=? and payee_account=? and amount=? order by trade_time, id""",
                           [cid, a, b, str(AMOUNT)])
+        if near:
+            # Only the records the rules' own window would group: those of the first day.
+            rows = [row for row in rows if row["stamp"] < str(START + timedelta(days=1))]
         sides = {row["id"]: "payer" if row["self_account"] == a else "payee" for row in rows}
         group = mirror_pairs._GroupPairs(cid, sides)
         outcome = mirror_closed_side.prove(cid, group, **options)
@@ -139,6 +154,9 @@ def test_separated_transfers_are_proved_pair_by_pair(proved, name, pairs):
     # One payment shown, two receipts on the closed ledger: either could be its own.
     ("fewer_payments", "assignment_open"),
     ("names_other", "number_conflict"),         # the clocks leave one assignment and the text contradicts it
+    # Thirty days apart: the same serial proves nothing. The payment has no possible booking on the
+    # payee's ledger within the tolerance, so that ledger does not count as closed around it.
+    ("same_serial_far", "no_closed_side_alone"),
     ("blank_rival", "no_closed_side_alone"),   # a record that could be the counterpart
     ("both_open", "no_closed_side_alone"),
     ("export_ends", "no_closed_side_alone"),   # an export that stops inside the horizon is not closed
@@ -161,3 +179,15 @@ def test_a_wider_skew_only_refuses_more(proved):
     # With two minutes of skew the second payment could be the first receipt's.
     outcome, _ = proved("two", skew=timedelta(seconds=120))
     assert not outcome.proved and outcome.reason == "assignment_open"
+
+
+def test_a_serial_written_again_far_away_neither_joins_nor_blocks_the_pair(proved, database):
+    from app import mirror_closed_side, mirror_pairs
+    cell = CELLS["serial_again"]
+    # The receipt thirty days later is no candidate (it is booked beyond the horizon), and it does not
+    # stand in the way of the pair inside the horizon although it writes the same serial.
+    outcome, pairs = proved("serial_again", near=True)
+    assert outcome.proved and pairs == [(0, 0)] and outcome.numbers["payee_rivals"] == 0
+    # Asked with that far receipt in the group, the clocks leave the near one as the only assignment.
+    outcome, pairs = proved("serial_again")
+    assert outcome.proved and pairs == [(0, 0)] and outcome.numbers["proved_count"] == 2

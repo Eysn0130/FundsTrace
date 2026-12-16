@@ -14,13 +14,21 @@ This proof needs one closed ledger and reads the clocks as they run:
 - W3': the two bookings of one transfer are at most HORIZON apart.
 - E1: both sides book the same amount and currency. E2: each side books a
   transfer once. E3: each side names the other's account, as written.
-- C: a receipt is not booked before its payment, give or take SKEW.
+- C: the payee books a transfer no earlier than the payer books it, less SKEW (30 seconds). It applies
+  only to records of one time basis that both write the second.
 
 Then every record of the other side Y has its counterpart among X's records
 of the group. Those of X are all there are: within SCAN no other record of
 X could be the counterpart of one of them. Where only one assignment gives
 every Y record a distinct X record that is not booked before the payment
 side allows, that assignment is the truth, pair by pair.
+
+Only the clocks decide which assignments are possible. A number or a text may
+veto a result; it never removes a competing assignment, because a summary can
+name another payment's serial without being its receipt, and one serial can
+be used again months later. So a record far from the group is left out for
+how far away it is booked, never for the number it carries, and a number seen
+elsewhere never excludes a candidate inside the horizon.
 
 The proof reads registered observations only. A caller that adopts a model's
 conclusion also rereads the original cells of the pair it publishes.
@@ -176,9 +184,10 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
     def allowed(payer, payee):
         # C: the receipt's latest possible instant is not before the payment's earliest, less the skew.
         # No upper bound beyond the horizon: W3' allows a later booking than the rules' tolerance.
-        # Only the clocks decide what is possible. A number or a text never removes a competing
-        # assignment: a summary can name another payment's serial without being its receipt.
-        return reach[payee["id"]][1] >= mirror_pairs._clamped(reach[payer["id"]][0], -skew)
+        # Only the clocks decide what is possible: not before the payment less the skew (C), and no
+        # later than the horizon after it (W3'). The same serial on both records changes nothing here.
+        return (reach[payee["id"]][1] >= mirror_pairs._clamped(reach[payer["id"]][0], -skew)
+                and reach[payee["id"]][0] <= mirror_pairs._clamped(reach[payer["id"]][1], horizon))
 
     small_is_payer = other_rows is payers
     matched, why = _unique(other_rows, own_rows, (lambda a, b: allowed(a, b)) if small_is_payer else (lambda a, b: allowed(b, a)))
