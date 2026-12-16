@@ -119,7 +119,7 @@ test('sandbox preload exposes only the narrow preferences API', () => {
     window: { addEventListener() {} },
     require(name) {
       assert.equal(name, 'electron');
-      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages', 'FundsAgentStartup', 'FundsRuntimeState'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
+      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings', 'FundsDesktopPages', 'FundsDesktopCaseImport', 'FundsAgentStartup', 'FundsRuntimeState'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });
@@ -145,6 +145,18 @@ test('runtime-state preload offers a query and a subscription with state, progre
   listeners.get('funds-trace:runtime-state')({}, null);
   stop(); listeners.get('funds-trace:runtime-state')({}, { state: 'ready', done: 9, total: 9 });
   assert.deepEqual(seen, [{ state: 'preparing', done: 3, total: 9 }]);
+});
+
+test('case-import preload reports only whether a restore runs', () => {
+  const exposed = new Map(), sent = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../preload.cjs'), 'utf8'), {
+    window: { addEventListener() {} }, require: () => ({ contextBridge: { exposeInMainWorld: (name, value) => exposed.set(name, value) },
+      ipcRenderer: { on() {}, sendSync: () => true, send: (...args) => sent.push(args) } }),
+  });
+  const api = exposed.get('FundsDesktopCaseImport');
+  assert.deepEqual(Object.keys(api), ['running']); assert.equal(Object.isFrozen(api), true);
+  api.running(true); api.running('yes'); api.running(false);
+  assert.deepEqual(sent, [['funds-trace:case-import', true], ['funds-trace:case-import', false], ['funds-trace:case-import', false]]);
 });
 
 test('source-copy preload forwards only IDs, action and opaque tickets, never renderer paths', async () => {

@@ -289,3 +289,25 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,['close','gateway','settings','backend','install']);
 });
+
+test('a running case package restore asks before its window or the app closes, and only then', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const guard=source.slice(source.indexOf('const restoring = win =>'),source.indexOf('async function confirmAllFileWindows()'));
+  const before=source.slice(source.indexOf("  app.on('before-quit'"),source.indexOf("  app.on('window-all-closed'"));
+  const {EventEmitter} = require('node:events');
+  const scripts=[],answers=[];
+  const contents={id:7,isDestroyed:()=>false,executeJavaScript:async command=>{scripts.push(command);return answers.shift();}};
+  const win={isDestroyed:()=>false},app=new EventEmitter(),checked=[];
+  const ctx=vm.createContext({windows:new Set([win]),shells:new Map([[win,{contents}]]),importing:new Set(),app,console,
+    shutdownComplete:false,quitting:false,checkingQuit:false,quitApproved:false,previewFrame:()=>undefined,
+    confirmAllFileWindows:async()=>{checked.push('ask');return false;}});
+  vm.runInContext(guard+before,ctx);
+  assert.equal(await ctx.confirmImport(win),true); assert.deepEqual(scripts,[],'no restore: no question');
+  ctx.importing.add(7);
+  answers.push(false); assert.equal(await ctx.confirmImport(win),false);
+  answers.push(true); assert.equal(await ctx.confirmImport(win),true);
+  assert.ok(scripts.every(command=>command.includes('FundsConfirmCaseImportClose')));
+  app.emit('before-quit',{preventDefault(){}}); await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(checked,['ask'],'a restore holds the quit for the question');
+  assert.equal(ctx.quitting,false);
+});

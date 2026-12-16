@@ -6,6 +6,9 @@
     const dialog = $('caseActions');
     let view = 'home', phase = 'idle', context = null, summary = {}, pending = null;
     let result = null, trigger = null, file = null, feedback = '', error = '', refreshError = '', reconcileScope = 'case', savedNote = '';
+    // A finished background import the user has not seen yet (its rail mark stays until the dialog shows it).
+    let unseen = null;
+    const indicator = $('railCaseImport');
     const titles = { new: '新建案件', import: '导入案件包', export: '导出案件包', delete: '删除当前案件' };
     const labels = { new: '创建案件', import: '导入案件包', export: '导出案件包', delete: '确认删除' };
     const count = value => new Intl.NumberFormat('zh-CN').format(value || 0);
@@ -19,11 +22,40 @@
       const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, pad = n => String(n).padStart(2, '0');
       return h ? `${h} 小时 ${pad(m)} 分` : m ? `${m} 分 ${pad(s % 60)} 秒` : `${s} 秒`;
     };
+    const STAGES = { uploading: '正在上传', queued: '正在排队', validating: '第 1/3 步 · 校验案件包',
+      writing: '第 2/3 步 · 写入案件数据', rebuilding: '第 3/3 步 · 重建资金关系' };
+    const running = () => pending?.view === 'import' && pending.startedAt != null;
+    const progressText = () => [STAGES[pending.stage], `已用 ${elapsed(now() - pending.startedAt)}`].filter(Boolean).join(' · ');
     function tick() {
-      elapsedTimer = null;
-      if (!pending?.startedAt) return;
-      $('caseBusy').querySelector('span').textContent = `已用 ${elapsed(now() - pending.startedAt)}`;
+      clearTimeout(elapsedTimer); elapsedTimer = null;
+      if (!running()) return;
+      $('caseBusy').querySelector('span').textContent = progressText();
+      mark();
       elapsedTimer = setTimeout(tick, 1000);
+    }
+    // The server's stage and elapsed time replace the local estimate at each report.
+    const progressFor = job => report => {
+      if (pending !== job || !report) return;
+      if (report.job_id) job.jobId = report.job_id;
+      if (STAGES[report.stage]) job.stage = report.stage;
+      if (Number.isFinite(report.elapsed_seconds)) job.startedAt = now() - report.elapsed_seconds * 1000;
+      tick();
+    };
+    // The rail mark: an import in progress, or a finished one not yet seen. It reopens this dialog.
+    let reported = false;
+    function mark() {
+      if (running() !== reported) { reported = running(); options.importRunning?.(reported); }
+      if (!indicator) return;
+      const outcome = !running() && unseen ? (phase === 'done' ? 'done' : 'failed') : null;
+      indicator.hidden = !running() && !outcome;
+      indicator.dataset.state = outcome || 'running';
+      const label = outcome === 'done' ? '案件包已导入，查看结果' : outcome ? '案件包导入未完成，查看原因'
+        : running() ? `正在导入案件包 · ${progressText()}` : '';
+      indicator.title = label; indicator.setAttribute('aria-label', label);
+    }
+    function seen() {
+      if (!unseen || !dialog.open) return;
+      const id = unseen; unseen = null; options.dismissImport?.(id); mark();
     }
     function refresh() {
       if (view === 'home' && !pending) capture();
@@ -60,10 +92,11 @@
       $('caseError').textContent = error;
       $('caseError').hidden = !error;
       $('caseBusy').hidden = !pending;
-      if (!pending?.startedAt) {
+      if (!running()) {
         if (elapsedTimer) { clearTimeout(elapsedTimer); elapsedTimer = null; }
         $('caseBusy').querySelector('span').textContent = '正在处理…';
       }
+      mark();
       for (const id of ['btnNewCase', 'btnImportCase', 'btnExportCase', 'btnDelCase', 'caseChooseFile',
         'caseName', 'caseSaveCanvas', 'caseCanvasName', 'caseOpenResult', 'caseBack']) $(id).disabled = !!pending;
       $('btnDelCase').disabled = !!pending || !!summary.defaultCase;
@@ -95,12 +128,13 @@
       if (!context || view === 'home') capture();
       refresh();
       if (!dialog.open) dialog.showModal();
+      seen();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }
     function revoke() {
       // A closed dialog does not cancel a request which may already be committed.
       close();
-      if (!pending && phase !== 'done' && phase !== 'unknown') {
+      if (!pending && !unseen && phase !== 'done' && phase !== 'unknown') {
         view = 'home'; context = null; phase = 'idle'; file = null; error = ''; feedback = '';
       }
     }
@@ -129,8 +163,11 @@
       const job = { view, context: { ...context }, file, name, mutationSent: false, committed: false, saving: false };
       pending = job; phase = 'pending'; error = ''; refreshError = '';
       feedback = ({ new: '正在创建案件…', import: '正在导入案件包。大案件可能需要数十分钟，请勿关闭软件。', export: '正在生成案件包…', delete: '正在删除案件…' })[view];
-      if (view === 'import') { job.startedAt = now(); tick(); }
-      refresh();
+      if (view === 'import') { job.startedAt = now(); job.stage = 'uploading'; }
+      await run(job, { save, canvasName });
+    }
+    async function run(job, { save = false, canvasName = '' } = {}) {
+      tick(); refresh();
       try {
         if (job.view === 'delete') {
           if (!await options.canLeave(job.context) || !active(job.context)) {
@@ -146,7 +183,8 @@
         } else if (job.view === 'new' || job.view === 'import') {
           job.mutationSent = true;
           refresh();
-          const value = job.view === 'new' ? await options.createCase(job.name) : await options.importCase(job.file);
+          const value = job.view === 'new' ? await options.createCase(job.name)
+            : job.jobId ? await options.watchImport(job.jobId, progressFor(job)) : await options.importCase(job.file, progressFor(job));
           job.committed = true;
           result = { id: value.id ?? value.case_id, name: value.name, ...(value.flows != null ? { flows: value.flows } : {}) };
           phase = 'done'; feedback = '打开案件后开始工作。当前编辑内容继续保留。';
@@ -180,7 +218,33 @@
         error = unknown ? (job.saving ? '画布保存结果尚未确认，未继续导出。请先核对画布列表。' : '操作结果尚未确认。请先核对案件列表，避免重复提交。')
           : String(failure?.message || '操作失败，请重试').slice(0, 300);
       } finally {
-        pending = null; refresh();
+        pending = null;
+        // A definite outcome of a background import is shown once: now if the dialog is open, else from the rail.
+        if (job.view === 'import' && job.jobId && (phase === 'done' || phase === 'error')) {
+          unseen = job.jobId; seen();
+        }
+        refresh();
+      }
+    }
+    // After a reload: attach to the import still running, or show the last one's outcome once.
+    function resumeImport(jobs) {
+      if (pending || unseen || !jobs) return;
+      const current = jobs.active, last = jobs.last;
+      if (current?.job_id) {
+        capture(); view = 'import'; phase = 'pending'; result = null; error = ''; refreshError = ''; file = null;
+        feedback = '正在导入案件包。大案件可能需要数十分钟，请勿关闭软件。';
+        const job = { view: 'import', context: { ...context }, file: null, mutationSent: true, committed: false, saving: false,
+          jobId: current.job_id, stage: current.stage, startedAt: now() - (current.elapsed_seconds || 0) * 1000 };
+        pending = job;
+        return run(job);
+      }
+      if (last?.job_id && (last.stage === 'done' || last.stage === 'failed')) {
+        capture(); view = 'import'; file = null; refreshError = ''; unseen = last.job_id;
+        if (last.stage === 'done') {
+          result = { id: last.case_id, name: last.name, ...(last.flows != null ? { flows: last.flows } : {}) };
+          phase = 'done'; error = ''; feedback = '打开案件后开始工作。当前编辑内容继续保留。';
+        } else { result = null; phase = 'error'; feedback = ''; error = String(last.error || '案件包导入未完成').slice(0, 300); }
+        refresh();
       }
     }
     for (const [id, action] of [['btnNewCase', 'new'], ['btnImportCase', 'import'], ['btnExportCase', 'export'], ['btnDelCase', 'delete']]) {
@@ -210,7 +274,9 @@
     });
     dialog.addEventListener('close', () => { if (trigger?.isConnected && !doc.querySelector('dialog[open]')) trigger.focus(); });
     dialog.addEventListener('cancel', event => { if (deletionLocked()) event.preventDefault(); });
-    return { open, refresh, revoke, submit, status: () => ({ view, phase, pending: !!pending, sent: !!pending?.mutationSent, refreshError,
+    indicator?.addEventListener('click', () => open(indicator));
+    return { open, refresh, revoke, submit, resumeImport, importing: () => running(),
+      status: () => ({ view, phase, pending: !!pending, sent: !!pending?.mutationSent, refreshError,
       context: context ? { ...context } : null, result: result ? { ...result } : null, dialogOpen: dialog.open }) };
   }
   root.FundsCaseWorkspace = { create };

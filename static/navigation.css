@@ -168,3 +168,14 @@ html[data-ft-theme="light"] #graphPage .sidebar-content {border-right-color:var(
 }
 html[data-ft-translucency="true"] .fta-settings::backdrop{backdrop-filter:blur(3px)}
 @media(prefers-reduced-transparency:reduce){html[data-ft-translucency="true"] .fta-settings::backdrop{backdrop-filter:none}}
+
+/* A package restore that runs on after its dialog closes, or its outcome not yet seen. */
+#appRail > .rail-case-import .ui-icon {width:20px;height:20px}
+#appRail > .rail-case-import .ui-icon:not([data-for="running"]) {display:none}
+#appRail > .rail-case-import[data-state="done"] .ui-icon[data-for="running"],
+#appRail > .rail-case-import[data-state="failed"] .ui-icon[data-for="running"] {display:none}
+#appRail > .rail-case-import[data-state="done"] .ui-icon[data-for="done"] {display:block;filter:var(--icon-accent-filter)}
+#appRail > .rail-case-import[data-state="failed"] .ui-icon[data-for="failed"] {display:block;filter:var(--icon-danger-filter)}
+@media (prefers-reduced-motion: no-preference) {
+  #appRail > .rail-case-import[data-state="running"] .ui-icon[data-for="running"] {animation:export-spin 1.1s linear infinite}
+}

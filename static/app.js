@@ -8914,6 +8914,37 @@ async function caseRequest(path, options = {}, binary = false) {
   return binary ? response.blob() : response.json();
 }
 
+// A package restores in the background; the dialog follows its stage until it is done or failed.
+async function importCasePackage(file, onProgress) {
+  onProgress?.({ stage: 'uploading', elapsed_seconds: 0 });
+  const data = new FormData(); data.append('file', file);
+  const job = await caseRequest('/api/cases/import-jobs', { method: 'POST', body: data });
+  return watchCaseImport(job.job_id, onProgress, job);
+}
+async function watchCaseImport(jobId, onProgress, report = null) {
+  const path = `/api/cases/import-jobs/${encodeURIComponent(jobId)}`;
+  for (let misses = 0; ; ) {
+    if (report) {
+      onProgress?.(report);
+      if (report.stage === 'done') return { case_id: report.case_id, name: report.name, flows: report.flows };
+      // The service rolled a failed restore back whole: nothing was written.
+      if (report.stage === 'failed') throw Object.assign(new Error(String(report.error || '案件包导入未完成，未写入案件').slice(0, 300)), { status: 422 });
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    try { report = await caseRequest(path); misses = 0; }
+    catch (failure) {
+      // A data service restart ends the job; its outcome is the service's last report.
+      if (failure.status === 404) {
+        const jobs = await caseRequest('/api/cases/import-jobs');
+        if (jobs.last?.job_id === jobId) { report = jobs.last; continue; }
+      }
+      // Without a report the outcome is unknown; the dialog asks to check the case list.
+      if (failure.status === 404 || ++misses >= 30) throw Object.assign(new Error('导入结果暂时无法读取'), { status: undefined });
+      report = null;
+    }
+  }
+}
+
 let managedCaseListRequest = 0;
 async function refreshManagedCases() {
   const request = ++managedCaseListRequest;
@@ -8982,8 +9013,9 @@ function installCaseWorkspace() {
     listCases: refreshManagedCases,
     listCanvases: context => caseRequest(`/api/canvases?case_id=${context.caseId}`),
     createCase: name => caseRequest('/api/cases', { method: 'POST', ...jsonOpts({ name }) }),
-    importCase: file => { const data = new FormData(); data.append('file', file);
-      return caseRequest('/api/cases/import', { method: 'POST', body: data }); },
+    importCase: importCasePackage, watchImport: watchCaseImport,
+    importRunning: running => window.FundsDesktopCaseImport?.running(running),
+    dismissImport: id => caseRequest(`/api/cases/import-jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {}),
     deleteCase: async id => {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite({caseId:id})) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再删除案件');
@@ -9313,6 +9345,12 @@ function bindWorkspaceActions() {
 
 function bindUI() {
   caseWorkspace = installCaseWorkspace();
+  caseRequest('/api/cases/import-jobs').then(jobs => caseWorkspace.resumeImport(jobs)).catch(() => {});
+  // Asked by the desktop host before a window or the app closes.
+  window.FundsCaseImportRunning = () => caseWorkspace.importing();
+  window.FundsConfirmCaseImportClose = async () => !caseWorkspace.importing() || await confirmFeedback({
+    title: '案件包仍在导入', message: '现在关闭会放弃本次导入，不会写入任何案件数据。下次需要重新导入。',
+    accept: '仍然关闭', danger: true, scope: caseContext() });
   bindWorkspaceActions();
   bindFlowTableView();
   bindFlowTableScroll();

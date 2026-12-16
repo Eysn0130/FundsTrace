@@ -96,6 +96,8 @@ contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
   perform: ({ ticket, action }) => ipcRenderer.invoke(sourceChannel, 'perform', { ticket, action }),
   release: ticket => ipcRenderer.invoke(sourceChannel, 'release', { ticket }),
 }));
+// Whether a case package restore runs in this page: Main asks before closing the window or quitting.
+contextBridge.exposeInMainWorld('FundsDesktopCaseImport', Object.freeze({ running: value => ipcRenderer.send('funds-trace:case-import', value === true) }));
 // App pages and exports that open their own window.
 contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({ open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)) }));
 // The Agent panel's runtime: off, idle, preparing (done/total), ready or failed (a reason code). No paths.

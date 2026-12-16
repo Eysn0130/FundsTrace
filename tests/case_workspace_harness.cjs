@@ -164,8 +164,9 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   const dialog = page.match(/<dialog\b[^>]*id="caseActions"[\s\S]*?<\/dialog>/);
   assert.ok(dialog, 'the real page must expose a valid caseActions dialog');
   document.body.innerHTML = withDialogs ? page.match(/<body\b[^>]*>([\s\S]*)<\/body>/)[1]
-    : page.match(/<button\b[^>]*id="btnCaseActions"[\s\S]*?<\/button>/)[0] + dialog[0] + page.match(/<input\b[^>]*id="casePkgFile"[^>]*>/)[0];
-  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify'].map(name => [name, []]));
+    : page.match(/<button\b[^>]*id="btnCaseActions"[\s\S]*?<\/button>/)[0] + page.match(/<button\b[^>]*id="railCaseImport"[\s\S]*?<\/button>/)[0]
+      + dialog[0] + page.match(/<input\b[^>]*id="casePkgFile"[^>]*>/)[0];
+  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'watch', 'dismiss', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify'].map(name => [name, []]));
   const states = [];
   const current = { caseId: 2, canvasId: 7, generation: 1, canvasGeneration: 1 };
   const summary = { name: '合成案件 <乙>', canvasName: '合成画布 & 七', flows: 123, accounts: 45, defaultCase: false };
@@ -174,6 +175,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   const handlers = {
     summary: () => ({ ...summary }), list: async () => cases.map(item => ({ ...item })), canvasList: async () => [{ id: 7, name: '合成画布七' }],
     create: async name => ({ id: 3, name }), import: async () => ({ case_id: 4, name: '合成导入案件', flows: 17 }),
+    watch: async () => ({ case_id: 4, name: '合成导入案件', flows: 17 }), dismiss: () => {},
     delete: async () => ({ deleted_flows: 123 }), export: async () => ({ blob: new Blob(['synthetic package']), filename: '合成案件.fundcase' }),
     save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
     leave: async () => true, download: async () => {}, notify: () => {},
@@ -182,7 +184,8 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   const context = vm.createContext({ document, window, console, Blob,
     getComputedStyle: node => ({ display: node.hidden ? 'none' : node.style.display || 'block' }),
     MutationObserver: class { observe(target) { assert.ok(target); } disconnect() {} },
-    setTimeout: (callback, delay = 0) => { timers.push({ callback, delay }); return timers.length; }, clearTimeout() {},
+    setTimeout: (callback, delay = 0) => { timers.push({ callback, delay, cleared: false }); return timers.length; },
+    clearTimeout: id => { if (timers[id - 1]) timers[id - 1].cleared = true; },
     requestAnimationFrame: callback => { callback(); return 0; }, cancelAnimationFrame() {},
   });
   vm.runInContext(source, context, { filename: 'case-workspace.js' });
@@ -193,7 +196,8 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     autoOpenCreated, ...(now ? { now } : {}), onState: () => states.push(clone(controller.status())),
     readSummary: () => invoke('summary', [], clone(current)), listCases: () => invoke('list', []),
     listCanvases: binding => invoke('canvasList', [binding], clone(binding)),
-    createCase: name => invoke('create', [name]), importCase: selected => invoke('import', [selected]),
+    createCase: name => invoke('create', [name]), importCase: (selected, progress) => invoke('import', [selected, progress], [selected]),
+    watchImport: (id, progress) => invoke('watch', [id, progress], [id]), dismissImport: id => invoke('dismiss', [id]),
     deleteCase: id => invoke('delete', [id]), exportCase: id => invoke('export', [id]),
     saveCanvas: (binding, name) => invoke('save', [binding, name], [clone(binding), name]),
     openCase: (id, binding, flags) => invoke('open', [id, binding, flags], [id, clone(binding), ...(flags ? [clone(flags)] : [])]),
@@ -218,6 +222,8 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   };
 }
 
+const live = h => h.timers.filter(timer => !timer.cleared && !timer.ran);
+const fire = timer => { timer.ran = true; timer.callback(); };
 const writes = h => h.calls.create.length + h.calls.import.length + h.calls.delete.length;
 async function readyCreate(h, name = '合成新案') { await h.open(); await h.view('new'); await h.edit('caseName', name); }
 
@@ -264,25 +270,58 @@ test('fundcase and zip imports create a distinct result without switching or dis
   }
 });
 
-test('a pending package import shows the time spent and stops counting when it settles', async () => {
-  let clock = 1000; const pending = deferred();
+test('a background package import shows its stage and time, keeps running when closed and is shown once from the rail', async () => {
+  let clock = 1000, report; const pending = deferred();
   const h = harness({ now: () => clock }); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
-  h.io('import', () => pending.promise);
+  h.io('import', (_file, progress) => { report = progress; return pending.promise; });
   const submitting = h.submit(); await flush();
-  const busy = () => h.element('caseBusy').querySelector('span').textContent;
-  assert.equal(h.element('caseBusy').hidden, false); assert.equal(busy(), '已用 0 秒');
+  const busy = () => h.element('caseBusy').querySelector('span').textContent, rail = h.element('railCaseImport');
+  assert.equal(h.element('caseBusy').hidden, false); assert.equal(busy(), '正在上传 · 已用 0 秒');
   assert.match(h.element('caseFeedback').textContent, /数十分钟.*请勿关闭/);
-  clock += 65_000; h.timers.at(-1).callback(); assert.equal(busy(), '已用 1 分 05 秒');
-  clock += 3_600_000; h.timers.at(-1).callback(); assert.equal(busy(), '已用 1 小时 01 分');
-  const scheduled = h.timers.length;
+  assert.equal(rail.hidden, false); assert.equal(rail.dataset.state, 'running');
+  report({ job_id: 'job-1', stage: 'writing', elapsed_seconds: 65 });
+  assert.equal(busy(), '第 2/3 步 · 写入案件数据 · 已用 1 分 05 秒');
+  clock += 3_600_000; fire(live(h).at(-1)); assert.equal(busy(), '第 2/3 步 · 写入案件数据 · 已用 1 小时 01 分');
+  assert.equal(live(h).length, 1, 'one tick chain');
+  await h.close(); assert.equal(rail.hidden, false); assert.match(rail.getAttribute('aria-label'), /正在导入案件包/);
   pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await submitting;
-  assert.equal(h.element('caseBusy').hidden, true); assert.equal(busy(), '正在处理…');
-  h.timers.at(-1).callback(); assert.equal(h.timers.length, scheduled, 'a settled import schedules no further tick');
+  assert.equal(live(h).length, 0, 'a settled import schedules no further tick');
+  assert.equal(busy(), '正在处理…'); assert.equal(rail.hidden, false); assert.equal(rail.dataset.state, 'done');
+  assert.equal(h.calls.dismiss.length, 0, 'an outcome nobody has seen stays on the service');
+  await rail.click(); await flush();
+  assert.equal(h.controller.status().dialogOpen, true); assert.deepEqual(h.calls.dismiss, [['job-1']]);
+  assert.equal(rail.hidden, true); assert.match(h.element('caseResultText').textContent, /合成导入案件.*17 笔/);
+});
+
+test('a failed background import is a definite error, shown at once when the dialog is open', async () => {
+  const h = harness(); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
+  h.io('import', async (_file, progress) => { progress({ job_id: 'job-2', stage: 'validating', elapsed_seconds: 1 });
+    throw Object.assign(new Error('案件包无效：合成原因'), { status: 422 }); });
+  await h.submit();
+  assert.equal(h.controller.status().phase, 'error'); assert.match(h.element('caseError').textContent, /合成原因/);
+  assert.deepEqual(h.calls.dismiss, [['job-2']]); assert.equal(h.element('railCaseImport').hidden, true); assert.equal(live(h).length, 0);
+});
+
+test('after a reload an import still running is followed, and a finished one is shown once', async () => {
+  const pending = deferred(); const h = harness();
+  h.io('watch', () => pending.promise);
+  const following = h.controller.resumeImport({ active: { job_id: 'job-3', stage: 'rebuilding', elapsed_seconds: 30 }, last: null });
+  await flush();
+  assert.deepEqual(h.calls.watch, [['job-3']]); assert.equal(h.element('railCaseImport').hidden, false);
+  assert.equal(h.controller.status().view, 'import'); assert.equal(h.controller.importing(), true);
+  pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await following;
+  assert.equal(h.element('railCaseImport').dataset.state, 'done');
+  const later = harness(); later.controller.resumeImport({ active: null, last: { job_id: 'job-4', stage: 'failed', error: '上次导入未完成（程序已关闭），未写入案件，请重新导入' } });
+  assert.equal(later.element('railCaseImport').dataset.state, 'failed'); await later.open();
+  assert.match(later.element('caseError').textContent, /上次导入未完成/); assert.deepEqual(later.calls.dismiss, [['job-4']]);
 });
 
 test('closing and reopening a pending creation retains one global task and its submitted name', async () => {
   const pending = deferred(); const h = harness(); await readyCreate(h, '合成冻结名称'); h.io('create', () => pending.promise);
-  const submitting = h.submit(); await flush(); await h.close(); assert.equal(h.controller.status().dialogOpen, false);
+  const submitting = h.submit(); await flush();
+  assert.equal(h.element('caseBusy').querySelector('span').textContent, '正在处理…'); assert.equal(live(h).length, 0);
+  assert.equal(h.element('railCaseImport').hidden, true);
+  await h.close(); assert.equal(h.controller.status().dialogOpen, false);
   await h.open(); const duplicate = h.controller.submit(); await flush(); assert.equal(h.controller.status().pending, true); assert.equal(h.calls.create.length, 1);
   pending.resolve({ id: 3, name: '合成冻结名称' }); await Promise.all([submitting, duplicate]);
   assert.deepEqual(h.calls.create, [['合成冻结名称']]); assert.equal(h.calls.open.length, 0);

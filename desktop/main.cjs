@@ -51,6 +51,8 @@ let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notify
 // The Harness tree's unpacking (runtime-unpack.cjs), stopped first on quit so its tar never outlives the app.
 let harnessUnpack;
 const owned = new Set();
+// Pages (webContents IDs) in which a case package restore runs; closing them ends it (rolled back whole).
+const importing = new Set();
 const windows = new Set();
 const shells = new Map();
 // Ask the owning document while its gateway is still live. A normal close
@@ -74,6 +76,13 @@ function confirmFiles(win,frame) {
   return checkingFiles.get(win);
 }
 
+const restoring = win => { const contents = shells.get(win)?.contents; return !!contents && !contents.isDestroyed() && importing.has(contents.id); };
+function confirmImport(win) {
+  const contents = shells.get(win)?.contents;
+  if (!restoring(win)) return Promise.resolve(true);
+  return contents.executeJavaScript('window.FundsConfirmCaseImportClose?.() ?? true').then(Boolean, () => contents.isDestroyed());
+}
+
 async function confirmAllFileWindows() {
   if (checkingQuit) return false;
   checkingQuit = true;
@@ -81,6 +90,7 @@ async function confirmAllFileWindows() {
     for (const win of windows) {
       const frame = previewFrame(win);
       if (frame && !await confirmFiles(win,frame)) return false;
+      if (!await confirmImport(win)) return false;
     }
     // Another window could have selected an earlier revision while the
     // user was deciding in the last window. Never discard it on this quit.
@@ -127,7 +137,7 @@ else {
     if (shutdownComplete) return;
     event.preventDefault();
     if (quitting || checkingQuit) return;
-    if (!quitApproved && [...windows].some(previewFrame)) {
+    if (!quitApproved && [...windows].some(win => previewFrame(win) || restoring(win))) {
       void confirmAllFileWindows().then(ok => { if (ok) { quitApproved = true; app.quit(); } });
       return;
     }
@@ -332,6 +342,8 @@ else {
           contents.once('destroyed', () => agentGateway?.forget(contentsId));
         }
         windows.add(win); owned.add(contentsId);
+        // A reloaded page reports again once it follows the restore.
+        contents.on('did-navigate', () => importing.delete(contentsId));
         let displayId = display.id, fitting = false;
         let normalBounds = savedBounds || Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, initialBounds[key]]));
         let maximized = remember && savedWindow?.maximized === true;
@@ -367,14 +379,16 @@ else {
         };
         const rememberMaximized = () => { maximized = true; saveWindow(); };
         const rememberRestored = () => { maximized = false; saveWindow(); };
-        let approved = false;
+        let approved = false, closeCheck = null;
         const closeWindow = event => {
           const frame = !quitting && !approved && previewFrame(win);
-          if (frame) {
+          if (frame || !quitting && !approved && restoring(win)) {
             event.preventDefault();
-            if (!checkingFiles.has(win) && !checkingQuit) void confirmFiles(win,frame).then(ok => {
-              if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); }
-            });
+            if (!closeCheck && !checkingFiles.has(win) && !checkingQuit) {
+              closeCheck = (async () => (!frame || await confirmFiles(win,frame)) && await confirmImport(win))()
+                .then(ok => { if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); } })
+                .finally(() => { closeCheck = null; });
+            }
             return;
           }
           rememberBounds(); saveWindow();
@@ -415,7 +429,7 @@ else {
           win.removeListener('move', movedDisplay);
           for (const event of normalBoundsEvents) win.removeListener(event, fitWorkArea);
           screen.removeListener('display-metrics-changed', fitWorkArea); screen.removeListener('display-removed', fitWorkArea);
-          windows.delete(win); owned.delete(contentsId); shells.delete(win);
+          windows.delete(win); owned.delete(contentsId); importing.delete(contentsId); shells.delete(win);
         });
         contents.on('will-attach-webview', event => event.preventDefault());
         // WebRTC never sends UDP around the request rules (no direct peer or STUN traffic to local addresses).
@@ -860,6 +874,10 @@ else {
           if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
         }
       }
+      ipcMain.on('funds-trace:case-import', (event, running) => {
+        if (!updates.allowed(event, origin, owned)) return;
+        if (running === true) importing.add(event.sender.id); else importing.delete(event.sender.id);
+      });
       // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
       // while a web page is loaded (popups are refused then).
       ipcMain.handle('funds-trace:open-page', (event, url) => {
