@@ -7,8 +7,17 @@ import re
 from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 
-# One absolute budget per decision, including the first answers and all MCP turns.
+# The allowance of one thinking review outside the decision queues.
 THINKING_SECONDS = 300
+# A background decision is given time by stage, not one short total: the review model on a CPU needs
+# 40 to 150 seconds a turn, and a decision cut off after its evidence was read has answered nothing.
+# Both first answers together; the review's own blind answer; the whole decision with every tool turn.
+FIRST_SECONDS = 180
+REVIEW_SECONDS = 360
+DECISION_SECONDS = 1800
+# Kept for the final answer: with less than one more turn and this left, no further tool is offered.
+TURN_SECONDS = 240
+FINAL_SECONDS = 180
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"

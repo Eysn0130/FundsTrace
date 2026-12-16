@@ -545,11 +545,15 @@ def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thin
         initial = provider.deadline
         provider.begin_decision()
         deadline = provider.deadline
-        assert deadline == initial + (wire.THINKING_SECONDS - models._SECONDS)
+        # The first answers have their own allowance; the whole decision has one limit.
+        assert deadline == initial + (wire.FIRST_SECONDS - models._SECONDS)
+        assert provider.decision_deadline == initial + (wire.DECISION_SECONDS - models._SECONDS)
         provider.begin_decision()
+        assert provider.deadline == deadline
         answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
                                               tools=(tool,), thinking=False, tool_budget=1)
-        assert answer == gate.ANSWER and ran == ["G1"] and provider.deadline == deadline
+        # An investigation may use the rest of the decision, never more.
+        assert answer == gate.ANSWER and ran == ["G1"] and provider.deadline == provider.decision_deadline
     receipt = provider.official_review_receipt
     assert receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert len(seen) == 2
@@ -562,3 +566,53 @@ def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thin
     expired.deadline = 0
     expired.begin_decision()
     assert expired.deadline == 0 and not expired.decision
+
+
+def test_each_review_stage_of_a_decision_gets_its_time_within_one_limit(monkeypatch):
+    from app.services import official_review_gateway as gateway
+
+    clock = [1000.0]
+    monkeypatch.setattr(models, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gateway, "monotonic", lambda: clock[0])
+    provider = OfficialReviewProvider({}, gate.Host(None), wire.CHAT)
+    monkeypatch.setattr(provider, "_review", lambda *args, **kwargs: provider.deadline)
+    blind = lambda: provider.review_counterparty(gate.PROMPT, {}, None, None, None)
+    probe = lambda: provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(_tool()[0],))
+    provider.begin_decision()
+    limit = 1000 + wire.DECISION_SECONDS
+    assert provider.deadline == 1000 + wire.FIRST_SECONDS and provider.decision_deadline == limit
+    # The first answers took a hundred seconds. The blind review starts its own allowance now.
+    clock[0] += 100
+    assert blind() == clock[0] + wire.REVIEW_SECONDS
+    # The investigation may run to the decision's limit, far beyond the old five minutes.
+    clock[0] += 200
+    assert probe() == limit and limit - clock[0] > 1200
+    # Near the limit a stage is never granted past it.
+    clock[0] = limit - 60
+    assert blind() == limit
+    # A stage that begins after the time ran out, or after the conversation took the model, gets nothing.
+    clock[0] = limit + 1
+    assert blind() == limit
+    late = OfficialReviewProvider({}, gate.Host(None), wire.CHAT)
+    monkeypatch.setattr(late, "_review", lambda *args, **kwargs: late.deadline)
+    late.begin_decision()
+    late.preempt()
+    cut = late.deadline
+    assert late.review_counterparty(gate.PROMPT, {}, None, None, None) == cut
+
+
+def test_with_little_time_left_the_review_gets_its_result_and_must_answer(monkeypatch):
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        provider.begin_decision()
+        # Less is left than one more tool turn and the final answer need, though the tool budget allows more.
+        monkeypatch.setattr(wire, "DECISION_SECONDS", wire.TURN_SECONDS + wire.FINAL_SECONDS - 30)
+        provider.decision_deadline = provider._initial_deadline - models._SECONDS + wire.DECISION_SECONDS
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
+                                              tools=(tool,), thinking=False, tool_budget=3)
+        assert answer == gate.ANSWER and ran == ["G1"]
+    turns = provider.official_review_receipt["native_turns"]
+    assert "tools" in seen[0] and "tools" not in seen[1]
+    assert turns[1].get("tools_withdrawn") is True and "tools_withdrawn" not in turns[0]
