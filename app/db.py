@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 import duckdb
 
+from . import write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -112,14 +113,12 @@ _MEMORY_UNITS = {'byte': 1, 'bytes': 1, 'KiB': 1024, 'MiB': 1024**2,
                  'GiB': 1024**3, 'TiB': 1024**4, 'PiB': 1024**5, 'EiB': 1024**6}
 # The engine's default buffer budget as first read in this process (bytes), None until then.
 _engine_memory = None
-# How deeply memory_headroom is entered (changed only under _lock).
-_headroom_depth = 0
+# (Exact temporary limit, memory-based thread cap), owned by the outer writer under _lock.
+_active_headroom = None
 # The budget this module set, in exact bytes, and the text the engine shows for it;
 # the text of a raise a failed reset left in force (``memory_headroom``).
 _memory_limit = _memory_text = _headroom_text = None
-# A long write (an upgrade re-read) may use a quarter of physical memory, at
-# most 4 GiB: 16 GB machines get 4 GiB, 8 GB ones 2 GiB, beside the 2+1 model
-# and Python, which live outside DuckDB's budget.
+# Retain the original ceilings even when the machine is idle.
 HEADROOM_SHARE = decimal.Decimal(1) / 4
 HEADROOM_CAP = 4 * 1024**3
 
@@ -130,7 +129,14 @@ def memory_bytes(text):
     return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
 
 
-def headroom_bytes(current):
+def _write_growth():
+    # Leave at least half of what is available, and at least 1 GiB, for
+    # Python, the local models and other applications. Unknown means no loan.
+    available = write_resources.available_bytes() or 0
+    return max(0, min(available // 2, available - 1024**3))
+
+
+def headroom_bytes(current, *, used=0, growth=None):
     """The buffer budget a long write runs under: never below ``current`` (bytes).
 
     A budget set below the interactive 1 GiB (by an operator, say) is kept: it is not raised.
@@ -139,10 +145,15 @@ def headroom_bytes(current):
         return current
     physical = decimal.Decimal(_engine_memory) / decimal.Decimal("0.8")
     # The engine prints its default truncated ("12.7 GiB" on 16 GiB): the share is
-    # rounded to 256 MiB, so a 16 GB machine gets 4 GiB and an 8 GB one 2 GiB.
+    # rounded to 256 MiB, capping a 16 GiB machine at 4 GiB and an 8 GiB one at 2 GiB.
     step = 256 * 1024**2
     share = int((physical * HEADROOM_SHARE / step).to_integral_value(rounding=decimal.ROUND_HALF_UP)) * step
-    return max(current, min(share, HEADROOM_CAP))
+    # The unfilled part of the resting limit is still available to the OS.
+    # Only add buffers actually in use to the permitted growth, rounding down.
+    if growth is None:
+        growth = _write_growth()
+    reachable = (min(current, used) + growth) // step * step
+    return max(current, min(share, HEADROOM_CAP, reachable))
 
 
 def _limit_text(c):
@@ -189,36 +200,39 @@ def memory_headroom(reason: str):
     write's outcome: the budget is high for the time being, and the next
     re-read or revert, or a restart, puts back the one from before.
     """
-    global _headroom_depth, _headroom_text
+    global _active_headroom, _headroom_text
     _require_writable()
     with _lock:
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("memory headroom is set outside a transaction")
-        c = con()
-        if _headroom_depth:
-            # The outer context owns the budget; the admission is not held meanwhile.
-            with _read_admission:
-                current = _current_limit(c)
-            _headroom_depth += 1
-            try:
-                yield current
-            finally:
-                _headroom_depth -= 1
+        if _active_headroom is not None:
+            yield _active_headroom[0]
             return
+        c = con()
         with _read_admission:
             text = _limit_text(c)
             previous = _current_limit(c)
-            target = headroom_bytes(previous)
-            # Also a raise a failed reset left in force is put back on leaving.
-            restore = target != previous or (_memory_text is not None and text == _headroom_text)
+            growth = _write_growth()
+            used = 0
+            if growth and previous >= 1024**3:
+                used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+            target = headroom_bytes(previous, used=used, growth=growth)
+            # Allow one worker per spare 512 MiB, bounded by both actual
+            # physical headroom and the unoccupied part of the DuckDB budget.
+            workers = max(1, min(growth, target - used) // (512 * 1024**2))
             if target != previous:
                 c.execute(f"set memory_limit='{int(target)}B'")
-        _headroom_depth = 1
+            elif _memory_text is not None and text == _headroom_text:
+                # A previous reset failed and current pressure permits no
+                # increase. Restore before this write uses the old high limit.
+                _set_memory_limit(c, previous)
+                _headroom_text = None
+        _active_headroom = target, workers
         try:
             yield target
         finally:
-            _headroom_depth = 0
-            if restore:
+            _active_headroom = None
+            if target != previous:
                 raised_text = None
                 try:
                     with _read_admission:
@@ -247,6 +261,11 @@ def import_transaction(*, single_thread=False):
                 yield c
             return
         c = con()
+        workers = 1 if single_thread else 4
+        if _active_headroom is not None and workers > 1:
+            workers = min(workers, _active_headroom[1])
+            if workers > 1:
+                workers = min(workers, write_resources.idle_cpus())
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
         with _read_admission:
@@ -258,15 +277,15 @@ def import_transaction(*, single_thread=False):
                     disabled.append(name)
             c.execute("set disabled_optimizers=?", [",".join(disabled)])
         try:
-            if single_thread and threads > 1:
+            if threads > workers:
                 with _read_admission:
-                    c.execute("set threads=1")
+                    c.execute("set threads=?", [workers])
             with transaction() as c:
                 yield c
         finally:
             with _read_admission:
                 c.execute("set disabled_optimizers=?", [previous])
-                if single_thread and threads > 1:
+                if threads > workers:
                     c.execute("set threads=?", [threads])
 
 
@@ -1010,8 +1029,8 @@ def con():
                 engine = memory_bytes(candidate.execute("select current_setting('memory_limit')").fetchone()[0])
                 if _engine_memory is None:
                     # The engine's own default (80% of physical memory), read
-                    # before this process lowers it: ``memory_headroom`` derives
-                    # the machine's memory from it, with no platform code.
+                    # before this process lowers it, bounds the temporary
+                    # write budget independently of live availability.
                     _engine_memory = engine
                 # The engine formats this value by truncating; equality must
                 # also set the cap. Leave room for Python and native vectors,

@@ -2,7 +2,7 @@
 
 The write keeps a case's new and withdrawn rows in one transaction; under the
 interactive 1 GiB budget its queries ran at the limit. It now runs under
-``db.memory_headroom`` (a quarter of physical memory, at most 4 GiB, never
+``db.memory_headroom`` (up to a quarter of physical memory, at most 4 GiB, never
 below the current budget), reset however it ends. A write that fails rolls
 back whole: the old batches, flows, links and reading labels stay, and the
 comparison tables are dropped after the rollback, so an aborted transaction
@@ -23,6 +23,12 @@ def _limit():
     return db.q_raw("select memory_limit from pragma_database_size()")[0]["memory_limit"]
 
 
+@pytest.fixture(autouse=True)
+def _available_memory(monkeypatch):
+    """The machine-size and restoration controls run with ample free memory."""
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+
+
 @pytest.fixture
 def machine(database, monkeypatch, former_amount_sign_reading):
     """Run restoration paths from the earlier explicit 1 GiB budget."""
@@ -36,6 +42,18 @@ def test_the_headroom_is_a_quarter_of_memory_at_most_4_gib_never_below_the_budge
     assert db.headroom_bytes(1 * GiB) == expected
     monkeypatch.setattr(db, "_engine_memory", None)
     assert db.headroom_bytes(1 * GiB) == 1 * GiB
+
+
+def test_available_memory_counts_only_used_buffers_and_never_rounds_up(monkeypatch):
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * .8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 4 * GiB)
+    # Only 2 GiB of growth is available. A partly used budget is not cash in hand.
+    assert db.headroom_bytes(2 * GiB, used=0) == 2 * GiB
+    assert db.headroom_bytes(2 * GiB, used=GiB - 1) == 2 * GiB + 768 * 1024**2
+    assert db.headroom_bytes(2 * GiB, used=GiB) == 3 * GiB
+    assert db.headroom_bytes(2 * GiB, used=2 * GiB) == 4 * GiB
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    assert db.headroom_bytes(2 * GiB, used=2 * GiB) == int(2.5 * GiB)
 
 
 _KEPT = {
@@ -217,6 +235,22 @@ def test_a_reset_the_engine_refuses_is_recorded_and_the_next_write_puts_the_budg
     # The next write puts back the budget from before the first one.
     with db.memory_headroom("synthetic") as budget:
         assert budget == 4 * GiB and _limit() == "4.0 GiB"
+    assert _limit() == "1.0 GiB"
+
+
+def test_a_failed_reset_does_not_lend_stale_memory_to_a_later_constrained_write(
+        database, machine, monkeypatch):
+    def refuse(*args):
+        raise db.duckdb.OutOfMemoryException("synthetic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_set_memory_limit", refuse)
+        with db.memory_headroom("first"):
+            assert _limit() == "4.0 GiB"
+    assert _limit() == "4.0 GiB"
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: GiB)
+    with db.memory_headroom("next") as budget:
+        assert budget == GiB and _limit() == "1.0 GiB"
     assert _limit() == "1.0 GiB"
 
 

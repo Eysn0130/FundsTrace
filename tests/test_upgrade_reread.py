@@ -2011,6 +2011,10 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     before = facts(database, cid)
     upgrade(monkeypatch)
     database.x("set threads=3")
+    # Trigger the intended first failure independently of the host's current load.
+    monkeypatch.setattr(database, "_engine_memory", int(16 * 1024**3 * .8))
+    monkeypatch.setattr(database.write_resources, "available_bytes", lambda: 8 * 1024**3)
+    monkeypatch.setattr(database.write_resources, "idle_cpus", lambda: 8)
     prepare = upgrade_reread._prepare
     owner, operation = (imports, "_bind_table_plan") if nested else (upgrade_reread, "_follow")
     original = getattr(owner, operation)

@@ -135,6 +135,7 @@ def test_import_memory_error_keeps_original_and_restores_budget_before_retry(dat
     cid = make_case("SYN import memory budget")
     database._set_memory_limit(database.con(), 1024**3)
     monkeypatch.setattr(database, "_engine_memory", int(16 * 1024**3 * .8))
+    monkeypatch.setattr(database.write_resources, "available_bytes", lambda: 8 * 1024**3)
     preview = upload(cid)
     iid = preview["import_id"]
     budget = lambda: database.q_raw("select current_setting('memory_limit') n")[0]["n"]
