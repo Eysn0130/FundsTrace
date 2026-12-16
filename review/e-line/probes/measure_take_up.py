@@ -15,6 +15,7 @@ cid = db.q_raw("select max(id) i from cases")[0]["i"]
 # Hide the identities as a write does, deriving the case as written in the same transaction (never
 # delete the state row alone: that leaves what was derived under the identities standing).
 with db.transaction():
+    db.x("update ledger_identity_state set print='' where case_id=?", [cid])  # as if the write touched them
     e.rebuild(cid, force_full=True)
 a.stop(600)  # the read is timed below, not by the worker the rebuild queued
 
