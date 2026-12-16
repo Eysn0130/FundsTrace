@@ -23,9 +23,9 @@ BATCH_STEP_LIMIT = 10
 # The tracing rule's version: a case decided by another one, or whose
 # re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
 # window only).
-# Recheck closed balances, including two-ended books and changes to
-# the set of complete copies supporting the same posting.
-TRACE_POLICY = "trace-window-v7"
+# Recheck saved routes and pending steps under the current balance and
+# posting-order proofs, including previously missed balance statements.
+TRACE_POLICY = "trace-window-v8"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1046,15 +1046,45 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
     return withdrawn
 
 
+def _statement_accounts(case_id, batch_id):
+    """A balance veto can change the order of any posting in its closed segment."""
+    from app import balance_chain
+
+    # A registered description has one auxiliary row. Read just this batch's
+    # descriptions, including an operation just withdrawn. The balance chain
+    # checks the active statements, issuer and period when deciding again.
+    notes = db.q_raw(f"""with descriptions as materialized (
+            select r.details_json from import_records r join import_source_operations o
+              on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and o.batch_id=? and r.disposition='auxiliary'
+              and r.reason_code='auxiliary_table' and r.source_row=1)
+        select json_extract_string(details_json,'$.{balance_chain.STATEMENT_FIELD}') statement_json
+        from descriptions""", [case_id, batch_id])
+    scopes = {(note["account"], note["currency"]) for row in notes if row["statement_json"]
+              and (note := balance_chain.read_statement(row["statement_json"])) and note["meaning"] == "other"}
+    if not scopes:
+        return set()
+    # The statement names a raw account. Trace requests use the corresponding
+    # effective account, including for automatic steps and reverse traces.
+    books = db.q_raw("""select distinct raw_self_account,self_account,currency from effective_flows
+        where case_id=? and self_account<>'' and currency in (select unnest(?::varchar[]))""",
+        [case_id, sorted({currency for _, currency in scopes})])
+    return {row["self_account"] for row in books
+            if (balance_chain.account_key(row["raw_self_account"]), row["currency"]) in scopes}
+
+
 def _journal_changes(case_id, batch_id):
     """A new journal gap or changed original support can invalidate a route
     even if the same observations and displayed endpoints survive."""
-    if batch_id is None or not db.q_raw("""select 1 from import_records r join import_source_operations o
+    if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return set()
+    accounts = _statement_accounts(case_id, batch_id)
+    if not db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate')
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
-        return set()
-    return {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
+        return accounts
+    return accounts | {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
             join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
