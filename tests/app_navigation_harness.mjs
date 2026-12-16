@@ -33,7 +33,7 @@ function harness(startup = {}) {
       async fire(type) {
         const list = [...(listeners.get(type) || [])];
         listeners.set(type, list.filter(item => !item.once));
-        await Promise.all(list.map(item => item.callback({ type, target: node })));
+        await Promise.all(list.map(item => item.callback({ type, target: node, preventDefault() {} })));
       },
       click() { calls.click.push(id); this.onclick?.(); }, showModal() { calls.dialog.push(id); }, close() {},
     };
@@ -45,6 +45,7 @@ function harness(startup = {}) {
   for (const [target, node] of [['workspace', frame], ['analysis', analysis]]) node.contentWindow = {
     postMessage(message, targetOrigin) { posts.push({ message: plain(message), targetOrigin, target }); } };
   const nav = ['home', 'cases', 'accounts', 'analysis'].map(page => { const node = element('nav-' + page); node.dataset.navPage = page; return node; });
+  const algorithm = element('pathsLink'); algorithm.dataset.analysisAlgorithm = 'paths';
   const document = {
     querySelector(selector) {
       if (selector.startsWith('#')) return element(selector.slice(1));
@@ -52,7 +53,8 @@ function harness(startup = {}) {
       if (selector === '[data-feedback-host="static"]') return null;
       throw new Error(`Unexpected selector ${selector}`);
     },
-    querySelectorAll: selector => selector === '[data-nav-page]' ? nav : [],
+    querySelectorAll: selector => selector === '[data-nav-page]' ? nav :
+      selector === '#analysisLink,[data-analysis-algorithm]' ? [algorithm, element('analysisLink')] : [],
   };
   const location = { origin, href: origin + '/' };
   const sandbox = { state, document, location, URL, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout, requestAnimationFrame: callback => callback(),
@@ -106,6 +108,33 @@ function harness(startup = {}) {
     caseRead(fn) { caseRead = fn; }, openRead(fn) { caseOpen = fn; }, freshRead(fn) { freshRead = fn; },
   };
 }
+
+test('a shortcut waits for the analysis handshake and is consumed once by its case, never by a later load', async () => {
+  const h = harness();
+  const sent = () => h.posts.filter(item => item.target === 'analysis' && item.message.type === 'algorithm').map(item => item.message);
+  await h.element('pathsLink').fire('click');
+  await h.analysis.fire('load');
+  assert.deepEqual(sent(), []);
+  await h.ready('analysis-synthetic-1', h.analysis);
+  assert.deepEqual(sent().map(({algorithm, caseId, generation, revision}) => [algorithm,caseId,generation,revision]), [['paths','1',1,0]]);
+  h.navigation.show('home');
+  await h.element('pathsLink').fire('click');
+  assert.equal(sent().length, 2);
+  await h.analysis.fire('load');
+  await h.ready('analysis-synthetic-2', h.analysis);
+  assert.equal(sent().length, 2);
+});
+
+test('abandoning analysis or rebinding the same case cancels a pending algorithm selection', async () => {
+  for (const change of ['navigate','rebind']) {
+    const h = harness();
+    await h.element('pathsLink').fire('click');
+    if (change === 'navigate') { h.navigation.show('home'); h.navigation.show('analysis'); }
+    else { h.state.caseGeneration++; h.navigation.sync(); }
+    await h.analysis.fire('load'); await h.ready('analysis-synthetic-3', h.analysis);
+    assert.ok(!h.posts.some(item => item.message.type === 'algorithm'), change);
+  }
+});
 
 test('same-origin direct iframe request selects a verified case through the owning host', async () => {
   const h = harness(); await h.ready(); await h.receive(h.request());

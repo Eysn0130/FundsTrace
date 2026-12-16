@@ -534,3 +534,36 @@ test('overflow rail floats over the command gutter without adding toolbar height
   assert.doesNotMatch(css, /--ribbon-rail-height/);
   assert.match(css, /#ribbonScroll::-webkit-slider-runnable-track \{[^}]*background: transparent;/);
 });
+
+test('the header groups history only and leaves collapsing the ledger at the divider', () => {
+  const h = harness(), quick = h.doc.querySelector('.ribbon-quick');
+  assert.deepEqual(quick.querySelectorAll('button').map(button=>button.id), ['btnCanvasSave','btnUndo','btnRedo']);
+  assert.equal(quick.getAttribute('role'),'toolbar');
+  assert.equal(h.node('btnSidebarToggle').getAttribute('aria-controls'),'left');
+  assert.equal(h.node('canvasActions').contains(h.node('btnClearGraph')),true);
+  assert.equal(h.node('editorToolbar').contains(h.node('btnClearGraph')),false);
+  assert.equal(h.node('labelFontSize').querySelectorAll('option').filter(option=>option.value==='13').length,1);
+});
+
+test('adaptive display keeps a single set of controls and switches their role at the available slot width', () => {
+  const h = harness({slotWidth:1051}), currency = h.node('widthCurrency'), panel = h.node('ribbonWidthOptions');
+  h.api.activateTab('trace'); currency.value='currency:USD'; currency.focus();
+  h.resizeSlot(660);
+  assert.equal(panel.hidden,true); assert.equal(panel.getAttribute('role'),'dialog');
+  assert.equal(h.doc.activeElement,h.node('btnWidthActions'));
+  h.node('btnWidthActions').click();assert.equal(panel.hidden,false);
+  h.resizeSlot(1000);
+  assert.equal(panel.hidden,false);assert.equal(panel.getAttribute('role'),'group');
+  assert.equal(h.node('widthCurrency'),currency);assert.equal(currency.value,'currency:USD');
+  assert.deepEqual(h.events,[]);
+});
+
+test('unavailable commands in named menus describe the missing selection and cannot execute', () => {
+  const h = harness(), button=h.node('groupActions').querySelector('[data-ribbon-command="createGroup"]');
+  h.api.setCommandEnabled('createGroup',false);
+  assert.equal(button.getAttribute('aria-disabled'),'true');assert.match(button.getAttribute('aria-description'),/选择/);
+  button.click();assert.equal(h.events.length,0);
+  h.api.setCommandEnabled('createGroup',true);
+  assert.equal(button.getAttribute('aria-disabled'),'false');button.click();
+  assert.deepEqual(h.events.map(e=>e.detail.command),['createGroup']);
+});

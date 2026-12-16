@@ -88,8 +88,8 @@ test('a cloned canvas never claims another canvas’s unsent draft', async () =>
 function panel() {
   const events = [], queued = [];
   const frameElement = { isConnected:true, dataset:{caseId:'1'} };
-  let reject;
-  const opening = new Promise((_, fail) => { reject = fail; });
+  let resolve, reject;
+  const opening = new Promise((done, fail) => { resolve = done; reject = fail; });
   const dock = {
     caseOf:()=>'1', canvasOf:()=>'0', harness:()=>opening,
     annotationsChanged:()=>events.push('annotations'),
@@ -103,7 +103,7 @@ function panel() {
   const {connectLive} = vm.runInNewContext(live.replaceAll('export function ', 'function ')+'\n;({connectLive})',
     {window,document,queueMicrotask:f=>queued.push(f),setTimeout,clearTimeout});
   const api=connectLive({state:state=>events.push(state)},()=>events.push('invalidated'),{sessions:new Map()});
-  return {api,events,reject,queued,window,frameElement};
+  return {api,events,resolve,reject,queued,window,frameElement};
 }
 
 for(const detached of ['removed','self','active'])test('late Harness open rejection with panel '+detached,async()=>{
@@ -118,6 +118,22 @@ for(const detached of ['removed','self','active'])test('late Harness open reject
   for(const callback of queued)callback();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(events,detached==='active'?['ready','lost','invalidated','failed','annotations']:['ready']);
+});
+
+for (const change of ['removed panel', 'replaced document']) test('a late composer cannot guard focus after a '+change, async () => {
+  const {api,events,resolve,frameElement}=panel();
+  let loaded;
+  api.frame.addEventListener=(name,callback)=>{if(name==='load')loaded=callback};
+  api.frame.contentDocument={defaultView:{FundsHarnessEmbed:{}}};
+  resolve('/synthetic/');
+  await new Promise(done=>setImmediate(done));
+  loaded();
+  // The ready event has resolved, but focus is not claimed until the next microtask.
+  if(change==='removed panel')frameElement.isConnected=false;
+  else api.frame.contentDocument={defaultView:{}};
+  Object.defineProperty(api.frame.contentDocument,'documentElement',{get:()=>assert.fail('retired focus owner')});
+  await assert.rejects(api.ready,/Superseded/);
+  if(change==='removed panel')assert.deepEqual(events,[]);
 });
 
 test('workspace list waits for the Host and discards a switch away and back while opening', async () => {

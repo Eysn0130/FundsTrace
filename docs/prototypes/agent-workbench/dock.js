@@ -1,4 +1,4 @@
-// This entry is mounted only by the disposable synthetic preview.
+// Shared by the desktop gateway and the disposable synthetic preview.
 (() => {
   'use strict';
   const demoCase = document.currentScript.dataset.demoCase;
@@ -124,6 +124,7 @@
   function installDockSplitter() {
     const rail = document.getElementById('appRail');
     const workspace = document.getElementById('workspace');
+    const { minimumDockedWidth } = window.FundsWorkspaceShell.mount();
     const edge = document.createElement('div');
     edge.id = 'agentPreviewSplitter';
     edge.tabIndex = 0;
@@ -131,7 +132,7 @@
     edge.setAttribute('aria-orientation', 'vertical');
     edge.setAttribute('aria-label', 'Agent 工作台宽度');
     edge.setAttribute('aria-controls', dock.id);
-    edge.setAttribute('aria-description', '左方向键加宽，右方向键缩窄；回车切换宽度。');
+    edge.setAttribute('aria-description', '左右方向键调整宽度，Shift 加大步长，Home 和 End 到达两端。回车切换宽度，最窄处继续右拖可收起，Esc 取消拖动。');
     edge.innerHTML = '<span class="splitter-grip" aria-hidden="true"><svg viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6.5 5-3 3 3 3"/><path d="m11.5 5 3 3-3 3"/></svg></span>';
     shell.insertBefore(edge, dock);
 
@@ -152,16 +153,13 @@
       edge.setAttribute('aria-valuenow', String(width));
       edge.setAttribute('aria-valuetext', width + ' 像素');
       edge.dataset.limit = width === lower ? 'min' : width === upper ? 'max' : '';
-      const direction = width === lower ? '向左拖动加宽' : width === upper ? '向右拖动缩窄' : '左右拖动调宽';
-      edge.title = direction + ' · 单击' + (width === lower ? '展开到阅读宽度' : '恢复最窄宽度');
       shown = width;
     }
     function measure() {
       const inset = parseFloat(getComputedStyle(shell).getPropertyValue('--app-page-inset')) || 0;
       const available = Math.max(0, shell.clientWidth - rail.offsetWidth - 2 * inset);
       const sideQuery = !workspace.classList.contains('sidebar-collapsed') && workspace.dataset.workspaceView !== 'split';
-      // The query view's own resize policy reserves 200px for the graph at 560px.
-      const keepLeft = sideQuery ? 560 : 400;
+      const keepLeft = sideQuery ? minimumDockedWidth : 400;
       const overlay = available < minimum + keepLeft;
       const nextLayout = overlay ? 'overlay' : 'split';
       const maxWidth = Math.min(660, overlay ? available : available - keepLeft);
@@ -175,11 +173,13 @@
       initialWidth = overlay ? 390 : Math.min(530, Math.round(shell.clientWidth * .3));
       edge.setAttribute('aria-valuemin', String(lower));
       edge.setAttribute('aria-valuemax', String(upper));
-      edge.hidden = dock.hidden || lower === upper;
+      edge.hidden = dock.hidden; // A pane at its only available width can still be pulled closed.
       paint();
     }
     function moveTo(width) {
-      preferred[layout] = Math.min(upper, Math.max(lower, Math.round(width)));
+      const next = Math.min(upper, Math.max(lower, Math.round(width)));
+      if (shown === next) return;
+      preferred[layout] = next;
       paint();
     }
     function toggleWidth() {
@@ -192,7 +192,10 @@
     }
     function flushDrag() {
       frame = 0;
-      if (drag?.moved) moveTo(drag.width + drag.x - drag.latest);
+      if (!drag?.moved) return;
+      const size = drag.width + drag.x - drag.latest;
+      drag.fold = window.FundsWorkspaceShell.showFoldIntent(edge, lower - size);
+      moveTo(size);
     }
     function finish(cancelled) {
       if (!drag) return;
@@ -204,15 +207,20 @@
         flushDrag();
       }
       suppressClick = cancelled || drag.moved;
-      const id = drag.id;
+      const {id, fold, preference} = drag;
       drag = null;
       frame = 0;
+      window.FundsWorkspaceShell.showFoldIntent(edge, 0);
       shell.removeAttribute('data-agent-dragging');
       if (edge.hasPointerCapture(id)) edge.releasePointerCapture(id);
+      if (fold && !cancelled && !dock.hidden && current) {
+        window.agentPreviewDock.fold(current.contentWindow);
+        preferred[layout] = preference;
+      }
     }
 
     edge.addEventListener('pointerdown', event => {
-      if (drag || !event.isPrimary || event.button !== 0 || edge.hidden) return;
+      if (drag || !event.isPrimary || event.button !== 0 || edge.hidden || workspace.classList.contains('is-resizing')) return;
       edge.focus({preventScroll:true});
       edge.setPointerCapture(event.pointerId);
       drag = {id:event.pointerId, x:event.clientX, latest:event.clientX, width:shown, preference:preferred[layout], moved:false};
@@ -240,9 +248,13 @@
       if (!suppressClick || event.detail === 0) toggleWidth();
       suppressClick = false;
     });
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && drag && !event.isComposing) {
+        event.preventDefault(); event.stopImmediatePropagation(); finish(true);
+      }
+    }, true);
     edge.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && drag) { event.preventDefault(); finish(true); return; }
-      if (drag) return;
+      if (drag || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
       const step = event.shiftKey ? 64 : 16;
       switch (event.key) {
         case 'ArrowLeft': moveTo(shown + step); break;
@@ -260,17 +272,30 @@
     observer.observe(rail);
     new MutationObserver(measure).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
     measure();
+    let transition = 0;
     return hidden => {
       finish(true);
+      const current = ++transition;
+      shell.setAttribute('data-agent-sliding', '');
+      dock.inert = hidden;
       dock.hidden = hidden;
       measure();
+      // Keep logical visibility immediate for the frame and its shortcuts.
+      // Only the fold button animates. Dragging and ordinary resizes track 1:1.
+      const slides = dock.getAnimations().filter(animation => animation.transitionProperty);
+      Promise.allSettled(slides.map(slide => slide.finished)).then(() => {
+        if (current === transition) shell.removeAttribute('data-agent-sliding');
+      });
     };
   }
 
   const reopen = document.createElement('button');
   reopen.type = 'button';
   reopen.id = 'agentPreviewReopen';
-  reopen.textContent = '展开 Agent';
+  reopen.title = '展开 Agent';
+  reopen.setAttribute('aria-label', '展开 Agent');
+  reopen.setAttribute('aria-controls', dock.id);
+  reopen.innerHTML = '<img class="ui-icon" src="/static/ui-icons/layout-sidebar-left-expand.svg" alt=""><span>Agent</span>';
   reopen.hidden = true;
   const caption = document.getElementById('browserCaption');
   caption.append(reopen);
@@ -746,8 +771,6 @@
   const workbenchReady = event => {
     if (event.detail !== 'ready') return;
     bind();
-    const queryToggle = document.getElementById('btnSidebarToggle');
-    if (queryToggle?.getAttribute('aria-expanded') === 'true') queryToggle.click();
     const detail=new URLSearchParams(location.search).get('detail');
     if(detail==='archived-chats')window.FundsAppearance.openSettings('archives');
     else if(window.FundsConversationSettings){

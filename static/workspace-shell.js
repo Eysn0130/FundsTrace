@@ -2,6 +2,15 @@
 (function (root) {
   'use strict';
 
+  const tableMinimum = 300, dockedCanvasMinimum = 360;
+  const foldDistance = 56;
+  function showFoldIntent(handle, overshoot) {
+    const ready = overshoot >= foldDistance;
+    const stage = ready ? 'ready' : overshoot > 0 ? 'pull' : '';
+    if (stage !== handle.getAttribute('data-fold')) handle.setAttribute('data-fold', stage);
+    return ready;
+  }
+
   function mount(doc = root.document) {
     const workspace = doc.getElementById('workspace');
     const sidebar = doc.getElementById('left');
@@ -28,6 +37,7 @@
     };
     let previousView = 'standard';
     let drag = null;
+    let suppressToggle = false;
     let preferredSidebarWidth = null;
     let preferredBottomHeight = null;
     let savedSidebarWidth = null;
@@ -102,11 +112,12 @@
       if (drag) endResize({ pointerId: drag.pointerId }, false);
       root.clearTimeout?.(sidebarEndTimer); sidebarEndTimer = null;
       sidebarTransitionActive = false;
+      workspace.classList.remove('sidebar-transitioning');
       toolbarTransitionActive = false;
       if (view !== 'focus') previousView = view;
       state.view = view;
       Object.assign(state, preset);
-      if (state.sidebarCollapsed && sidebar.contains(doc.activeElement)) sidebarToggle.focus();
+      if (state.sidebarCollapsed && (sidebar.contains(doc.activeElement) || doc.activeElement === resizeHandle)) sidebarToggle.focus();
       // A view change is chrome only; its receipt must never request sidebar construction.
       emitResize('workspace-view', 'prepare');
       workspace.classList.add('workspace-view-changing');
@@ -133,12 +144,13 @@
       collapsed = Boolean(collapsed);
       if (collapsed === state.sidebarCollapsed) return;
       if (drag) endResize({ pointerId: drag.pointerId }, false);
-      if (collapsed && sidebar.contains(doc.activeElement)) sidebarToggle.focus();
+      if (collapsed && (sidebar.contains(doc.activeElement) || doc.activeElement === resizeHandle)) sidebarToggle.focus();
       state.sidebarCollapsed = collapsed;
       if (state.view === 'split') viewStates.split.sidebarCollapsed = collapsed;
       // Camera reads the starting geometry before CSS changes the sidebar.
       emitResize('sidebar', 'prepare');
       sidebarTransitionActive = true;
+      workspace.classList.add('sidebar-transitioning');
       applySidebarState();
       updateSidebarBounds('sidebar', false);
       emitResize('sidebar');
@@ -166,12 +178,15 @@
 
     function bounds() {
       const viewport = workspace.getBoundingClientRect().width || root.innerWidth;
-      // Keep 200px for the canvas when a 360px sidebar fits; very small windows
-      // retain at least a 44px edge with the external collapse control reachable.
-      const canvasSpace = Math.min(200, Math.max(44, viewport - 360));
+      // The dock reserves space for both panes. Clamp only the displayed
+      // table width, so folding the Agent recovers the user's wider table.
+      const dock = doc.getElementById('agentPreviewDock');
+      const docked = dock?.parentElement && !dock.hidden && !dock.parentElement.hasAttribute('data-agent-overlay');
+      // Keep the existing upper bound in small standalone windows. The 300px
+      // floor includes the scrollbar, whose actual width belongs to the table.
+      const canvasSpace = docked ? dockedCanvasMinimum : Math.min(200, Math.max(44, viewport - 360));
       const maximum = Math.max(0, Math.min(760, viewport - canvasSpace));
-      // Compact defaults may be 288px; keep the existing upper bound and saved widths.
-      return { minimum: Math.min(288, maximum), maximum };
+      return { minimum: Math.min(viewport < tableMinimum + 44 ? 288 : tableMinimum, maximum), maximum };
     }
 
     function updateSidebarBounds(reason, notify = true) {
@@ -183,14 +198,14 @@
       // CSS combines this bound with its responsive default or the user's width.
       // Never overwrite the preference with a temporarily constrained width.
       workspace.style.setProperty('--sidebar-maximum-width', `${maximum}px`);
-      if (preferredSidebarWidth !== null) {
-        workspace.style.setProperty('--sidebar-width', `${Math.max(minimum, preferredSidebarWidth)}px`);
-      }
+      workspace.style.setProperty('--sidebar-minimum-width', `${minimum}px`);
+      workspace.style.setProperty('--sidebar-width', preferredSidebarWidth === null ? '' : `${Math.max(minimum, preferredSidebarWidth)}px`);
       const width = preferredSidebarWidth ?? sidebar.getBoundingClientRect().width;
       const next = Math.round(Math.min(maximum, Math.max(minimum, width)));
       resizeHandle.setAttribute('aria-valuemin', String(minimum));
       resizeHandle.setAttribute('aria-valuemax', String(maximum));
       resizeHandle.setAttribute('aria-valuenow', String(next));
+      resizeHandle.setAttribute('aria-valuetext', next + ' 像素');
       resizeHandle.setAttribute('aria-orientation', 'vertical');
       resizeHandle.setAttribute('aria-label', '调整查询区宽度');
       if (notify && !state.sidebarCollapsed) emitResize(reason);
@@ -210,24 +225,24 @@
       resizeHandle.setAttribute('aria-valuemin', String(minimum));
       resizeHandle.setAttribute('aria-valuemax', String(maximum));
       resizeHandle.setAttribute('aria-valuenow', String(next));
+      resizeHandle.setAttribute('aria-valuetext', next + ' 像素');
       resizeHandle.setAttribute('aria-orientation', 'horizontal');
       resizeHandle.setAttribute('aria-label', '调整查询区高度');
       if (notify && !state.sidebarCollapsed) emitResize(reason);
     }
 
-    function setBottomHeight(height, reason = 'sidebar-height') {
-      const { minimum, maximum } = bottomBounds();
-      preferredBottomHeight = Math.round(Math.min(maximum, Math.max(minimum, height)));
-      updateBottomBounds(reason);
+    function resizeTo(size, split, limits) {
+      const next = Math.round(Math.min(limits.maximum, Math.max(limits.minimum, size)));
+      if ((split || preferredSidebarWidth !== null) && Number(resizeHandle.getAttribute('aria-valuenow')) === next) return;
+      if (split) preferredBottomHeight = next;
+      else preferredSidebarWidth = next;
+      updateSidebarBounds(split ? 'sidebar-height' : 'sidebar-width');
     }
 
-    function setSidebarWidth(width, reason = 'sidebar-width') {
-      const { minimum, maximum } = bounds();
-      preferredSidebarWidth = Math.round(Math.min(maximum, Math.max(minimum, width)));
-      updateSidebarBounds(reason);
-    }
-
-    sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!state.sidebarCollapsed));
+    sidebarToggle.addEventListener('click', event => {
+      if (!suppressToggle || event.detail === 0) setSidebarCollapsed(!state.sidebarCollapsed);
+      suppressToggle = false;
+    });
     toolbarToggle.addEventListener('click', () => setToolbarCollapsed(!state.toolbarCollapsed));
     sidebar.addEventListener('transitionend', event => {
       if (event.target === sidebar && (event.propertyName === 'width' || event.propertyName === 'height')) {
@@ -237,6 +252,7 @@
     function finishSidebarTransition() {
       if (!sidebarTransitionActive) return;
       sidebarTransitionActive = false;
+      workspace.classList.remove('sidebar-transitioning');
       root.clearTimeout?.(sidebarEndTimer); sidebarEndTimer = null;
       updateSidebarBounds('sidebar', false);
       emitResize('sidebar', 'end');
@@ -256,51 +272,91 @@
       });
     }
 
-    resizeHandle.addEventListener('pointerdown', event => {
-      if (drag || state.sidebarCollapsed || event.button !== 0 || event.isPrimary === false) return;
-      const split = state.view === 'split';
-      drag = { pointerId: event.pointerId, split, startX: event.clientX, startY: event.clientY,
-        startWidth: sidebar.getBoundingClientRect().width,
-        startHeight: sidebar.getBoundingClientRect().height };
-      resizeHandle.setPointerCapture(event.pointerId);
+    function markResizing(split) {
       workspace.classList.add('is-resizing');
       doc.body.classList.add('workspace-resizing');
       doc.body.classList.toggle('workspace-resizing-vertical', split);
+    }
+    function beginResize(handle, event) {
+      if (drag || event.button !== 0 || event.isPrimary === false) return;
+      suppressToggle = false;
+      if (state.sidebarCollapsed || workspace.closest?.('[data-agent-dragging]')) return;
+      if (handle === sidebarToggle && sidebarTransitionActive) return;
+      finishSidebarTransition();
+      handle.focus({ preventScroll: true });
+      const split = state.view === 'split';
+      drag = { handle, pointerId: event.pointerId, split, startX: event.clientX, startY: event.clientY,
+        preference: split ? preferredBottomHeight : preferredSidebarWidth,
+        startWidth: sidebar.getBoundingClientRect().width,
+        startHeight: sidebar.getBoundingClientRect().height };
+      handle.setPointerCapture(event.pointerId);
+      if (handle === resizeHandle) markResizing(split);
       event.preventDefault();
-    });
-    resizeHandle.addEventListener('pointermove', event => {
+    }
+    function moveResize(event) {
       if (!drag || event.pointerId !== drag.pointerId) return;
-      if (drag.split) setBottomHeight(drag.startHeight + drag.startY - event.clientY);
-      else setSidebarWidth(drag.startWidth + event.clientX - drag.startX);
-    });
-    function endResize(event, notify = true) {
+      const delta = drag.split ? drag.startY - event.clientY : event.clientX - drag.startX;
+      if (!Number.isFinite(delta) || (!drag.moved && Math.abs(delta) < 3) || drag.delta === delta) return;
+      if (!drag.moved && drag.handle === sidebarToggle) markResizing(drag.split);
+      drag.moved = true;
+      drag.delta = delta;
+      const size = (drag.split ? drag.startHeight : drag.startWidth) + delta;
+      const limits = drag.split ? bottomBounds() : bounds();
+      drag.fold = showFoldIntent(resizeHandle, limits.minimum - size);
+      resizeTo(size, drag.split, limits);
+    }
+    function endResize(event, notify = true, cancel = false) {
       if (!drag || event.pointerId !== drag.pointerId) return;
-      const pointerId = drag.pointerId;
-      const split = drag.split;
+      const { handle, pointerId, split, preference, moved, fold } = drag;
       drag = null;
+      showFoldIntent(resizeHandle, 0);
+      if (handle === sidebarToggle) suppressToggle = cancel || moved;
+      if (cancel && moved) {
+        if (split) preferredBottomHeight = preference;
+        else preferredSidebarWidth = preference;
+        updateSidebarBounds('cancel', false);
+      }
       workspace.classList.remove('is-resizing');
       doc.body.classList.remove('workspace-resizing');
       doc.body.classList.remove('workspace-resizing-vertical');
-      if (resizeHandle.hasPointerCapture?.(pointerId)) resizeHandle.releasePointerCapture(pointerId);
-      if (!split) saveSidebarWidth();
-      if (notify) emitResize(split ? 'sidebar-height' : 'sidebar-width', 'end');
+      if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      if (notify && moved) emitResize(split ? 'sidebar-height' : 'sidebar-width', 'end');
+      if (notify && fold && !cancel) {
+        // Start the transition at the floor. Restore the pre-drag preference
+        // for the next expansion without committing a temporary width.
+        setSidebarCollapsed(true);
+        if (split) preferredBottomHeight = preference;
+        else preferredSidebarWidth = preference;
+      } else if (moved && !cancel && !split) saveSidebarWidth();
     }
-    resizeHandle.addEventListener('pointerup', endResize);
-    resizeHandle.addEventListener('pointercancel', endResize);
-    resizeHandle.addEventListener('lostpointercapture', endResize);
+    const cancelResize = event => endResize(event, true, true);
+    for (const handle of [resizeHandle, sidebarToggle]) {
+      handle.addEventListener('pointerdown', event => beginResize(handle, event));
+      handle.addEventListener('pointermove', moveResize);
+      handle.addEventListener('pointerup', event => { moveResize(event); endResize(event); });
+      handle.addEventListener('pointercancel', cancelResize);
+      handle.addEventListener('lostpointercapture', cancelResize);
+    }
+    root.addEventListener('blur', () => { if (drag) cancelResize(drag); });
+    root.addEventListener('keydown', event => {
+      if (drag && event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault(); event.stopImmediatePropagation?.(); cancelResize(drag);
+      }
+    }, true);
     resizeHandle.addEventListener('keydown', event => {
-      if (state.sidebarCollapsed) return;
+      if (state.sidebarCollapsed || drag || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       const split = state.view === 'split';
       const direction = split
         ? (event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0)
         : (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0);
-      if (!direction) return;
+      const limit = event.key === 'Home' ? 'minimum' : event.key === 'End' ? 'maximum' : null;
+      if (!direction && !limit) return;
       event.preventDefault();
-      if (split) setBottomHeight(sidebar.getBoundingClientRect().height + direction * (event.shiftKey ? 50 : 20));
-      else {
-        setSidebarWidth(sidebar.getBoundingClientRect().width + direction * (event.shiftKey ? 50 : 20));
-        saveSidebarWidth();
-      }
+      finishSidebarTransition();
+      const limits = split ? bottomBounds() : bounds();
+      const current = sidebar.getBoundingClientRect()[split ? 'height' : 'width'];
+      resizeTo(limit ? limits[limit] : current + direction * (event.shiftKey ? 50 : 20), split, limits);
+      if (!split) saveSidebarWidth();
     });
     workspace.setAttribute('data-workspace-view', state.view);
     applySidebarState();
@@ -323,6 +379,7 @@
     }
 
     const controller = {
+      minimumDockedWidth: tableMinimum + dockedCanvasMinimum,
       setSidebarCollapsed,
       setToolbarCollapsed,
       setView,
@@ -333,7 +390,7 @@
     return controller;
   }
 
-  root.FundsWorkspaceShell = { mount };
+  root.FundsWorkspaceShell = { mount, showFoldIntent };
   if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => mount(), { once: true });
   else mount();
 })(window);

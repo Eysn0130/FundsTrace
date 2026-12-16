@@ -967,6 +967,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
     # Every two-ended original ID occurs on exactly one source/target edge.
     # The rollup counts original observations, including members folded into
     # one fact. Only an unrepresented observation can add a terminal subtotal.
+    # A partial (delta) read never has one: graph_transfer keeps a frame's
+    # members only when every tracked record lies on an edge, and a delta only
+    # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
         dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
         for item in trace_pending:

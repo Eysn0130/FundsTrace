@@ -6,12 +6,28 @@ from app import db, import_validation, importer, source_ledger, table_import, ta
 from . import imports, import_posting_overlap
 
 
+class Unverified(ValueError):
+    """Registrations whose pre-v8 duplicates no retained original can attest.
+
+    The package reader would reject them, so the export names them instead:
+    withdrawing such a registration leaves every earlier flow in place.
+    """
+
+    def __init__(self, sources):
+        super().__init__("unverified F75 records")
+        self.sources = tuple(sorted(sources))
+
+
+class UnsupportedReading(Exception):
+    """A frozen request this version cannot replay; its original attests nothing."""
+
+
 def _replay(original, session, keys):
     """Apply a frozen local request to its own verified original, in its original container."""
     request = json.loads(session["request_json"])
     if (request.get(imports._CONFIRMED_LAYOUT) or request.get(imports._INTAKE_KEY)
             or imports._table_profile(session) not in table_import.READING_PROFILES):
-        raise ValueError("unsupported historical reading")
+        raise UnsupportedReading(session["import_id"])
     options = imports._run_options(session, request, is_table=True, layout=None, financial_scope=None)
     options.update(imports._reading_options(session, request))
     # A registered v1 source shares v2's headings. The ready-session gate
@@ -123,12 +139,14 @@ def export_records(case_id):
             witnesses[key, digest].append((old, fid, live))
     wanted = defaultdict(set)
     choices = {}
+    unverified = set()
     for source, number, key, details, fid, target in mismatches:
         candidates = witnesses[key, table_import.flow_digest(target)]
         matches = [old for old, linked, live in candidates if (not live or linked == fid)
                    and created[old] < created[source]]
         if not matches:
-            raise ValueError("no earlier observation for this posting")
+            unverified.add(source)
+            continue
         choices[source, number] = matches
         wanted[source].add(key)
         for old in matches:
@@ -154,17 +172,24 @@ def export_records(case_id):
                 replayed[source] = {}
             else:
                 with original:
-                    replayed[source] = _replay(original, session, wanted[source])
+                    try:
+                        replayed[source] = _replay(original, session, wanted[source])
+                    except UnsupportedReading:
+                        # A reading this version cannot replay attests nothing either.
+                        replayed[source] = {}
         return replayed[source].get(key)
 
     projected = []
     for source, number, key, details, fid, target in mismatches:
+        if source in unverified:
+            continue
         observed = observation(source, key)
         old = next((candidate for candidate in choices[source, number]
                     if (prior := observation(candidate, key)) is not None and _same(prior, target)), None)
         if (observed is None or old is None
                 or table_import.flow_digest(observed) != details.get("flow_sha256")):
-            raise ValueError("unverified F75 record")
+            unverified.add(source)
+            continue
         extra = import_posting_overlap.historical_additions(observed, target)
         # A later single-column choice cannot replace the original joined
         # summary or manufacture a ledger observation.
@@ -173,6 +198,9 @@ def export_records(case_id):
             extra = {"summary": target["summary"] or ""}
         if not extra or not imports._adopt_recorded_reading(
                 {"details": details}, observed, earlier[old], extra, policy=later[source]):
-            raise ValueError("unverified F75 support")
+            unverified.add(source)
+            continue
         projected.append((source, number, imports._json(details)))
+    if unverified:
+        raise Unverified(unverified)
     return projected

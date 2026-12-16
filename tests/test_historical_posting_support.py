@@ -680,3 +680,69 @@ def test_a_row_or_related_number_alone_is_not_an_issued_match(client, make_case,
     result = _commit(client, cid, preview(client, cid, expanded))["result"]
     assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 0, 0)
     assert len(_facts(client, cid)) == 2
+
+
+def test_unverifiable_legacy_export_names_the_import_and_withdrawal_clears_it(
+        client, database, make_case, monkeypatch):
+    # P6: a pre-v8 duplicate whose originals are all gone blocks the package.
+    # The refusal names the registration, and withdrawing it keeps the payment.
+    cid = make_case("SYN unverifiable history")
+    raw = _book(2)
+    earlier = _earlier(client, cid, monkeypatch, 2, raw)
+    later = _commit(client, cid, preview(client, cid, raw))["result"]
+    _legacy_journal(client, database, make_case, later, raw)
+    before = _facts(client, cid)
+    imports._path(earlier["source_id"], ".csv").write_bytes(b"SYN damaged original")
+    refused = client.get(f"/api/cases/{cid}/export")
+    assert refused.status_code == 409
+    [name] = [row["filename"] for row in database.q_raw("select filename from import_sources where source_id=?",
+                                                         [later["source_id"]])]
+    detail = refused.json()["detail"]
+    assert f"「{name}」（" in detail and "删除后不少流水" in detail and "「删除导入」" in detail
+    _withdraw(client, cid, later)
+    assert _facts(client, cid) == before
+    _, restored = export_import(client, cid)
+    assert _facts(client, restored) == before
+
+
+def test_a_named_import_whose_own_original_is_damaged_is_deleted_without_losing_a_payment(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN damaged later original")
+    raw = _book(2)
+    _earlier(client, cid, monkeypatch, 2, raw)
+    later = _commit(client, cid, preview(client, cid, raw))["result"]
+    _legacy_journal(client, database, make_case, later, raw)
+    before = _facts(client, cid)
+    imports._path(later["source_id"], ".csv").write_bytes(b"SYN damaged original")
+    refused = client.get(f"/api/cases/{cid}/export")
+    assert refused.status_code == 409 and "删除后不少流水" in refused.json()["detail"]
+    _withdraw(client, cid, later)
+    assert _facts(client, cid) == before
+    _, restored = export_import(client, cid)
+    assert _facts(client, restored) == before
+
+
+def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN unverifiable promoted history")
+    raw = _book(2)
+    old = _earlier(client, cid, monkeypatch, 2, raw)
+    upgrade_reread.run_pending()
+    current = _commit(client, cid, preview(client, cid, raw))["result"]
+    view = client.post(f"/api/v1/cases/{cid}/reread/sources/{old['source_id']}/preview").raise_for_status().json()
+    assert _commit(client, cid, view)["stage"] == "done"
+    _legacy_journal(client, database, make_case, current, raw)
+    imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
+    refused = client.get(f"/api/cases/{cid}/export")
+    assert refused.status_code == 409
+    assert "删除后会少 1 笔流水" in refused.json()["detail"] and "手头有该原文件" in refused.json()["detail"]
+    _withdraw(client, cid, current)
+    # The promoted registration held the only payment; the same file read
+    # again by this version is the same payment, read as a fresh case reads it.
+    assert _facts(client, cid) == []
+    _commit(client, cid, preview(client, cid, raw))
+    fresh = make_case("SYN fresh reading")
+    _commit(client, fresh, preview(client, fresh, raw))
+    assert _facts(client, cid) == _facts(client, fresh)
+    _, restored = export_import(client, cid)
+    assert _facts(client, restored) == _facts(client, fresh)

@@ -17,6 +17,20 @@ function star(size = 1000) {
       amount_totals: [{ currency: i % 2 ? 'USD' : 'CNY', amount: i % 2 ? '9999999999999999.99' : '0.01' }] })) };
 }
 
+test('indexing and expansion leave huge amounts, cents, currency groups and frozen graph objects unchanged', () => {
+  const graph = star(), original = JSON.stringify(graph);
+  for (const edge of graph.edges) { Object.freeze(edge.amount_totals[0]); Object.freeze(edge.amount_totals); Object.freeze(edge); }
+  graph.nodes.forEach(Object.freeze); Object.freeze(graph.nodes); Object.freeze(graph.edges); Object.freeze(graph);
+  const index = view.createIndex(graph);
+  view.neighborhood(index, 'ROOT', { visible: new Set(['ROOT']), limit: 200 });
+  view.neighborhood(index, account(999), { visible: new Set(['ROOT']) });
+  assert.equal(JSON.stringify(graph), original);
+  assert.equal(index.edgeByKey.get(`ROOT=>${account(999)}`).total, '9999999999999999.99');
+  assert.equal(index.edgeByKey.get(`ROOT=>${account(999)}`).amount_totals[0].amount, '9999999999999999.99');
+  assert.equal(index.edgeByKey.get(`ROOT=>${account(0)}`).amount_totals[0].amount, '0.01');
+  assert.equal(index.edgeByKey.get(`ROOT=>${account(0)}`).amount_totals[0].currency, 'CNY');
+});
+
 test('one-hop expansion reports every hidden neighbor and adds deterministic batches', () => {
   const graph = star(), index = view.createIndex(graph), visible = new Set(['ROOT']);
   const first = view.neighborhood(index, 'ROOT', { limit: 50, visible });
