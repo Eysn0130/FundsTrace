@@ -109,12 +109,13 @@ def _busy(count=60, opening=20000):
     return rows
 
 
-def _copies(left, right):
-    return account_identity.copies(left, right)[:5]
+def _copies(left, right, **bars):
+    return account_identity.copies(left, right, **bars)[:5]
 
 
-def _twice(rows, **how):
-    return _copies(_export(rows, **how), _export(rows, **how))
+def _twice(rows, whole=None, **how):
+    """One export twice, under the higher bar alone unless the lower one is given."""
+    return _copies(_export(rows, **how), _export(rows, **how), whole=whole)
 
 
 def test_two_exports_of_a_busy_ledger_are_one_ledger():
@@ -308,11 +309,11 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     minutes = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None)
                for leg in _export(_busy(), start=START + timedelta(seconds=7))]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), minutes)
-    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60 shifted=0"
+    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60 shifted=0 only=0/0"
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
-        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
+        "numbered=0 twins=0 two_ways=30 shifted=0 only=0/0 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
 
 
 def _rewritten(change, rows=range(10, 14)):
@@ -428,3 +429,30 @@ def test_legs_that_can_stand_as_two_postings_are_not_taken_as_one():
     verdict = account_identity.copies([*_export(rows), first, back, last], [*_export(rows), back, again, last])
     # Taken as one posting the pair would leave no debit before the last credit; as two the chain closes.
     assert verdict[:5] == ("same", None, 62, 0, 0) and "shifted=1" in verdict.detail
+
+
+def test_a_small_ledger_the_same_throughout_meets_the_lower_bar():
+    """Advisor, 2026-12-16: twenty legs where neither export holds anything the other lacks."""
+    whole = account_identity.WHOLE
+    verdict = account_identity.copies(_export(_busy(24)), _export(_busy(24)))
+    assert verdict[:5] == ("same", None, 24, 0, 0) and verdict.detail.endswith("rows=24 balances=24 counters=6 "
+                                                                               "each_way=12 days=24 amounts=17 coarse=0 placed=0 bar=whole")
+    assert _twice(_busy(19), whole) == ("open", "copy_short_rows", 19, 0, 0)
+    # The higher bar still says so where it holds.
+    assert not account_identity.copies(_export(_busy()), _export(_busy())).detail.endswith("bar=whole")
+    # One export holds a leg the other lacks, inside the days both cover: the higher bar alone.
+    rows = _busy(24)
+    assert _copies(_export(rows), _export(rows[:10] + [None] + rows[11:])) == ("open", "copy_short_rows", 23, 1, 0)
+    # A leg both lack leaves two stretches that no link joins.
+    assert _twice(rows[:10] + [None] + rows[11:], whole) == ("open", "copy_short_rows", 23, 0, 0)
+    # One counterparty, one direction, one day or one amount is no ledger in daily use.
+    assert _twice(rows, whole, counter="6217000000000009") == ("open", "copy_short_counters", 24, 0, 0)
+    assert _twice(rows, whole, step=timedelta(minutes=7)) == ("open", "copy_short_days", 24, 0, 0)
+    assert _twice([(str(40 + number), str(20000 + sum(range(40, 41 + number)))) for number in range(24)],
+                  whole) == ("open", "copy_short_each_way", 24, 0, 0)
+    # A posting the exports write two ways is not the same throughout.
+    full, later = _dated_apart(1, rows=(10,))
+    assert _copies(full[:24], later[:24]) == ("open", "copy_short_rows", 23, 0, 0)
+    # Legs not written to the second count under twice the number, each with one place in its day.
+    assert _twice(_busy(39), whole, date_only=True) == ("open", "copy_short_rows", 39, 0, 0)
+    assert _twice(_busy(40), whole, date_only=True) == ("same", None, 40, 0, 0)

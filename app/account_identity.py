@@ -59,6 +59,10 @@ class Bar(NamedTuple):
 # leave it off some rows and repeat it on others, and a batch number stands
 # once on each payee's ledger. Serials only ever speak against a pair.
 BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=5)
+# The lower bar of a small ledger (advisor, 2026-12-16), where the two exports are the same throughout
+# the days both cover: neither holds a leg the other lacks or writes another way, and every link of
+# the one chain closes. Read only once the known pairs of two ledgers are measured again to share no leg.
+WHOLE = Bar(rows=20, placed_rows=40, balances=10, counters=5, each_way=3, days=3, amounts=5)
 # Equal legs under two numbers, as a share of the legs the two exports can be compared on, above which
 # they are no stray difference of writing but two numberings of two ledgers.
 TWIN_SHARE = Decimal("0.01")
@@ -280,7 +284,7 @@ def _fuller(one, other):
     return clock._replace(serial=one.serial or other.serial, counter=one.counter.strip() or other.counter)
 
 
-def copies(left, right, *, bar=BAR):
+def copies(left, right, *, bar=BAR, whole=WHOLE):
     """Whether two exports, under two ledger keys, are one ledger seen twice.
 
     A leg is shared when both exports hold it with serial, clock, direction,
@@ -320,6 +324,11 @@ def copies(left, right, *, bar=BAR):
       (``copy_twin_serials``), and where no leg is numbered alike the two
       exports are two numberings, left to a later judgement
       (``copy_two_numberings``).
+
+    - Or, for a small ledger: the two exports are the same throughout the
+      days both cover (no leg only one holds, none written or dated two
+      ways), all of it is one closed stretch, and it meets the lower bar
+      ``whole``. The detail then ends in ``bar=whole``.
 
     The caller still applies what no pair of exports can show: names,
     members paying each other and another ledger that posts to each of the
@@ -379,8 +388,8 @@ def copies(left, right, *, bar=BAR):
             only[1].remove(other)
             shifted.append((leg, other))
 
-    def verdict(status, reason=None, legs=None, placed=()):
-        detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)} shifted={len(shifted)}"
+    def verdict(status, reason=None, legs=None, placed=(), by=""):
+        detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)} shifted={len(shifted)} only={len(only[0])}/{len(only[1])}"
         if differing:
             fields = Counter(name for pair in differing for name, one, other in zip(Leg._fields, *pair) if one != other)
             detail += " differs " + " ".join(f"{name}={count}" for name, count in sorted(fields.items()))
@@ -395,9 +404,9 @@ def copies(left, right, *, bar=BAR):
                 for name in Leg._fields[:-1] if only[0] and only[1]}
         if any(near.values()):
             detail += " near " + " ".join(f"{name}={count}" for name, count in near.items() if count)
-        return Copies(status, reason, shared, len(only[0]), len(only[1]), detail)
+        return Copies(status, reason, shared, len(only[0]), len(only[1]), detail + by)
 
-    def short(legs, placed):
+    def short(legs, placed, bar=bar):
         """What a stretch lacks of the bar, or None: on its legs to the second, or with the placed ones
         under the higher count."""
         strict = _shown(filter(_to_second, legs))
@@ -418,7 +427,13 @@ def copies(left, right, *, bar=BAR):
     if any(leg.balance is None for leg in (*left, *right)):
         return verdict("open", "copy_balance_missing")
     alike = [*held.elements(), *twins]
-    if reason := short(alike, set(alike)):
+    # The same throughout: the lower bar may hold where the higher does not.
+    throughout = whole is not None and not (only[0] or only[1] or written or shifted)
+    # Where neither holds, what the lower one lacks is what the pair lacks.
+    reason = short(alike, set(alike))
+    if reason and throughout:
+        reason = short(alike, set(alike), whole)
+    if reason:
         return verdict("open", reason, alike)
     rest = [(leg, 2) for leg in alike] + [(leg, 0) for side in only for leg in side]
     # First as the exports state them: legs that can stand as two postings of one ledger are two. Then
@@ -444,6 +459,11 @@ def copies(left, right, *, bar=BAR):
         stretches.sort(key=len, reverse=True)
         reasons = [short(legs, placed) for legs in stretches]
         met = reasons.index(None) if None in reasons else 0
+        if reasons[met] and throughout:
+            lower = short(stretches[0], placed, whole)
+            if lower or len(stretches) == 1:
+                return verdict("open" if lower else "same", lower, stretches[0], placed & set(stretches[0]),
+                               "" if lower else " bar=whole")
         return verdict("open" if reasons[met] else "same", reasons[met], stretches[met], placed & set(stretches[met]))
 
     found = None

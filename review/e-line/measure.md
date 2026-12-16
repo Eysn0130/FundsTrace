@@ -20,7 +20,7 @@
 -- 1 每一对重合键的落档分布（verdict='same' 即规则并；其余是原因码）
 select verdict, count(*) pairs, sum(shared) records from ledger_identity_pairs where case_id=? group by verdict order by pairs desc;
 -- 2 校准用：每对的计数明细。detail 只有计数：
---   numbered 唯一流水号且全同的行数；twins 全同但各带一个不同唯一流水号的行数；two_ways 同一笔两种写法（一侧缺时刻、秒、流水号或对手）的行数；shifted 两份导出把同一笔记在相差一天的日期上（其余全同）的行数；
+--   numbered 唯一流水号且全同的行数；twins 全同但各带一个不同唯一流水号的行数；two_ways 同一笔两种写法（一侧缺时刻、秒、流水号或对手）的行数；shifted 两份导出把同一笔记在相差一天的日期上（其余全同）的行数；only=a/b 两侧各自独有（共同时段内、配对之后）的行数；
 --   rows/balances/counters/each_way/days/amounts 为最长闭合段内“到秒、非零”重合行的各项计数；
 --   coarse 为该段内没写到秒的重合行数，placed 为其中位置被余额唯一确定、可按 placed_rows 档计数的行数；
 --   near <字段>=n 为两侧各自独有、只差这一项的行对数（并集不闭合时看它）；differs <字段>=n 为同号同向却不同的行各字段不同次数。
@@ -32,6 +32,13 @@ select l.held, count(*) records, count(distinct l.leg) legs,
        sum(case when l.flow_id<>l.leg then f.amount end) excess_amount
 from ledger_leg_folds l join flows f on f.case_id=l.case_id and f.id=l.flow_id
 where l.case_id=? group by l.held;
+-- 5 小案档（档甲）：并上的对里有多少靠它；没并上、两侧都无独有行、重合 20 到 49 行的对各卡在哪一项，
+--   其中 detail 里 two_ways 或 shifted 不为 0 的有多少（决定“配对之后无独有行”要不要也算完全一致）
+select verdict, detail like '% bar=whole' by_whole, count(*) pairs, sum(shared) records,
+       count(*) filter (where detail not like '% two_ways=0 shifted=0%') paired
+from ledger_identity_pairs
+where case_id=? and (verdict='same' or (detail like '% only=0/0%' and shared between 20 and 49))
+group by all order by pairs desc;
 ```
 
 ## 请核对
@@ -39,6 +46,7 @@ where l.case_id=? group by l.held;
 1. 唯一有卡号同行同现证据的那一对：`verdict` 是否为 `same`（顾问的硬性核对）。
 2. 已知不是同一本账的键对（户名不同、互为收付对手、一卡多户等）在第 2 条里 `rows=` 的最大值，即“真实反例最大重合长度”。
 3. 各 `copy_short_*`、`copy_serial_differs`（看 detail 里 differs 的字段分布，尤其 clock、counter）、`copy_twin_serials`、`copy_two_numberings`、`copy_union_open`、`copy_order_unsettled`、`counter_posts_twice`（取代 `serial_not_unique`）、`names_differ`、`members_transact`、`class_*` 各多少对。
+5. 档甲启用前的硬性核对：已知不是同一本账的键对里，`verdict='same'` 且 `detail` 以 `bar=whole` 结尾的必须为 0 对；这些键对的 `shared` 最大值是否仍为 0。
 4. 第 4 条里 `leg_repeats_in_source`、`leg_no_prior_balance` 各多少组；大案第 3 组那 1,027 组落在哪一类。
 
 ## 请 P 线先量：读取生效后的查询耗时（做法一，最外层套一层）

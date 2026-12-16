@@ -92,6 +92,17 @@ def test_too_short_a_coincidence_is_stored_open_with_its_reason(client, make_cas
     assert row["shared"] == 12 and "rows=12" in row["detail"]
 
 
+def test_a_small_ledger_exported_twice_alike_is_read_as_one_under_the_lower_bar(client, make_case):
+    """Twenty-four postings, nothing in one export that the other lacks: the stored detail names the bar."""
+    cid = make_case("identity small")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(24)))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(24)))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 48, "legs": 24, "held": 0}
+    [row] = db.q_raw("select verdict,shared,detail from ledger_identity_pairs where case_id=?", [cid])
+    assert (row["verdict"], row["shared"]) == ("same", 24) and row["detail"].endswith(" bar=whole")
+
+
 def test_two_holders_are_never_one_ledger(client, make_case):
     """Two accounts a script runs alike, under two names: the name keeps them apart."""
     cid = make_case("identity names")
