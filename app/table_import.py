@@ -584,6 +584,8 @@ REASONS = {
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
     "unsafe_account_number": "Excel数值账号可能已损失精度，未计入资金统计",
+    "own_identity_masked": "本方账号或卡号带遮蔽符，无法确定本方，未计入资金统计",
+    "own_identity_zero": "本方账号或卡号全为零，无法确定本方，未计入资金统计",
     "auxiliary_table": "辅助表仅保留来源处置元数据，不计入资金统计",
     "account_material_missing_account": "该账户资料原行未报告可辨账号，保留原位待核",
     "account_material_scope_pending": "该行的账号原格、账户资料用途或物理对齐仍待核",
@@ -1395,6 +1397,20 @@ _ALIASES["currency"].discard(_norm("钞汇标志"))
 # Further spellings read only under table_structure_reading (F21).
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
+# v6 (F78): an own role word, then an account or card word, and nothing else.
+# Query conditions keep F48; counterparty, payer and payee words are no own
+# role, so a heading naming either end never matches. A heading joining both
+# (账/卡号) is no own column here: account and card are registered apart.
+_OWN_IDENTITY_PATTERN = re.compile(
+    r"(?:本方|本端|本人|主端|调单|已调单|交易|客户|公司)?"
+    r"(?P<id>[账帐](?:号|户)|卡号)")
+
+
+def _own_identity_heading(base):
+    found = _OWN_IDENTITY_PATTERN.fullmatch(base)
+    if not found:
+        return None
+    return "self_card" if found["id"] == "卡号" else "self_account"
 _ORDINARY_ROLES = {_norm(word): field for field, words in ORDINARY_ROLES.items() for word in words}
 _DECLARED_DC = frozenset((_norm(table_source_roles.CODED_BANK_DIRECTION), _norm("借贷方向“D”-借“C”-贷")))
 _READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items() if field == "trade_time")
@@ -2183,9 +2199,11 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             basis = "explicit_time_format"
         if not fields and reading and (field := _READING_FIELDS.get(base)):
             fields, basis = [field], table_structure_reading.SYNONYM_BASIS
+        own_mixed = False
         if not fields and reading and table_structure_reading.own_identity_headings() and (
-                field := _OWN_IDENTITY_FIELDS.get(base)):
-            fields, basis = [field], table_structure_reading.OWN_IDENTITY_BASIS
+                field := _OWN_IDENTITY_FIELDS.get(base) or _own_identity_heading(base)):
+            own_mixed = field == "self_mixed"
+            fields, basis = ["self_account" if own_mixed else field], table_structure_reading.OWN_IDENTITY_BASIS
         if (not fields and reading and base == table_structure_reading.SUMMARY_DESCRIPTION
                 and table_structure_reading.summary_descriptions()
                 and table_structure_reading.plain(_text(header)) == base):
@@ -2197,7 +2215,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         if payer_role:
             fields, basis = ["payer_account"], "role_qualified_header"
         for field in fields:
-            found.setdefault(field, []).append({"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": basis, **({"same_entry_after": field == "balance" and base in _AFTER_HEADERS,
+            found.setdefault(field, []).append({**({"own_mixed": True} if own_mixed else {}),
+                                                "index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": basis, **({"same_entry_after": field == "balance" and base in _AFTER_HEADERS,
                                   "same_entry_before": field == "balance_before" and base in _BEFORE_HEADERS}
                                  if profile in CONTRACT_PROFILES else {}),
                                  **({"time_format": declared_time[1], "precise_time": profile in PRECISE_PROFILES} if declared_time else {}),
@@ -2413,6 +2432,8 @@ def _same_class_roles(names, found, *, family=False):
     present = {index: _IDENTITY_TIERS[name] for index, name in enumerate(names) if name in _IDENTITY_TIERS}
     for field in ("self_account", "self_card"):
         for item in found.get(field, ()):
+            if item.get("own_mixed"):
+                continue
             if item.get("index") is not None and item["index"] not in present:
                 card = field == "self_card" or item.get("identity_kind") == "card" or names[item["index"]] in _CARD_HEADERS
                 present[item["index"]] = ("card" if card else "account", 1)
@@ -5282,8 +5303,66 @@ def _ranked_identity(row, candidates, issues, trace):
     return taken["account"][0], card
 
 
+def _own_mixed_kind(value):
+    """The kind of one value of an own column that joins account and card (v6, F78).
+
+    A local equivalent of the shared account/card check (app.account_keys.
+    identifier_shape, C line); import it instead once that is on main. Spaces,
+    hyphens, apostrophes and an ="..." wrapper are dropped; 16-19 digits that
+    pass the card check digit are a card, other digit strings of at least 8 an
+    account; letters, masks, fewer digits, all zeros or a blank are neither.
+    """
+    if not isinstance(value, str):
+        return None
+    text = unicodedata.normalize("NFKC", value).strip()
+    if text.startswith('="') and text.endswith('"'):
+        text = text[2:-1]
+    text = re.sub(r"[\s\-']", "", text)
+    if not text.isdigit() or len(text) < 8 or not text.strip("0"):
+        return None
+    if 16 <= len(text) <= 19:
+        total = 0
+        for position, digit in enumerate(map(int, reversed(text))):
+            if position % 2:
+                digit = digit * 2 - 9 if digit > 4 else digit * 2
+            total += digit
+        if total % 10 == 0:
+            return "card"
+    return "account"
+
+
+def _own_mixed_hold(value):
+    """Why a joined own value cannot key its row, or None: a mask, all zeros or a scientific number."""
+    text = re.sub(r"[\s\-']", "", unicodedata.normalize("NFKC", value).strip())
+    if "*" in text:
+        return "own_identity_masked"
+    if re.fullmatch(r"\d+(?:\.\d+)?[eE][+-]?\d+", text):
+        return "unsafe_account_number"
+    if text.isdigit() and not text.strip("0"):
+        return "own_identity_zero"
+    return None
+
+
 def _identity_pair(row, candidates, field, issues, trace=None):
     """Validate each identifier kind; new contracts retain typed overrides."""
+    mixed = [item for item in candidates.get(field, ()) if item.get("own_mixed")]
+    if mixed:
+        # Each value of a joined own column is registered by its own kind, apart.
+        rest = {**candidates, field: [item for item in candidates[field] if not item.get("own_mixed")]}
+        account, card = _identity_pair(row, rest, field, issues, trace) if rest[field] else ("", "")
+        value = _text(_field(row, {field: mixed}, field, issues))
+        if not value:
+            return account, card
+        # The shape only labels the value (card or not); it is never evidence
+        # that a card belongs to an account (identity rules decide that).
+        if _own_mixed_kind(value) == "card":
+            card = card or value
+        elif hold := _own_mixed_hold(value):
+            issues.append(hold)
+        else:
+            # Any other written key (letters, a short number) is the row's key, as an account.
+            account = account or value
+        return account, card
     if field == "self_account" and _ranked(candidates):
         return _ranked_identity(row, candidates, issues, {} if trace is None else trace)
     accounts, cards = _identity_columns(candidates, field)
@@ -6449,7 +6528,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 if account == "self_account":
                     notes["source_account_column"] = next(item["source_name"] for item in (
                         *candidates.get(card, ()), *(item for item in candidates.get(account, ())
-                                                   if item.get("identity_kind") == "card" or
+                                                   if item.get("identity_kind") == "card" or item.get("own_mixed") or
                                                    _norm(item["source_name"]) in _CARD_HEADERS))
                         if _text(_value(row, item)))
     if identity_trace:
