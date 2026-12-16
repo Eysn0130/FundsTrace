@@ -183,6 +183,7 @@ try {
   assert.deepEqual(writes, []);
   console.log('Canvas panes passed: floor, drag cancellation, fold, restoration, reduced motion, split, anchors and draft');
   await checkWorkspacePages(page, app);
+  await checkFloatingAgent(page, app);
   assert.deepEqual(writes, []);
 } finally {
   if (app) await app.close();
@@ -343,4 +344,28 @@ async function checkWorkspacePages(page, app) {
   await analysis.locator('#backToGraph').click(); await bar.waitFor();
   console.log('Workspace pages passed: ' + width + 'px, five ribbon modes, menus, ' + (full.max+1)
     + ' scroll positions, case/ledger, account handoff, analysis and cancellation');
+}
+
+// Below the docked width the Agent floats over the workspace. It starts below the
+// canvas toolbar, so every toolbar command stays under the pointer (installed check).
+async function checkFloatingAgent(page, app) {
+  // The window's minimum size follows the screen; emulate the installed check's 1024px page instead.
+  await page.setViewportSize({width: 1024, height: 676});
+  await page.waitForFunction(() => document.getElementById('appShell').hasAttribute('data-agent-overlay')
+    && !document.getElementById('agentPreviewDock').hidden);
+  const reachable = () => page.evaluate(() => [...document.querySelectorAll('#editorToolbar button')]
+    .filter(button => button.offsetWidth).every(button => {
+      const r = button.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !!hit && (hit === button || button.contains(hit));
+    }));
+  for (const tab of ['common', 'view']) {
+    await page.locator('#ribbonTab-' + tab).click();
+    await page.waitForFunction(() => !document.getElementById('editorToolbar').getAnimations({subtree:true}).some(a => a.playState === 'running'));
+    assert.ok(await reachable(), 'the floating Agent leaves the ' + tab + ' toolbar reachable');
+  }
+  await page.locator('[data-ribbon-collapse="true"]').click();
+  await page.waitForFunction(() => document.getElementById('editorToolbar').classList.contains('is-collapsed'));
+  assert.ok(await reachable(), 'the floating Agent leaves the compact toolbar reachable');
+  await page.locator('#editorToolbar .ribbon-tabbar [data-ribbon-collapse="false"]').click();
+  console.log('Floating Agent passed: 1024px window, toolbar commands reachable in full and compact modes');
 }
