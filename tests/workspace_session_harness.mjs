@@ -100,7 +100,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
     cancelGraphLayout() {}, revokeZoomOptimization() {}, revokePhotoCrop() {}, closeDrawer() {}, resetBatchView() {},
     beginDisplayGesture() {}, finishDisplayGesture() {}, invalidateResolution() {},
     updateHeader() {}, updateGraphViewStatus() {}, syncEdgeTypeControl() {}, rebuildGraphViewport() {}, scheduleGraphViewport() {}, scheduleGraphLabels() {},
-    syncFlowTableScroll() {}, fmtCount: String, hasNodeDrafts: () => false, leaveNodeDrafts: async () => true,
+    syncFlowTableScroll() {}, closeBatchMenu() {}, fmtCount: String, hasNodeDrafts: () => false, leaveNodeDrafts: async () => true,
     command() {}, syncControls() {}, membership,
     trackedWrites: new Set(), publishMembership() {}, graphMetric() {}, savePositions() {}, syncNodeWorkspaceControls() {},
     point: value => value && Number.isFinite(value.x) && Number.isFinite(value.y) ? { x: value.x, y: value.y } : null,
@@ -143,7 +143,8 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
       if (url.pathname === '/api/stats') return { flows: (authorities.get(`${url.searchParams.get('case_id')}:${state.canvasId}`)?.tracked_ids || []).length };
       if (url.pathname === '/api/graph') return plain(authorities.get(`${url.searchParams.get('case_id')}:${url.searchParams.get('canvas_id') || 0}`) || { nodes: [], edges: [], tracked_ids: [] });
       if (url.pathname === '/api/canvases') return canvasLists.get(url.searchParams.get('case_id')) || [];
-      if (url.pathname.startsWith('/api/canvases/')) return { snapshot: { nodes: [], edges: [], display: {} } };
+      if (url.pathname.startsWith('/api/canvases/')) return { id: Number(url.pathname.split('/').at(-1)),
+        name:'Synthetic canvas', snapshot: { nodes: [], edges: [], display: {} } };
       if (url.pathname === '/api/flows') {
         let rows = flowAuthorities.get(`${state.caseId}:${state.canvasId}`)
           || (authorities.get(`${state.caseId}:${state.canvasId}`)?.tracked_ids || []).map(id => ({ id }));
@@ -164,6 +165,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
   sandbox.caseRequest = sandbox.api;
   context = vm.createContext(sandbox);
   for (const name of ['money', 'principal-analysis', 'graph-relations', 'graph-presentation', 'workspace-drafts']) vm.runInContext(source(name), context);
+  vm.runInContext(section(app, 'function esc(s)', 'const fmtMoney ='), context);
   vm.runInContext(app.split('\n').find(line => line.startsWith('function fmtTime(')), context);
   sandbox.window.FundsFacts = context.FundsFacts;
   sandbox.newGraphPresentation = value => sandbox.window.FundsGraphPresentation.create(value); state.presentation = sandbox.newGraphPresentation();
@@ -172,7 +174,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
   vm.runInContext(section(app, 'function activateCanvas(', 'function graphMetric('), context);
   if (accountOperations) {
     vm.runInContext(source('graph-view'), context); sandbox.FundsGraphView = sandbox.window.FundsGraphView;
-    vm.runInContext(app.split('\n').find(line => line.startsWith('function edgeKey(')), context);
+    vm.runInContext(section(app, 'function edgeKey(', 'function edgeKeyEndpoints('), context);
     vm.runInContext(section(app, 'function applyGraphOverview()', '/* ---------------- 图谱'), context);
     vm.runInContext(section(app, 'let graphRequestSequence =', 'function nodeStyle('), context);
     vm.runInContext(section(app, 'async function applyPendingFocusEdge()', 'async function refreshStats('), context);
@@ -180,9 +182,12 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
     sandbox.loadBatches = async () => {};
   }
   vm.runInContext(section(app, 'function searchParams(', 'async function doSearch('), context);
+  vm.runInContext(section(app, 'function bindFlowTableView()', 'function bindTableHorizontalScroll('), context);
+  context.bindFlowTableView();
+  vm.runInContext(section(app, 'function switchTab(', '/* One export task'), context);
   vm.runInContext(section(app, 'function flowObservationIds(', '/* ---------------- 追踪上图'), context);
   sandbox.doSearch = async () => {};
-  vm.runInContext(section(app, 'async function refreshCanvasList(', 'async function loadCanvas('), context);
+  vm.runInContext(section(app, 'async function refreshCanvasList(', 'function externalImportPending('), context);
   vm.runInContext(section(app, 'async function openManagedCase(', 'function installCaseWorkspace('), context);
   vm.runInContext(section(app, 'async function refreshAll(', '/* ---------------- 线标注'), context);
   vm.runInContext(section(editor, '  function copyPositions(', '  function syncControls()'), context);
@@ -254,6 +259,18 @@ test('actual A–B–A switch restores display/query/selection while rereading g
   assert.ok(h.requests.every(request => request.method === 'GET'));
 });
 
+test('display controls and the live viewport switch together even for a case without a draft', async () => {
+  const h = harness(); h.authorities.set('1:0',data()); h.authorities.set('2:0',data(['flow-b'])); await h.load();
+  const density = h.element('flowTableDensity'), wrap = h.element('flowTableWrap'), mode = h.element('flowTableScroll').dataset;
+  const read = () => [density.value, wrap.value, mode.flowDensity, mode.flowWrap];
+  const defaults = read();
+  density.value = 'comfortable'; wrap.value = 'single'; wrap.dispatchEvent({type:'change'});
+  const custom = read();
+  assert.deepEqual(custom, ['comfortable','single','comfortable','single']);
+  await h.openCase(2); assert.deepEqual(read(), defaults);
+  await h.openCase(1); assert.deepEqual(read(), custom);
+});
+
 test('restored table anchors survive the follow-up authoritative query', async () => {
   const h = harness(); h.authorities.set('1:0', data()); await h.load();
   h.table.restore(['flow-a']);
@@ -320,10 +337,227 @@ const flowQueries = (h, from = 0) => h.requests.slice(from).filter(request => re
   .map(request => new URL(request.path, 'http://synthetic.local/'));
 const rowIds = h => h.rows().map(row => row.id);
 
+for (const saved of [false,true]) test(`edits during case opening stay drafts until submitted (saved=${saved})`, async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('2:0',data(['flow-b']));
+  await h.load();
+  if (saved) {
+    h.input('fKw','last keyword'); h.input('fName','restored name');
+    h.input('fAccount','00001'); h.context.bindFlowAccount(h.element('fAccount'),'old-key');
+    await h.context.doSearch(1); await h.openCase(2);
+  }
+  h.beforeRequest(request=>request.path.startsWith('/api/canvases?') ? gate.promise : undefined);
+  const start=h.requests.length, task=h.openCase(saved?1:2); await flush();
+  assert.equal(h.state.graphLoading,true);
+  h.input('fKw','new keyword'); h.input('fAccount','00002');
+  h.element('fTracked').checked=true; h.input('fTracked','on');
+  gate.resolve(); await task;
+  assert.equal(h.element('fKw').value,'new keyword');
+  assert.equal(h.element('fAccount').value,'00002');
+  assert.equal(h.element('fAccount').dataset.exactAccount,undefined);
+  assert.equal(h.element('fTracked').checked,true);
+  assert.equal(h.element('fName').value,saved?'restored name':'');
+  assert.equal(h.element('queryState').textContent,'待查询');
+  const initial=flowQueries(h,start); assert.equal(initial.length,1);
+  assert.equal(initial[0].searchParams.get('kw'),saved?'last keyword':null);
+  assert.equal(initial[0].searchParams.get('account'),saved?'old-key':null);
+  assert.equal(initial[0].searchParams.get('entity'),null);
+  assert.equal(initial[0].searchParams.get('tracked'),null);
+  await h.context.doSearch(1);
+  const submitted=flowQueries(h,start).at(-1).searchParams;
+  assert.equal(submitted.get('kw'),'new keyword'); assert.equal(submitted.get('entity'),'00002');
+  assert.equal(submitted.get('tracked'),'1'); assert.equal(submitted.has('account_exact'),false);
+  assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+
+test('a query submitted during case opening supersedes the old draft without submitting subsequent edits', async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('2:0',data(['flow-b']));
+  await h.load(); h.input('fKw','old'); await h.context.doSearch(1); await h.openCase(2);
+  h.beforeRequest(request=>request.path.startsWith('/api/canvases?') ? gate.promise : undefined);
+  const start=h.requests.length, opening=h.openCase(1); await flush();
+  h.input('fKw','submitted'); await h.context.doSearch(1); h.input('fKw','later');
+  gate.resolve(); await opening;
+  assert.equal(h.element('fKw').value,'later');
+  const queries=flowQueries(h,start);
+  assert.ok(queries.length>0 && queries.every(url=>url.searchParams.get('kw')==='submitted'));
+  assert.equal(h.element('queryState').textContent,'待查询');
+});
+
+test('the latest explicit opening search owns a retry even when a preceding search succeeded', async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('2:0',data(['flow-b'])); await h.load();
+  let fail=false;
+  h.beforeRequest(request=>{
+    if (request.path.startsWith('/api/canvases?')) return gate.promise;
+    if (fail && request.path.startsWith('/api/flows?')) {fail=false;throw Error('synthetic offline');}
+  });
+  const start=h.requests.length, opening=h.openCase(2);await flush();
+  h.input('fKw','first'); assert.equal(await h.context.doSearch(1),true);
+  h.input('fKw','second'); fail=true; assert.equal(await h.context.doSearch(1),false);
+  h.input('fKw','draft-only');gate.resolve();await opening;
+  assert.deepEqual(flowQueries(h,start).map(url=>url.searchParams.get('kw')),['first','second','second']);
+  assert.equal(h.element('fKw').value,'draft-only');
+  assert.equal(h.element('queryState').textContent,'待查询');
+});
+
+for (const submit of ['draft','submitted','failed']) test(`returning through a named canvas keeps an early ${submit} query separate from later input`, async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('1:7',data(['named'])); h.authorities.set('2:0',data(['other']));
+  h.canvasLists.set('1',[{id:7,name:'Saved'}]); await h.load(); h.switchCanvas(7); await h.load();
+  h.input('fKw','saved'); await h.context.doSearch(1); await h.openCase(2);
+  let fail=submit==='failed';
+  h.beforeRequest(request=>{
+    if (request.path.startsWith('/api/canvases?')) return gate.promise;
+    if (fail && request.path.startsWith('/api/flows?')) {fail=false;throw Error('synthetic offline');}
+  });
+  const opening=h.openCase(1); await flush();
+  if (submit!=='draft') {
+    h.input('fKw','explicit');
+    assert.equal(await h.context.doSearch(1),submit!=='failed');
+  }
+  h.input('fKw','draft-only');
+  const start=h.requests.length;
+  gate.resolve(); await opening;
+  assert.equal(h.state.canvasId,7); assert.equal(h.element('fKw').value,'draft-only');
+  assert.equal(h.element('queryState').textContent,'待查询');
+  assert.deepEqual(flowQueries(h,start).map(url=>url.searchParams.get('kw')),[submit==='draft'?'saved':'explicit']);
+  h.switchCanvas(0); assert.equal(h.element('fKw').value,'','explicit canvas switches clear the previous intent');
+  assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+
+for (const submit of [false,true]) test('named startup draws the saved canvas first and keeps edits separate (submitted='+submit+')', async t => {
+  const h=harness({accountOperations:true}),gate=deferred(),frames=[];
+  t.after(()=>gate.resolve());
+  h.authorities.set('1:7',data(['named']));
+  h.canvasLists.set('1',[{id:7,name:'Synthetic canvas'}]);
+  const c=h.context, read=c.api, render=c.renderGraph;
+  c.api=async(...args)=>{
+    const result=await read(...args);
+    if(args[0].startsWith('/api/canvases/7?'))result.snapshot.nodes=[{id:'node-a',x:120,y:40}];
+    return result;
+  };
+  c.renderGraph=(...args)=>{frames.push(plain(h.state.positions));render(...args)};
+  let start;
+  c.window.addEventListener=(name,callback)=>{if(name==='DOMContentLoaded')start=callback};
+  Object.assign(c,{initWatermark(){},bindUI(){},bindTrialLedgerLookup(){},installNeighborhood(){},installNodeFinder(){},
+    initGraph(){},installAnnotationDialog(){},async loadCases(){c.selectCase(1);vm.runInContext('pendingCanvasId=7',c)}});
+  vm.runInContext(section(app,"window.addEventListener('DOMContentLoaded', async () => {",'async function refreshAll('),c);
+  h.beforeRequest(request=>request.path.startsWith('/api/canvases?') ? gate.promise : undefined);
+  const loading=start(); await flush();
+  assert.equal(h.state.graphLoading,true);
+  if(submit){h.input('fKw','committed');assert.equal(await c.doSearch(1),true)}
+  h.input('fKw','unsubmitted');
+  const before=h.requests.length;
+  gate.resolve();await loading;
+  assert.equal(h.state.canvasId,7);
+  assert.deepEqual(frames,[{'node-a':{x:120,y:40}}]);
+  assert.equal(h.requests.filter(r=>r.path.startsWith('/api/graph?')).length,1);
+  assert.equal(h.element('fKw').value,'unsubmitted');
+  assert.equal(h.element('queryState').textContent,'待查询');
+  assert.deepEqual(flowQueries(h,before).map(url=>url.searchParams.get('kw')),[submit?'committed':null]);
+  assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+
+test('an automatic graph-owned first query does not submit a fresh draft',async()=>{
+  const h=harness();h.authorities.set('1:0',data());h.authorities.set('1:9',data());await h.load();
+  h.switchCanvas(9);h.input('fKw','pending');await h.load();
+  assert.equal(flowQueries(h).at(-1).searchParams.get('kw'),null);
+  assert.equal(h.element('fKw').value,'pending');
+  assert.equal(h.element('queryState').textContent,'待查询');
+});
+
+test('opening a saved canvas from another page waits for its draft and preserves new input during graph loading', async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('1:7',data(['named'])); await h.load();
+  h.switchCanvas(7); await h.load(); h.input('fKw','saved'); await h.context.doSearch(1);
+  h.switchCanvas(0); await h.load();
+  const read=h.context.loadGraph, start=h.requests.length;
+  h.context.loadGraph=async(...args)=>{await gate.promise;return read(...args);};
+  const loading=h.context.loadCanvas(7); await flush();
+  assert.equal(h.state.canvasId,7); assert.equal(h.state.graphLoading,true);
+  h.input('fKw','typed-during-load'); gate.resolve(); await loading;
+  assert.equal(h.element('fKw').value,'typed-during-load');
+  assert.equal(h.element('queryState').textContent,'待查询');
+  assert.deepEqual(flowQueries(h,start).map(url=>url.searchParams.get('kw')),['saved']);
+});
+
+for (const changed of [false, true]) test(`returning to a case restores both exact query keys only at the same identity revision (changed=${changed})`, async () => {
+  const h = harness(), graph = {...data(), resolution_revision:'a'.repeat(64)};
+  h.authorities.set('1:0', graph); h.authorities.set('2:0', data(['flow-b']));
+  await h.load();
+  for (const [field, text, key] of [['fAccount','000A','entity-01'], ['fCounter','000B','entity-02']]) {
+    h.input(field, text);
+    h.context.bindFlowAccount(h.element(field),key);
+  }
+  await h.context.doSearch(1); await h.openCase(2);
+  const other = flowQueries(h).at(-1).searchParams;
+  assert.equal(other.has('account'),false); assert.equal(other.has('counter'),false);
+  if (changed) h.authorities.set('1:0', {...graph, resolution_revision:'b'.repeat(64)});
+  await h.openCase(1);
+  const query = flowQueries(h).at(-1).searchParams;
+  assert.equal(h.element('fAccount').value,'000A'); assert.equal(h.element('fCounter').value,'000B');
+  assert.equal(query.get('account_exact'),changed ? null : '1');
+  assert.equal(query.get('counter_exact'),changed ? null : '1');
+  assert.equal(query.get('account'),changed ? null : 'entity-01');
+  assert.equal(query.get('entity'),changed ? '000A' : null);
+  assert.equal(query.get('counter'),changed ? '000B' : 'entity-02');
+  assert.ok(h.requests.every(request => request.method === 'GET'));
+});
+
+test('an identity refresh before leaving the case cannot restamp old filters as new selections', async () => {
+  const h = harness();
+  h.authorities.set('1:0', {...data(), resolution_revision:'a'.repeat(64)});
+  h.authorities.set('2:0',data(['flow-b'])); await h.load();
+  for (const [id, value, account] of [['fAccount','000A','first-key'],['fCounter','000B','second-key']]) {
+    h.input(id,value); h.context.bindFlowAccount(h.element(id),account);
+  }
+  await h.context.doSearch(1);
+  h.authorities.set('1:0', {...data(), resolution_revision:'b'.repeat(64)});
+  await h.load();
+  assert.equal(h.element('fAccount').dataset.exactAccount,undefined);
+  assert.equal(h.element('fCounter').dataset.exactAccount,undefined);
+  await h.openCase(2); await h.openCase(1);
+  const query=flowQueries(h).at(-1).searchParams;
+  assert.equal(query.get('entity'),'000A'); assert.equal(query.get('counter'),'000B');
+  assert.equal(query.has('account_exact'),false); assert.equal(query.has('counter_exact'),false);
+  assert.ok(h.requests.every(request => request.method === 'GET'));
+});
+
+for (const pending of [false,true]) test(`refresh after an identity change expires only submitted keys, including in-flight searches (pending=${pending})`, async t => {
+  const h=accountReturnHarness(), graph=h.authorities.get('1:0');
+  graph.resolution_revision='a'.repeat(64); await h.load();
+  h.input('fAccount','SYN-B'); h.context.bindFlowAccount(h.element('fAccount'),'SYN-A');
+  h.input('fCounter','000C'); h.context.bindFlowAccount(h.element('fCounter'),'internal-C');
+  h.input('fKw','submitted');
+  const gate=deferred(); t.after(()=>gate.resolve());
+  if (pending) h.beforeRequest(request=>{
+    if (request.path.startsWith('/api/flows?') && request.path.includes('account_exact=1')) return gate.promise;
+  });
+  const initial=h.context.doSearch(1); if (pending) await flush(); else await initial;
+  h.input('fAccount','NOT-SUBMITTED'); h.input('fKw','editing');
+  const start=h.requests.length;
+  graph.resolution_revision='b'.repeat(64); await h.context.refreshAll();
+  gate.resolve(); await initial;
+  const queries=flowQueries(h,start);
+  assert.equal(queries.length,1,'refresh owns one read');
+  const params=queries[0].searchParams;
+  assert.equal(params.get('entity'),'SYN-B'); assert.equal(params.get('counter'),'000C');
+  assert.equal(params.get('kw'),'submitted');
+  assert.equal(params.has('account_exact'),false); assert.equal(params.has('counter_exact'),false);
+  assert.equal(h.element('fAccount').value,'NOT-SUBMITTED'); assert.equal(h.element('fKw').value,'editing');
+  assert.deepEqual(rowIds(h),['SYN-FLOW-B'],'the earlier exact response cannot replace the new result');
+});
+
 test('account view-flows owns its target query while the same-case home refresh settles', async t => {
   const h = accountReturnHarness(); await h.load();
-  h.input('fAccount', 'SYN-A'); await h.context.doSearch(1);
+  h.input('fAccount', '000A'); h.context.bindFlowAccount(h.element('fAccount'),'SYN-A');
+  h.input('fCounter', '000C'); h.context.bindFlowAccount(h.element('fCounter'),'SYN-C');
+  await h.context.doSearch(1);
   assert.deepEqual(rowIds(h), ['SYN-FLOW-A']);
+  let collapsed=true;
+  h.element('workspace').fundsWorkspaceShell={setSidebarCollapsed: value=>{collapsed=value;}};
+  h.element('tab-search').style.display='none';h.element('tab-batches').style.display='flex';
   const navigation = h.installNavigation(); navigation.show('accounts');
   const returning = deferred(), target = deferred();
   t.after(() => { returning.resolve(); target.resolve(); });
@@ -345,9 +579,63 @@ test('account view-flows owns its target query while the same-case home refresh 
   assert.deepEqual(rowIds(h), ['SYN-FLOW-B'], `the requested account owns the final rows; queries: ${JSON.stringify(queries)}`);
   assert.equal(h.state.search.total, 1);
   assert.equal(h.element('fAccount').value, 'SYN-B');
+  assert.equal(collapsed,false); assert.equal(h.element('tab-search').style.display,'');
+  assert.equal(h.element('tab-batches').style.display,'none');
+  assert.equal(flowQueries(h,start)[0].searchParams.has('counter_exact'),false);
+  assert.equal(h.element('fCounter').dataset.exactValue,'');
   assert.equal(queries.length, 1, 'returning home must not add a second table-query owner');
   assert.equal(flowQueries(h, start)[0].searchParams.get('account_exact'), '1');
   assert.ok(h.requests.every(request => request.method === 'GET'));
+});
+
+for (const slow of ['graph','flows']) test(`account navigation binds to the returning graph revision and can continue with a slow ${slow} read`, async t => {
+  const h=accountReturnHarness(), graph=h.authorities.get('1:0');
+  const [a,b]=h.flowAuthorities.get('1:0');
+  h.flowAuthorities.set('1:0',[a,...Array.from({length:55},(_,i)=>({...b,id:'B-'+i}))]);
+  graph.resolution_revision='a'.repeat(64); await h.load();
+  h.input('fAccount','A-display'); h.context.bindFlowAccount(h.element('fAccount'),'SYN-A');
+  await h.context.doSearch(1); assert.deepEqual(rowIds(h),['SYN-FLOW-A']);
+  h.installNavigation().show('accounts');
+  graph.resolution_revision='b'.repeat(64);
+  const gate=deferred(); t.after(()=>gate.resolve());
+  h.beforeRequest(request=>{
+    if (request.path.startsWith('/api/'+slow+'?')) return gate.promise;
+  });
+  const start=h.requests.length;
+  const task=h.receive(h.accountRequest('changed-while-away',{action:'view-flows',account:'SYN-B'}));
+  await flush();
+  if (slow==='graph') assert.equal(flowQueries(h,start).length,0, 'an old graph cannot start the B query');
+  gate.resolve(); await task; await flush();
+  assert.equal(h.posts.find(item=>item.message.requestId==='changed-while-away')?.message.ok,true);
+  assert.equal(h.element('fAccount').dataset.exactRevision,graph.resolution_revision);
+  assert.equal(h.element('resultInfo').hidden,true);
+  assert.equal(h.rows().length,50); assert.equal(rowIds(h)[0],'B-0');
+  const viewport=h.element('flowTableScroll');
+  viewport.scrollHeight=viewport.clientHeight;
+  viewport.dispatchEvent({type:'wheel',deltaX:0,deltaY:100}); await flush();
+  assert.equal(h.rows().length,55); assert.equal(rowIds(h).at(-1),'B-54');
+  const queries=flowQueries(h,start);
+  assert.deepEqual(queries.map(url=>url.searchParams.get('page')),['1','2']);
+  assert.ok(queries.every(url=>url.searchParams.get('account')==='SYN-B' && url.searchParams.get('account_exact')==='1'));
+});
+
+for (const interruption of ['draft','search','canvas']) test(`a late account handoff cannot overwrite a newer ${interruption}`, async t => {
+  const h=accountReturnHarness(); await h.load();
+  h.installNavigation().show('accounts');
+  const gate=deferred(); t.after(()=>gate.resolve());
+  h.beforeRequest(request=>{ if (request.path.startsWith('/api/graph?')) return gate.promise; });
+  const start=h.requests.length;
+  const task=h.receive(h.accountRequest('superseded',{action:'view-flows',account:'SYN-B'}));
+  await flush();
+  if (interruption==='canvas') h.switchCanvas(7);
+  else {
+    h.input('fAccount','SYN-A');
+    if (interruption==='search') await h.context.doSearch(1);
+  }
+  gate.resolve(); await task; await flush();
+  assert.equal(h.posts.find(item=>item.message.requestId==='superseded')?.message.ok,false);
+  assert.ok(!flowQueries(h,start).some(url=>url.searchParams.get('account')==='SYN-B'));
+  if (interruption!=='canvas') assert.equal(h.element('fAccount').value,'SYN-A');
 });
 
 for (const returnBeforeCommit of [false, true])
@@ -508,4 +796,118 @@ test('stale identity-only session filters restore the complete graph without old
   assert.equal(h.state.presentation.onlyAccounts,null);assert.deepEqual(plain(h.state.presentation.hiddenAccounts),[]);
   assert.deepEqual([...h.state.graphSelection.ids],[]);assert.deepEqual(plain(h.state.lastGraph),fresh);
   assert.deepEqual(h.matrix(),[1,0,0,0,1,0,4,5,1]);assert.ok(h.requests.every(request=>request.method==='GET'));
+});
+
+for (const revision of ['same','changed']) test('case round trip restores the submitted query separately from its draft: ' + revision, async () => {
+  const h=accountReturnHarness(), graph=h.authorities.get('1:0');
+  graph.resolution_revision='a'.repeat(64);
+  h.authorities.set('2:0',data(['flow-b'])); await h.load();
+  h.input('fAccount','SYN-B'); h.context.bindFlowAccount(h.element('fAccount'),'SYN-A');
+  h.input('fKw','submitted'); await h.context.doSearch(1);
+  h.input('fKw','draft-only'); h.input('fAccount','SYN-C');
+  h.element('fTracked').checked=true; h.input('fTracked','on');
+  await h.openCase(2); if (revision==='changed') graph.resolution_revision='b'.repeat(64);
+  const start=h.requests.length;
+  await h.openCase(1);
+  const reads=flowQueries(h,start);
+  assert.equal(reads.length,1);
+  assert.equal(reads[0].searchParams.get('kw'),'submitted');
+  assert.equal(reads[0].searchParams.has('tracked'),false);
+  assert.equal(reads[0].searchParams.get('account'),revision==='same'?'SYN-A':null);
+  assert.equal(reads[0].searchParams.get('entity'),revision==='changed'?'SYN-B':null);
+  assert.equal(h.element('fKw').value,'draft-only'); assert.equal(h.element('fAccount').value,'SYN-C');
+  assert.equal(h.element('fTracked').checked,true); assert.equal(h.element('queryState').textContent,'待查询');
+  await h.context.doSearch(1);
+  const applied=flowQueries(h,start).at(-1).searchParams;
+  assert.equal(applied.get('kw'),'draft-only'); assert.equal(applied.get('tracked'),'1');
+  assert.equal(applied.get('entity'),'SYN-C');
+});
+
+for (const next of ['refresh', 'case round trip', 'identity change']) test(
+  'a failed first read preserves the submitted filters and separate draft through ' + next, async () => {
+    const h = accountReturnHarness(), graph = h.authorities.get('1:0');
+    graph.resolution_revision = 'a'.repeat(64);
+    h.authorities.set('2:0', data(['other']));
+    await h.load();
+    h.input('fAccount', 'SYN-A'); h.context.bindFlowAccount(h.element('fAccount'), 'SYN-A');
+    h.input('fKw', 'submitted'); await h.context.doSearch(1);
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-A']);
+    h.input('fAccount', 'SYN-B'); h.input('fKw', 'draft-only');
+    h.element('fTracked').checked = true; h.input('fTracked', 'on');
+    await h.openCase(2);
+    let fail = true;
+    h.beforeRequest(request => {
+      if (fail && request.path.startsWith('/api/flows?')) { fail = false; throw Error('synthetic offline'); }
+    });
+    const start = h.requests.length;
+    await h.openCase(1);
+    assert.equal(flowQueries(h, start)[0].searchParams.get('kw'), 'submitted');
+    assert.match(h.element('resultInfo').textContent, /查询失败/);
+    assert.deepEqual(rowIds(h), []);
+    if (next === 'case round trip') {
+      await h.openCase(2);
+      const other = flowQueries(h, start).at(-1).searchParams;
+      assert.equal(other.get('case_id'), '2');
+      for (const key of ['kw', 'account', 'entity', 'tracked']) assert.equal(other.has(key), false);
+      await h.openCase(1);
+    } else {
+      if (next === 'identity change') graph.resolution_revision = 'b'.repeat(64);
+      await h.context.refreshAll();
+    }
+    const reads = flowQueries(h, start).filter(url => url.searchParams.get('case_id') === '1');
+    assert.equal(reads.length, 2);
+    const restored = reads[1].searchParams;
+    assert.equal(restored.get('kw'), 'submitted');
+    assert.equal(restored.has('tracked'), false);
+    assert.equal(restored.get(next === 'identity change' ? 'entity' : 'account'), 'SYN-A');
+    assert.equal(restored.has('account_exact'), next !== 'identity change');
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-A']);
+    assert.equal(h.element('fKw').value, 'draft-only');
+    assert.equal(h.element('fAccount').value, 'SYN-B');
+    assert.equal(h.element('fTracked').checked, true);
+    assert.equal(h.element('queryState').textContent, '待查询');
+    await h.context.doSearch(1);
+    await h.context.refreshAll();
+    assert.deepEqual(rowIds(h), ['SYN-FLOW-B']);
+    assert.equal(flowQueries(h, start).at(-1).searchParams.get('kw'), 'draft-only');
+    assert.equal(h.element('queryState').textContent, '已应用');
+    assert.ok(h.requests.every(request => request.method === 'GET'));
+  });
+
+test('a draft left on a named canvas never becomes a query on return, including new edits while opening', async t => {
+  const h=harness(), gate=deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('1:0',data()); h.authorities.set('1:7',data(['named'])); await h.load();
+  h.switchCanvas(7); await h.load();
+  h.input('fKw','never searched'); h.input('fName','restore draft');
+  h.switchCanvas(0); await h.load();
+  const read=h.context.loadGraph, start=h.requests.length;
+  h.context.loadGraph=async(...args)=>{await gate.promise;return read(...args);};
+  const returning=h.context.loadCanvas(7); await flush();
+  h.input('fKw','edited while opening');gate.resolve();await returning;
+  const reads=flowQueries(h,start);
+  assert.equal(reads.length,1); assert.equal(reads[0].searchParams.has('kw'),false);
+  assert.equal(reads[0].searchParams.has('name'),false);
+  assert.equal(h.element('fKw').value,'edited while opening');
+  assert.equal(h.element('fName').value,'restore draft');
+  assert.equal(h.element('queryState').textContent,'待查询');
+});
+
+test('an in-flight submitted search survives a case switch without adopting a later edit or stale response', async t => {
+  const h = accountReturnHarness(), gate = deferred(); t.after(()=>gate.resolve());
+  h.authorities.set('2:0',data(['flow-b'])); await h.load();
+  await h.context.doSearch(1);
+  let delayed = true;
+  h.beforeRequest(request => {
+    if (delayed && request.path.startsWith('/api/flows?') && request.path.includes('kw=searched')) {
+      delayed=false;return gate.promise;
+    }
+  });
+  h.input('fKw','searched'); const reading=h.context.doSearch(1);await flush();
+  assert.equal(delayed,false);
+  h.input('fKw','not-submitted'); await h.openCase(2);
+  const start=h.requests.length; await h.openCase(1);
+  assert.deepEqual(flowQueries(h,start).map(url=>url.searchParams.get('kw')),['searched']);
+  assert.equal(h.element('fKw').value,'not-submitted');
+  const fresh = rowIds(h); gate.resolve(); assert.equal(await reading,false);
+  assert.deepEqual(rowIds(h),fresh); assert.equal(h.element('queryState').textContent,'待查询');
 });

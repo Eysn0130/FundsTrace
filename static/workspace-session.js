@@ -5,10 +5,59 @@
   const drafts = window.FundsWorkspaceDrafts.create();
   const fields = { account:'fAccount', name:'fName', counter:'fCounter', kw:'fKw', min_amount:'fMin', max_amount:'fMax', tfrom:'fFrom', tto:'fTo', bulkDir:'bulkDir', bulkCount:'bulkX', density:'flowTableDensity', wrap:'flowTableWrap' };
   const defaults = Object.fromEntries(Object.entries(fields).map(([key,id])=>[key,$('#'+id)?.value || '']));
+  let opening = null;
   function resetQuery() {
     for (const [key,id] of Object.entries(fields)) if ($('#'+id)) $('#'+id).value=defaults[key];
     $('#fTracked').checked=false;
-    if ($('#fAccount')?.dataset) delete $('#fAccount').dataset.exactAccount;
+    // A new case may not have a saved draft. Apply both defaults to the
+    // existing viewport, not only to the select elements.
+    $('#flowTableWrap').dispatchEvent(new Event('change'));
+    for (const field of [$('#fAccount'), $('#fCounter')]) bindFlowAccount(field, null);
+    opening = { edited: new Set(), filters: readFlowFilters(), submitted: false };
+  }
+  $('#queryFields').addEventListener('input', event => opening?.edited.add(event.target.id));
+  // The first automatic read belongs to the binding being opened. Typing
+  // before its graph arrives changes only the visible, unsubmitted draft.
+  function openingFilters(refresh) {
+    const current = opening;
+    if (!current) return null;
+    if (!state.graphLoading) opening = null;
+    if (!refresh) {
+      // Even a failed early search owns its submitted text. A subsequent
+      // automatic read cannot adopt edits made while it was in flight.
+      current.submitted = true;
+      current.filters = readFlowFilters();
+      current.resolution = state.lastGraph.resolution_revision ?? null;
+    }
+    if (current.submitted && current.resolution !== (state.lastGraph.resolution_revision ?? null)) {
+      return { ...current.filters, accountKey: null, counterKey: null };
+    }
+    return current.submitted || current.restored || current.edited.size ? current.filters : null;
+  }
+  function restoreQuery(query, sameResolution) {
+    const edited = opening?.edited;
+    for (const [key,id] of Object.entries(fields)) {
+      if (!edited?.has(id) && query[key] != null && $('#'+id)) $('#'+id).value = query[key];
+    }
+    if (!edited?.has('fTracked')) $('#fTracked').checked = query.tracked;
+    for (const [id, key] of [['fAccount',query.accountKey], ['fCounter',query.counterKey]]) {
+      if (!edited?.has(id)) bindFlowAccount($('#'+id), sameResolution ? key : null);
+    }
+    // The visible fields can be newer than the rows being restored. Bind
+    // the first read to the submitted filters, not to the editable DOM.
+    opening ??= { edited: new Set(), submitted: false };
+    opening.restored = true;
+    const submitted = query.submitted || {};
+    opening.filters = {};
+    for (const key of Object.keys(readFlowFilters())) {
+      if (key === 'accountKey' || key === 'counterKey') opening.filters[key] = sameResolution ? submitted[key] || null : null;
+      else opening.filters[key] = submitted[key] ?? (key === 'tracked' ? false : '');
+    }
+    state.search.page = query.page || 1;
+    state.search.size = query.size || 50;
+    window.FundsTableDrafts?.restore(query.anchorIds);
+    window.FundsTableDrafts?.restoreViewport?.(query.viewport);
+    for (const id of ['flowTableDensity','flowTableWrap']) $('#'+id)?.dispatchEvent(new Event('change'));
   }
   let restoring = false;
   function capture() {
@@ -16,9 +65,11 @@
     if (state.graphSelection?.status?.().dragging) state.graphSelection.cancelMove?.();
     captureNodeDraft();
     const query = Object.fromEntries(Object.entries(fields).map(([key,id]) => [key,$('#'+id)?.value || '']));
-    Object.assign(query, { tracked:$('#fTracked').checked, page:state.search.page, size:state.search.size,
-      anchorIds:window.FundsTableDrafts?.capture() || [], viewport:window.FundsTableDrafts?.captureViewport?.(),
-      accountExact:$('#fAccount').dataset.exactAccount===$('#fAccount').value && !!$('#fAccount').value });
+    const submitted = window.FundsTableDrafts?.captureSubmitted?.();
+    Object.assign(query, { tracked:$('#fTracked').checked, page:submitted?.page ?? state.search.page, size:state.search.size,
+      submitted:submitted?.filters ?? opening?.filters ?? {},
+      anchorIds:window.FundsTableDrafts?.capture() || [], viewport:submitted?.viewport ?? window.FundsTableDrafts?.captureViewport?.(),
+      accountKey:exactFlowAccount($('#fAccount')), counterKey:exactFlowAccount($('#fCounter')) });
     const inputs = new Map(retainedNodeInputs);
     for (const [key,draft] of nodeDrafts) if (nodeDraftDirty(draft)) {
       const account = JSON.parse(key).at(-1);
@@ -76,14 +127,7 @@
       }
       retainedNodeInputs.clear();
       for (const input of draft.nodeDrafts) retainedNodeInputs.set(input.account,input);
-      for (const [key,id] of Object.entries(fields)) if (draft.query[key] != null && $('#'+id)) $('#'+id).value = draft.query[key];
-      $('#fTracked').checked = draft.query.tracked;
-      if ($('#fAccount')?.dataset) { if (draft.query.accountExact) $('#fAccount').dataset.exactAccount=$('#fAccount').value; else delete $('#fAccount').dataset.exactAccount; }
-      state.search.page = draft.query.page || 1;
-      state.search.size = draft.query.size || 50;
-      window.FundsTableDrafts?.restore(draft.query.anchorIds);
-      window.FundsTableDrafts?.restoreViewport?.(draft.query.viewport);
-      for (const id of ['flowTableDensity','flowTableWrap']) $('#'+id)?.dispatchEvent(new Event('change'));
+      if (!opening?.submitted) restoreQuery(draft.query, sameResolution);
       window.FundsCanvasEditor.syncControls();
       state.graph?.paint(); rebuildGraphViewport(); scheduleGraphViewport(); scheduleGraphLabels();
       return true;
@@ -92,8 +136,15 @@
   // Capture before table-workspace invalidates its query selection and rows.
   const originalSelect = selectCase, originalActivate = activateCanvas;
   selectCase = function (...args) { capture(); const result=originalSelect.apply(this,args); resetQuery(); return result; };
-  activateCanvas = function (...args) { capture(); const result=originalActivate.apply(this,args); resetQuery(); return result; };
-  window.FundsWorkspaceSession = Object.freeze({ capture,restore,
+  activateCanvas = function (...args) {
+    capture();
+    const result = originalActivate.apply(this,args);
+    // Choosing the retained canvas completes this same case opening. A
+    // separate user canvas switch always starts a fresh binding.
+    if (!args[1]?.openingCase || !opening) resetQuery();
+    return result;
+  };
+  window.FundsWorkspaceSession = Object.freeze({ capture,restore,openingFilters,
     lastCanvas:caseId => drafts.lastCanvas(caseId),retainedCaseIds:()=>drafts.retainedCaseIds(),
     removeCase:caseId=>drafts.removeCase(caseId),removeCanvas:(caseId,canvasId)=>drafts.removeCanvas(caseId,canvasId) });
 })();

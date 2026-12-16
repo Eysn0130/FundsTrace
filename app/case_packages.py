@@ -154,6 +154,30 @@ def _require_export_budget(within_limit, detail):
         raise HTTPException(409, f"{detail}，无法生成可导入的案件包")
 
 
+def _unverified_history(con, case_id, sources):
+    """Name the registrations a package could not carry, and what deleting each one removes."""
+    rows = con.execute("""select s.filename, s.imported_at,
+                (select count(distinct f.flow_id) from flow_sources f
+                 where f.case_id=s.case_id and f.source_id=s.source_id and f.flow_id is not null
+                   and not exists (select 1 from flow_sources g join import_source_operations o
+                                     on o.case_id=g.case_id and o.source_id=g.source_id and o.active
+                                   where g.case_id=f.case_id and g.flow_id=f.flow_id and g.source_id<>f.source_id)) alone
+            from import_sources s where s.case_id=? and s.source_id in (select unnest(?::varchar[]))
+            order by s.imported_at, s.source_id""", [case_id, list(sources)]).fetchall()
+    names = []
+    for filename, at, alone in rows[:3]:
+        local = at.replace(tzinfo=datetime.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M") if at else ""
+        effect = f"删除后会少 {alone} 笔流水" if alone else "删除后不少流水"
+        names.append(f"「{filename}」（{local + ' 导入，' if local else ''}{effect}）")
+    named = "、".join(names) + (f"等 {len(rows)} 次导入" if len(rows) > 3 else "")
+    removes = any(alone for *_, alone in rows)
+    return (f"早期测试版写下的重复导入 {named} 无法用留存原件核实，不能放进案件包。"
+            "如果原件所在的数据盘未连接，请先连接后再导出。"
+            "否则可在导入文件列表里打开该文件的菜单，点「删除导入」（旧版工作台为「删除批次」）后再导出。"
+            + ("删除不可撤销：会少流水的导入，删除前请先确认手头有该原文件；删除后重新上传可恢复这些流水，"
+               "但它们的画布位置与认定需要重做。" if removes else "删除不可撤销，与更早导入重复的流水仍由更早的导入保留。"))
+
+
 def export_package(case_id):
     # The lock spans every table and photo read, so writers cannot split the snapshot.
     # One thread: several threads' vectors of a large case's journals exceed the budget.
@@ -181,6 +205,8 @@ def export_package(case_id):
             from .services.cases import ServiceError
             try:
                 revised_records = legacy_posting_support.export_records(case_id)
+            except legacy_posting_support.Unverified as exc:
+                raise HTTPException(409, _unverified_history(con, case_id, exc.sources)) from exc
             except (ServiceError, ValueError, KeyError, TypeError) as exc:
                 raise HTTPException(409, "早期重复导入的来源与流水不一致，无法核实原件，请核对后再导出。") from exc
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
