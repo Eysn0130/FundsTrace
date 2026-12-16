@@ -318,3 +318,27 @@ def test_the_identity_tables_follow_their_source_and_case(client, make_case, dat
     # Deleting the case removes its identity cells.
     assert client.delete(f"/api/cases/{case}").status_code in (200, 204)
     assert db.q_raw("select count(*) n from import_identity_cells where case_id=?", [case])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("mark", ["-", "—", "/", "无", "N/A"])
+def test_a_placeholder_counterparty_account_is_no_number(client, make_case, database, mark):
+    head = ["调单账号", "交易时间", "对方账号", "对方户名", "收付标志", "交易金额", "币种", "余额"]
+    rows = [["SYN-ACCT-01", "2024-01-05 09:00:00", mark, "李四", "收", "100.00", "CNY", "1100.00"]]
+    case = make_case(mark)
+    view = preview(client, case, lines(head, *rows))
+    complete(client, case, view)
+    [flow] = database.q("select payer_account,payee_account from flows where case_id=?", [case])
+    assert flow["payer_account"] == "" and flow["payee_account"] == "SYN-ACCT-01"
+    assert _cells(client, case)[1]["counter"]["account"] == {"column": 3, "value": ""}
+
+
+@pytest.mark.parametrize("mark", ["-", "无"])
+def test_a_placeholder_own_cell_leaves_the_owner_missing(client, make_case, mark):
+    view = preview(client, make_case(mark), table("调单账号", mark))
+    assert view["table_summary"]["reason_counts"] == {"missing_identity": 2}
+
+
+def test_zeros_written_with_separators_are_all_zeros(client, make_case):
+    content = lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], ["0000-0000", *ROWS[1]])
+    view = preview(client, make_case(), content)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "own_identity_zero": 1}
