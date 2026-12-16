@@ -1078,6 +1078,18 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
 
 
 
+@app.get("/api/graph/possible-repeats")
+def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = None,
+                           offset: Annotated[int, Query(ge=0)] = 0,
+                           limit: Annotated[int, Query(ge=1, le=500)] = 200) -> dict:
+    """The records behind a node's possible repeats (``possible_repeats``), read only."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"analysis_revision": analysis_snapshot.revision(case_id),
+                **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
+
+
 class FocusIn(BaseModel):
     case_id: int = 1
     account: str

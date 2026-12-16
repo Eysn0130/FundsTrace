@@ -368,15 +368,16 @@ def test_the_same_rows_with_issued_debit_serials_are_one_ledger_without_the_bar(
     assert row["detail"].endswith(" bar=issued")
 
 
-@pytest.mark.parametrize("how", ["debits_differ", "no_serials", "row_numbers"])
+@pytest.mark.parametrize("how", ["debits_differ", "no_serials", "row_numbers", "row_numbers_with_gaps"])
 def test_two_ledgers_paid_alike_are_not_joined_without_issued_debit_serials(client, make_case, how):
     """Counterexamples of the ruling: one payer credits two accounts alike, row for row. Their
     debits carry serials of their own; or the tables have no serial column; or the serial column
     counts the rows."""
     cid = make_case(f"identity alike {how}")
     rows = _busy(12)
-    if how == "row_numbers":
-        rows = [(*row[:5], str(number + 1)) for number, row in enumerate(rows)]
+    if how.startswith("row_numbers"):
+        step = 3 if how.endswith("gaps") else 1
+        rows = [(*row[:5], str(step * number + 1)) for number, row in enumerate(rows)]
     theirs = [(*row[:5], "SYN-M-" + row[5]) if row[2] == "借" else row
               for row in rows] if how == "debits_differ" else rows
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows, serial=how != "no_serials"))
