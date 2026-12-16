@@ -355,9 +355,6 @@ if ($FailFast) {
             $Summary['ff-hklm-app-dumpcount0'] = Invoke-AsNormalUser 'ff-hklm-app-dumpcount0' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
                 '--out', $Out, '--label', 'ff-hklm-app-dumpcount0', '--phases', 'ffoutside') @{ W2_FF_REVIEW_ONLY = '1' }
             Remove-Item -LiteralPath (Join-Path $Dumps 'fundstrace-review-node.exe') -Recurse -Force
-            # c) an ordinary crash (access violation) inside the container: the Job ends it without WER?
-            $Summary['av-cells'] = Invoke-AsNormalUser 'av-cells' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
-                '--out', $Out, '--label', 'av-cells', '--phases', 'avcells') @{ W2_SKIP_DUMPS_CHECK = '1' }
             # d) the review's own dumps left by the cells above go when the next review is prepared
             $DumpDir = Join-Path $env:LOCALAPPDATA 'CrashDumps'
             $Summary.review_dumps_before_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter 'fundstrace-review-node.exe.*.dmp' -File -ErrorAction SilentlyContinue).Count
@@ -365,6 +362,9 @@ if ($FailFast) {
                 '--out', $Out, '--label', 'dumps-cleared', '--phases', 'facts')
             $Summary.review_dumps_after_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter 'fundstrace-review-node.exe.*.dmp' -File -ErrorAction SilentlyContinue).Count
             $Summary.other_dumps_after_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue).Count
+            # c) an ordinary crash (access violation) inside the container: the Job ends it without WER?
+            $Summary['av-cells'] = Invoke-AsNormalUser 'av-cells' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'av-cells', '--phases', 'avcells') @{ W2_SKIP_DUMPS_CHECK = '1' }
         } finally {
             Remove-Item -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps' -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }

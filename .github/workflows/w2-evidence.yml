@@ -23,8 +23,8 @@ permissions:
   actions: read
 
 env:
-  # windows-candidate run of the installer under test (this branch with the LocalDumps and DNS self-check fixes).
-  CANDIDATE_RUN: ${{ inputs.candidate_run || '49799883194' }}
+  # windows-candidate run of the installer under test (this branch: DNS self-check, local-dumps rule and dump cleanup).
+  CANDIDATE_RUN: ${{ inputs.candidate_run || '49819293486' }}
 
 jobs:
   evidence:
