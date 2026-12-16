@@ -135,3 +135,27 @@ def test_a_restore_short_of_memory_while_writing_reports_it_and_leaves_no_case(c
     response = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)})
     assert response.status_code == 507 and "内存不足" in response.json()["detail"]
     assert database.q_raw("select * from cases order by id") == before
+
+
+@pytest.mark.parametrize("placeholder", ["-", "--", "/", "无", "空", "暂无", "N/A", "n/a", "null", "None", "nan", "NIL", "No."])
+def test_each_placeholder_spelling_reads_alike_everywhere_and_round_trips(client, database, make_case, placeholder):
+    cid = make_case("Synthetic placeholder spellings")
+    rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00",
+                                          "交易余额": "95.00", "交易流水号": placeholder})]
+    view = preview(client, cid, source(rows)[1], "synthetic.zip")
+    assert complete(client, cid, view)["stage"] == "done"
+    [row] = database.q_raw("""select f.trade_no, json_extract_string(r.details_json,'$.trade_no_basis') basis,
+            json_extract_string(r.details_json,'$.cancellation_reference_sha256') reference
+        from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where r.case_id=? and r.record_no=(select max(record_no) from import_records where case_id=?)""", [cid, cid])
+    # One test decides (import_posting_overlap.is_placeholder): "nan" is text there, so it is a number throughout.
+    from app import table_cancellations
+    from app.services.import_posting_overlap import is_placeholder
+    expected = (("", "none", "") if is_placeholder(placeholder)
+                else (placeholder, "source_transaction_id", table_cancellations.hash_value(placeholder)))
+    assert (row["trade_no"] or "", row["basis"], row["reference"]) == expected
+    package, _ = case_packages.export_package(cid)
+    restored = case_packages.import_package(package)["case_id"]
+    count = "select count(*) n from effective_flows where case_id=?"
+    assert database.q_raw(count, [restored]) == database.q_raw(count, [cid]) == [{"n": 2}]

@@ -22,7 +22,8 @@ from .feedback_cancellations import cancellation_text
 POLICY = "table-paired-cancellation-v1"
 # The reading of a reference cell. v2: a placeholder transaction number ("-",
 # "N/A", 无 ...) states no reference (import_posting_overlap.is_placeholder, the
-# number reading's own test), so it never pairs a cancellation. Observations a
+# number reading's own test, also table_import._reference_field's), so it never
+# pairs a cancellation. Observations a
 # source without its original froze under v1 keep the digest of the cell as written.
 REFERENCE_READING = "cancellation-reference-v2"
 # Directions the shared balance chain proved (table_amount_sign.RUNNING_BASIS,

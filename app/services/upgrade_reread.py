@@ -98,8 +98,9 @@ from .cases import ServiceError
 #  21  same-ledger-repeat-v3: compact transaction clocks matching the
 #      stored instant can prove seconds in a ledger balance check.
 #  22  cancellation-reference-v2: a placeholder transaction number ("-",
-#      N/A ...) is no reference, so it no longer pairs a strict cancellation;
-#      such a row reads as having no number (trade_no_basis "none").
+#      N/A, 无 ...; import_posting_overlap.is_placeholder) is no reference, so it
+#      no longer pairs a strict cancellation; such a row reads as having no
+#      number (trade_no_basis "none", an empty trade_no) in every reference role.
 REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
