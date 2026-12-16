@@ -57,7 +57,8 @@ test('a late local model preserves external choices, running work and the scope 
   const provider = 'fundstrace-local', model = 'qwen35-9b', baseURL = 'http://127.0.0.1:45123/v1';
   const fallback = {provider:'deepseek-official', model:'deepseek-flash'};
   const saved = {provider, model:'qwen35-4b'};
-  const route = {provider, api:'openai-completions', models:[{id:model}], baseURL};
+  const route = {provider, api:'openai-completions', models:[{id:model}], baseURL,
+    streamIdleTimeoutMs:630_000, timeoutMs:630_000, headers:{'X-FundsTrace-Cancel-On-Disconnect':'1'}};
   const offer = {type:'fundstrace-local-ready', route, key:'synthetic-only-key', implicit:true};
   const handlers = {}, routes = [];
   function agent(current, next=null, status='idle', origin) {
@@ -70,15 +71,22 @@ test('a late local model preserves external choices, running work and the scope 
     agents:{list:()=>[blank, recorded, busy, external, subagent]},
     sessionProjections:{snapshot:({next})=>({values:{modelSelection:{next}}})},
   };
+  const listeners = process.listenerCount('message');
+  let release;
   const ctx = {get:name=>services[name], on:(name, fn)=>{handlers[name]=fn;},
+    effect: setup => { release = setup(); },
     systemPrompt:{section(){},getSectionOrder:()=>10200}};
   apply(ctx, {waiting:true});
   try {
+    assert.equal(process.listenerCount('message'), listeners + 1);
     process.emit('message', {...offer, route:{...route, baseURL:'https://example.invalid/v1'}});
     assert.deepEqual(routes, []);
     process.emit('message', offer);
     process.emit('message', offer);
     assert.equal(routes.length, 1);
+    assert.equal(routes[0][1].streamIdleTimeoutMs, route.streamIdleTimeoutMs);
+    assert.equal(routes[0][1].timeoutMs, route.timeoutMs);
+    assert.deepEqual(routes[0][1].headers, route.headers);
     assert.equal(JSON.stringify(routes).includes(offer.key), false);
     assert.deepEqual(blank.model.current(), {provider, model});
     assert.deepEqual(recorded.model.current(), fallback);
@@ -98,7 +106,27 @@ test('a late local model preserves external choices, running work and the scope 
     };
     assert.equal(auth({}), 'Bearer ' + offer.key);
     for (const patch of [{provider:'other'}, {model:'other'}, {baseURL:'http://127.0.0.1:45124/v1'}]) assert.equal(auth(patch), null);
-  } finally { handlers.dispose(); }
+  } finally {
+    release();
+    assert.equal(process.listenerCount('message'), listeners);
+  }
+});
+
+test('local HTTP deadlines only apply to chat on the active relay', async () => {
+  const {localRequestTimeout} = await import('../harness/workbench/local-identity.mjs');
+  const origin = 'http://127.0.0.1:45123';
+  const relay = {origin, path:'/v1/chat/completions', method:'POST'};
+  const handler = {};
+  const dispatch = localRequestTimeout(origin, 630_000)((options, receiver) => {
+    assert.equal(receiver, handler);
+    return options;
+  });
+  assert.deepEqual(dispatch(Object.freeze(relay), handler), {...relay, headersTimeout:630_000, bodyTimeout:630_000});
+  for (const patch of [{origin:'https://example.invalid'}, {origin:'http://127.0.0.1:45124'},
+    {path:'/v1/models'}, {method:'GET'}]) {
+    const other = {...relay, ...patch, headersTimeout:2000, bodyTimeout:3000};
+    assert.equal(dispatch(other, handler), other);
+  }
 });
 
 test('a checked patch is kept with the local model address marked, and filled with the address of the next start', async () => {

@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import {localProvider} from '../policy/policy.mjs';
 
 export const inject = ['systemPrompt'];
@@ -21,7 +22,34 @@ export async function upgradeLocalDefault(ctx, model) {
   if (replacesLocalModel(defaults.currentSelection(), model)) throw failure;
 }
 
-export function apply(ctx, {model, waiting}) {
+// Node's fetch has independent, five-minute HTTP header and body deadlines. Keep the
+// Host's existing dispatcher (including its proxy policy) for every route.
+export function localRequestTimeout(origin, timeoutMs) {
+  return dispatch => (options, handler) => {
+    if (options.origin === origin && options.path === '/v1/chat/completions' && options.method === 'POST')
+      options = {...options, headersTimeout:timeoutMs, bodyTimeout:timeoutMs};
+    return dispatch(options, handler);
+  };
+}
+
+export function apply(ctx, {model, waiting, httpTimeoutMs}) {
+  if (httpTimeoutMs) {
+    let installed = false;
+    ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
+      if (!installed && model && request.provider === localProvider && request.model === model
+          && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(request.baseURL)) {
+        const {getGlobalDispatcher, setGlobalDispatcher} = createRequire(process.argv[1])('undici');
+        const prior = getGlobalDispatcher();
+        const scoped = prior.compose(localRequestTimeout(new URL(request.baseURL).origin, httpTimeoutMs));
+        ctx.effect(() => {
+          setGlobalDispatcher(scoped);
+          return () => { if (getGlobalDispatcher() === scoped) setGlobalDispatcher(prior); };
+        });
+        installed = true;
+      }
+      return next();
+    });
+  }
   let implicit = false;
   // A recorded selection takes precedence over the profile default. Append the next choice
   // through Harness so prior requests and messages still name the model that produced them.
@@ -53,8 +81,8 @@ export function apply(ctx, {model, waiting}) {
             outgoing.set('Authorization', 'Bearer ' + key);
           return outgoing;
         }, {prepend:true});
-        const {displayName, api, baseURL, models, retryPolicy} = route;
-        try { ctx.get('piAiProviders').register(localProvider, {displayName, api, baseURL, models, retryPolicy}); }
+        const {displayName, api, baseURL, models, retryPolicy, streamIdleTimeoutMs, timeoutMs, headers} = route;
+        try { ctx.get('piAiProviders').register(localProvider, {displayName, api, baseURL, models, retryPolicy, streamIdleTimeoutMs, timeoutMs, headers}); }
         catch (error) { detach(); throw error; }
         model = models[0].id;
         implicit = message.implicit === true;
@@ -64,8 +92,10 @@ export function apply(ctx, {model, waiting}) {
         for (const agent of ctx.get('agents').list()) select(agent);
       } catch { ctx.logger.warn('The local model could not be activated for this case.'); }
     };
-    process.on('message', receive);
-    ctx.on('dispose', () => process.off('message', receive));
+    ctx.effect(() => {
+      process.on('message', receive);
+      return () => { process.off('message', receive); };
+    });
   }
   ctx.systemPrompt.section({
     name: 'fundstrace:local-identity',

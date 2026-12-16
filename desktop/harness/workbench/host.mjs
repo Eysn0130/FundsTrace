@@ -49,6 +49,9 @@ async function availablePort() {
 // The local model's relay listens on a new loopback port at every data-service start, and upstream takes a provider's
 // address only as written (no environment lookup). Its place in the checked patch is kept as a fixed mark that is not
 // an address, and the current address is put back on reuse; the port changes nothing the composition check looks at.
+// The relay can wait 25 s to load Qwen and 600 s for a silent model. Allow five seconds for
+// delivery on both the adapter's next output and the SDK's first HTTP response.
+const LOCAL_MODEL_TIMEOUT_MS = 630_000;
 const LOCAL_ENTRY='fundstrace-local-model', ORIGIN_MARK='"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
 const loopbackModel=value=>{
   if (typeof value!=='string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/.test(value)) throw Error('Invalid local model address');
@@ -129,6 +132,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // A Host starting with the model reads the relay key from its launch environment.
       provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
       baseURL:url.origin+'/v1',
+      // This client keeps its write side open while reading. Let the relay cancel on disconnect.
+      headers:{'X-FundsTrace-Cancel-On-Disconnect':'1'},
+      streamIdleTimeoutMs:LOCAL_MODEL_TIMEOUT_MS, timeoutMs:LOCAL_MODEL_TIMEOUT_MS,
       models:[{id:found.model, name:'循迹助手', contextWindow:32768}],
       // A background review can hold the model for minutes: upstream retries (429/503 with Retry-After, a cut stream)
       // keep the answer going instead of failing it.
@@ -176,7 +182,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
     if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
-      config:local ? {model:local.model} : {waiting:true}});
+      config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;

@@ -109,6 +109,9 @@ def runtime_revision(runtime):
     except Exception:
         return None
     stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "threads") if key in facts}
+    # The old shared thread count already describes equal-sized role pools.
+    if "qwen_threads" in facts and facts["qwen_threads"] != facts.get("threads"):
+        stable["qwen_threads"] = facts["qwen_threads"]
     if not stable:
         return None
     return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]

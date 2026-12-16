@@ -1,7 +1,9 @@
 """The foreground agent's loopback model channel (app.services.agent_model). Synthetic stub models only."""
-from http.client import HTTPConnection, HTTPException, IncompleteRead
+from contextlib import ExitStack, nullcontext
+from http.client import HTTPConnection, HTTPException, IncompleteRead, parse_headers
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -103,6 +105,49 @@ def test_a_stream_passes_through_to_its_end(channel):
     text = response.read().decode()
     assert [line for line in text.splitlines() if line.startswith("data:")][-1] == "data: [DONE]"
     assert "\\u72470" in text and "\\u72472" in text  # the stub escapes its synthetic text
+
+
+@pytest.mark.parametrize("phase", ["before_headers", "chunked", "close_delimited"])
+def test_host_disconnect_cuts_only_its_own_silent_request(channel, monkeypatch, phase):
+    # Hold a model connection silent at a specific point. Observe its socket directly: stopping
+    # the client-side wait alone would still leave the model's only slot occupied.
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        listener.settimeout(5)
+        monkeypatch.setattr(channel.runtime, "front", lambda wait: nullcontext(listener.getsockname()[1]))
+
+        def start(opt_in=True):
+            client = HTTPConnection("127.0.0.1", channel.port, timeout=5)
+            stack.callback(client.close)
+            headers = {"Authorization": f"Bearer {channel.described['apiKey']}", "Connection": "keep-alive"}
+            if opt_in:
+                headers["X-FundsTrace-Cancel-On-Disconnect"] = "1"
+            client.request("POST", "/v1/chat/completions", body=json.dumps(chat(stream=True)), headers=headers)
+            model = stack.enter_context(listener.accept()[0])
+            model.settimeout(5)
+            with model.makefile("rb") as incoming:
+                assert incoming.readline().startswith(b"POST /v1/chat/completions ")
+                forwarded = parse_headers(incoming)
+                assert "X-FundsTrace-Cancel-On-Disconnect" not in forwarded
+                assert json.loads(incoming.read(int(forwarded["Content-Length"]))) == chat(stream=True)
+            return client, model
+
+        active, live = start()
+        other, half = start(opt_in=False)
+        other.sock.shutdown(socket.SHUT_WR)  # an ordinary HTTP client can still read the answer
+        cancelled, silent = start()
+        if phase != "before_headers":
+            framing = (b"Transfer-Encoding: chunked\r\n\r\n3\r\none\r\n" if phase == "chunked"
+                       else b"Connection: close\r\n\r\none")
+            silent.sendall(b"HTTP/1.1 200 OK\r\n" + framing)
+            response = cancelled.getresponse()
+            assert response.read(3) == b"one"
+            response.close()
+        cancelled.close()
+        assert silent.recv(1) == b""
+        for client, model in ((active, live), (other, half)):
+            model.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone")
+            assert client.getresponse().read() == b"done"
 
 
 def _cut_stream(response, started):

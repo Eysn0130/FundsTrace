@@ -592,3 +592,30 @@ def test_every_lease_prepares_the_review_tree_before_its_provider_exists(lab, mo
     # A host without `prepare` (the pending host) has nothing to prepare.
     with runtime.lease(mr.FIRST):
         pass
+
+
+@pytest.mark.parametrize("cores,idle,free,platform,expected", [
+    (8, 8, 20, "win32", 8), (8, 7, 20, "win32", 6), (8, 4, 20, "win32", 4),
+    (16, 12, 16, "win32", 8), (6, 8, 20, "win32", 6), (2, 8, 20, "win32", 2),
+    (8, 8, 15, "win32", 4), (8, 8, None, "win32", 4), (8, 8, 20, "darwin", 4),
+])
+def test_qwen_workers_respect_the_live_host_budget(monkeypatch, cores, idle, free, platform, expected):
+    from app import write_resources
+    monkeypatch.setattr(write_resources, "idle_cpus", lambda: idle)
+    monkeypatch.setattr(write_resources, "available_bytes", lambda: free and free * 1024**3)
+    assert mr._qwen_workers(cores, platform) == expected
+
+
+def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(mr, "_qwen_workers", lambda *_: 8)
+    runtime = lab.runtime()
+    monkeypatch.setattr(mr, "_qwen_workers", lambda *_: 4)
+    with runtime.lease() as provider:
+        provider.endpoints[mr.RECHECK]
+        for role in mr.ROLES:
+            [entry] = lab.started(role)
+            argv = entry["argv"]
+            assert argv.count("--threads") == 1
+            assert argv[argv.index("--threads") + 1] == ("8" if role == mr.RECHECK else "4")
+    assert runtime.facts()["threads"] == 4 and runtime.facts()["qwen_threads"] == 8

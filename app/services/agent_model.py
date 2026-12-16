@@ -16,9 +16,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
 import secrets
+from select import select
 import socket
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 
 from . import model_runtime
 
@@ -119,6 +120,25 @@ def _abort(sock):
             pass
 
 
+def _disconnected(client):
+    # Only the local Host opts in: other clients may half-close and still wait for a reply.
+    # Peek so a subsequent request on the same connection stays with the HTTP handler.
+    try:
+        readable, _, _ = select([client], [], [], 0)
+        return bool(readable) and not client.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return True
+
+
+def _watch_client(client, flight, finished):
+    # The relay may be blocked reading response headers or the next chunk for minutes.
+    while not finished.wait(0.25):
+        if _disconnected(client):
+            flight.cut = True
+            _abort(flight.sock)
+            return
+
+
 def _handler(gateway):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -216,10 +236,19 @@ def _handler(gateway):
             headers = {"Content-Type": self.headers.get("Content-Type", "application/json"),
                        "Accept": self.headers.get("Accept", "*/*")}
             started = False
+            watcher = None
             try:
                 upstream.connect()
                 if gateway._attach(flight, upstream.sock):
                     raise ConnectionAbortedError("cut before the request")
+                if self.headers.get("X-FundsTrace-Cancel-On-Disconnect") == "1":
+                    if _disconnected(self.connection):  # cancelled during a cold start
+                        raise ConnectionAbortedError("client disconnected")
+                    finished = Event()
+                    thread = Thread(target=_watch_client, args=(self.connection, flight, finished),
+                                    daemon=True, name="agent-model-client")
+                    thread.start()
+                    watcher = thread
                 upstream.request("POST", "/v1/chat/completions", body=body, headers=headers)
                 response = upstream.getresponse()
                 # llama-server answers an empty 200 to a client that went away: after a cut, that is not an answer.
@@ -253,6 +282,9 @@ def _handler(gateway):
                 else:
                     _abort(self.connection)
             finally:
+                if watcher is not None:
+                    finished.set()
+                    watcher.join()  # stop peeking before the handler can read its next request
                 upstream.close()
 
     return Handler

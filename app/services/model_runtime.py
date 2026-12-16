@@ -386,6 +386,20 @@ class _Process:
         self.wait()
 
 
+def _qwen_workers(cpus, platform):
+    """Choose once so the launch and its receipt always describe the same process."""
+    baseline = min(4, cpus)
+    if platform != "win32" or cpus < 6:
+        return baseline
+    from .. import write_resources
+
+    # Keep the conservative budget while memory is tight, or on an unknown host.
+    if (write_resources.available_bytes() or 0) < 16 * 1024**3:
+        return baseline
+    idle = min(cpus, write_resources.idle_cpus())
+    return 8 if idle >= 8 else 6 if idle >= 6 else baseline
+
+
 class ModelRuntime:
     """Starts, checks and stops the three local models for one backend process.
 
@@ -403,10 +417,10 @@ class ModelRuntime:
         self._host = review_host if review_host is not None else _review_host(config.get("review"))
         self._owner_check = owner_check if owner_check is not None else _default_owner_check()
         self._launcher = tuple(launcher)
-        # A whole-machine worker pool can exhaust the decision deadline
-        # when imports are active. Keep CPU decoding within the measured
-        # four-worker budget and leave the review deadline unchanged.
-        self._threads = min(4, os.cpu_count() or 1)
+        # The two first answers keep their measured batch and worker limits.
+        cpus = os.cpu_count() or 1
+        self._threads = min(4, cpus)
+        self._qwen_threads = _qwen_workers(cpus, sys.platform)
         self._lease_lock = Lock()
         self._start_lock = Lock()
         self._state = Lock()
@@ -471,6 +485,7 @@ class ModelRuntime:
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
         return {"parameters_sha256": _PARAMETERS_SHA256, "threads": self._threads,
+                "qwen_threads": self._qwen_threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
                 "build": BUILD, "server_build": builds, "backend": "cpu", "device": "cpu"}
 
@@ -597,8 +612,9 @@ class ModelRuntime:
         port = _free_port()
         weight = self._weights[role]["path"]
         settings = PARAMETERS["recheck" if role == RECHECK else "common"]
+        workers = self._qwen_threads if role == RECHECK else self._threads
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
-                   "--port", str(port), "--threads", str(self._threads), *settings]
+                   "--port", str(port), "--threads", str(workers), *settings]
         if role in FIRST:
             command += PARAMETERS["first"]
         directory = self._server.parent

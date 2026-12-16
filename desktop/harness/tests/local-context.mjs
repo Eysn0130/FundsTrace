@@ -80,7 +80,8 @@ async function check() {
     for await (const text of req) raw += text;
     const body = JSON.parse(raw);
     calls.push({model: body.model, authorized: req.headers.authorization === 'Bearer synthetic-local',
-      max: body.max_tokens ?? body.max_completion_tokens,
+      cancelOnDisconnect: req.headers['x-fundstrace-cancel-on-disconnect'],
+      timeoutSeconds: req.headers['x-stainless-timeout'], max: body.max_tokens ?? body.max_completion_tokens,
       summary: raw.includes('CONTEXT CHECKPOINT COMPACTION')});
     const meta = {id: crypto.randomUUID(), object: 'chat.completion.chunk', model: body.model, created: 1};
     res.writeHead(200, {'Content-Type':'text/event-stream'});
@@ -122,6 +123,14 @@ async function check() {
         if (run === 'old') sessions = observed;
         if (run === 'upgrade') assert.deepEqual(observed, sessions);
         assert.ok(calls.length && calls.every(call => call.model === model && call.max > 1));
+        if (model === current) {
+          assert.ok(calls.every(call => call.cancelOnDisconnect === '1'), 'local requests opt into cancellation');
+          assert.ok(calls.every(call => call.timeoutSeconds === '630'), 'local SDK timeout covers the relay');
+          if (!late) {
+            const patch = await readFile(path.join(home, 'workbench.yml'), 'utf8');
+            assert.match(patch, /"streamIdleTimeoutMs":630000/, 'local idle timeout covers the relay');
+          }
+        }
         if (late) assert.ok(calls.every(call => call.authorized));
         if (run !== 'old') assert.ok(calls.some(call => call.summary && call.max === 4096));
         await rm(path.join(host.work, 'start.json'));
