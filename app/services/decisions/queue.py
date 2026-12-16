@@ -517,7 +517,12 @@ def for_app(app):
 def source_changed(case_id):
     """For a writer, after its transaction has committed: this case's sources changed (an import written,
     withdrawn or read again). The running decision of the case is cut and asked again (`DecisionQueue.
-    source_changed`). Never waits, reads nothing and may be called from any thread."""
+    source_changed`). Never waits, reads nothing and may be called from any thread.
+
+    Inside a transaction nothing is committed yet, and it may still roll back: then this does nothing, and
+    the owner of that transaction says so once it has committed."""
+    if getattr(db._transaction_state, "depth", 0):
+        return
     with _queues_lock:
         queues = list(_queues)
     for queue in queues:
