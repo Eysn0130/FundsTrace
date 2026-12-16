@@ -849,7 +849,7 @@ def exclude_from_crash_reports(executable):
     return add(NODE_NAME, 0) == 0
 
 
-def _probe_outcome(probe, *, dns=False):
+def _probe_outcome(probe, *, dns=False, resolver=None):
     """Only an explicit denial or timeout counts as a negative control."""
     if not isinstance(probe, dict):
         return "error"
@@ -857,8 +857,14 @@ def _probe_outcome(probe, *, dns=False):
     if code is None and outcome in ("timeout", "resolved" if dns else "connected"):
         return outcome
     if outcome == "error":
-        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion.
         if code in ("EACCES", "EPERM") or (not dns and code == "ECONNREFUSED"):
+            return "refused"
+        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion, so ENOTFOUND counts only
+        # when the same container then resolved a hosts-file name: the resolver works, the network
+        # answer was refused. Windows Server 2025 (build 26100) answers a contained lookup this way,
+        # where 2022 times out (W2 runner evidence, 2026-12-16).
+        if (dns and code == "ENOTFOUND" and isinstance(resolver, dict)
+                and resolver.get("outcome") == "resolved" and resolver.get("code") is None):
             return "refused"
         if code == "ETIMEDOUT":
             return "timeout"
@@ -982,7 +988,7 @@ class Container:
                 check = json.loads(side.line("CHECK", limit) or "null")
                 tested = [{"host": probe["host"], "port": probe["port"]} for probe in check["probes"]]
                 outcomes = [_probe_outcome(probe) for probe in check["probes"]]
-                resolved = _probe_outcome(check["dns"], dns=True)
+                resolved = _probe_outcome(check["dns"], dns=True, resolver=check.get("resolver"))
                 status = re.fullmatch(r"(HTTP/1\.[01] 405)(?: [^\r\n]*)?", check["pipe"])
                 if any(type(probe["port"]) is not int for probe in tested):
                     raise TypeError

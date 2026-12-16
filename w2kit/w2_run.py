@@ -267,7 +267,9 @@ class Setup:
 
 
 def _now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    # Milliseconds: a window cut to the second can drop the last attempt of a probe.
+    now = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
 
 
 FAILFAST_NAME = "w2-failfast.exe"

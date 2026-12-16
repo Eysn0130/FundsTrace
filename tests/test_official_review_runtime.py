@@ -49,8 +49,8 @@ def windows_review_switched_on(monkeypatch, request):
         # Leave real isolation verdicts and production receipts untouched.
         classify = isolation._probe_outcome
 
-        def observe(probe, *, dns=False):
-            result = classify(probe, dns=dns)
+        def observe(probe, *, dns=False, resolver=None):
+            result = classify(probe, dns=dns, resolver=resolver)
             if result == "error":
                 code = probe.get("code") if isinstance(probe, dict) else None
                 symbol = code if isinstance(code, str) and re.fullmatch(r"E[A-Z0-9_]{1,23}", code) else "unknown"
@@ -705,6 +705,21 @@ def test_packaging_names_match_the_isolation_module():
     assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("dns, resolver, expected", [
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "resolved"}, "refused"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, None, "error"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "error", "code": "ENOTFOUND"}, "error"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "resolved", "code": "X"}, "error"),
+    ({"outcome": "error", "code": "EAI_AGAIN"}, {"outcome": "resolved"}, "error"),
+    ({"outcome": "resolved"}, {"outcome": "resolved"}, "resolved"),
+])
+def test_not_found_counts_as_refused_only_after_the_resolver_control(dns, resolver, expected):
+    """Server 2025 answers a contained lookup with ENOTFOUND; it proves the refusal only if a hosts name resolved."""
+    assert isolation._probe_outcome(dns, dns=True, resolver=resolver) == expected
+    # A TCP probe never takes the resolver into account.
+    assert isolation._probe_outcome({"outcome": "error", "code": "ENOTFOUND"}, resolver={"outcome": "resolved"}) == "error"
+
+
 @pytest.mark.parametrize("configured, refusal", [
     (None, None), ("empty", "local_dumps_configured"), ("other", "local_dumps_configured"),
     ("global", "local_dumps_configured"), ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
@@ -822,7 +837,8 @@ def windows_container(monkeypatch, tmp_path):
                                   "local_dumps_configured", "local_dumps_unknown",
                                   "probe_missing", "probe_duplicate", "probe_port", "probe_extra",
                                   "probe_error", "probe_missing_code", "probe_dns_error", "probe_dns_missing_code",
-                                  "probe_dns_not_found", "probe_dns_temporary", "probe_dns_resolved",
+                                  "probe_dns_not_found", "probe_dns_not_found_resolver_failed",
+                                  "probe_dns_temporary", "probe_dns_resolved",
                                   "probe_bad_timeout", "probe_pipe_status", "probe_pipe_suffix"])
 def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, windows_container, stop):
     """A bad probe or a grant lost after preparation stops the Harness before it receives the task."""
@@ -860,6 +876,7 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
         assert "FUNDS_TRACE_REVIEW_PROBES=" + json.dumps(targets) + "\0" in args[2].raw.decode("utf-16-le")
         probes = [{**target, "outcome": "error", "code": "EACCES"} for target in targets]
         dns = {"outcome": "error", "code": "EACCES"}
+        resolver = None
         pipe = "HTTP/1.0 405"
         if stop == "probe_missing":
             probes.pop()
@@ -879,6 +896,9 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
             dns.pop("code")
         elif stop == "probe_dns_not_found":
             dns["code"] = "ENOTFOUND"
+        elif stop == "probe_dns_not_found_resolver_failed":
+            dns["code"] = "ENOTFOUND"
+            resolver = {"outcome": "error", "code": "ENOTFOUND"}
         elif stop == "probe_dns_temporary":
             dns["code"] = "EAI_AGAIN"
         elif stop == "probe_dns_resolved":
@@ -890,7 +910,8 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
         elif stop == "probe_pipe_suffix":
             pipe = "HTTP/1.1 405Bad"
         answers = {"READY": '{"port":12345}',
-                   "CHECK": json.dumps({"probes": probes, "pipe": pipe, "dns": dns})}
+                   "CHECK": json.dumps({"probes": probes, "pipe": pipe, "dns": dns,
+                                        **({"resolver": resolver} if resolver else {})})}
         return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
 
     def finish_check():
