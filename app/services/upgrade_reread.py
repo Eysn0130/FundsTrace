@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -97,9 +98,14 @@ from .cases import ServiceError
 #      recover a retained transaction code omitted by earlier versions.
 #  21  same-ledger-repeat-v3: compact transaction clocks matching the
 #      stored instant can prove seconds in a ledger balance check.
-#  22  table-structure-reading-v6 (F78): further exact own-account and
-#      own-card headings, and a query account beside a query card, read as
-#      the own instruments (user ruling of 2026-12-16).
+#  22  table-structure-reading-v6 (F78, user ruling of 2026-12-16): further
+#      own account and card headings and own role words; joined account/card
+#      columns read value by value (card by check digit, else account; masks,
+#      scientific numbers, placeholders and digit-less values key no row); a
+#      placeholder read as blank for keys (counterparty.is_placeholder); an
+#      endpoint whose account cell is blank or a placeholder keyed by its
+#      card (P1); blank own cells the balance chain carries filled (S8); each
+#      row's identity cells registered (import_identity_cells).
 REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
@@ -1362,7 +1368,7 @@ def reread_case(case_id):
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
-                    raise _Unchanged(_labels(), _identity_cells_read())
+                    raise _Unchanged(_labels(), _identity_cells_read(case_id))
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
@@ -1399,7 +1405,7 @@ def reread_case(case_id):
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
             _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (),
-                       unchanged.args[1] if len(unchanged.args) > 1 else ())
+                       unchanged.args[1] if len(unchanged.args) > 1 else None)
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
                 _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
             else:
@@ -1485,18 +1491,21 @@ _IDENTITY_COLUMNS = ("record_no", "side", "account_column", "account_value", "ca
                      "joined_column", "joined_value", "joined_shape", "key_from", "others_json")
 
 
-def _identity_cells_read():
-    """The identity cells the re-read wrote for each replaced source, by the replaced source.
+def _identity_cells_read(case_id):
+    """The identity cells the re-read wrote for its replaced sources, kept past the rollback.
 
-    Read before the write rolls back: a source read alike keeps its records,
-    numbered as before, and takes these cells in place (_mark_read)."""
+    Exported by the engine to a Parquet file beside the database (never read
+    into Python): a source read alike keeps its records, numbered as before,
+    and takes these cells in place (_mark_read). None when there are none."""
+    path = Path(tempfile.mkdtemp(prefix="reread-identity-", dir=db.DATA_DIR)) / "cells.parquet"
     columns = ",".join(f"c.{column}" for column in _IDENTITY_COLUMNS)
-    return [(row["old_source"], *(row[column] for column in _IDENTITY_COLUMNS)) for row in db.q_raw(f"""
-        select p.old_source,{columns} from reread_sources p join import_identity_cells c on c.source_id=p.new_source
-        where p.replaced and c.case_id=p.case_id""")]
+    db.x(f"""copy (select p.old_source source_id,{columns} from reread_sources p join import_identity_cells c
+                   on c.case_id=p.case_id and c.source_id=p.new_source where p.replaced)
+             to '{path.as_posix()}' (format parquet, compression zstd)""")
+    return path
 
 
-def _mark_read(case_id, originals, labels, cells=()):
+def _mark_read(case_id, originals, labels, cells=None):
     """Inside a transaction: these registrations read as this generation reads them.
 
     Written after the compared write rolled back, in a transaction of its own (DuckDB has no
@@ -1504,14 +1513,20 @@ def _mark_read(case_id, originals, labels, cells=()):
     recorded only on a registration still active; at worst a registration withdrawn meanwhile
     keeps its old label, with no effect on the case's facts."""
     from . import imports
-    # The identity cells of a source read alike, written in place: its records stand as they were.
-    for source_id in sorted({cell[0] for cell in cells}):
-        if db.q_raw("""select 1 from import_source_operations where case_id=? and source_id=? and active""",
-                    [case_id, source_id]):
-            db.x("delete from import_identity_cells where case_id=? and source_id=?", [case_id, source_id])
-            rows = [[case_id, *cell] for cell in cells if cell[0] == source_id]
-            db.insert_dataframe("import_identity_cells", imports.importer.pd.DataFrame(rows, columns=imports.IDENTITY_COLUMNS),
-                                imports.IDENTITY_COLUMNS)
+    # The identity cells of a source read alike, written in place by the engine: its records stand as
+    # they were. Only a registration still active takes them.
+    if cells is not None:
+        try:
+            columns = ",".join(_IDENTITY_COLUMNS)
+            active = """exists (select 1 from import_source_operations o
+                         where o.case_id=? and o.source_id=x.source_id and o.active)"""
+            source = f"read_parquet('{Path(cells).as_posix()}') x"
+            db.x(f"""delete from import_identity_cells where case_id=? and source_id in
+                     (select distinct x.source_id from {source} where {active})""", [case_id, case_id])
+            db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
+                     select ?,x.source_id,{columns} from {source} where {active}""", [case_id, case_id])
+        finally:
+            shutil.rmtree(Path(cells).parent, ignore_errors=True)
     for source_id, reading in labels:
         db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
                 from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",

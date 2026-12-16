@@ -1957,16 +1957,22 @@ def _write_feedback_journal(cid, source_id, plan):
     del members
     columns = ["case_id", "source_id", "record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details_json"]
     values, encoded_bytes = [], 0
+    identity_rows = []
+
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
         db.insert_dataframe("import_records", frame, columns)
         del frame
         values.clear()
+        # The identity cells of the same records, in the same chunk.
+        if identity_rows:
+            db.insert_dataframe("import_identity_cells", importer.pd.DataFrame(identity_rows, columns=IDENTITY_COLUMNS),
+                                IDENTITY_COLUMNS)
+            identity_rows.clear()
     # Validate while encoding: staged records otherwise decode twice. The
     # caller's import transaction also rolls back earlier chunks on a late
     # sequence/link/count failure; no receipt is published before this returns.
     accepted_count = 0
-    identity_rows = []
     for number, record in enumerate(plan["records"], 1):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
@@ -1992,9 +1998,6 @@ def _write_feedback_journal(cid, source_id, plan):
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()
-    if identity_rows:
-        db.insert_dataframe("import_identity_cells", importer.pd.DataFrame(identity_rows, columns=IDENTITY_COLUMNS),
-                            IDENTITY_COLUMNS)
 
 
 class _PreviewCancelled(Exception):
