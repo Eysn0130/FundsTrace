@@ -30,7 +30,7 @@ The paired rail symbols in `static/ui-icons/rail-navigation.svg`, the update act
 
 ## Local review model weights (downloaded on the user's device, not distributed)
 
-The desktop host downloads three GGUF model weight files from their upstream public repositories on the user's device: 由用户设备从上游下载，安装包不分发权重. Installers, releases and this repository do not contain or redistribute the weights; `desktop/model-manifest.json` lists only names, sizes, SHA-256 digests and source URLs. The license names below were checked in public repository metadata for the two first models on 2026-12-02 and for the 9B reviewer on 2026-12-15.
+The desktop host downloads three GGUF model weight files from their upstream public repositories on the user's device: 由用户设备从上游下载，安装包不分发权重. Installers, releases and this repository do not contain or redistribute the weights; `desktop/model-manifest.json` lists only names, sizes, SHA-256 digests and source URLs. The license names below were checked in public repository metadata for the two first models on 2026-12-02 and for the 9B reviewer on 2026-12-16 (both pinned revisions, the upstream `Qwen/Qwen3.5-9B` and its base `Qwen/Qwen3.5-9B-Base` all declare `apache-2.0`).
 
 | Weight file | Publisher repository | Pinned revision (ModelScope / hf-mirror and Hugging Face) | Declared license | Declared base model and its license |
 | --- | --- | --- | --- | --- |
@@ -132,11 +132,13 @@ The colored `import-file-type-txt.svg`, `import-file-type-tsv.svg`, `import-file
 
 ## Embedded DeepSeek Harness settings runtime
 
-The FundsTrace desktop settings runtime uses the upstream DeepSeek Harness 0.2.3-alpha.4 distribution. The target's original package files and third-party license files are retained in `resources/harness-runtime`. The matching Node 24.21.0 runtime retains its license in `resources/harness-node/LICENSE`. The settings category icons `sun.svg`, `messages.svg` and `keyboard.svg` are Tabler Icons v3.35.0, covered by `static/ui-icons/LICENSE`. The browser shortcut adapter in `static/conversation-shortcuts.js` includes the upstream shortcut configuration notice. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+The FundsTrace desktop settings runtime uses the upstream DeepSeek Harness 0.2.3-alpha.4 distribution. The target's original package files and third-party license files are retained in `resources/harness-runtime`. The matching Node 24.22.3 runtime (pinned in `desktop/harness/runtime/reviewed.json`) retains its license in `resources/harness-node/LICENSE`. The settings category icons `sun.svg`, `messages.svg` and `keyboard.svg` are Tabler Icons v3.35.0, covered by `static/ui-icons/LICENSE`. The browser shortcut adapter in `static/conversation-shortcuts.js` includes the upstream shortcut configuration notice. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 ## Source-only Agent workbench preview
 
 The preview adapters import DeepSeek Harness conversation, tool and menu components at commit `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` (0.2.3-alpha.2). The command icons in `docs/prototypes/agent-workbench/dsh/command-icons.svg` and the DSH permission, send and stop glyphs in `assets/icons.svg` under the preview include upstream artwork. Its notice is retained in [the preview's MIT license](docs/prototypes/agent-workbench/dsh/LICENSE-harness.txt). The host adapter sources and locked build entry are included; the native preview bundles and their embedded third-party assets are generated locally. See [preview setup](docs/prototypes/agent-workbench/README.md).
+
+The desktop installer, unlike the preview, ships one bundle built from these adapters: the Agent panel's command menu (`resources/harness-adapter/ui/dsh/command-menu.js` and `command-menu.css`). It is built at packaging time by `scripts/agent_preview/native-ui/build.cjs` from the menu sources of the same DeepSeek Harness 0.2.3-alpha.4 release the desktop host runs (commit `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`, taken from the verified packaged stage, MIT), and bundles React and ReactDOM 18.3.1 (MIT) and the other packages it imports from the lockfile `scripts/agent_preview/native-ui/package-lock.json`; their license comments are kept inline in the bundle.
 
 The preview sidebar, pin, unpin, filled pin, pencil, archive, trash, copy and ellipsis symbols use SVG paths from [OpenAI Apps SDK UI](https://github.com/openai/apps-sdk-ui), npm version 0.2.2. The desktop settings archive icon at `static/ui-icons/archive.svg` includes the same license in its SVG metadata. See the [bundled MIT license](docs/prototypes/agent-workbench/navigation/art/LICENSE-openai-icons.txt).
 
