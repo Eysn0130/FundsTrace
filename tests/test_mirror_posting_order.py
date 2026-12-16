@@ -106,16 +106,17 @@ def test_the_same_serial_months_apart_is_two_payments(client, make_case):
     assert mirror_pairs.reused_numbers(cid) == frozenset()
 
 
-def test_a_serial_reused_outside_the_window_leaves_the_pair_inside_it_waiting(client, make_case):
-    # B writes the serial again on a receipt three months later: in this case it names no transfer. The
-    # pair of 2041-01-03 waits with a dot (number_reused), though by order alone it would fold; the later
-    # receipt counts on its own. 7 records, no fold: 7, 304.00.
+def test_a_serial_reused_outside_the_window_leaves_the_pair_inside_it_to_the_other_proofs(client, make_case):
+    # B writes the serial again on a receipt three months later: in this case it is no serial. The pair of
+    # 2041-01-03 still folds, by order with both ledgers closed, not by its number; the later receipt
+    # counts on its own and is no reason to tell the pair apart. 7 records, one fold: 6, 204.00.
     cid = make_case("SYN serial reused after a pair")
     for item in _reuse_books("2041-04-03 10:00:00"):
         register(client, cid, item)
-    assert state(client, cid) == (7, "304.00", 1)
+    assert state(client, cid) == (6, "204.00", 0)
     assert len(mirror_pairs.reused_numbers(cid)) == 2
-    assert mirror_pairs.unproven_reasons(cid)["number_reused"] == 1
+    kinds, _ = mirror_pairs.proof_census(cid)
+    assert {kind for kind, _, _ in kinds} == {"order_one"}
 
 
 def test_a_reused_serial_proves_no_pair_across_days(client, make_case):
