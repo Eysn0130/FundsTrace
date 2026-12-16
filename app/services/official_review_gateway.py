@@ -658,8 +658,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
             if offers or read is not None or binding is not None or tools:
                 raise ValueError("A review of a bound source needs its freshness check")
             fresh = _unbound
+        # Bind cancellation to this review's host. Both tokenizer and generation
+        # recheck this grant after connecting and before writing the request.
+        check_cancelled = getattr(self.host, "check_cancelled", None)
+
         def check_grant():
             fresh()
+            if check_cancelled is not None:
+                check_cancelled()
             # A case lock or a source digest check can outlast the lease.
             self._remaining()
 

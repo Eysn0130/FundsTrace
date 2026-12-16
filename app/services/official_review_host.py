@@ -365,6 +365,12 @@ class ReviewHost:
         if self._failures >= 2:
             raise _Latch(reason)
 
+    def check_cancelled(self):
+        """A cancelled host can no longer authorize a model request already connecting."""
+        with self._guard:
+            if self._cancelled:
+                raise ReviewEnded("review_interrupted")
+
     def cancel(self):
         """End the running review at once and refuse later ones. Safe from any thread."""
         with self._guard:

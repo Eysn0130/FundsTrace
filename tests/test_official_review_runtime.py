@@ -928,7 +928,8 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
     assert 7 in ended and container._running is driver._running is None
 
 
-@pytest.mark.parametrize("stop", ["canary", "policy", "estimate", "tokens", "policy_after_tokens", "launch"])
+@pytest.mark.parametrize("stop", ["canary", "policy", "estimate", "tokens", "policy_after_tokens", "launch",
+                                  "cancel_connect"])
 def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_counting(
         monkeypatch, windows_container, stop):
     driver, targets, _clock, _kernel, ended = windows_container
@@ -956,14 +957,19 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
     monkeypatch.setattr(isolation, "_check_local_dumps", check_policy)
     with gate._model([], tokens_per_character=400 if stop == "tokens" else 0.5) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, driver, wire.CHAT)
-        request = provider._request
+        class CountingConnection(models.HTTPConnection):
+            def connect(self):
+                super().connect()
+                if stop == "cancel_connect":
+                    events.append("connected")
+                    driver.cancel()
 
-        def observe(tag, route, payload, **options):
-            assert route == "/tokenize"
-            events.append("tokens")
-            return request(tag, route, payload, **options)
+            def request(self, method, route, **options):
+                assert route == "/tokenize"
+                events.append("tokens")
+                return super().request(method, route, **options)
 
-        monkeypatch.setattr(provider, "_request", observe)
+        monkeypatch.setattr(models, "HTTPConnection", CountingConnection)
         prompt = "x" * 14000 if stop == "estimate" else gate.PROMPT
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(prompt, {}, None, lambda: None, None)
@@ -972,8 +978,45 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
         "tokens": ["relay", "policy", "tokens"],
         "policy_after_tokens": ["relay", "policy", "tokens", "policy"],
         "launch": ["relay", "policy", "tokens", "policy", "launch"],
+        "cancel_connect": ["relay", "policy", "connected"],
     }[stop]
     assert seen.tokenized == ([gate.PROMPT] if "tokens" in events else []) and not seen
     assert provider.official_review_receipt is None
+    if stop == "cancel_connect":
+        assert provider.last_review_stage == "review_interrupted"
+        assert ended == [7, 7] and driver._running is driver._container._running is None
+        return
     assert provider.last_review_stage == ("prompt_over_budget" if stop in {"tokens", "estimate"} else host.UNAVAILABLE)
     assert ended == ([] if stop == "estimate" else [7])
+
+
+def test_host_cancelled_while_connecting_for_generation_sends_no_prompt(monkeypatch, windows_container):
+    from app.services import official_review_gateway as gateway
+    driver, *_ = windows_container
+    actions = []
+
+    class CancelOnConnect(gateway.HTTPConnection):
+        def connect(self):
+            super().connect()
+            actions.append("connected")
+            driver.cancel()
+
+        def request(self, *args, **kwargs):
+            actions.append("sent")
+            return super().request(*args, **kwargs)
+
+    def run(prompt, *, gate_port, client_key, check_prompt, **kwargs):
+        check_prompt()
+        reply = gate.Session(gate_port, client_key).ask([gate.USER], None)
+        actions.append(reply[0])
+        raise host.ReviewEnded("review_interrupted")
+
+    monkeypatch.setattr(driver, "run", run)
+    monkeypatch.setattr(gateway, "HTTPConnection", CancelOnConnect)
+    with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, driver, wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None)
+    assert actions == ["connected", 409]
+    assert seen.tokenized == [gate.PROMPT] and not seen
+    assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
