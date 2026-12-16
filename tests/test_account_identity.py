@@ -77,10 +77,12 @@ def test_a_bridge_needs_the_same_key_on_both_sides():
     assert account_identity.bridges(*_region(rows)) == []
 
 
-COUNTERS = ("6217000000000009", "6217000000000017", "6217000000000025")
+COUNTERS = ("6217000000000009", "6217000000000017", "6217000000000025", "6217000000000033",
+            "6217000000000041", "6217000000000058")
 
 
-def _export(rows, *, counter=None, serial="SYN-L-{:03d}", step=timedelta(days=1), date_only=False):
+def _export(rows, *, counter=None, serial="SYN-L-{:03d}", step=timedelta(days=1), start=START, date_only=False,
+            to_second=True):
     """Legs ``(movement, balance after)`` of one export, a day apart, numbered from their position;
     the counterparty changes from row to row unless one is given."""
     legs = []
@@ -88,127 +90,188 @@ def _export(rows, *, counter=None, serial="SYN-L-{:03d}", step=timedelta(days=1)
         if row is None:
             continue
         movement, balance = map(Decimal, row)
-        stamp = START + number * step
+        stamp = start + number * step
         stamp = stamp.replace(hour=0) if date_only else stamp
         legs.append(Leg(serial.format(number) if serial else None, balance_chain.clock(stamp),
                         1 if movement > 0 else -1, abs(movement), balance, "CNY",
-                        counter or COUNTERS[number % len(COUNTERS)]))
+                        counter(number) if callable(counter) else counter or COUNTERS[number % len(COUNTERS)],
+                        to_second and not date_only))
     return legs
 
 
-LEDGER = [("100", "1100"), ("-30", "1070"), ("50", "1120"), ("-20", "1100"), ("7", "1107"), ("-7", "1100")]
+def _busy(count=60, opening=20000):
+    """A ledger in daily use: credits and debits of many amounts on a running balance."""
+    rows, balance = [], Decimal(opening)
+    for number in range(count):
+        movement = Decimal((-1) ** number * (37 + 13 * (number % 11)) + (5 if number % 4 == 0 else 0))
+        balance += movement
+        rows.append((str(movement), str(balance)))
+    return rows
 
 
-def test_two_identical_exports_are_one_ledger():
-    verdict = account_identity.copies(_export(LEDGER), _export(LEDGER))
-    assert verdict == ("same", None, 6, 0, 0)
+def _copies(left, right):
+    return account_identity.copies(left, right)[:5]
+
+
+def _twice(rows, **how):
+    return _copies(_export(rows, **how), _export(rows, **how))
+
+
+def test_two_exports_of_a_busy_ledger_are_one_ledger():
+    """Sixty legs to the second over sixty days, both ways, six counterparties, every link closing."""
+    assert _twice(_busy()) == ("same", None, 60, 0, 0)
+
+
+def test_the_bar_is_met_with_or_without_serials():
+    """A serial does not lower the bar and its absence does not raise it."""
+    assert _twice(_busy(), serial=None) == ("same", None, 60, 0, 0)
+    assert _twice(_busy(49)) == ("open", "copy_short_rows", 49, 0, 0)
+
+
+def test_a_number_the_ledger_repeats_is_no_reason_against():
+    """A batch number on every row, a fee under the number of its posting: such legs count as legs without one."""
+    assert _twice(_busy(), serial="SYN-BATCH") == ("same", None, 60, 0, 0)
+    paired = [leg._replace(serial=f"SYN-P-{number // 2:03d}") for number, leg in enumerate(_export(_busy()))]
+    assert _copies(paired, list(paired)) == ("same", None, 60, 0, 0)
 
 
 def test_an_export_lacking_a_row_the_other_holds_is_still_the_same_ledger():
-    """The card export leaves out the interest row; the row fits the chain between its neighbours."""
-    card = [row if number != 2 else None for number, row in enumerate(LEDGER)]
-    assert account_identity.copies(_export(LEDGER), _export(card)) == ("same", None, 5, 1, 0)
+    """The card export leaves out one row; the row fits the chain between its neighbours."""
+    card = [row if number != 20 else None for number, row in enumerate(_busy())]
+    assert _copies(_export(_busy()), _export(card)) == ("same", None, 59, 1, 0)
 
 
 def test_a_break_both_exports_share_does_not_keep_them_apart():
     """Both exports lack the same row: the break is the ledger's, in each export alone as well."""
-    broken = [row if number != 1 else None for number, row in enumerate(LEDGER + [("1", "1101"), ("-1", "1100")])]
-    assert account_identity.copies(_export(broken), _export(broken)).status == "same"
+    broken = [row if number != 5 else None for number, row in enumerate(_busy(70))]
+    assert _twice(broken) == ("same", None, 69, 0, 0)
+
+
+def test_shared_rows_do_not_add_up_across_a_break():
+    """Thirty rows that close, a break both exports share, twenty-nine more: no stretch holds fifty."""
+    broken = [row if number != 30 else None for number, row in enumerate(_busy())]
+    assert _twice(broken) == ("open", "copy_short_rows", 59, 0, 0)
+
+
+def test_one_closed_stretch_is_enough_beside_stretches_of_shared_breaks():
+    """After sixty rows that close, both exports hold the same credits with nothing between them."""
+    assert _twice(_busy() + [("5000", "5000")] * 4) == ("same", None, 64, 0, 0)
 
 
 def test_a_row_that_fits_no_chain_keeps_two_exports_apart():
     """A card statement that also holds a posting of another account: that row has no place in the ledger."""
-    mixed = LEDGER[:3] + [("-500", "8000")] + LEDGER[3:]
-    account = LEDGER[:3] + [None] + LEDGER[3:]
-    assert account_identity.copies(_export(account), _export(mixed)) == ("open", "copy_union_open", 6, 0, 1)
+    rows = _busy()
+    mixed = rows[:40] + [("-500", "90000")] + rows[40:]
+    spared = rows[:40] + [None] + rows[40:]
+    assert _copies(_export(spared), _export(mixed)) == ("open", "copy_union_open", 60, 0, 1)
 
 
-def test_two_tool_accounts_paid_by_one_batch_are_two_ledgers():
-    """Advisor's counter-example: both start at zero, each period's batch number is on both, the amounts
-    and so the balances are equal. Two periods are no proof."""
-    batch = [("5000", "5000"), ("5000", "10000")]
-    verdict = account_identity.copies(_export(batch, serial="SYN-BATCH-{:03d}"), _export(batch, serial="SYN-BATCH-{:03d}"))
-    assert verdict == ("open", "copy_too_few_rows", 2, 0, 0)
-
-
-def test_one_batch_over_many_periods_with_only_the_credits_exported_is_two_ledgers():
-    """Advisor's counter-example: each account is paid and emptied every period and the exports hold only
-    the credits. Every row is in both and no row continues from the one before: nothing closes."""
-    batch = [("5000", "5000")] * 8
-    verdict = account_identity.copies(_export(batch, serial="SYN-BATCH-{:03d}"), _export(batch, serial="SYN-BATCH-{:03d}"))
-    assert verdict == ("open", "copy_too_few_rows", 8, 0, 0)
+def test_equal_rows_that_no_link_joins_are_two_ledgers():
+    """Advisor's counter-example: two accounts paid and emptied every period under one batch, exported
+    with the credits only. The rows are many and varied, and none continues from the one before."""
+    credits = [(str(1000 + 37 * period), str(1000 + 37 * period)) for period in range(60)]
+    assert _twice(credits, serial="SYN-BATCH-{:03d}") == ("open", "copy_short_each_way", 60, 0, 0)
+    loose = [(movement, str(1000 * number + 7)) for number, (movement, _) in enumerate(_busy())]
+    assert _twice(loose) == ("open", "copy_short_rows", 60, 0, 0)
 
 
 def test_two_accounts_that_only_collect_from_one_payer_are_two_ledgers():
     """Advisor's counter-example: neither account pays out, so both run the same totals and every link
-    closes. They never deal with a second party: one payer's batch is all the rows show."""
-    collect = [("5000", str(5000 * period)) for period in range(1, 9)]
-    payer = "6217000000000009"
-    verdict = account_identity.copies(_export(collect, counter=payer), _export(collect, counter=payer))
-    assert verdict == ("open", "copy_one_counterparty", 8, 0, 0)
+    closes. They never deal with a second party."""
+    collect = [(str(5000 + period), str(sum(5000 + done for done in range(period + 1)))) for period in range(60)]
+    assert _twice(collect, counter="6217000000000009") == ("open", "copy_short_counters", 60, 0, 0)
 
 
-def test_one_closed_stretch_is_enough_beside_stretches_of_shared_breaks():
-    """After six rows that close, both exports hold the same credits with nothing between them."""
-    rows = LEDGER + [("5000", "5000")] * 4
-    assert account_identity.copies(_export(rows), _export(rows)) == ("same", None, 10, 0, 0)
+def test_two_scripted_accounts_with_one_source_and_one_sink_are_two_ledgers():
+    """Advisor's counter-example: sixty equal legs, yet each account only takes from one party and
+    passes on to one other; a batch number on every row changes nothing."""
+    def counter(number):
+        return COUNTERS[number % 2]
+    assert _twice(_busy(), serial=None, counter=counter) == ("open", "copy_short_counters", 60, 0, 0)
+    assert _twice(_busy(), serial="SYN-BATCH", counter=counter) == ("open", "copy_short_counters", 60, 0, 0)
 
 
-def test_shared_rows_do_not_add_up_across_a_break():
-    """Three rows that close, a break both exports share, three more: no stretch holds five."""
-    rows = LEDGER[:3] + [None] + [("9", "2009"), ("-4", "2005"), ("6", "2011")]
-    assert account_identity.copies(_export(rows), _export(rows)).reason == "copy_too_few_rows"
+def test_legs_not_written_to_the_second_are_not_counted():
+    assert _twice(_busy(), to_second=False) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(_busy(), date_only=True) == ("open", "copy_short_rows", 60, 0, 0)
 
 
 def test_rows_of_a_zero_amount_are_not_counted():
-    """Balance enquiries and fee notes move nothing: four postings and two such rows are four rows."""
-    rows = LEDGER[:4] + [("0", "1100"), ("0", "1100")]
-    assert account_identity.copies(_export(rows), _export(rows)).reason == "copy_too_few_rows"
+    """Balance enquiries and fee notes move nothing."""
+    rows = _busy(49)
+    assert _twice(rows + [("0", rows[-1][1])] * 5) == ("open", "copy_short_rows", 54, 0, 0)
 
 
-def test_four_shared_rows_are_too_few():
-    assert account_identity.copies(_export(LEDGER[:4]), _export(LEDGER[:4])).reason == "copy_too_few_rows"
+def test_sixty_equal_legs_on_one_balance_are_not_joined():
+    """A balance column that never moves is no running balance."""
+    assert _twice([(movement, "0") for movement, _ in _busy()]) == ("open", "copy_short_balances", 60, 0, 0)
 
 
-def test_shared_rows_on_two_balances_are_too_few():
-    flat = [("100", "1100"), ("-100", "1000")] * 3
-    assert account_identity.copies(_export(flat), _export(flat)).reason == "copy_too_few_rows"
+def test_equal_dealings_on_balances_a_fixed_sum_apart_share_no_leg():
+    """Two scripted accounts that started with different funds: every balance differs."""
+    assert _copies(_export(_busy(), serial=None), _export(_busy(opening=20300), serial=None)) == (
+        "open", "copy_no_overlap", 0, 60, 60)
 
 
-def test_exports_without_serials_are_not_joined_by_rule():
-    verdict = account_identity.copies(_export(LEDGER, serial=None), _export(LEDGER, serial=None))
-    assert verdict == ("open", "copy_without_serial", 6, 0, 0)
-
-
-def test_a_number_many_rows_share_is_no_serial():
-    verdict = account_identity.copies(_export(LEDGER, serial="SYN-BATCH"), _export(LEDGER, serial="SYN-BATCH"))
-    assert verdict.reason == "copy_serial_repeats"
+def test_the_bar_counts_each_direction_days_and_amounts():
+    credits = [("50", str(20000 + 50 * number)) for number in range(1, 61)]
+    assert _twice(credits)[1] == "copy_short_each_way"
+    assert _twice(_busy(), step=timedelta(seconds=61))[1] == "copy_short_days"
+    swing, balance = [], Decimal(20000)
+    for number in range(60):
+        balance += (movement := Decimal(-50 if number % 3 == 2 else 50))
+        swing.append((str(movement), str(balance)))
+    assert _twice(swing)[1] == "copy_short_amounts"
 
 
 def test_the_two_legs_of_one_transfer_are_not_one_ledger():
-    """Payer and payee share every serial; direction and balance differ on each leg."""
-    payee = [(str(-Decimal(movement)), str(5000 - Decimal(balance))) for movement, balance in LEDGER]
-    assert account_identity.copies(_export(LEDGER), _export(payee)) == ("open", "copy_no_overlap", 0, 6, 6)
+    """Payer and payee share every serial, in opposite directions: no number speaks, and no leg is shared."""
+    payee = [(str(-Decimal(movement)), str(50000 - Decimal(balance))) for movement, balance in _busy()]
+    assert _copies(_export(_busy()), _export(payee)) == ("open", "copy_no_overlap", 0, 60, 60)
 
 
-def test_another_counterparty_on_a_shared_serial_is_no_shared_leg():
-    verdict = account_identity.copies(_export(LEDGER), _export(LEDGER, counter="6217000000000008"))
-    assert verdict == ("open", "copy_no_overlap", 0, 6, 6)
+def test_one_number_on_two_postings_refuses_the_pair():
+    """One serial, one direction, another counterparty or another time: two postings under one number."""
+    other = [leg._replace(counter="6217000000000066") if number == 7 else leg
+             for number, leg in enumerate(_export(_busy()))]
+    assert _copies(_export(_busy()), other) == ("open", "copy_serial_differs", 59, 1, 1)
+    later = [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(seconds=30))) if number == 7 else leg
+             for number, leg in enumerate(_export(_busy()))]
+    verdict = account_identity.copies(_export(_busy()), later)
+    assert verdict[:2] == ("open", "copy_serial_differs") and "differs clock=1" in verdict.detail
+
+
+def test_equal_legs_under_two_numbers_are_two_postings():
+    """Beside fifty-nine legs both exports number alike, one leg equal in all but its number."""
+    twin = [leg._replace(serial="SYN-OTHER-007") if number == 7 else leg for number, leg in enumerate(_export(_busy()))]
+    assert _copies(_export(_busy()), twin) == ("open", "copy_twin_serials", 59, 1, 1)
+
+
+def test_two_numberings_throughout_are_left_open():
+    """Every leg equal and numbered otherwise: nothing refuses the pair and no rule joins it."""
+    assert _copies(_export(_busy()), _export(_busy(), serial="SYN-R-{:03d}")) == ("open", "copy_two_numberings", 0, 60, 60)
 
 
 def test_only_the_days_both_exports_cover_are_compared():
     """Rows of the longer export before and after the days both cover are outside the comparison."""
-    longer = _export([("1", "1000")] + LEDGER + [("3", "1103")], serial="SYN-M-{:03d}")
-    shorter = [leg for leg in longer[1:-1]]
-    assert account_identity.copies(longer, shorter) == ("same", None, 6, 0, 0)
+    longer = _export([("1", "20000")] + _busy() + [("3", "9")], serial="SYN-M-{:03d}")
+    assert _copies(longer, longer[1:-1]) == ("same", None, 60, 0, 0)
+
+
+DATED = [("100", "20100"), ("-50", "20050"), ("50", "20100"), ("-100", "20000"), ("7", "20007"), ("-7", "20000"),
+         ("100", "20100"), ("-100", "20000")]
+
+
+def _with_a_dated_day():
+    """One day of rows stating only their date, then sixty timed rows that continue from its last balance."""
+    day = _export(DATED, step=timedelta(0), date_only=True, serial="SYN-D-{:03d}")
+    return day, _export(_busy(), start=START + timedelta(days=1))
 
 
 def test_legs_of_one_day_are_ordered_by_the_balance():
-    """Date-only rows of one day: the only order that closes is found, whatever order the rows came in."""
-    day = [("100", "1100"), ("-30", "1070"), ("50", "1120"), ("-20", "1100"), ("7", "1107"), ("-7", "1100")]
-    left = _export(day, step=timedelta(0), date_only=True)
-    right = [leg for number, leg in reversed(list(enumerate(left))) if number != 3]
-    assert account_identity.copies(left, right) == ("same", None, 5, 1, 0)
+    """Date-only rows of one day: the order that closes is found, whatever order the rows came in."""
+    day, timed = _with_a_dated_day()
+    assert _copies(list(reversed(day)) + timed, timed + day[:1] + day[3:]) == ("same", None, 66, 2, 0)
 
 
 def test_an_order_not_found_within_the_budget_is_left_unsettled(monkeypatch):
@@ -216,10 +279,17 @@ def test_an_order_not_found_within_the_budget_is_left_unsettled(monkeypatch):
 
     The two rows only the fuller export holds fit after the first credit alone; the rows both hold
     close without them, so the first order tried strands them."""
-    day = [("100", "1100"), ("-50", "1050"), ("50", "1100"), ("-100", "1000"), ("7", "1007"), ("-7", "1000"),
-           ("100", "1100"), ("-100", "1000")]
-    full = _export(day, step=timedelta(0), date_only=True)
-    part = full[:1] + full[3:]
-    assert account_identity.copies(part, full) == ("same", None, 6, 0, 2)
+    day, timed = _with_a_dated_day()
     monkeypatch.setattr(account_identity, "ORDER_BUDGET", 0)
-    assert account_identity.copies(part, full) == ("open", "copy_order_unsettled", 6, 0, 2)
+    assert _copies(day + timed, day[:1] + day[3:] + timed) == ("open", "copy_order_unsettled", 66, 2, 0)
+
+
+def test_the_detail_counts_legs_that_differ_in_one_thing():
+    """Calibration reads why a pair stayed open: here every unshared leg has its like under another time."""
+    minutes = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None)
+               for leg in _export(_busy(), start=START + timedelta(seconds=7))]
+    verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), minutes)
+    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail.endswith("near clock=60")
+    half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
+    verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
+    assert verdict.reason == "copy_short_rows" and verdict.detail.endswith("rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 near clock=30")

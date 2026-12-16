@@ -69,6 +69,12 @@ async def application_lifespan(application):
     from .services import tracing
 
     def refresh():
+        # Cases written before the ledger identities are read first; a failure there is recorded per case.
+        from . import account_identity
+        try:
+            account_identity.ensure_all()
+        except Exception as error:
+            diagnostics.record("ledger_identity_failed", error=error)
         try:
             tracing.refresh_all()
         except Exception as error:
