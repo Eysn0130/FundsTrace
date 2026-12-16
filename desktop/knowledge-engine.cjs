@@ -53,16 +53,21 @@ function engineConfig(resourcesPath) {
   } catch { return undefined; }
 }
 
-module.exports = { EXECUTABLE, verifyEngine, engineConfig, checkLocked };
+/** Copies the checked engine at `from` to `to` (replacing it) and checks the copy against the same digest. */
+function stage(from, expected, to, lockFile = LOCK) {
+  checkLocked(expected, lockFile);
+  verifyEngine(from, expected);
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.cpSync(from, to, { recursive: true, errorOnExist: true });
+  return verifyEngine(to, expected);
+}
+
+module.exports = { EXECUTABLE, verifyEngine, engineConfig, checkLocked, stage };
 
 // node desktop/knowledge-engine.cjs stage <built engine folder> <sha256> <output folder>
 if (require.main === module) {
   const [command, from, expected, to] = process.argv.slice(2);
   if (command !== 'stage' || !from || !to) throw new Error('Usage: knowledge-engine.cjs stage <engine folder> <sha256> <output folder>');
-  checkLocked(expected);
-  verifyEngine(from, expected);
-  fs.rmSync(to, { recursive: true, force: true });
-  fs.cpSync(from, to, { recursive: true, errorOnExist: true });
-  verifyEngine(to, expected);
+  stage(from, expected, to);
   console.log(`Staged the knowledge engine ${expected}.`);
 }

@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { verifyEngine, engineConfig, checkLocked } = require('../knowledge-engine.cjs');
+const { verifyEngine, engineConfig, checkLocked, stage } = require('../knowledge-engine.cjs');
 
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
 function engineFolder(root) {
@@ -55,4 +55,18 @@ test('packaging takes only the engine digest locked in upstream.json', t => {
   // The repository's own lock names a digest.
   const locked = JSON.parse(fs.readFileSync(path.join(__dirname, '../../scripts/knowledge/upstream.json'), 'utf8')).engine.sha256;
   checkLocked(locked);
+});
+
+test('the engine is staged into a checkout whose path is not ASCII, as on the Windows build machine', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-kb-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { folder, digest } = engineFolder(root);
+  const lock = path.join(root, 'upstream.json');
+  fs.writeFileSync(lock, JSON.stringify({ engine: { sha256: digest } }));
+  const to = path.join(root, '源码 FundsTrace', 'build', 'desktop', 'knowledge-engine');
+  fs.mkdirSync(to, { recursive: true });
+  fs.writeFileSync(path.join(to, 'stale.dll'), 'left by an earlier build');
+  assert.equal(stage(folder, digest, to, lock).engine.sha256, digest);
+  assert.deepEqual(fs.readdirSync(path.join(root, '源码 FundsTrace', 'build', 'desktop')), ['knowledge-engine']);
+  assert.throws(() => stage(folder, '0'.repeat(64), to, lock), /not the locked/);
 });
