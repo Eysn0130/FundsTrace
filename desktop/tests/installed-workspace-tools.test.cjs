@@ -837,3 +837,18 @@ test('the settle read tells the workbench shell, a loading dock and a window wit
   assert.equal(run({shell,workbench:true}),'loading');
   assert.deepEqual(JSON.parse(JSON.stringify(run({shell,dock:{hidden:false},panel:true,workbench:true}))),{overlay:true,hidden:false,sliding:false});
 });
+
+test('every viewport change of the workbench page settles the Agent, and no other session', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const start=source.indexOf('function settleOnViewport('),end=source.indexOf('async function connect(',start);
+  const sent=[],settled=[];
+  const context=vm.createContext({page:{sessionId:'page'},settleAgent:async()=>settled.push(sent.length),
+    evaluate:async expression=>expression.includes('readyState')?true:undefined});
+  vm.runInContext(source.slice(start,end)+';globalThis.wrap=settleOnViewport;',context);
+  const cdp=context.wrap({send:async(method,params,session)=>{sent.push([method,session]);return {};}});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024},'page');
+  await cdp.send('Emulation.clearDeviceMetricsOverride',{},'page');
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:960},'analysis');
+  await cdp.send('Runtime.evaluate',{},'page');
+  assert.deepEqual(settled,[1,2],'set and clear on the workbench page only');
+});

@@ -557,6 +557,23 @@ function boot(executable, installRoot, env, debug) {
 
 // Only method names, result objects and session IDs stay in memory. Protocol errors
 // deliberately discard their messages, which can contain URLs or page contents.
+// Every change of the workbench page's viewport, set or cleared, here or inside a journey, settles
+// the Agent at once: a floating Agent is folded, and one this check folded is reopened once it can
+// dock. Checks that follow never meet an Agent left floating by an earlier viewport.
+function settleOnViewport(connection) {
+  const send = connection.send.bind(connection);
+  connection.send = async (method, params, sessionId, timeout) => {
+    const result = await send(method, params, sessionId, timeout);
+    // A page between documents (a reload in a journey) settles at its next viewport change or check.
+    if (/^Emulation\.(set|clear)DeviceMetricsOverride$/.test(method) && page && sessionId === page.sessionId
+      && await evaluate(`document.readyState === 'complete'`).catch(() => false)) {
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
+    }
+    return result;
+  };
+  return connection;
+}
 async function connect(url) {
   const socket = new WebSocket(url), pending = new Map();
   let sequence = 0, closed = false, listener = () => {};
@@ -921,7 +938,7 @@ async function restorePresentationPreferences(snapshot) {
     const debugUrl = await until(() => {
       assert.ok(!primary.done); return primary.debugUrl;
     }, 30000);
-    cdp = await connect(debugUrl);
+    cdp = settleOnViewport(await connect(debugUrl));
     let startupFrames;
     cdp.onEvent(message => {
       startupFrames?.(message);
@@ -1363,6 +1380,9 @@ async function restorePresentationPreferences(snapshot) {
     report.titlebar.embeddedAnalysis={sameCase:true,returnedToGraph:true,...await titlebarProbe.checkBody(page)};
   });
   await check('analysisLinkClicked', async () => {
+    // A floating Agent covers the right end of the toolbar (#290): settle it first, as after a viewport change.
+    await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    await settleAgent();
     await clickElement(`document.querySelector('#ribbonTab-trace')`);
     // #290 keeps the four algorithm links in the 追踪分析 menu. Record which step and why a control
     // was not usable, without page text, so a timeout names its cause.
@@ -1582,7 +1602,7 @@ async function restorePresentationPreferences(snapshot) {
       cdp.close();
       const restarted = boot(executable, config.installRoot, env, true);
       const debugUrl = await until(() => { assert.ok(!restarted.done); return restarted.debugUrl; }, 30000);
-      cdp = await connect(debugUrl);
+      cdp = settleOnViewport(await connect(debugUrl));
       cdp.onEvent(message => {
         if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
           || message.method === 'Target.targetCrashed'
