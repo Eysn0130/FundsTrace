@@ -202,6 +202,35 @@ def test_exports_that_date_interest_a_day_apart_and_repeat_numbers_are_one_ledge
     assert len(joined) == 1 and held == {}
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
     assert row["shared"] == len(rows) - 8 and "shifted=8" in row["detail"]
+    # The postings the exports date a day apart count once like the rest.
+    assert legs == {"records": 2 * len(rows), "legs": len(rows), "held": 0}
+
+
+def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_case):
+    """The card's export leaves the serial off four rows and numbers two others in its own way. The
+    exports are one ledger with each of them taken once, and so each counts once."""
+    cid = make_case("identity two writings")
+    rows = _busy(240)
+    other = [(stamp, counter, side, amount, balance,
+              "" if 10 <= position < 14 else f"SYN-K-{position}" if position in (20, 21) else number)
+             for position, (stamp, counter, side, amount, balance, number) in enumerate(rows)]
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, other))
+    joined, held, legs = _read(cid)
+    [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
+    assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
+    assert legs == {"records": 480, "legs": 240, "held": 0}
+
+
+def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_once(client, make_case):
+    """One sheet lists the postings under the account and again under the card (two queries pasted into
+    one table). They are one ledger, and each posting is one, as with two files."""
+    cid = make_case("identity one table")
+    _, account = _book("acc.csv", "本方账号", ACCOUNT, _busy())
+    _, card = _book("card.csv", "本方账号", CARD, _busy())
+    register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {} and legs == {"records": 120, "legs": 60, "held": 0}
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):

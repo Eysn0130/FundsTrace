@@ -45,6 +45,17 @@ from ledger_row_places where case_id=? group by basis order by records desc;
 -- 每张共用卡有几个候选账号
 select accounts, count(*) cards from (select card, count(*) accounts from card_account_bindings
     where case_id=? group by card having count(*)>1) group by accounts order by accounts;
+-- 7 折计候选里被判成“同一张表里出现两次”的组：同表重复的两条是同一个本方号码还是两个
+--   （请在 P 线量过的那个头上跑一次，看 148,959 条是哪一种；新头上“同表两个号码”的不再判两笔）
+with held as (select l.leg, l.flow_id, f.self_account raw_k, fs.source_id, r.member_path
+    from ledger_leg_folds l join flows f on f.case_id=l.case_id and f.id=l.flow_id
+    join flow_sources fs on fs.case_id=l.case_id and fs.flow_id=l.flow_id
+    join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    where l.case_id=? and l.held='leg_repeats_in_source'),
+per_table as (select leg, source_id, member_path, count(*) records, count(distinct raw_k) own_numbers
+    from held group by all having count(*)>1)
+select own_numbers>1 two_numbers, max(records) most_in_a_table, count(*) tables_of_legs, count(distinct leg) legs
+from per_table group by all;
 ```
 
 ## 请核对
