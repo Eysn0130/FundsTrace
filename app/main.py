@@ -42,6 +42,7 @@ from .services import accounts as account_service
 from .services import account_suggestions as account_suggestion_service
 from .services import trace_review
 from .services import decisions
+from .services.knowledge import routes as knowledge_routes
 from .services.cases import ServiceError
 from .api.models import FundsProjection
 from .main_account_routes import CaseIdIn, router as main_account_router
@@ -292,6 +293,10 @@ def create_case(body: CaseIn):
         raise HTTPException(400, "案件名已存在") from exc
 
 
+# The knowledge page's entry script: empty unless the desktop mounted the knowledge base (app/services/knowledge).
+knowledge_routes.mount_entry(app)
+
+
 @app.delete("/api/cases/{case_id}")
 def delete_case(case_id: int):
     # Its background decisions stop first; a running one is refused on return.
@@ -301,6 +306,13 @@ def delete_case(case_id: int):
     result = delete_package_case(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
+    # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
+    knowledge = getattr(app.state, "knowledge", None)
+    if knowledge is not None:
+        try:
+            knowledge.case_deleted(case_id)
+        except OSError:
+            pass  # left for the next start's sweep
     return result
 
 

@@ -8,6 +8,7 @@ run in a worker process (see worker.py) and are published here, under the lock,
 only if nothing changed meanwhile.
 """
 import base64
+import collections
 import hashlib
 import json
 import os
@@ -93,6 +94,8 @@ class KnowledgeService:
         self.workspaces = {"case": None, "general": general}
         self.recovered = {"general": staging_files.reconcile(general)}
         self.root = None
+        # Window tokens of pages that loaded the entry script, newest last; only these can bind.
+        self.issued = collections.deque(maxlen=32)
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
                        "case": None}
@@ -128,15 +131,14 @@ class KnowledgeService:
                 terminate(proc)
 
     def open_page(self):
-        """The page script with a new window token. Requests of the old renderer cannot bind
-        after a refresh, even if they arrive out of order."""
-        with self.lock:
-            self.invalidate()
-            window = secrets.token_hex(16)
-            self.active.update(window=window, generation=-1, request=0)
-        source = (paths.web_assets() / "desk.js").read_text("utf8")
+        """The entry script (rail.js) with a new window token. Loading it changes nothing else: a running task and
+        the bound session go on until a page with another token really binds (`bind`)."""
+        source = (paths.web_assets() / "rail.js").read_text("utf8")
         if source.count("__FTKB_WINDOW__") != 1:
             raise RuntimeError("The knowledge entry needs exactly one window binding")
+        with self.lock:
+            window = secrets.token_hex(16)
+            self.issued.append(window)
         return source.replace("__FTKB_WINDOW__", window)
 
     # -- case binding
@@ -316,8 +318,16 @@ class KnowledgeService:
         with self.lock:
             generation = body.get("generation")
             seq = body.get("request")
-            if not self.active["window"] or body.get("window") != self.active["window"]:
+            window = body.get("window")
+            if not isinstance(window, str) or window not in self.issued:
                 raise HTTPException(409, "原页面已关闭。")
+            if window != self.active["window"]:
+                # Another page (a reload or another window). A background bind never takes over a library that
+                # a page has bound; opening the page does, which ends the earlier page's session and task.
+                if body.get("background") is True and self.active["session"]:
+                    return {"allowed": False, "busy": True}
+                self.invalidate()
+                self.active.update(window=window, generation=-1, request=0)
             if type(generation) is not int or type(seq) is not int or generation < 0:
                 raise HTTPException(400, "无效会话")
             if (generation, seq) <= (self.active["generation"], self.active["request"]):
@@ -419,9 +429,11 @@ class KnowledgeService:
             if extracting and not self.models.batch_ready():
                 raise HTTPException(409, "Wiki 提炼暂未开放，可先建立索引并在主页查证。")
             if action not in ("note", "review") and (
-                    self.models.available() or model not in self.models.chat_models()
-                    or action == "ask" and not harness):
+                    self.models.available() or model not in self.models.chat_models()):
                 raise HTTPException(400, "该模型未就绪。")
+            if action == "ask" and not harness:
+                # The review's Harness tree is being prepared or a review holds it; never waited for here.
+                raise HTTPException(409, "查证环境正在准备，请稍后再试。")
             if action in ("upload", "review", "compile") and organize.draft(self.root, version):
                 raise HTTPException(409, "请先保存或放弃未完成的笔记。")
             if action == "ask" and not library.snapshot(workspace, version["head"])["documents"]:

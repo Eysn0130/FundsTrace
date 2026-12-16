@@ -4,7 +4,7 @@
   --application-accent:var(--accent,#367cff);
   --application-link:var(--accent-link,#134eca);
   contain: layout paint;
-  font: 400 14px/1.5 'FTKB Inter', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font: 400 14px/1.5 var(--font-family-ui, system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: text;
@@ -13,18 +13,24 @@
 }
 * {box-sizing:border-box}
 [hidden] {display:none !important}
+/* Only the exported offline reader has a document root here; inside the workbench --border and --muted come from it. */
+:root {--border:light-dark(#e2e0da,#3a3a3a); --muted:light-dark(#6b6961,#b0b0b0)}
 #root,.fallback,.workspace {width:100%;height:100%;min-width:0;min-height:0}
+/* Breakpoints follow the page's own width, which narrows when the Agent panel is docked beside it. */
+#root {container:knowledge-page/inline-size}
 .workspace {
-  --paper:light-dark(#fff,#1b1d21); --rail:light-dark(#f6f7f9,#202329);
-  --ink:light-dark(#20262f,#f1f2f5); --sub:light-dark(#566172,#bfc5cf);
-  --muted:light-dark(#616c7a,#abb4c3); --quiet:light-dark(#6c7887,#a5adba);
-  --border:light-dark(#e4e7ec,#353941); --faint:light-dark(#eff1f5,#2b3038);
-  --hover:light-dark(#e9ecf2,#323740); --soft:light-dark(#f8f9fb,#25282e);
-  --accent:light-dark(#225cbe,#8db5ff); --link:light-dark(#134eca,#9ec1ff);
-  --blue-bg:light-dark(#e7eeff,#253451); --green:light-dark(#19734d,#7bddaa);
+  /* The workbench's own tokens (static/appearance.css) where the page runs inside it; the fallbacks are for the
+     exported offline reader, which has no workbench around it. Status colours stay the page's own. */
+  --paper:var(--surface-raised,light-dark(#fff,#222)); --rail:var(--surface-rail,light-dark(#f4f3ef,#333));
+  --ink:var(--text-primary,light-dark(#292825,#eee)); --sub:var(--muted,light-dark(#6b6961,#b0b0b0));
+  --quiet:var(--text-subtle,light-dark(#77746c,#999));
+  --faint:color-mix(in srgb,var(--border) 55%,var(--paper));
+  --hover:var(--surface-hover,light-dark(#f0efeb,#2c2c2c)); --soft:var(--surface,light-dark(#f8f7f4,#222));
+  --accent:var(--accent-link,light-dark(#225cbe,#91baff)); --link:var(--accent-link,light-dark(#225cbe,#91baff));
+  --blue-bg:color-mix(in srgb,var(--link) 13%,var(--paper)); --green:light-dark(#19734d,#7bddaa);
   --amber:light-dark(#a65508,#f7b965); --amber-bg:light-dark(#fff5db,#3b3322);
   --red:light-dark(#c63138,#ff9f93); --mint:light-dark(#edf6f1,#21382d);
-  --token:var(--accent); --mono:'Cascadia Mono',Consolas,'Microsoft YaHei UI','Microsoft YaHei',monospace;
+  --token:var(--accent); --mono:var(--font-family-mono,'Cascadia Mono',Consolas,monospace);
   --bar:48px;
   position:relative; display:flex; overflow:hidden; font-size:13px;
   color:var(--ink); background:var(--paper); accent-color:var(--accent);
@@ -537,7 +543,7 @@ th {background:var(--soft);font-weight:600}
 .writing {display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
 .edit-caption {padding:0 4px;color:var(--sub);font-size:12px}
 .writing .save-note{margin-inline:4px 7px;gap:4px;background:var(--blue-bg);color:var(--link);height:26px;padding:0 8px;font-size:12px}
-.edit-title{display:block;width:100%;font:700 calc(var(--reading-size) + 15px)/1.3 'FTKB Inter','Microsoft YaHei UI',sans-serif;
+.edit-title{display:block;width:100%;font:700 calc(var(--reading-size) + 15px)/1.3 var(--font-family-ui,system-ui,'Microsoft YaHei UI',sans-serif);
   letter-spacing:-.45px;outline:none;padding:0;border-radius:0;resize:none;field-sizing:content;
   min-block-size:1lh;max-block-size:5lh;height:auto;line-break:strict;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
 .edit-title:focus-visible,.alias-field input:focus-visible {outline:0}
@@ -559,7 +565,7 @@ th {background:var(--soft);font-weight:600}
 .cm-box .cm-content {caret-color:var(--ink)}
 .cm-box .cm-cursor {border-color:var(--ink)}
 .cm-box .cm-placeholder {color:var(--sub)}
-.cm-box .cm-tooltip {font:13px/1.5 'FTKB Inter','Microsoft YaHei UI','Microsoft YaHei',sans-serif;color:var(--ink);
+.cm-box .cm-tooltip {font:13px/1.5 var(--font-family-ui,system-ui,'Microsoft YaHei UI','Microsoft YaHei',sans-serif);color:var(--ink);
   border:1px solid var(--border);background:var(--paper);border-radius:7px;box-shadow:0 6px 20px #1815111a;overflow:hidden}
 .cm-box .cm-tooltip-autocomplete ul[role=listbox] {padding:5px;font:inherit}
 .cm-box .cm-tooltip-autocomplete ul[role=listbox] li {padding:5px 8px;border-radius:4px}
@@ -571,7 +577,7 @@ th {background:var(--soft);font-weight:600}
   .pagebar {padding-inline:6px}
   .crumb>.type,.crumb>svg {display:none}
 }
-@media(max-width:920px) {
+@container knowledge-page (max-width:920px) {
   .pagebar .ic {width:25px}
 }
 @media(prefers-reduced-motion:reduce) {*,*::after,*::before {animation:none!important;transition:none!important;scroll-behavior:auto!important}}
@@ -599,7 +605,7 @@ th {background:var(--soft);font-weight:600}
 .edge-filter input {margin:0 3px}
 .association-note {font-size:11.5px;line-height:1.7;color:var(--sub);margin-top:10px}
 @container (width < 600px) {.counts {display:none}}
-.cm-box .cm-tooltip-autocomplete>ul[role=listbox] {font:13px/1.5 'FTKB Inter','Microsoft YaHei UI',sans-serif}
+.cm-box .cm-tooltip-autocomplete>ul[role=listbox] {font:13px/1.5 var(--font-family-ui,system-ui,'Microsoft YaHei UI',sans-serif)}
 .cm-box .cm-tooltip-autocomplete>ul[role=listbox]>li[role=option] {padding:5px 8px;line-height:18px}
 .cm-box .cm-tooltip-autocomplete ul[role=listbox] li[aria-selected=true] {background:var(--blue-bg);color:var(--link)}
 
@@ -625,10 +631,10 @@ th {background:var(--soft);font-weight:600}
 
 /* Keep toolbar hit targets and typography in logical desktop units. */
 .rich-note {min-height:260px;position:relative}
-.rich-note .bn-container{--bn-font-family:'FTKB Inter','Microsoft YaHei UI','Microsoft YaHei',sans-serif;--bn-colors-editor-background:var(--paper);
+.rich-note .bn-container{--bn-font-family:var(--font-family-ui,system-ui,'Microsoft YaHei UI','Microsoft YaHei',sans-serif);--bn-colors-editor-background:var(--paper);
   --bn-colors-editor-text:var(--ink);--bn-colors-side-menu:var(--quiet);--bn-colors-menu-background:var(--paper);
   --bn-colors-menu-text:var(--ink);--bn-colors-border:var(--border);--bn-border-radius:6px}
-.rich-note .bn-editor{min-height:260px;padding:0;background:var(--paper);font:400 var(--reading-size)/1.78 'FTKB Inter','Microsoft YaHei UI','Microsoft YaHei',sans-serif;outline:none}
+.rich-note .bn-editor{min-height:260px;padding:0;background:var(--paper);font:400 var(--reading-size)/1.78 var(--font-family-ui,system-ui,'Microsoft YaHei UI','Microsoft YaHei',sans-serif);outline:none}
 .rich-note .bn-editor .bn-block-content{line-height:1.78;padding-block:4px}
 .rich-note .bn-inline-content{overflow-wrap:anywhere;line-break:strict}
 .rich-note .bn-editor :is(h1,h2,h3,h4){letter-spacing:-.35px;font-weight:650;line-height:1.38}
@@ -734,11 +740,11 @@ th {background:var(--soft);font-weight:600}
   max-inline-size:100%;word-break:break-word}
 .review-columns section>.scroll:has(>.original){padding-block-start:0}
 .review-columns .original .source-info{padding-block-start:18px}
-.review-generated pre {font:400 14px/1.89 'FTKB Inter','Microsoft YaHei UI','Microsoft YaHei',sans-serif;
+.review-generated pre {font:400 14px/1.89 var(--font-family-ui,system-ui,'Microsoft YaHei UI','Microsoft YaHei',sans-serif);
   white-space:pre-wrap;line-break:strict;overflow-wrap:anywhere}
 .review-columns .original .source-block pre {font-size:14px;line-height:1.88}
 .review-compare>footer small{line-height:1.5}
-@media(max-width:800px) {
+@container knowledge-page (max-width:800px) {
   .review-columns{grid-template-columns:1fr;height:auto}
   .review-columns>section{max-height:44vh}
   .review-columns>section+section{border-inline-start:none;border-top:1px solid var(--border)}
@@ -765,8 +771,8 @@ th {background:var(--soft);font-weight:600}
 .compare pre .changed{display:block;border-inline-start:2px solid var(--red);padding-inline:7px}
 .compare>section+section pre .changed{border-color:var(--green)}
 .compare pre span{display:block;min-height:1.8em}
-.compare pre{font-family:'FTKB Inter','Microsoft YaHei UI','Microsoft YaHei',sans-serif}
-@media(max-width:810px){
+.compare pre{font-family:var(--font-family-ui,system-ui,'Microsoft YaHei UI','Microsoft YaHei',sans-serif)}
+@container knowledge-page (max-width:810px){
   .compare{grid-template-columns:minmax(0,1fr)}
   .revision>footer{flex-wrap:wrap;gap:8px}
   .revision>footer .muted{width:100%}
