@@ -330,3 +330,53 @@ def _refresh_partials(case_id):
                 select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
              [case_id, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]])
     return True
+
+
+_CARD_DIGITS = re.compile(r"[0-9]{16,19}")
+ACCOUNT_DIGITS = 8
+_SCIENTIFIC = re.compile(r"[+-]?[0-9](?:\.[0-9]+)?[eE][+-]?[0-9]+")
+
+
+def luhn(digits):
+    """The Luhn check digit test of a digit string."""
+    total = 0
+    for index, digit in enumerate(reversed(digits)):
+        value = int(digit) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def unusable_identifier(value):
+    """Whether a cell identifies no one: blank, masked, all zeros or scientific notation."""
+    if not isinstance(value, str):
+        return True
+    text = unicodedata.normalize("NFKC", value).strip()
+    key = spelling_key(text)
+    return (not text or "*" in text or bool(_SCIENTIFIC.fullmatch(text))
+            or (key is not None and bool(re.fullmatch(r"0+", key))))
+
+
+def identifier_shape(value):
+    """The shape of a written number: "card", "account" or None (no recognisable shape).
+
+    Spaces, hyphens, an apostrophe and a ="..." wrapper aside (spelling_key):
+    16 to 19 digits passing the Luhn check are a card; any other run of at
+    least ``ACCOUNT_DIGITS`` digits is an account; anything else is None.
+
+    Use (ruling of 2026-12-16, shared by the import, tracing and the subject
+    lines): the column decides first. A value in an account column is an
+    account and one in a card column a card, whatever its shape. The shape
+    is read only for a joint account-or-card column (账卡号) and for an
+    identifier another ledger mentions with no column to tell. A shape is
+    never evidence that two identifiers are one subject, nor that a card
+    belongs to an account: some 16 to 19 digit accounts pass the Luhn check
+    by chance. It only chooses a label or which value keys a node. None is
+    not invalid: a wallet ID with letters or an account under 8 digits is a
+    valid identifier that callers read as no card. Only what
+    ``unusable_identifier`` reports identifies no one."""
+    if unusable_identifier(value):
+        return None
+    key = spelling_key(unicodedata.normalize("NFKC", value).strip())
+    if key is None or not key.isdigit() or len(key) < ACCOUNT_DIGITS:
+        return None
+    return "card" if _CARD_DIGITS.fullmatch(key) and luhn(key) else "account"

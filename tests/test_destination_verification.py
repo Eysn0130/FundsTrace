@@ -433,8 +433,30 @@ def test_a_package_with_readings_and_tracing_state_round_trips(client, database,
     ("6.222E+15", "6222000011112222", "unknown"),
     ("000000", "6222000011112222", "unknown"),
     ("合成丙公司", "合成丁公司", "other"),
+    ("000123456789", "123456789", "unknown"),            # leading zeros a display format may write
+    ("pay.user@SYN.example", "pay.user@syn.example", "unknown"),
+    ("pay_user.1", "pay-user-1", "unknown"),
+    ("'SYN_ID_9", "SYN_ID_9", "same"),
+    ('="SYN/ID/9"', "SYN/ID/9", "same"),
+    ("SYN_ID_9", "SYN_ID_8", "other"),
 ])
 def test_an_original_counterparty_cell_supports_refutes_or_leaves_open(value, registered, expected):
     """v11: a different number written in full refutes; a spelling of the same number supports."""
     from app.services import trace_review
     assert trace_review._identifier_match(value, registered) == expected
+
+
+@pytest.mark.parametrize("number,kind", [(D, "account"), ("4111111111111111", "card")])
+def test_a_joint_account_or_card_column_verifies_by_the_written_shape(client, make_case, number, kind):
+    """A counterparty column headed 交易对方账卡号 writes an account or a card: the cell's shape names it."""
+    cid = make_case(f"SYN joint counterparty column {kind}")
+    content = statement(A, ("2026-05-07 09:00:00", B, "进", "100.00"),
+                        ("2026-05-07 11:00:00", D, "出", "100.00"))
+    content = content.replace("对方账号".encode(), "交易对方账卡号".encode(), 1).replace(D.encode(), number.encode())
+    imported(client, cid, content, "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    ids = rows_by(client, cid)
+    anchor, destination = ids[(B, A, "100.00")], ids[(A, number, "100.00")]
+    assert trace(client, cid, anchor)["picked_ids"] == [destination]
+    written = record(client, cid, anchor, destination)[0]["verification"]
+    assert (written["evidence_status"], written["candidate"]) == ("supported", kind)
