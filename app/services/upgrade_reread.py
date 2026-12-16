@@ -1130,13 +1130,15 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
-    # No per-withdrawal receipt exists inside a reread. Reestablish all
-    # projections before the first replacement gets its own durable receipt.
     analysis_snapshot.invalidate(case_id)
-    evidence_resolution.rebuild(case_id)
     if defer_events:
+        # The serial path reads raw accounts and source postings before
+        # the first replacement. There is no receipt or event projection
+        # for the transient withdrawal. Each replacement still resolves
+        # identities before issuing its own receipt, in this transaction.
         account_keys.refresh(case_id)
     else:
+        evidence_resolution.rebuild(case_id)
         event_resolution.rebuild(case_id, force_full=True)
     return defer_events
 

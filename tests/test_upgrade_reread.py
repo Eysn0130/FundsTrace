@@ -2075,8 +2075,10 @@ def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
     assert counted(client, cid) == (4, "260.00")
 
 
+@pytest.mark.parametrize("serial", [False, True])
 def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
-        client, database, make_case, monkeypatch):
+        client, database, make_case, monkeypatch, serial):
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: serial)
     cid = make_case("SYN partial replacement")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
     load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
@@ -2136,8 +2138,10 @@ def test_serial_replacement_projects_final_events_inside_transaction(
     projections, identities = [], []
 
     def remember(case_id):
+        assert case_id == cid
+        count = database.q_raw("select count(*) n from batches where case_id=?", [cid])[0]["n"]
         summary = resolve(case_id)
-        identities.append(summary)
+        identities.append((count, summary))
         return summary
 
     def project(case_id, **kwargs):
@@ -2152,7 +2156,9 @@ def test_serial_replacement_projects_final_events_inside_transaction(
     monkeypatch.setattr(event_resolution, "rebuild", project)
     upgrade_reread.run_pending()
     assert projections == [(cid, {"force_full": True}, 2)]
-    assert len(identities) == 3
+    # The transient empty case has neither a reader nor a receipt.
+    # Each replacement must still resolve the state of its own batch.
+    assert [n for n, _ in identities] == [1, 2]
     if fail_final:
         assert status(client, cid)["state"] == "failed"
         assert facts(database, cid) == before
@@ -2161,12 +2167,48 @@ def test_serial_replacement_projects_final_events_inside_transaction(
     assert status(client, cid)["state"] == "current"
     assert counted(client, cid) == (6, "300.00")
     sessions = json.loads(upgrade_reread._row(cid)["summary_json"])["sessions"]
-    for session, expected in zip(sessions, identities[1:], strict=True):
+    for session, (_, expected) in zip(sessions, identities, strict=True):
         receipt = database.q_raw("select result_json from import_sessions where import_id=?", [session])[0]
         assert json.loads(receipt["result_json"])["resolution"] == expected
     monkeypatch.setattr(event_resolution, "rebuild", rebuild)
     client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
     assert facts(database, cid) == before
+
+
+def test_serial_replacement_keeps_unreplaced_reciprocal_bank_evidence(
+        client, database, make_case, monkeypatch):
+    from app import bank_posting_pairs, evidence_resolution
+    from test_native31_projection import numeric_bank_entries, scoped_pair
+
+    cid = make_case("SYN retained reciprocal postings")
+    load(client, cid, scoped_pair(numeric_bank_entries()), "SYN-role.zip", mark_accounts=[])
+    left_for_review(database, cid, "SYN-role.zip")
+    load(client, cid, HEADER + ROWS, mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    old = facts(database, cid)
+    assert counted(client, cid) == (7, "299.41")
+    pair, = bank_posting_pairs.source_role_pairs(cid)
+    assert pair["own_accounts"] == {"SYN-A", "SYN-B"}
+    proof, = database.q_raw("select evidence_json from resolved_events where case_id=?", [cid])
+    assert {s["difference"] for s in json.loads(proof["evidence_json"])["sides"]} == {"-37.41", "37.41"}
+
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: True)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    with database._lock:
+        database._con.close()
+        database._con = None
+    assert counted(client, cid) == (9, "339.41")
+    assert bank_posting_pairs.source_role_pairs(cid) == [pair]
+    assert database.q_raw("select evidence_json from resolved_events where case_id=?", [cid]) == [proof]
+    sessions = json.loads(upgrade_reread._row(cid)["summary_json"])["sessions"]
+    assert len(sessions) == 2
+    receipt, = database.q_raw("select result_json from import_sessions where import_id=?", [sessions[-1]])
+    assert json.loads(receipt["result_json"])["resolution"] == evidence_resolution.summary(cid)
+    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    assert counted(client, cid) == (7, "299.41")
+    assert facts(database, cid) == old
+    assert database.q_raw("select evidence_json from resolved_events where case_id=?", [cid]) == [proof]
 
 
 def test_failed_serial_append_creates_no_mapping_in_the_retained_revision(
