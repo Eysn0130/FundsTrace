@@ -93,11 +93,14 @@ def test_two_account_and_card_pairs_retain_physical_rows(client, make_case):
     later[5], later[6], later[8] = "2041-01-01 10:01:11", "贷", "529.11"
     raw = lines(headings, values, later)
     view = preview(client, case, raw)
-    assert view["table_summary"]["reason_counts"] == {"csv_physical_source_only": 2}
-    assert view["mapping"] == {} and _commit(client, case, view)["result"]["ok"] == 0
+    # v6 (user ruling of 2026-12-16): 本人账号 and 本人卡号 name the owner; the
+    # counterparty account keys each row and its card is kept apart. v5 kept
+    # this layout as a physical source only.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
+    assert _commit(client, case, view)["result"]["ok"] == 2
     base = f"/api/v1/cases/{case}"
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
-    assert client.get(base + "/flows").json()["total"] == 0
 
 
 def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
@@ -116,7 +119,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v5"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v6"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -164,7 +167,7 @@ def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, databa
     view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
     [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request["_readings"]["table_structure"] == 5
+    assert request["_readings"]["table_structure"] == 6
     request["_readings"]["table_structure"] = 2
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
     job = _commit(client, cid, view)
@@ -811,7 +814,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v5"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v6"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
