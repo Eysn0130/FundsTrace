@@ -97,26 +97,30 @@ from .cases import ServiceError
 #      recover a retained transaction code omitted by earlier versions.
 #  21  same-ledger-repeat-v3: compact transaction clocks matching the
 #      stored instant can prove seconds in a ledger balance check.
-REREAD_GENERATION = 21
+#  22  cancellation-reference-v2: a placeholder transaction number ("-",
+#      N/A ...) is no reference, so it no longer pairs a strict cancellation;
+#      such a row reads as having no number (trade_no_basis "none").
+REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {21: "f875fa4deb852e0493330912557021d5"}
+READINGS_PINNED = {22: "8d58f2c3350cfeaa805cca92ab7c24ca"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution
+    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
     readings = {"profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
                                     *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
-                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION],
+                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
+                             table_cancellations.REFERENCE_READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

@@ -18,11 +18,32 @@ def test_placeholder_transaction_number_round_trips_through_a_case_package(clien
     notes = database.q_raw("""select json_extract_string(details_json,'$.trade_no_basis') basis,
             json_extract_string(details_json,'$.cancellation_reference_sha256') reference
         from import_records where case_id=? and disposition='imported' order by record_no""", [cid])
-    assert notes[-1]["basis"] == "none" and notes[-1]["reference"]
+    # Generation 22 reads a placeholder as no reference at all.
+    assert notes[-1]["basis"] == "none" and notes[-1]["reference"] == ""
     package, _ = case_packages.export_package(cid)
     restored = case_packages.import_package(package)["case_id"]
     count = "select count(*) n from effective_flows where case_id=?"
     assert database.q_raw(count, [restored]) == database.q_raw(count, [cid]) == [{"n": 2}]
+
+
+def test_an_earlier_export_with_the_placeholder_digest_still_restores(client, database, make_case, tmp_path):
+    """A source frozen under the earlier reading kept the digest of "-" (generation 21 and before)."""
+    from app import table_cancellations
+    from test_feedback_package import _archive, _members, _mutate
+
+    cid = make_case("Synthetic earlier placeholder digest")
+    rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00",
+                                          "交易余额": "95.00", "交易流水号": "-"})]
+    view = preview(client, cid, source(rows)[1], "synthetic.zip")
+    assert complete(client, cid, view)["stage"] == "done"
+    package, _ = case_packages.export_package(cid)
+    members = _members(package)
+    earlier = table_cancellations.hash_value("-")
+    _mutate(members, "import_records", f"""update entries set details_json=json_merge_patch(details_json,
+        '{{"cancellation_reference_sha256":"{earlier}"}}') where record_no=4""", tmp_path)
+    restored = case_packages.import_package(_archive(members))["case_id"]
+    count = "select count(*) n from effective_flows where case_id=?"
+    assert database.q_raw(count, [restored]) == [{"n": 2}]
 
 
 def _two_sources(client, make_case):

@@ -11699,7 +11699,9 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
         # The closed adapter owns the reference even when generic inference
         # could not interpret this row. Cancellation package verification must
         # bind to the actual source transaction ID, never a voucher fallback.
-        notes["trade_no_basis"] = "source_transaction_id" if source["交易流水号"] else "none"
+        # A placeholder states no number (import_posting_overlap.is_placeholder).
+        from .services.import_posting_overlap import is_placeholder
+        notes["trade_no_basis"] = "none" if is_placeholder(source["交易流水号"]) else "source_transaction_id"
     if row is not None:
         notes.update(financial_effect="source_reported", flow_sha256=flow_digest(row))
         return row, "accepted", "transaction_valid", notes
