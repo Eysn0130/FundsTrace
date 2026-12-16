@@ -1585,14 +1585,32 @@ def test_an_account_and_a_card_above_the_header_are_the_owner_and_its_card(clien
     # The account keys every row; the card is kept beside it as the own card.
     assert {row["self_account"] for row in flows} == {"6230000000000101"}
     assert {row["self_display_account"] for row in flows} == {"6222000011112223"}
+    # Both numbers are registered as the own cells, stated above the header.
+    from app import db
+    cells = db.q_raw("""select account_value,card_value,key_from from import_identity_cells
+                        where case_id=? and side='self'""", [case])
+    assert {(row["account_value"], row["card_value"], row["key_from"]) for row in cells} == {
+        ("6230000000000101", "6222000011112223", "above_header")}
 
 
 @pytest.mark.parametrize("above", [
     [["账号：6230000000000101"], ["账号：6230000000000202"]],          # two accounts
     [["账号：6230000000000101"], ["卡号：6222****11112223"]],          # a masked card
     [["账号/卡号：6230000000000101"], ["卡号：6222000011112223"]],      # a joined label beside a card
+    [["查询账号：6230000000000101"], ["查询卡号：6222000011112223"]],    # query conditions
+    [["卡号：6222000011112223"], ["卡号：6217000011112222"]],            # two cards
 ])
 def test_other_numbers_above_the_header_leave_the_owner_for_selection(client, make_case, above):
     content = lines(*above, HEAD[:1] + HEAD[3:], *(row[:1] + row[3:] for row in ROWS))
     view = preview(client, make_case(str(above)), content)
     assert view["table_summary"]["accepted"] == 0
+
+
+def test_a_counterparty_card_above_the_header_is_never_the_own_card(client, make_case):
+    content = lines(["账号：6230000000000101"], ["对方卡号：6222000011112223"], HEAD[:1] + HEAD[3:], *(
+        row[:1] + row[3:] for row in ROWS))
+    case = make_case()
+    view = preview(client, case, content)
+    _job, flows, _stats = committed(client, case, view)
+    assert {row["self_account"] for row in flows} == {"6230000000000101"}
+    assert "6222000011112223" not in {row["self_display_account"] for row in flows}

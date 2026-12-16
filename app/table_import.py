@@ -10274,6 +10274,12 @@ def _with_identity_cells(row, candidates, outcome):
                               else "balance_fill" if stated.get("basis") == table_structure_reading.BALANCE_FILL_BASIS
                               else "above_header") if stated is not None and stated.get("source_component") == key else
                              None)
+        # A number stated above the header (F3, H1) has no column: it is recorded with its value.
+        for kind, items in (("account", accounts), ("card", cards)):
+            above = next((item for item in items if item.get("index") is None
+                          and item.get("basis") == table_structure_reading.OWN_ACCOUNT_BASIS), None)
+            if entry[kind] is None and above is not None:
+                entry[kind] = {"column": None, "value": above["source_component"], "above_header": True}
         sides[side] = entry
     # Only a side the region gives an identity column, or a key, is recorded.
     sides = {side: entry for side, entry in sides.items()
