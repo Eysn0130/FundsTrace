@@ -1305,3 +1305,186 @@ def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, lo
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+
+
+def _own_only_book(*, mixed=False):
+    lines = []
+    for row in _split_book(mixed=mixed).splitlines():
+        stamp, account, _, direction, income, expense, currency, balance, summary = row.split(",")
+        # Single movement in cents for the zero opening, separate yuan columns for the mixed book.
+        amounts = [income, expense] if mixed else ["交易金额(分)" if not lines else income or expense]
+        lines.append(",".join([stamp, account, direction, *amounts, currency, balance, summary]))
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_ledger_without_any_counterparty_column_only_bounds_shares(client, make_case, local, mixed):
+    cid = make_case("SYN own ledger without a peer column")
+    job = imported(client, cid, _own_only_book(mixed=mixed), "own.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids["", A, "100.03"]
+    runtime = local()
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        card = review(client, cid, anchor)["review"]
+        [step] = card["trace_steps"]
+        assert step["status"] == "pending" and "route_result" not in step
+        assert step.get("conditional_range") and step["row_ids"] == [ids[A, "", "20.01"], ids[A, "", "30.02"]]
+        proof = step["proof"]
+        assert proof["score"] < 100 and proof["currency"] == "CNY"
+        assert (proof["lower"], proof["upper"]) == ("40.03" if mixed else "50.03", "50.03")
+        assert [(r["source_row"], r["lower"], r["upper"]) for r in proof["allocations"]] == [
+            (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
+        assert "model_check" not in card and graph(client, cid)["tracked_ids"] == [int(anchor)]
+        assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+        assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    source = job["result"]["source_id"]
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    assert not graph(client, cid)["tracked_ids"]
+
+
+@pytest.mark.parametrize("damage", ["unmapped", "peer_name", "balance_gap", "manual", "scale", "clock", "source", "rival"])
+def test_own_only_range_requires_complete_original_roles_and_a_closed_ledger(client, make_case, local, damage):
+    from test_proven_destinations import statement
+
+    cid = make_case("SYN original and competition checks")
+    raw = _own_only_book()
+    if damage in {"unmapped", "peer_name"}:
+        label = "对方户名" if damage == "peer_name" else "待核列"
+        raw = "".join(f"{line},{'SYN-OTHER' if i else label}\n"
+                      for i, line in enumerate(raw.decode().splitlines())).encode()
+    elif damage == "balance_gap":
+        raw = raw.replace(b",100,CNY,0.00,", b",100,CNY,35.00,")
+    source = imported(client, cid, raw, "own.csv")["result"]["source_id"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)["", A, "100.03"]
+    if damage in {"manual", "scale"}:
+        [session] = db.q_raw("select result_json from import_sessions where import_id=?", [source])
+        receipt = json.loads(session["result_json"])
+        fields = {e["field"]: e for e in receipt["table_summary"]["mapping_evidence"]}
+        if damage == "manual":
+            fields["self_account"]["basis"] = "manual_override"
+        else:
+            fields["amount"]["unit_factor"] = "1"
+        db.x("update import_sessions set result_json=? where import_id=?", [json.dumps(receipt), source])
+    elif damage == "clock":
+        db.x("""update import_records set details_json=replace(details_json,'10:00:00','10:00:01')
+                where case_id=? and source_id=? and source_row=4""", [cid, source])
+    elif damage == "source":
+        path = db.DATA_DIR / "uploads" / (source + ".csv")
+        path.write_bytes(raw.replace(b"3002", b"3001"))
+    elif damage == "rival":
+        imported(client, cid, statement(B, ("2026-05-01 09:30:00", A, "进", "1.00")), "other.csv")
+    runtime = local()
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending" and "conditional_range" not in step and "route_result" not in step
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+
+
+def _pair_and_route(client, make_case):
+    from test_proven_destinations import statement
+
+    cid, anchor, _, _ = _broken_book(client, make_case)
+    # An as-yet unpaired payment outside the destination interval. The
+    # in-ledger opening balance is independently in need of investigation.
+    imported(client, cid, statement(B, ("2026-05-01 08:30:00", A, "出", "100.03")), "peer.csv")
+    assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": "no_exact_amount"}
+    return cid, anchor
+
+
+@pytest.mark.parametrize("end", ["keep", "close", "judgment"])
+def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, local, end):
+    from test_mirror_pending_groups import decide
+
+    cid, anchor = _pair_and_route(client, make_case)
+    runtime = local()
+    runtime.response = "DEFER"
+    runtime.release.clear()
+    started = threading.Event()
+    choose = runtime.single_choice
+
+    def answer(*args):
+        started.set()
+        return choose(*args)
+
+    runtime.single_choice = answer
+    try:
+        card = review(client, cid, anchor)
+        assert started.wait(5)
+        [group] = card["mirror_groups"]
+        assert card["review"]["model_check"]["domain"] == "pair"
+        checks = card["review"]["model_checks"]
+        assert checks == [card["review"]["model_check"],
+                          {"domain": "trace", "position": registry.trace_position(0, anchor, "target"), "state": "pending"}]
+        request = {"case_id": cid, "review": True, "x": 1}
+        headers = {"X-FundsTrace-Review": card["review"]["token"]}
+        pending = client.get(f"/api/v1/cases/{cid}/decisions/status").raise_for_status().json()["pending"]
+        assert {(row["domain"], row["position"]) for row in pending} == {
+            ("pair", registry.pair_position(group["group_key"])),
+            ("trace", registry.trace_position(0, anchor, "target"))}
+        poll = client.get(f"/api/context/{anchor}", params=request, headers=headers).raise_for_status().json()
+        assert poll["review"]["model_check"] == card["review"]["model_check"]
+        assert poll["review"]["model_checks"] == checks
+        if end == "close":
+            client.delete("/api/context/review", params={"case_id": cid}, headers=headers).raise_for_status()
+        elif end == "judgment":
+            decide(client, cid, group, "separate", revision=card["analysis_revision"]).raise_for_status()
+    finally:
+        runtime.release.set()
+    assert queue.for_app(client.app).wait_idle(20)
+    outcomes = db.q_raw("select domain,outcome from model_attempts where case_id=? order by domain", [cid])
+    expected = "undecided" if end == "keep" else "stale"
+    assert outcomes == [{"domain": domain, "outcome": expected} for domain in ("pair", "trace")]
+    assert len(runtime.seen) == (4 if end == "keep" else 1)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    if end != "keep":
+        assert client.get(f"/api/context/{anchor}", params=request, headers=headers).status_code == 409
+
+
+def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(client, make_case, local):
+    cid, anchor = _pair_and_route(client, make_case)
+    runtime = local()
+    attempts = []
+
+    def answer(tag, material, question, options):
+        domain = "trace" if "RANGE" in options else "pair"
+        attempts.append(domain)
+        if domain == "trace" and attempts.count("trace") == 1:
+            raise TimeoutError
+        assert runtime.release.wait(15)
+        return Choice("DEFER", .99)
+
+    def poll(card):
+        result = client.get(f"/api/context/{anchor}", params={"case_id": cid, "review": True, "x": 1},
+                            headers={"X-FundsTrace-Review": card["review"]["token"]}).raise_for_status().json()
+        pair, route = result["review"]["model_checks"]
+        assert result["review"]["model_check"] == pair
+        assert (pair["domain"], pair["state"], route["domain"]) == ("pair", "unresolved", "trace")
+        return route
+
+    runtime.single_choice = answer
+    opened = review(client, cid, anchor)
+    service = queue.for_app(client.app)
+    assert service.wait_idle(20)
+    timed_out = poll(opened)
+    assert timed_out["state"] == "unavailable" and timed_out["retryable"] and timed_out["timed_out"]
+    assert service.wait_idle(10) and sorted(attempts) == ["pair", "pair", "trace"]
+    runtime.release.clear()
+    try:
+        fresh = review(client, cid, anchor)
+        pair, route = fresh["review"]["model_checks"]
+        assert fresh["review"]["model_check"] == pair and pair["state"] == "unresolved"
+        assert route["state"] == "pending" and route["position"] == timed_out["position"]
+        assert poll(fresh) == route
+    finally:
+        runtime.release.set()
+    assert service.wait_idle(20) and poll(fresh)["state"] == "unresolved"
+    again = review(client, cid, anchor)
+    assert [check["state"] for check in again["review"]["model_checks"]] == ["unresolved", "unresolved"]
+    assert service.wait_idle(10) and sorted(attempts) == ["pair", "pair", "trace", "trace", "trace"]

@@ -2200,7 +2200,12 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
             continue
         result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
     if not plans:
-        return result
+        if original_cells is None or not all(_citation_scope(locator) for _, locator in entries):
+            return result
+        # A statement can report the book movements without naming either
+        # peer. Return the physical cells for share checks only. No column
+        # verdict is upgraded by this read.
+        positions.update(locator["source_row"] for _, locator in entries)
     try:
         if original_cells is not None:
             extra.update(int(locator["header_scope"]) for _, locator in entries)

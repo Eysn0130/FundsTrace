@@ -1586,11 +1586,17 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
                 except HTTPException:
                     trace_review.revoke(card["review"]["token"], case_id, canvas_id)
                     raise
-    if decisions.runtime_present(app.state):
-        from .services.decisions import trace_route
-        if check := (card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None)
-                     or trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=previous_review is not None)):
-            card["review"]["model_check"] = check
+        if decisions.runtime_present(app.state):
+            from .services.decisions import trace_route
+            # Bind both questions to the same live card before a fast answer can
+            # change the revision. The existing single status follows the pair first.
+            polling = previous_review is not None
+            pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
+            route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
+            if check := pair or route:
+                card["review"]["model_check"] = check
+            if pair and route:
+                card["review"]["model_checks"] = [pair, route]
     if previous_review is not None:
         return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)

@@ -1248,3 +1248,120 @@ test('a verified interval never claims a unique route and hides allocations outs
   await h.change('ctxEnd', '2026-10-17');
   assert.doesNotMatch(h.element('ctxSuggest').textContent, /原第 18 行/);
 });
+
+test('a settled pair must not conceal an independent pending trace on the same card', async () => {
+  for (const initial of ['pending', 'unresolved']) {
+    const h = harness(), previous = result(), card = result(), wait = deferred();
+    const pair = { ...pairCheck, state: 'unresolved' };
+    previous.review.model_check = { ...pair, state: initial };
+    previous.review.model_checks = [previous.review.model_check, traceCheck];
+    card.review.token = 'e'.repeat(32);
+    card.review.model_check = pair;
+    card.review.model_checks = [pair, { ...traceCheck, state: 'verified', result: 'range' }];
+    card.review.trace_steps = [{ direction: 'target', row_ids: ['13', '14'], route_result: 'range', status: 'pending',
+      proof: { grade: 'balance_range', score: 0, sentence: '账面有混同。', currency: 'CNY',
+        allocations: [{ flow_id: '14', source_row: 18, lower: '0.00', upper: '35.00' }] } }];
+    let reads = 0, polls = 0;
+    h.network(async path => path === checksPath ? (++polls === 1 ? wait.promise : checkStatus())
+      : ++reads === 1 ? previous : card);
+    await h.open(); await h.check(11, true);
+    assert.match(h.element('ctxPairCheck').textContent, /资金去向.*核对中/);
+    wait.resolve(checkStatus([traceCheck]));
+    await flush(); await flush();
+    assert.equal(polls, 2);
+    assert.equal(reads, 2);
+    assert.match(h.element('ctxPairCheck').textContent, /同笔.*待核.*区间.*待确认/);
+    assert.match(h.element('ctxSuggest').textContent, /原第 18 行.*35.00/);
+    assert.ok(h.box(11).checked);
+    assert.equal(h.state.ctx.data.review.token, 'a'.repeat(32));
+    assert.equal(h.state.ctx.data.review.model_check.domain, 'pair');
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('a dual check rejects a late result for a different anchor, canvas or pair', async () => {
+  for (const [index, position] of [[1, 'step:0:17:target'], [1, 'step:5:12:target'], [0, 'group:different']]) {
+    const h = harness(), previous = result(), card = result();
+    previous.review.model_check = pairCheck;
+    previous.review.model_checks = [pairCheck, traceCheck];
+    card.review.token = 'e'.repeat(32);
+    card.review.model_checks = previous.review.model_checks.map(v => ({ ...v, state: 'unresolved' }));
+    card.review.model_checks[index].position = position;
+    card.review.model_check = card.review.model_checks[0];
+    let reads = 0;
+    h.network(async path => path === checksPath ? checkStatus() : ++reads === 1 ? previous : card);
+    await h.open(); await flush(); await flush();
+    assert.equal(h.element('ctxPairCheck').dataset.state, 'stale');
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('a dual check shares one polling budget and names the check still running', async () => {
+  for (const initial of ['pending', 'unresolved']) {
+    const h = harness(), data = result(), wait = deferred(), second = deferred();
+    data.review.model_check = { ...pairCheck, state: initial };
+    data.review.model_checks = [data.review.model_check, traceCheck];
+    const status = checkStatus([traceCheck], [{ ...pairCheck, reason_class: 'undecidable' }]);
+    let polls = 0;
+    h.network(async path => {
+      if (path !== checksPath) return data;
+      return ++polls === 1 ? wait.promise : polls === 2 ? second.promise : status;
+    });
+    await h.open(); await h.check(11, true);
+    wait.resolve(status); await flush();
+    const output = h.element('ctxPairCheck');
+    assert.match(output.textContent, /同笔待核.*原件无法确定.*资金去向核对中/);
+    second.resolve(status);
+    for (let i = 0; i < 20; i++) await flush();
+    assert.match(output.textContent, /同笔待核.*原件无法确定.*资金去向尚未查完.*重新打开/);
+    assert.notEqual(output.dataset.state, 'pending');
+    assert.equal(polls, 30);
+    assert.equal(h.requests.filter(call => call.path.startsWith('/api/context/')).length, 1);
+    assert.ok(h.box(11).checked);
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('the dual card readback supersedes the queue snapshot without verifying a pending result', async () => {
+  const h = harness(), data = result(), card = result();
+  data.review.model_check = pairCheck;
+  data.review.model_checks = [pairCheck, traceCheck];
+  card.review.token = 'e'.repeat(32);
+  card.review.model_check = { ...pairCheck, state: 'unresolved' };
+  card.review.model_checks = [card.review.model_check, traceCheck];
+  let reads = 0;
+  h.network(async path => path === checksPath ? checkStatus() : ++reads === 1 ? data : card);
+  await h.open(); await flush();
+  assert.match(h.element('ctxPairCheck').textContent, /同笔待核.*资金去向尚未查完/);
+  assert.equal(reads, 2);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('a dual check keeps the known outcome when the other status or card cannot be read', async () => {
+  for (const failAt of ['status', 'card']) {
+    const h = harness(), data = result(), wait = deferred();
+    const pair = failAt === 'status' ? { ...pairCheck, state: 'unresolved' } : pairCheck;
+    const trace = failAt === 'status' ? traceCheck : { ...traceCheck, state: 'verified', result: 'range' };
+    data.review.model_check = pair;
+    data.review.model_checks = [pair, trace];
+    let reads = 0;
+    h.network(async path => {
+      if (path === checksPath) return wait.promise;
+      if (++reads === 1) return data;
+      throw Object.assign(new Error('SYN'), { status: 500 });
+    });
+    await h.open(); await h.check(11, true);
+    if (failAt === 'status') wait.reject(Object.assign(new Error('SYN'), { status: 500 }));
+    else wait.resolve(checkStatus());
+    await flush(); await flush();
+    const output = h.element('ctxPairCheck');
+    assert.equal(output.dataset.state, 'unavailable');
+    assert.match(output.textContent, failAt === 'status'
+      ? /同笔待核.*资金去向.*无法读取/ : /同笔.*无法读取.*区间.*待确认/);
+    assert.doesNotMatch(output.textContent, /核对中|已通过/);
+    assert.equal(reads, failAt === 'status' ? 1 : 2);
+    assert.ok(h.box(11).checked);
+    assert.equal(h.state.ctx.data.review.token, 'a'.repeat(32));
+    assert.equal(h.trackCalls.length, 0);
+  }
+});

@@ -7646,28 +7646,55 @@ function confirmedContextPair(previous, card, position) {
 function watchContextCheck(selection, check, detail = null) {
   const output = $(detail ? '#ctxRecordCheck' : '#ctxPairCheck');
   if (!output || !check.position) return;
+  const secondary = !detail && selection.data.review.model_checks?.[1];
   const route = !detail && check.domain === 'trace';
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
-  const show = (state, reason, result) => {
+  const label = (subject, state, reason, result) => {
     const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
-    output.dataset.state = state;
-    output.textContent = state === 'pending' ? subject + '核对中…'
-      : state === 'verified' && route && result?.result === 'range' ? '已核算资金区间，去向仍待确认。'
+    return state === 'pending' ? subject + '核对中…'
+      : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
       : state === 'unavailable' && result?.retryable
         ? subject + (result.timed_out ? '核对超时' : '核对未完成') + (detail ? '，重新打开原行可重试。' : '，重新打开核对卡可重试。')
       : state === 'unavailable' ? subject + '暂无法核证。'
       : subject + '待核' + (why ? ' · ' + why : '');
   };
-  show(check.state, undefined, check);
-  if (check.state !== 'pending') return;
+  const show = (state, reason, result) => {
+    output.dataset.state = state;
+    output.textContent = label(subject, state, reason, result);
+  };
+  // One live status and one polling budget for the two independent questions.
+  const showBoth = (pair, trace, status, stopped) => {
+    const describe = (name, item) => {
+      const matches = row => row.domain === item.domain && row.position === item.position;
+      const reason = status?.ended?.find(matches)?.reason_class;
+      if (item.state !== 'pending') return label(name, item.state, reason, item);
+      // A queue ending can explain a refusal. Only the card can verify a result.
+      if (status?.pending && !status.pending.some(matches)) {
+        if (reason) return label(name, 'unresolved', reason);
+        if (stopped !== 'unavailable') return name + '结果待回查。';
+      }
+      if (stopped === 'unavailable') return name + '结果暂时无法读取。';
+      return stopped ? name + '尚未查完。' : label(name, item.state);
+    };
+    output.dataset.state = stopped || ([pair, trace].some(item => item.state === 'pending') ? 'pending'
+      : pair.state === 'verified' && trace.state === 'verified' ? 'verified' : 'unresolved');
+    const text = describe('同笔', pair) + '　' + describe('资金去向', trace)
+      + (stopped ? '请稍后重新打开。' : '');
+    if (output.textContent !== text) output.textContent = text;
+  };
+  if (secondary) showBoth(check, secondary);
+  else show(check.state, undefined, check);
+  if (check.state !== 'pending' && secondary?.state !== 'pending') return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
   const current = () => !signal.aborted && output.isConnected && contextIsCurrent(selection, context)
     && contextEdgeIsCurrent(selection) && selection.load === load && selection.detail === detail
     && selection.data === data && data.review.token === token && selection.checkWatch === controller;
   const same = row => row?.domain === check.domain && row.position === check.position;
+  const sameTrace = row => secondary && secondary.domain === 'trace' && row?.domain === 'trace'
+    && row.position === secondary.position && row.position === `step:${context.canvasId || 0}:${flowId}:target`;
   function lockPrevious() {
     if (selection.phase === 'stale') return;
     selection.phase = 'stale';
@@ -7681,8 +7708,11 @@ function watchContextCheck(selection, check, detail = null) {
     output.dataset.state = 'stale';
     output.textContent = '核对范围已更新，请重新打开追踪核对。';
   }
-  let timer, attempts = 0;
-  const unfinished = () => { output.textContent = subject + '尚未查完，请稍后重新打开。'; };
+  let timer, attempts = 0, waiting;
+  const unfinished = () => {
+    if (secondary) return showBoth(check, secondary, waiting, 'unresolved');
+    output.textContent = subject + '尚未查完，请稍后重新打开。';
+  };
   const schedule = () => {
     if (++attempts > 30) return unfinished();
     // Keep the 30-read limit while allowing a cold model load to outlast
@@ -7703,7 +7733,13 @@ function watchContextCheck(selection, check, detail = null) {
         if (detail || route || !status.analysis_revision || (!mirror && data.review.pair?.reason !== 'reference_reused')) return stale();
         // The old ticket can identify the check but can no longer authorize edits.
         lockPrevious();
-      } else if (status.pending.some(same)) return schedule();
+      } else if (status.pending.some(row => same(row) || sameTrace(row))) {
+        if (secondary) {
+          waiting = status;
+          showBoth(check, secondary, status);
+        }
+        return schedule();
+      }
       const ended = status.ended?.find(same);
       if (detail) {
         const record = await readContextRecord(selection, detail.id, signal);
@@ -7740,26 +7776,35 @@ function watchContextCheck(selection, check, detail = null) {
         }
         const next = card.review?.model_check;
         if (!same(next)) return stale();
-        if (route && next.state === 'verified') {
+        const trace = route ? next : secondary && card.review.model_checks?.[1];
+        if (secondary && (!same(card.review.model_checks?.[0]) || !sameTrace(trace))) return stale();
+        if (trace?.state === 'verified') {
           const step = card.review.trace_steps?.find(item => item.direction === 'target');
-          if (check.position !== `step:${context.canvasId || 0}:${flowId}:target`
-            || !step?.proof || step.route_result !== next.result || !step.row_ids?.length
-            || (next.result === 'range' ? step.status !== 'pending' :
-              next.result !== 'destination' || step.status !== 'proven' || step.rule !== 'verified_balance_route')) return stale();
+          if (trace.position !== `step:${context.canvasId || 0}:${flowId}:target`
+            || !step?.proof || step.route_result !== trace.result || !step.row_ids?.length
+            || (trace.result === 'range' ? step.status !== 'pending' :
+              trace.result !== 'destination' || step.status !== 'proven' || step.rule !== 'verified_balance_route')) return stale();
           data.review.trace_steps = card.review.trace_steps;
           renderSuggestions(visibleContextRows(selection));
-          if (next.result === 'destination') {
+          if (trace.result === 'destination') {
             await loadGraph(true, context);
             if (!current()) return;
           }
         }
         data.review.model_check = next;
+        if (secondary) {
+          data.review.model_checks = [next, trace];
+          // The card can see newer work than the queue snapshot.
+          const pending = next.state === 'pending' || trace.state === 'pending';
+          return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
+        }
         if (next.state === 'pending') return unfinished();
         show(next.state, ended?.reason_class, next);
       }
     } catch (error) {
       if (!current()) return;
       if (selection.phase === 'stale' || error.status === 409) return stale();
+      if (secondary) return showBoth(check, secondary, waiting, 'unavailable');
       show('unavailable');
     }
   }
@@ -8435,7 +8480,10 @@ function bindContextUI() {
     state.ctx.detail = null;
     if ($('#ctxPairCheck')) {
       $('#ctxPairCheck').hidden = false;
-      if (state.ctx.data.review.model_check?.state === 'pending') watchContextCheck(state.ctx, state.ctx.data.review.model_check);
+      const review = state.ctx.data.review;
+      if (review.model_check?.state === 'pending' || review.model_checks?.[1]?.state === 'pending') {
+        watchContextCheck(state.ctx, review.model_check);
+      }
     }
     $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true;
     $('#ctxDetailContent').innerHTML = ''; renderSuggestions(visibleContextRows(state.ctx)); syncContextSelection();

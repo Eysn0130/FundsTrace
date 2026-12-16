@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_financial, table_import, transaction_time
+from ... import event_resolution, source_ledger, table_financial, table_import, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
@@ -211,6 +211,54 @@ def _confirmed_money(case_id, first, last, header, region, columns):
         return fields
 
 
+def _own_only_layout(first, header, region, columns):
+    """Admit only fully identified own-ledger columns, with no possible second endpoint."""
+    required = {"trade_time", "self_account", "direction", "currency", "balance"}
+    required.update({"amount"} if "amount" in columns else {"income_amt", "expense_amt"})
+    if (not required <= columns.keys() <= required | {"self_name", "summary", "trade_no", "transaction_type"}
+            or len(columns) != len(header) or any(len(items) != 1 for items in columns.values())
+            or len({items[0]["index"] for items in columns.values()}) != len(header)
+            or any(not cell["present"] or cell["kind"] != "text" for cell in header)):
+        return False
+    names = [cell["value"] for cell in header]
+    expected = table_import._region_evidence(names, columns, table_import._columns(names, first["parser_version"]),
+                                             first["member_path"], first["header_scope"])
+    return (balance_chain.eligible_heading(names[columns["balance"][0]["index"]])
+            and region == [{key: str(value) for key, value in item.items()} for item in expected])
+
+
+def _own_only_posting(row, locator, ledger, line, columns):
+    """Check the physical account, time, marker and currency before the usual exact money checks."""
+    peer = "payer" if ledger["direction"] == "in" else "payee"
+    if (any(row.get(peer + "_" + key) or ledger["row"][peer + "_" + key] or row.get("source_counter_" + key)
+            for key in ("account", "name", "bank"))
+            or row.get(peer + "_card") or not ledger["source_currency"]
+            or ledger["reported_status"] not in {"unknown", "source_reported_success"}
+            or len(line) != len(columns) or locator["time_evidence_limited"]
+            or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
+        return False
+    values = {}
+    for field, [column] in columns.items():
+        cell = line[column["index"]]
+        if (not cell["present"] or cell["kind"] not in {"text", "number"} or cell["fields"] != [field]
+                or cell.get("header_row") != ledger["header_scope"]
+                or column.get("unit_currency") and column["unit_currency"] != ledger["source_currency"]):
+            return False
+        values[field] = table_import._text(cell["value"])
+    times = json.loads(locator["time_evidence"])["values"]
+    if len(times) != 1:
+        return False
+    [stamp] = times
+    clock_index = columns["trade_time"][0]["index"]
+    return (stamp["role"] == "transaction" and stamp["column_index"] == clock_index + 1
+            and stamp["column"] == line[clock_index]["header"] and stamp["raw"] == values["trade_time"]
+            and stamp["basis"] in {"source_wall_clock", "explicit_offset"}
+            and table_import._time(stamp["wall_clock"]) == row["trade_time"]
+            and transaction_time.clock({"trade_time_utc": stamp["utc"]}) == row["trade_time_utc"]
+            and values["self_account"] == row["raw_self_account"] and values["direction"] == ledger["source_direction"]
+            and table_import._source_currency(values["currency"]) == ledger["source_currency"])
+
+
 def _book(case_id, revision, rows, locators):
     """Read every posting from the same physical area and verify its registered cells."""
     ids = [row["id"] for row in rows]
@@ -222,10 +270,14 @@ def _book(case_id, revision, rows, locators):
         import_report._scope(case_id, source, first["member_path"], revision)
         # In a two-ended book the relevant counterparty is opposite
         # the same raw book account on each row, including the credit.
-        _, evidence = trace_review._original_layout(case_id, first)
+        document, evidence = trace_review._original_layout(case_id, first)
         region = [e for e in evidence if e.get("header_row") == first["header_scope"]]
-        two_ended = (not trace_review._counterparty_region(first, region)
-                     and trace_review._two_ended_region(first, region))
+        counter = trace_review._counterparty_region(first, region)
+        two_ended = not counter and trace_review._two_ended_region(first, region)
+        own_only = not counter and not two_ended
+        if own_only and any(not loc["header_scope"] or trace_review._physical_header(loc, document) != loc["header_scope"]
+                            or row["raw_self_account"] != rows[0]["raw_self_account"] for row, loc in entries):
+            return
         own = rows[0]["raw_self_account"] if two_ended else None
         shared = {row["id"]: own for row in rows if own and row["raw_self_account"] == own
                   and row["raw_payer_account"] != row["raw_payee_account"]
@@ -240,6 +292,8 @@ def _book(case_id, revision, rows, locators):
     if not header:
         return
     columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
+    if own_only and not _own_only_layout(first, header, region, columns):
+        return
     confirmed = None
     if any(e["field"] in table_financial.MONEY_FIELDS and e.get("basis") == "manual_override"
            and not columns.get(e["field"]) for e in region):
@@ -266,6 +320,8 @@ def _book(case_id, revision, rows, locators):
                 or not cells.get(loc["source_row"])):
             return
         line = cells[loc["source_row"]]
+        if own_only and not _own_only_posting(row, loc, raw, line, columns):
+            return
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
         current = columns
@@ -316,6 +372,8 @@ def _book(case_id, revision, rows, locators):
             value, error = read_money(cell["value"], column)
             if error or value is None or (value.copy_abs() if field == "amount" else value) != row[field]:
                 return
+            if own_only and field == "amount" and format(value, ".2f") != raw["signed_amount"]:
+                return
         # Display labels de-duplicate headings and invent labels for blank cells.
         # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
@@ -326,9 +384,9 @@ def _book(case_id, revision, rows, locators):
               "本笔入账": material[0], "全部候选出账": material[1:]}
     digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
                                     ids, packet]).encode()).hexdigest()
-    # Split columns extend the rule proof only. A failed proof does not
-    # grant a new model question about these physical cells.
-    return _Window(rows, None if split else packet, digest, verdicts,
+    # Split columns and statements without a counterparty extend the rule
+    # proof only. Neither grants a new model question about these cells.
+    return _Window(rows, None if split or own_only else packet, digest, verdicts,
                    tuple((source, loc["record_no"]) for _, loc in entries))
 
 
