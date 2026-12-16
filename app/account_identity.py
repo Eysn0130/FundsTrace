@@ -785,18 +785,22 @@ def _leg_folds(case_id, joined, links=()):
     are folded, so a group is kept apart (``held``) only for a reason, and a
     held group is one the canvas marks as possibly counted twice:
 
-    - Two own numbers that the comparison of their exports proved one
-      ledger, each stating the leg once in each table: one posting. The
+    - Two keys that only the comparison of their exports read as one
+      ledger (the keys the case held apart before it, ``joined``), each
+      number stating the leg once in each table: one posting. The
       comparison took the legs both exports state once each and closed the
-      one chain with them; no further check is made.
+      one chain with them; no further check is made. Numbers that differ as
+      written and were one key before the comparison (two spellings, a card
+      bound to its account, a completed masked number, an answered alias)
+      were not compared, and are read by the last case below.
     - One own number of one table states it twice: one posting printed
       twice where the ledger runs through it once on both sides (a record
       of the latest earlier instant, or of the same one, left the balance it
       starts from, and one of the next starts from the balance it left).
       Otherwise two postings may stand there, as under one batch number
       whose rows print the total (``leg_repeats_in_source``).
-    - One own number in two tables, the counterparty written two ways: one
-      posting where a record of the latest earlier instant, or of the same
+    - One key in two tables, its number or the counterparty written two
+      ways: one posting where a record of the latest earlier instant, or of the same
       one, left the balance this leg starts from, or, at the ledger's first
       instant, a record of the next one starts from the balance it left
       (``leg_no_prior_balance``).
@@ -808,13 +812,13 @@ def _leg_folds(case_id, joined, links=()):
     """
     from . import db
     members = sorted(joined)
-    own = f"""select o.* replace(coalesce(l.ledger,o.k) as k) from ({_OWN}) o
+    own = f"""select o.* replace(coalesce(l.ledger,o.k) as k),o.k member from ({_OWN}) o
         left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
     scope = [case_id, members, [joined[member][0] for member in members]]
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance,dir"
     repeated = db.q_raw(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
         group by h having count(*)>1
-            and (min(hash(raw_k))<>max(hash(raw_k)) or min(hash(counter))<>max(hash(counter)))""", scope)
+            and (min(hash(raw_k,member))<>max(hash(raw_k,member)) or min(hash(counter))<>max(hash(counter)))""", scope)
     if not repeated:
         return _linked({}, links)
     groups = []
@@ -824,12 +828,13 @@ def _leg_folds(case_id, joined, links=()):
         _step()
         ordered = None
         for (_, stamp, _, amount, balance, direction), records in stated.items():
-            if len(records) < 2 or len({key for _, key, _ in records}) < 2 and len({name for *_, name in records}) < 2:
+            if len(records) < 2 or len({(key, member) for _, key, _, member in records}) < 2 and len(
+                    {name for *_, name, _ in records}) < 2:
                 continue
             ordered = ordered or sorted(instants)
             at = bisect_left(ordered, stamp)
             before, after = ordered[at - 1] if at else None, ordered[at + 1] if at + 1 < len(ordered) else None
-            groups.append(({flow_id: key for flow_id, key, _ in records}, before is None,
+            groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
                            any(balance - direction * amount in instants[instant][0]
                                for instant in (before, stamp) if instant is not None),
                            any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None)))
@@ -837,7 +842,8 @@ def _leg_folds(case_id, joined, links=()):
     aside = {aside for *_, aside in links if aside is not None}
     with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,
             case when hit then serial end serial,case when hit then trade_time_utc end utc,
-            case when hit then raw_k end raw_k,case when hit then counter end counter
+            case when hit then raw_k end raw_k,case when hit then counter end counter,
+            case when hit then member end member
         from (select *,({_COUNTED}) and hash({posting}) in (select unnest(?::ubigint[])) hit from ({own})
             where trade_time is not null and hash(k,currency) in (select unnest(?::ubigint[])))
         order by k,currency""", [[row["h"] for row in repeated], *scope,
@@ -855,7 +861,7 @@ def _leg_folds(case_id, joined, links=()):
                     starts.add(row["balance"] - row["dir"] * row["amount"])
             if row["hit"]:
                 stated.setdefault((row["serial"], row["trade_time"], row["utc"], row["amount"], row["balance"],
-                                   row["dir"]), []).append((row["id"], row["raw_k"], row["counter"]))
+                                   row["dir"]), []).append((row["id"], row["raw_k"], row["counter"], row["member"]))
         close(instants, stated)
     del repeated
     tables = {}
@@ -868,10 +874,10 @@ def _leg_folds(case_id, joined, links=()):
             tables.setdefault(row["flow_id"], []).append((row["source_id"], row["member_path"]))
     found = {}
     for records, opening, continues, continued in groups:
-        stated = Counter((table, key) for flow_id, key in records.items() for table in tables.get(flow_id, ()))
+        stated = Counter((table, key) for flow_id, (key, _) in records.items() for table in tables.get(flow_id, ()))
         if max(stated.values(), default=2) > 1:
             held = None if continues and continued else "leg_repeats_in_source"
-        elif len(set(records.values())) > 1:
+        elif len({member for _, member in records.values()}) > 1:
             held = None
         else:
             held = None if continues or opening and continued else "leg_no_prior_balance"
