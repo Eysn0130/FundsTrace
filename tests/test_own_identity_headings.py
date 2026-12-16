@@ -178,3 +178,50 @@ def test_a_counterparty_with_no_account_cell_is_keyed_by_its_card(client, make_c
 def test_a_masked_counterparty_account_never_yields_to_the_card(client, make_case):
     flows = _p1(client, make_case, "6230********0101")
     assert flows["50.00"]["payee_account"] != CNT_CARD
+
+
+def _cells(client, case, view):
+    import json
+    records = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()["items"]
+    return {record["source_row"]: json.loads(record["details"]["identity_cells"]) for record in records}
+
+
+def test_each_row_registers_its_own_and_counterparty_cells(client, make_case):
+    head = ["本方账号", "本方卡号", "交易时间", "对方账号", "对方户名", "收付标志", "交易金额", "币种", "余额"]
+    rows = [["SYN-ACCT", CARD, "2024-01-05 09:00:00", "SYN-C1", "李四", "收", "100.00", "CNY", "1100.00"],
+            ["", CARD, "2024-01-06 09:00:00", "", "王五", "付", "20.00", "CNY", "1080.00"]]
+    case = make_case()
+    registered = register(client, case, ("cells.csv", lines(head, *rows)))
+    import json
+    cells = {number: json.loads(record["details"]["identity_cells"]) for number, record in registered["rows"].items()}
+    first, second = cells[2], cells[3]
+    assert first["policy"] == "identity-cells-v1"
+    assert first["self"]["account"] == {"column": 1, "value": "SYN-ACCT"}
+    assert first["self"]["card"] == {"column": 2, "value": CARD}
+    assert first["self"]["key_from"] == "account" and first["counter"]["key_from"] == "account"
+    # A blank cell of a present column is "", a column the table lacks is null.
+    assert second["self"]["account"] == {"column": 1, "value": ""} and second["self"]["key_from"] == "card"
+    assert second["counter"]["account"] == {"column": 4, "value": ""} and second["counter"]["card"] is None
+    assert second["counter"]["key_from"] is None
+
+
+def test_a_joined_cell_records_its_shape(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], [ACCOUNT, *ROWS[1]]))
+    complete(client, case, view)
+    cells = _cells(client, case, view)
+    assert cells[2]["self"]["joined"] == {"column": 1, "value": CARD, "shape": "card"}
+    assert cells[2]["self"]["key_from"] == "joined"
+    assert cells[3]["self"]["joined"]["shape"] == "account"
+
+
+def test_a_counterparty_account_and_card_on_one_row_are_listed_per_flow(client, make_case):
+    from app import db
+    rows = [f"2026-01-02 10:00:00,{OWN},张三,{CNT_ACCOUNT},{CNT_CARD},李四,借,100.00,900.00",
+            f"2026-01-03 10:00:00,{OWN},张三,,{CNT_CARD},李四,借,50.00,850.00"]
+    case = make_case()
+    register(client, case, ("pairs.csv", ("\n".join([P1_HEAD, *rows]) + "\n").encode()))
+    listed = db.q_raw("""select f.amount,c.role,c.counter_account,c.counter_card from flow_counter_cards c
+                         join flows f on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=?""", [case])
+    assert [(str(row["amount"]), row["role"], row["counter_account"], row["counter_card"]) for row in listed] == [
+        ("100.00", "payee", CNT_ACCOUNT, CNT_CARD)]
