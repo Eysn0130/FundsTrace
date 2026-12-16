@@ -697,7 +697,25 @@ def test_unverifiable_legacy_export_names_the_import_and_withdrawal_clears_it(
     assert refused.status_code == 409
     [name] = [row["filename"] for row in database.q_raw("select filename from import_sources where source_id=?",
                                                          [later["source_id"]])]
-    assert f"「{name}」这次导入" in refused.json()["detail"] and "撤回" in refused.json()["detail"]
+    detail = refused.json()["detail"]
+    assert f"「{name}」（" in detail and "删除后不少流水" in detail and "「删除导入」" in detail
+    _withdraw(client, cid, later)
+    assert _facts(client, cid) == before
+    _, restored = export_import(client, cid)
+    assert _facts(client, restored) == before
+
+
+def test_a_named_import_whose_own_original_is_damaged_is_deleted_without_losing_a_payment(
+        client, database, make_case, monkeypatch):
+    cid = make_case("SYN damaged later original")
+    raw = _book(2)
+    _earlier(client, cid, monkeypatch, 2, raw)
+    later = _commit(client, cid, preview(client, cid, raw))["result"]
+    _legacy_journal(client, database, make_case, later, raw)
+    before = _facts(client, cid)
+    imports._path(later["source_id"], ".csv").write_bytes(b"SYN damaged original")
+    refused = client.get(f"/api/cases/{cid}/export")
+    assert refused.status_code == 409 and "删除后不少流水" in refused.json()["detail"]
     _withdraw(client, cid, later)
     assert _facts(client, cid) == before
     _, restored = export_import(client, cid)
@@ -715,7 +733,9 @@ def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
     assert _commit(client, cid, view)["stage"] == "done"
     _legacy_journal(client, database, make_case, current, raw)
     imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
-    assert client.get(f"/api/cases/{cid}/export").status_code == 409
+    refused = client.get(f"/api/cases/{cid}/export")
+    assert refused.status_code == 409
+    assert "删除后会少 1 笔流水" in refused.json()["detail"] and "手头有该原文件" in refused.json()["detail"]
     _withdraw(client, cid, current)
     # The promoted registration held the only payment; the same file read
     # again by this version is the same payment, read as a fresh case reads it.

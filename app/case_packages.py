@@ -151,13 +151,27 @@ def _require_export_budget(within_limit, detail):
 
 
 def _unverified_history(con, case_id, sources):
-    """Name the registrations a package could not carry and how to clear them."""
-    names = [row[0] for row in con.execute("""select filename from import_sources
-            where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at, source_id""",
-                                           [case_id, list(sources)]).fetchall()]
-    return (f"「{'」「'.join(names)}」这{'次' if len(names) == 1 else f' {len(names)} 次'}导入是早期测试版写下的重复导入，"
-            "留存原件已缺失或改动，无法核实，因此不能放进案件包。请在导入记录里撤回后再导出："
-            "其中与更早导入重复的流水仍由更早的导入保留；如撤回后少了流水，请再上传一次该文件。")
+    """Name the registrations a package could not carry, and what deleting each one removes."""
+    rows = con.execute("""select s.filename, s.imported_at,
+                (select count(distinct f.flow_id) from flow_sources f
+                 where f.case_id=s.case_id and f.source_id=s.source_id and f.flow_id is not null
+                   and not exists (select 1 from flow_sources g join import_source_operations o
+                                     on o.case_id=g.case_id and o.source_id=g.source_id and o.active
+                                   where g.case_id=f.case_id and g.flow_id=f.flow_id and g.source_id<>f.source_id)) alone
+            from import_sources s where s.case_id=? and s.source_id in (select unnest(?::varchar[]))
+            order by s.imported_at, s.source_id""", [case_id, list(sources)]).fetchall()
+    names = []
+    for filename, at, alone in rows[:3]:
+        local = at.replace(tzinfo=datetime.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M") if at else ""
+        effect = f"删除后会少 {alone} 笔流水" if alone else "删除后不少流水"
+        names.append(f"「{filename}」（{local + ' 导入，' if local else ''}{effect}）")
+    named = "、".join(names) + (f"等 {len(rows)} 次导入" if len(rows) > 3 else "")
+    removes = any(alone for *_, alone in rows)
+    return (f"早期测试版写下的重复导入 {named} 无法用留存原件核实，不能放进案件包。"
+            "如果原件所在的数据盘未连接，请先连接后再导出。"
+            "否则可在导入文件列表里打开该文件的菜单，点「删除导入」（旧版工作台为「删除批次」）后再导出。"
+            + ("删除不可撤销：会少流水的导入，删除前请先确认手头有该原文件；删除后重新上传可恢复这些流水，"
+               "但它们的画布位置与认定需要重做。" if removes else "删除不可撤销，与更早导入重复的流水仍由更早的导入保留。"))
 
 
 def export_package(case_id):

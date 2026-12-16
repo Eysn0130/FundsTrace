@@ -18,12 +18,16 @@ class Unverified(ValueError):
         self.sources = tuple(sorted(sources))
 
 
+class UnsupportedReading(Exception):
+    """A frozen request this version cannot replay; its original attests nothing."""
+
+
 def _replay(original, session, keys):
     """Apply a frozen local request to its own verified original, in its original container."""
     request = json.loads(session["request_json"])
     if (request.get(imports._CONFIRMED_LAYOUT) or request.get(imports._INTAKE_KEY)
             or imports._table_profile(session) not in table_import.READING_PROFILES):
-        raise ValueError("unsupported historical reading")
+        raise UnsupportedReading(session["import_id"])
     options = imports._run_options(session, request, is_table=True, layout=None, financial_scope=None)
     options.update(imports._reading_options(session, request))
     # A registered v1 source shares v2's headings. The ready-session gate
@@ -170,7 +174,7 @@ def export_records(case_id):
                 with original:
                     try:
                         replayed[source] = _replay(original, session, wanted[source])
-                    except ValueError:
+                    except UnsupportedReading:
                         # A reading this version cannot replay attests nothing either.
                         replayed[source] = {}
         return replayed[source].get(key)
