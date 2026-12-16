@@ -236,3 +236,16 @@ F 线原先按“八成以上明细重合”找出的那一对不在配对表里
 4. 来源：两个号码的记录在同一张表里的对数、同一个文件不同表的对数、不同文件的对数；不同文件时文件名里各自带本方号码的对数。
 
 另报一个基线：19 案加大案里，已知不是同一本账的键对在这四项上的同样计数（至少第 1、3 项），用来对照。
+
+## 13 启用读取（27c12cfd 起）真件耗时分步与多出的 4 对
+
+耗时分步：`probes/measure_enabled_read.py`，在大案数据目录的副本上跑 `FUND_DATA_DIR=<副本> python probes/measure_enabled_read.py <代码根> 4`（再跑一次把 4 换成 2）。逐步打印 认定三步（_coinciding、_joined、_leg_folds）、refresh 合计，以及认定之后的整案重建（account_keys.refresh、_rebuild_events、same_side_pairs.rebuild、mirror_pairs.rebuild、_take_up 合计）各自的秒数、引擎占用和进程峰值。合成大案（166 万行）上：认定 32.8 秒，重建 29.3 秒（事件 10.7、同侧 3.8、镜像 14.0），进程峰值 3.6 GB；真件 340 秒必在某一步上，请回这几行。
+
+多出的 4 对：
+
+```sql
+select left_key,right_key,shared,detail from ledger_identity_pairs
+where case_id=? and verdict='same' and detail like '% bar=issued' order by shared;
+```
+
+`bar=issued` 是新判据判的，其余是高门槛判的。请回：bar=issued 的对数；它们与 F 线“支出唯一相同签发流水号 ≥3”那 20 对的差集，以及差集每对的 detail 和下面三个数：共同时段两侧行数、两侧其余原格（摘要、对方户名、网点、凭证号）不同的行数、余额列不动的行数。新判据比的是时刻、方向、金额、余额、币种、对方、流水号七项，不比摘要等原格，也不要求全文件相同（只比两边都覆盖的日期），所以可能比“全行完全相同副本”名单宽。
