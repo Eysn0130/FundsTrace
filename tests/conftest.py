@@ -83,6 +83,8 @@ def database(tmp_path, monkeypatch):
         if thread.name.startswith("trace-refresh") and thread is not threading.current_thread():
             thread.join(timeout=120)
             assert not thread.is_alive(), "a background tracing refresh outlived its test"
+    from app import account_identity
+    assert account_identity.stop(120), "a background reading of ledger identities outlived its test"
     with db._lock:
         if db._con is not None:
             db._con.close()
