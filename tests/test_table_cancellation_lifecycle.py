@@ -91,6 +91,32 @@ def test_fresh_pair_repeat_and_old_reimport_never_add_effective_money(client, da
     assert client.get(f"/api/v1/cases/{other}/imports/{first['import_id']}").status_code == 404
 
 
+def test_repeat_ignores_cancellation_proofs_from_another_member(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic unrelated cancellation proofs")
+    _, paired = paired_source()
+    first = complete(client, cid, preview(client, cid, paired, "first.zip"))
+    assert first["result"]["table_summary"]["cancelled"] == 2
+    _, other = source([transaction("SYN-OTHER", "SYN-OTHER", "12.00")])
+    assert complete(client, cid, preview(client, cid, other, "other.zip"))["result"]["ok"] == 1
+    bind = imports._bind_stored_cancellation_history
+    scans = []
+
+    def observe(case_id, plan, rows, *args):
+        scans.append(0)
+        def measured():
+            for row in rows:
+                scans[-1] += 1
+                yield row
+        return bind(case_id, plan, measured(), *args)
+
+    monkeypatch.setattr(imports, "_bind_stored_cancellation_history", observe)
+    repeated = complete(client, cid, preview(client, cid, other, "repeat.zip"))
+    assert repeated["stage"] == "done"
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 1)
+    assert count(database, "effective_flows", cid) == 2
+    assert scans == [0, 0]
+
+
 def test_repeat_reads_only_the_three_proof_positions_in_a_shared_member(client, database, make_case, monkeypatch):
     from test_table_cancellations import round_trip, source as archive, transaction as posting
 

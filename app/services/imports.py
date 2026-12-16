@@ -1199,6 +1199,9 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     archive = plan["profile"] in table_archive.SUPPORTED_PROFILES
     if not rows or not (ordinary or archive):
         return
+    # A standalone CSV can be renamed. Inside an archive both the path
+    # and the digest must match before a historical proof can apply.
+    identities = {(None if ordinary else path, member["sha256"]) for path, member in members.items()}
     store = plan.get("_plan_store")
     expected = store.mapping() if store is not None else {}
     cursor = db.con().execute(f"""with recursive {table_cancellation_links.ctes(scoped=True)}
@@ -1207,8 +1210,10 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             [case_id, *([sorted(excluded)] if excluded else [])])
     while proofs := cursor.fetchmany(1024):
         for path, digest, original_row, cancellation_row, details in proofs:
-            notes = json.loads(details)
             identity = (None if ordinary else path, digest)
+            if identity not in identities:
+                continue
+            notes = json.loads(details)
             original = (*identity, original_row)
             values = expected.get(original, set())
             values.add((notes.get("flow_sha256"), notes.get("cancellation_own_account_sha256"), notes.get("cancellation_own_name_sha256")))
@@ -1224,9 +1229,12 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
+        proofs = expected.get(key)
+        if not proofs:
+            continue
         actual = (table_import.flow_digest(row), table_cancellations.hash_value(row.get("self_account") or ""),
                   table_cancellations.hash_value(row.get("self_name") or ""))
-        if key in expected and any(value != actual for value in expected[key]):
+        if any(value != actual for value in proofs):
             conflicting.add(record["record_no"])
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 

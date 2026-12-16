@@ -7,6 +7,22 @@ from test_mirror_free_text_orders import book
 from test_mirror_oversize_evidence import at, folded_pairs
 
 
+def test_balance_clock_candidates_are_read_in_journal_order(database, monkeypatch):
+    monkeypatch.setattr(import_staging, "PLAN_CHUNK", 8)
+    store = import_staging.PlanStore()
+    records = store.sequence("records")
+    try:
+        records.extend({"record_no": pos, "member_path": "SYN.csv", "details": {}} for pos in range(1, 257))
+        rows = {pos: {"_source_row": pos, "trade_time": "2026-01-03 12:30:01", "balance": "1.00",
+                      "currency": "CNY", "self_account": f"SYN-{pos % 128}"} for pos in range(1, 257)}
+        incoming = {pos: [rows[pos], rows[pos + 128]] for pos in range(1, 129)}
+        result = import_posting_overlap._isolated_edge_positions({"records": records}, rows, incoming)
+        assert result == set(rows)
+        assert store.read_queries <= len(rows) // import_staging.PLAN_CHUNK
+    finally:
+        store.close()
+
+
 def test_distant_collision_partners_read_journal_by_page(client, make_case, monkeypatch):
     monkeypatch.setattr(import_staging, "PLAN_CHUNK", 8)
     original = import_posting_overlap.held_rows

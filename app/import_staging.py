@@ -707,6 +707,7 @@ class PlanStore:
 class StagedSequence(Sequence):
     def __init__(self, store, kind):
         self.store, self.kind = store, kind
+        self._last_record = -1
 
     def __len__(self):
         self.store._check()
@@ -735,6 +736,7 @@ class StagedSequence(Sequence):
             raise IndexError(index)
         store = self.store
         if self.kind == "records":
+            previous, self._last_record = self._last_record, index
             identity = self.kind, index + 1
             if identity in store._dirty:
                 return store._dirty[identity]
@@ -742,11 +744,17 @@ class StagedSequence(Sequence):
                 return store._cache[identity]
             store.flush()
             store.read_queries += 1
-            start = index // PLAN_CHUNK * PLAN_CHUNK + 1
+            # Collision partners can alternate between distant members.
+            # Prefetch a page for local scans, just the requested row on a jump.
+            if abs(index - previous) > PLAN_CHUNK:
+                start, stop = index + 1, index + 2
+            else:
+                start = index // PLAN_CHUNK * PLAN_CHUNK + 1
+                stop = start + PLAN_CHUNK
             result = None
             for position, payload, version, binding in store._con.execute(
                     "select position,payload,details_version,binding from items where kind=? and position>=? and position<? order by position",
-                    (self.kind, start, start + PLAN_CHUNK)):
+                    (self.kind, start, stop)):
                 item = store._track(self.kind, position, payload, version, binding)
                 if position == index + 1:
                     result = item

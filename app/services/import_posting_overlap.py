@@ -1061,8 +1061,12 @@ def _isolated_edge_positions(plan, by_position, incoming):
         second = (minute, stamp.second)
         return (day, minute, second) if end != stamp else (day, minute, second, (second, stamp.microsecond))
 
-    clocks = {row["_source_row"]: path(row, candidate=True) for group in incoming.values() if len(group) > 1
-              for row in group if row.get("self_account") and row.get("balance") not in (None, "")}
+    # Group members can alternate between distant journal pages. Only
+    # reads are reordered here, never the ledger or its competing clocks.
+    candidates = (row for group in incoming.values() if len(group) > 1
+                  for row in group if row.get("self_account") and row.get("balance") not in (None, ""))
+    clocks = {row["_source_row"]: path(row, candidate=True)
+              for row in sorted(candidates, key=lambda item: item["_source_row"])}
     watched = {key for clock in clocks.values() for key in clock}
     if not watched:
         return set()
