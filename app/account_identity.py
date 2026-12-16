@@ -1161,9 +1161,10 @@ def _read(case_id):
             # identities and everything derived under them as they were.
             stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
                                   [case_id, POLICY]))
+            former = _marked(case_id) if stood else set()
             refresh(case_id)
             if stood and _taking_up(case_id):
-                _take_up(case_id)
+                _take_up(case_id, former)
                 return
         if mode() != "on":
             return
@@ -1183,20 +1184,45 @@ def _taking_up(case_id):
     return True
 
 
-def _take_up(case_id):
+def _marked(case_id):
+    """The numbers the case's identities and repeated legs name: joined keys, their ledgers, and the
+    ledgers whose legs count once."""
+    from . import db
+    return {row["number"] for row in db.q_raw("""
+        select member number from ledger_identities where case_id=?
+        union select ledger from ledger_identities where case_id=?
+        union select ledger from ledger_leg_folds where case_id=? and ledger is not null""",
+        [case_id, case_id, case_id])}
+
+
+def _sources(case_id, numbers):
+    """The sources with a record naming any of ``numbers``, in any role, as its keys read them."""
+    from . import db
+    return sorted(row["source_id"] for row in db.q_raw("""
+        select distinct fs.source_id from ledger_key_flows f
+        join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
+        where f.case_id=? and (f.self_account in (select unnest(?::varchar[]))
+          or f.payer_account in (select unnest(?::varchar[])) or f.payee_account in (select unnest(?::varchar[])))""",
+        [case_id, *[sorted(numbers)] * 3]))
+
+
+def _take_up(case_id, former=frozenset()):
     """Have the case's readers count under the identities just read, in the transaction that lets them stand.
 
     The write that changed the case derived its events and folds while no
-    identity stood, each record as written. Where keys are now one ledger or
+    identity stood, each record as written, or under ``former`` identities. Where keys are now one ledger or
     records one leg, those are derived again; where only a mark changed (a
     pair that coincides and is not joined, a group held), the revision moves
     so that a reader fetches it.
     """
     from . import analysis_snapshot, db, event_resolution
-    if any(db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
-           for table in ("ledger_identities", "ledger_leg_folds")):
+    numbers = _marked(case_id) | set(former)
+    if numbers:
         _step()
-        event_resolution.rebuild(case_id, ledgers_read=True)
+        # Only the records of those numbers read otherwise now (``former``: the identities that stood
+        # until this read): the events of their sources are derived again, the rest stay. A delta the
+        # event cache cannot take derives every event, as before.
+        event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
     elif not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
         return
     analysis_snapshot.invalidate(case_id, refresh_source_index=False)

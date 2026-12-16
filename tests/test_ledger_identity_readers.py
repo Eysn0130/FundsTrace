@@ -435,3 +435,57 @@ def test_a_card_an_answer_ties_to_an_account_reads_the_ledgers_again(client, mak
     assert tied not in canvas["nodes"] and CARD not in canvas["nodes"]
     assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id",
                     [cid]) == [{"n": 60}]
+
+
+def test_taking_up_the_identities_derives_the_events_of_their_sources_only(client, make_case, monkeypatch):
+    """Taking up identities derives again the events of the sources whose records read otherwise,
+    not every event of the case: a whole-case rebuild in that transaction is what a large case on a
+    machine short of memory cannot afford."""
+    from app import event_resolution
+    cid = make_case("readers delta")
+    register(client, cid, _elsewhere())
+    assert account_identity.wait_idle(120)
+    full, incremental = [], []
+    monkeypatch.setattr(event_resolution, "_full_rebuild",
+                        lambda case_id, _inner=event_resolution._full_rebuild, **how: (full.append(case_id),
+                                                                                         _inner(case_id, **how))[1])
+    monkeypatch.setattr(event_resolution, "_incremental",
+                        lambda case_id, sources, _inner=event_resolution._incremental: (
+                            incremental.append(sorted(sources)), _inner(case_id, sources))[1])
+    taken = []
+    take_up = account_identity._take_up
+    monkeypatch.setattr(account_identity, "_take_up",
+                        lambda case_id, *former: (taken.append(len(incremental)), take_up(case_id, *former)))
+    acc, card = _two_exports(client, cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None and taken
+    sources = {row["source_id"] for row in db.q_raw("select source_id from import_sources where case_id=?", [cid])}
+    assert len(sources) == 3
+    [during] = incremental[taken[-1]:]
+    assert len(during) == 2 and set(during) < sources
+
+
+def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
+    """Exports whose own endpoints resolve to typed entities (an account in one, a card in the other)
+    are joined on the keys the canvas reads: one node, each posting one payment."""
+    from test_folder_evidence import accepted, account, table, transaction
+    bank, number, card = "Synthetic bank", "SYN-TYPED-ACC-0001", "SYN-TYPED-CARD-0001"
+
+    def members(request, own, declared):
+        rows = [transaction(**own, 交易时间=f"{stamp:%Y-%m-%d %H:%M:%S}", 交易金额=f"{amount:.2f}",
+                            交易余额=f"{balance:.2f}", 收付标志="进" if side == "贷" else "出",
+                            交易对手账卡号=counter, 交易流水号=serial)
+                for stamp, counter, side, amount, balance, serial in _busy(12)]
+        return [(f"root/{request}/{bank}交易明细信息.csv", table("transaction", rows)),
+                ("manifest.csv", table("task", [{"请求单号": request, "银行名称": bank}])),
+                (f"root/{request}/{bank}账户信息.csv", table("account", [declared]))]
+    cid = make_case("readers typed")
+    accepted(client, cid, members("SYN-R1", {"交易账号": number, "交易卡号": ""},
+                                  account(number=number, card="", bank=bank)), zipped=True)
+    accepted(client, cid, members("SYN-R2", {"交易账号": "", "交易卡号": card},
+                                  account(number="", card=card, bank=bank)), zipped=True)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    own = {row["self_account"] for row in db.q_raw("select self_account from ledger_key_flows where case_id=?", [cid])}
+    assert len(own) == 2 and all(key.startswith("fte_") for key in own)
+    canvas = _canvas(client, cid)
+    assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 12
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 12}]
