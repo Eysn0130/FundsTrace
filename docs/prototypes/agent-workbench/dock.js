@@ -727,10 +727,14 @@
     if (overlay) {
       if (dock.hidden || openedNarrow) return;
       narrowFolded = true;
+      // Focus inside the Agent goes to its edge tab; focus elsewhere stays where it is.
+      const inside = dock.contains(document.activeElement);
       panelOf(current)?.setPresented(false);
+      if (searchDialog?.open) searchDialog.close();
       setDockHidden(true);
       (caption.hidden ? shell : caption).append(reopen);
       reopen.hidden = false;
+      if (inside) reopen.focus();
       window.dispatchEvent(new Event('resize'));
       return;
     }

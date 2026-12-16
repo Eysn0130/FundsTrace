@@ -35,6 +35,8 @@ try {
     return !!hit && (hit === b || b.contains(hit)); }));
   await size(1440, 808);
   assert.deepEqual(await state(), { overlay: false, hidden: false, tab: false }, 'wide: docked and open');
+  // Focus outside the Agent stays where it is when the Agent folds.
+  await page.locator('#fKw').focus();
   const focused = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
   await size(1024, 676);
   assert.deepEqual(await state(), { overlay: true, hidden: true, tab: true }, 'narrow: folded behind its tab');
@@ -50,7 +52,12 @@ try {
   assert.deepEqual(await state(), { overlay: true, hidden: true, tab: true }, 'narrowing again folds it again');
   await size(1440, 808);
   assert.deepEqual(await state(), { overlay: false, hidden: false, tab: false }, 'back to a fitting width: open again');
-  // Folded by the user at a wide width: narrowing and widening leave it folded.
+  // Focus inside the Agent when it folds moves to its edge tab.
+  await page.locator('#agentPreviewDock > iframe:not([hidden])').focus();
+  await size(1024, 676);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'agentPreviewReopen', 'focus from the Agent goes to its tab');
+  await size(1440, 808);
+    // Folded by the user at a wide width: narrowing and widening leave it folded.
   await page.frameLocator('#agentPreviewDock > iframe:not([hidden])').locator('#fold').click(); await settled();
   await size(1024, 676); await size(1440, 808);
   assert.deepEqual(await state(), { overlay: false, hidden: true, tab: true }, 'the user fold stays');
