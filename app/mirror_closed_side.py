@@ -19,11 +19,18 @@ This proof needs one closed ledger and reads the clocks as they run:
 
 An axiom about the world may exclude a candidate only where its own failure would show as a
 contradiction. A fact of the originals (amount, ends as written, the horizon) excludes anywhere. So C
-removes an assignment only when both ledgers are closed around the group with equal counts: then every
-record has its counterpart in the group, and clocks that broke C would leave no assignment at all. With
-one ledger closed, a receipt booked "before" its payment stays a candidate. And where a pair already
-established between these two ledgers shows a receipt well before its payment, the originals have
-refuted C for them: it excludes nothing there.
+removes an assignment only when all of this holds:
+
+1. one ledger is closed and alone, as above;
+2. both ledgers hold the same number of the group's records;
+3. the other ledger chains by its balances, row by row, across the group's own span: from its first
+   record of the group to its last, with whatever else it books in between (a fee beside each payment).
+   That makes its n records n different bookings, so the n transfers the closed ledger proves are exactly
+   these; a ledger without balances cannot show it, and the order of the clocks is not used;
+4. no pair already established between these two ledgers books its receipt well before its payment:
+   there the originals have refuted C, and it excludes nothing.
+
+Otherwise a receipt booked "before" its payment stays a candidate, and what is proved is the count.
 
 Then every record of the other side Y has its counterpart among X's records
 of the group. Those of X are all there are: within SCAN no other record of
@@ -62,7 +69,7 @@ MOST = mirror_pairs.GROUP_LIMIT
 class Outcome(NamedTuple):
     # The proved pairs ((payer id, payee id), ...), in the payer ledger's order; empty unless proved.
     pairs: tuple
-    # Why nothing is proved: a reason code; None when proved.
+    # Why no pair is proved: a reason code; None when proved.
     reason: str | None
     # "payer" or "payee": the ledger whose closure carries the proof.
     closed_side: str | None
@@ -70,14 +77,17 @@ class Outcome(NamedTuple):
     numbers: dict
     # SHA-256 of the complete competition the proof listed.
     scope_digest: str | None
+    # How many transfers the group is, when that much is proved: the closed ledger's records. It can be
+    # proved while which record is which is not (`pairs` empty). It never rests on the order of the clocks.
+    count: int | None = None
 
     @property
     def proved(self):
         return self.reason is None
 
 
-def _refused(reason, numbers=None, closed_side=None, scope=None):
-    return Outcome((), reason, closed_side, numbers or {}, scope)
+def _refused(reason, numbers=None, closed_side=None, scope=None, count=None):
+    return Outcome((), reason, closed_side, numbers or {}, scope, count)
 
 
 def _written(value):
@@ -107,6 +117,18 @@ def _competitors(case_id, own, peer, sample, low, high, names):
         if not elsewhere:
             found.add(int(row["id"]))
     return found
+
+
+def _run_closed(case_id, side):
+    """Whether this ledger chains by its balances from its first record of the group to its last, with
+    every record it books in between. Records of one instant may stand in any order that closes."""
+    first, last = min(row["trade_time"] for row in side), max(row["trade_time"] for row in side)
+    rows = db.q_raw("""select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
+        where case_id=? and self_account=? and currency=? and trade_time between ? and ? order by trade_time, id""",
+                    [case_id, side[0]["self_account"], side[0]["currency"], first, last])
+    if {row["id"] for row in side} - {row["id"] for row in rows} or any(row["balance"] is None for row in rows):
+        return False
+    return mirror_pairs._chain_by_time(rows)[0]
 
 
 def _order_refuted(case_id, payer_account, payee_account, group_ids, skew):
@@ -189,7 +211,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, list(ids)])
              for name in row.values() if name}
     sides = (("payee", payees, payers, payee_account, payer_account), ("payer", payers, payees, payer_account, payee_account))
-    alone, exceeded = {}, False
+    alone, exceeded, closed_sides = {}, False, 0
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
@@ -197,6 +219,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         if not balance_chain.closed_by_time(case_id, [(own, sample["currency"], start, end)])[0]:
             continue
         numbers[name + "_closed"] = 1
+        closed_sides += 1
         wide = (_wall(sample, mirror_pairs._clamped(low, -scan)), _wall(sample, mirror_pairs._clamped(high, scan)))
         rivals = _competitors(case_id, own, peer, sample, *wide, names) - {row["id"] for row in own_rows}
         numbers[name + "_rivals"] = len(rivals)
@@ -214,17 +237,24 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         alone[name] = own_rows, other_rows
     if not alone:
         return _refused("count_exceeds_closed_side" if exceeded else "no_closed_side_alone", numbers)
+    if closed_sides == 2 and len(payers) != len(payees):
+        # Two complete ledgers cannot hold different numbers of one relation's transfers: an axiom fails here.
+        return _refused("closed_ledgers_disagree", numbers)
     name = "payee" if "payee" in alone else "payer"
     own_rows, other_rows = alone[name]
-    # C excludes only where breaking it would show: both ledgers closed, alone and equal in count,
-    # and no established pair of these two ledgers already books a receipt well before its payment.
-    both = len(alone) == 2 and len(payers) == len(payees)
-    ordered = both and not _order_refuted(case_id, payer_account, payee_account, ids, skew)
-    numbers["both_closed"] = int(both)
+    # C excludes only under the four conditions of this module's head.
+    equal = len(payers) == len(payees)
+    run = equal and (len(alone) == 2 or _run_closed(case_id, other_rows))
+    refuted = equal and run and _order_refuted(case_id, payer_account, payee_account, ids, skew)
+    ordered = equal and run and not refuted
+    numbers["both_closed"] = int(len(alone) == 2)
+    numbers["open_side_run_closed"] = int(bool(run))
 
     def within(payer, payee):
-        # W3': no later than the horizon after the payment. A fact of the two clocks, usable anywhere.
-        return reach[payee["id"]][0] <= mirror_pairs._clamped(reach[payer["id"]][1], horizon)
+        # W3': the two bookings are no further apart than the horizon, either way. A fact of the two
+        # clocks, usable anywhere and independent of which is booked first.
+        return (reach[payee["id"]][0] <= mirror_pairs._clamped(reach[payer["id"]][1], horizon)
+                and reach[payee["id"]][1] >= mirror_pairs._clamped(reach[payer["id"]][0], -horizon))
 
     def forward(payer, payee):
         # C: the receipt's latest possible instant is not before the payment's earliest, less the skew.
@@ -241,27 +271,40 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         # Say when the order of the clocks would have settled it, had it been usable here.
         settled, _ = _unique(other_rows, own_rows, oriented(lambda p, q: within(p, q) and forward(p, q)))
         if settled is not None:
-            why = "clock_order_refuted" if both else "clock_order_needs_both_closed"
+            why = ("clock_order_needs_equal_counts" if not equal else "clock_order_needs_closed_run" if not run
+                   else "clock_order_refuted")
     scope = sha256(json.dumps([POLICY, case_id, sorted(ids), name, str(low), str(high), str(horizon), str(scan), str(skew)],
                               sort_keys=True).encode()).hexdigest()
-    numbers["proved_count"] = len(own_rows)
-    if matched is None:
-        return _refused(why, numbers, name, scope)
-    pairs = [(a, b) if small_is_payer else (b, a) for a, b in matched.items()]
-    for payer_id, payee_id in pairs:
-        payer, payee = rows[payer_id], rows[payee_id]
-        # What contradicts one transfer vetoes it. Nothing here chooses between assignments.
+    numbers["closed_side_records"] = len(own_rows)
+
+    def vetoed(payer, payee):
+        """What contradicts these two being one transfer. It vetoes; it never chooses between assignments."""
+        payer_id, payee_id = payer["id"], payee["id"]
         if (mirror_pairs._numbers_contradict(group.references, payer_id, payee_id)
                 or mirror_pairs._numbers_contradict(group.orders, payer_id, payee_id)):
-            return _refused("number_conflict", numbers, name, scope)
+            return "number_conflict"
         if mirror_pairs._instruction_conflict(payer, payee):
-            return _refused("instruction_conflict", numbers, name, scope)
+            return "instruction_conflict"
         if not (mirror_pairs._silent(payer, payee) or mirror_pairs._shares(group.references, payer_id, payee_id)):
-            return _refused("text_gate", numbers, name, scope)
+            return "text_gate"
         for row, rivals in ((payer, payees), (payee, payers)):
             if any(other["id"] not in (payer_id, payee_id)
                    and (mirror_pairs._shares(group.references, row["id"], other["id"])
                         or other["trade_no"] and other["trade_no"] in (row["summary"] or "")) for other in rivals):
-                return _refused("names_another", numbers, name, scope)
+                return "names_another"
+        return None
+
+    # The count: the closed ledger's records are the transfers, provided the horizon alone leaves a
+    # complete assignment in which no pair is contradicted. The order of the clocks plays no part.
+    clean = oriented(lambda p, q: within(p, q) and vetoed(p, q) is None)
+    graph = {a["id"]: {b["id"] for b in own_rows if clean(a, b)} for a in other_rows}
+    count = len(own_rows) if len(mirror_pairs._kuhn(graph, graph)) == len(graph) else None
+    numbers["count_proved"] = int(count is not None)
+    if matched is None:
+        return _refused(why, numbers, name, scope, count)
+    pairs = [(a, b) if small_is_payer else (b, a) for a, b in matched.items()]
+    for payer_id, payee_id in pairs:
+        if reason := vetoed(rows[payer_id], rows[payee_id]):
+            return _refused(reason, numbers, name, scope, count)
     order = {row["id"]: index for index, row in enumerate(payers)}
-    return Outcome(tuple(sorted(pairs, key=lambda pair: order[pair[0]])), None, name, numbers, scope)
+    return Outcome(tuple(sorted(pairs, key=lambda pair: order[pair[0]])), None, name, numbers, scope, count)

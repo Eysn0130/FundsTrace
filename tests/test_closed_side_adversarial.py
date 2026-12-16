@@ -46,7 +46,7 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     cells = [world.build(number, values, random.Random(number)) for number, values in enumerate(world.grid(seed, CELLS))]
     cells += _early_cells(len(cells))
     by_number = {cell.number: cell for cell in cells}
-    stats, wrong = Counter(), []
+    stats, wrong, miscounted = Counter(), [], []
     for balance in (True, False):
         chosen = [cell for cell in cells if (cell.values["balance"] == "yes") == balance]
         if not chosen:
@@ -60,6 +60,19 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
             group = mirror_pairs._group_pairs(cid, item["group_key"])
             outcome = mirror_closed_side.prove(cid, group, horizon=HORIZON, scan=HORIZON)
             stats["groups"] += 1
+            if outcome.count is not None:
+                # The count is the number of true transfers with a record in the group: none more, none less.
+                members = {flow: truth.get(flow, set()) for flow in group.rows}
+                known = all(len(side) == 1 and None not in side for side in members.values())
+                transfers = {next(iter(side))[:2] for side in members.values()} if known else set()
+                cell = by_number.get(next(iter(transfers))[0]) if transfers else None
+                bucket = "+".join(sorted(cell.outside)) if cell is not None and cell.outside else "in_axiom"
+                if known and all(key[1] is not None for key in transfers) and len(transfers) == outcome.count:
+                    stats["count_right:" + bucket] += 1
+                else:
+                    stats["count_wrong:" + bucket] += 1
+                    miscounted.append({"outside": bucket, "values": cell.values if cell is not None else None,
+                                       "count": outcome.count, "transfers": len(transfers), "numbers": outcome.numbers})
             if not outcome.proved:
                 stats["refused:" + outcome.reason] += 1
                 continue
@@ -85,3 +98,7 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     # every transfer of a cell the same delay, so it is held by its own test in test_mirror_closed_side.
     print("wrong where C is broken:", sum(1 for item in wrong if "C" in item["outside"].split("+")))
     assert wrong == [], (dict(stats), wrong[:5])
+    # A proved count is the number of true transfers, in every cell: with one ledger open, with unequal
+    # numbers of records, inside the axioms and outside them.
+    assert stats["count_right:in_axiom"] > 0
+    assert miscounted == [], (dict(stats), miscounted[:5])
