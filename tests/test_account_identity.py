@@ -308,11 +308,11 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     minutes = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None)
                for leg in _export(_busy(), start=START + timedelta(seconds=7))]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), minutes)
-    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60"
+    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60 shifted=0"
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
-        "numbered=0 twins=0 two_ways=30 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
+        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
 
 
 def _rewritten(change, rows=range(10, 14)):
@@ -368,3 +368,41 @@ def test_a_transfer_between_two_ledgers_is_a_leg_only_one_of_them_holds():
     # It holds the credit of a transfer, on its own balance, or nothing at that instant.
     assert apart(between, {Y: {(clock, Decimal("12"), Decimal("5012"), 1)}}, {}, X, Y) and apart(between, {}, {}, X, Y)
     assert apart([("6230000000000999", START, False, Decimal("12"), None, -1)], {Y: {leg}}, {}, X, Y)
+
+
+def _dated_apart(days, rows=(10, 30), **changes):
+    """The busy ledger with two rows the second export dates ``days`` later, all else equal."""
+    full = _export(_busy(), step=timedelta(days=3))
+    return full, [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(days=days)), **changes)
+                  if number in rows else leg for number, leg in enumerate(full)]
+
+
+def test_a_posting_two_exports_date_a_day_apart_is_one_posting():
+    """F line's real pair: interest dated by its value day in one export and its booking day in the
+    other, time of day and balance equal. Standing twice it fits no chain; it is one posting."""
+    verdict = account_identity.copies(*_dated_apart(1))
+    assert verdict[:5] == ("same", None, 58, 0, 0) and "shifted=2" in verdict.detail
+    assert _copies(*reversed(_dated_apart(1))) == ("same", None, 58, 0, 0)
+
+
+def test_two_days_apart_or_another_balance_are_two_legs():
+    """Two postings of one amount on following days leave two balances, and are never one."""
+    assert _copies(*_dated_apart(2)) == ("open", "copy_serial_differs", 58, 2, 2)
+    assert _copies(*_dated_apart(2, serial=None)) == ("open", "copy_union_open", 58, 2, 2)
+    full, other = _dated_apart(1, serial=None)
+    moved = [leg._replace(balance=leg.balance + 1) if leg not in full else leg for leg in other]
+    assert _copies(full, moved) == ("open", "copy_union_open", 58, 2, 2)
+
+
+def test_legs_that_can_stand_as_two_postings_are_not_taken_as_one():
+    """A debit, its return, and the same debit again a day later at the same time of day: each export
+    lacks one of the two debits, and both fit the one chain as they stand."""
+    rows, stamp = _busy(), START + timedelta(days=200)
+    balance = Decimal(rows[-1][1])
+    first, back, again = (
+        Leg(None, balance_chain.clock(stamp + timedelta(days=day, hours=hour)), direction, Decimal(40), after, "CNY",
+            COUNTERS[0]) for day, hour, direction, after in ((0, 0, -1, balance - 40), (0, 5, 1, balance), (1, 0, -1, balance - 40)))
+    last = Leg(None, balance_chain.clock(stamp + timedelta(days=2)), 1, Decimal(1), balance - 39, "CNY", COUNTERS[1])
+    verdict = account_identity.copies([*_export(rows), first, back, last], [*_export(rows), back, again, last])
+    # Taken as one posting the pair would leave no debit before the last credit; as two the chain closes.
+    assert verdict[:5] == ("same", None, 62, 0, 0) and "shifted=1" in verdict.detail

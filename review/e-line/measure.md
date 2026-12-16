@@ -20,7 +20,7 @@
 -- 1 每一对重合键的落档分布（verdict='same' 即规则并；其余是原因码）
 select verdict, count(*) pairs, sum(shared) records from ledger_identity_pairs where case_id=? group by verdict order by pairs desc;
 -- 2 校准用：每对的计数明细。detail 只有计数：
---   numbered 唯一流水号且全同的行数；twins 全同但各带一个不同唯一流水号的行数；two_ways 同一笔两种写法（一侧缺时刻、秒、流水号或对手）的行数；
+--   numbered 唯一流水号且全同的行数；twins 全同但各带一个不同唯一流水号的行数；two_ways 同一笔两种写法（一侧缺时刻、秒、流水号或对手）的行数；shifted 两份导出把同一笔记在相差一天的日期上（其余全同）的行数；
 --   rows/balances/counters/each_way/days/amounts 为最长闭合段内“到秒、非零”重合行的各项计数；
 --   coarse 为该段内没写到秒的重合行数，placed 为其中位置被余额唯一确定、可按 placed_rows 档计数的行数；
 --   near <字段>=n 为两侧各自独有、只差这一项的行对数（并集不闭合时看它）；differs <字段>=n 为同号同向却不同的行各字段不同次数。

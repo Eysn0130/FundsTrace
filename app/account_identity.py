@@ -31,7 +31,7 @@ import threading
 from typing import NamedTuple
 import unicodedata
 
-from . import balance_chain
+from . import balance_chain, counterparty
 
 POLICY = "ledger-identity-v1"
 
@@ -60,6 +60,8 @@ BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7,
 # Equal legs under two numbers, as a share of the legs the two exports can be compared on, above which
 # they are no stray difference of writing but two numberings of two ledgers.
 TWIN_SHARE = Decimal("0.01")
+# The days by which two exports may date one posting apart (a value date and a booking date).
+DATE_SHIFT = 1
 # Choices tried beyond one per row when legs of one instant can be ordered in
 # several ways; past it the order is left unsettled, which proves nothing
 # either way.
@@ -125,7 +127,7 @@ class Leg(NamedTuple):
     amount: Decimal
     balance: Decimal | None
     currency: str
-    # The counterparty identifier as written.
+    # The counterparty identifier as written; blank where the cell names none (counterparty.given).
     counter: str
     # Whether the original writes this time to the second (False: a date, or a whole minute).
     to_second: bool = True
@@ -260,6 +262,16 @@ def _one_writing(one, other):
     return one.clock[1].replace(second=0, microsecond=0) == other.clock[1].replace(second=0, microsecond=0)
 
 
+def _undated(leg):
+    return leg._replace(clock=(leg.clock[0], leg.clock[1].time(), leg.clock[2]))
+
+
+def _one_dating(one, other):
+    """Whether two legs may be one posting two exports date apart: all equal, the time of day and the
+    balance too, on days up to ``DATE_SHIFT`` apart."""
+    return _undated(one) == _undated(other) and 0 < abs((one.clock[1].date() - other.clock[1].date()).days) <= DATE_SHIFT
+
+
 def _fuller(one, other):
     """The leg that states the most of one posting written two ways."""
     clock = min((one, other), key=lambda leg: (leg.clock[2], not leg.to_second))
@@ -278,7 +290,11 @@ def copies(left, right, *, bar=BAR):
       that export, not a posting of another ledger. A posting the two
       exports write two ways (``_one_writing``: one leaves out the time of
       day, the seconds, the serial or the counterparty) is taken once too,
-      and is not counted towards the bar.
+      and is not counted towards the bar. So is a posting the two exports
+      date up to ``DATE_SHIFT`` days apart with all else equal, the time of
+      day and the balance included (interest dated by its value day in one
+      export and its booking day in the other). Both readings apply only
+      where the legs cannot stand as two postings of one ledger.
     - One stretch of that order in which every link closes holds shared legs
       that meet ``bar``, counting legs of an amount whose time is written to
       the second; or, under the higher count ``placed_rows``, also legs with a
@@ -318,7 +334,7 @@ def copies(left, right, *, bar=BAR):
     ours = {_serial(leg): leg for leg in alone[0]}
     differing = [(ours[_serial(leg)], leg) for leg in alone[1] if _serial(leg) in ours
                  and ours[_serial(leg)] != leg and ours[_serial(leg)].direction == leg.direction
-                 and not _one_writing(ours[_serial(leg)], leg)]
+                 and not _one_writing(ours[_serial(leg)], leg) and not _one_dating(ours[_serial(leg)], leg)]
     first = max(min(leg.clock[1].date() for leg in side) for side in (left, right))
     last = min(max(leg.clock[1].date() for leg in side) for side in (left, right))
     left, right = ([leg for leg in side if first <= leg.clock[1].date() <= last] for side in (left, right))
@@ -349,9 +365,20 @@ def copies(left, right, *, bar=BAR):
             only[0].remove(leg)
             only[1].remove(other)
             written.append(_fuller(leg, other))
+    # Postings the two exports date a day apart, all else equal: the leg as each export dates it.
+    undated, shifted = {}, []
+    for leg in only[1]:
+        undated.setdefault(_undated(leg), []).append(leg)
+    for leg in list(only[0]):
+        theirs = undated.get(_undated(leg), ())
+        if leg.balance is not None and (other := next((other for other in theirs if _one_dating(leg, other)), None)):
+            theirs.remove(other)
+            only[0].remove(leg)
+            only[1].remove(other)
+            shifted.append((leg, other))
 
     def verdict(status, reason=None, legs=None, placed=()):
-        detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)}"
+        detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)} shifted={len(shifted)}"
         if differing:
             fields = Counter(name for pair in differing for name, one, other in zip(Leg._fields, *pair) if one != other)
             detail += " differs " + " ".join(f"{name}={count}" for name, count in sorted(fields.items()))
@@ -391,11 +418,20 @@ def copies(left, right, *, bar=BAR):
     alike = [*held.elements(), *twins]
     if reason := short(alike, set(alike)):
         return verdict("open", reason, alike)
-    union = ([(leg, 2) for leg in alike] + [(leg, 1) for leg in written] + [(leg, 0) for side in only for leg in side])
-    try:
-        order = _posting_order(union)
-    except _Unsettled:
-        return verdict("open", "copy_order_unsettled")
+    rest = [(leg, 2) for leg in alike] + [(leg, 0) for side in only for leg in side]
+    # First as the exports state them: legs that can stand as two postings of one ledger are two. Then
+    # each posting written or dated two ways taken once, under either of its dates.
+    readings = [rest + [(leg, 0) for leg in (*written, *(leg for pair in shifted for leg in pair))]] + [
+        rest + [(leg, 1) for leg in written] + [(pair[side], 1) for pair in shifted]
+        for side in ((0, 1) if shifted else (0,)) if written or shifted]
+    order = None
+    for union in readings:
+        try:
+            order = _posting_order(union)
+        except _Unsettled:
+            return verdict("open", "copy_order_unsettled")
+        if order is not None:
+            break
     if order is None:
         return verdict("open", "copy_union_open")
     # A leg not written to the second has one place in its day where no other leg of that day starts
@@ -497,7 +533,7 @@ def _leg(row):
     # A time on the full minute is not told from a whole minute here: it is not counted as to the second.
     return Leg(row["serial"] or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
                row["dir"], row["amount"], row["balance"], row["currency"],
-               row["counter"], bool(stamp.second or stamp.microsecond))
+               row["counter"] if counterparty.given(row["counter"]) else "", bool(stamp.second or stamp.microsecond))
 
 
 def _coinciding(case_id):
@@ -600,7 +636,10 @@ def _joined(case_id):
                 for pair in inside:
                     verdicts[pair] = ("class_" + clash, *verdicts[pair][1:])
                 continue
-            ledger = min(members - cards or members)
+            # The ledger is named by an account number where one is written, before a card and
+            # before a key the import made up for a ledger that states none.
+            made_up = {member for member in members if member.startswith("fte_")}
+            ledger = min(members - cards - made_up or members - made_up or members)
             records = sum(verdicts[pair][1] for pair in inside)
             for member in members - {ledger}:
                 found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
