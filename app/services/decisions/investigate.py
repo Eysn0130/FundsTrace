@@ -383,7 +383,9 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
 
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
-                                             tools=lent, answer_schema=schema, thinking=False)
+                                             tools=lent, answer_schema=schema, thinking=False,
+                                             reasoning=review.Reasoning(review.TOOL_TURN_REASONING,
+                                                                        review.FINAL_REASONING))
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:
