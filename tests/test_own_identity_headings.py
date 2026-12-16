@@ -32,12 +32,26 @@ def own(view):
 @pytest.mark.parametrize("heading,field", [
     ("调单账号", "self_account"), ("本人账号", "self_account"), ("主端账号", "self_account"),
     ("客户帐号", "self_account"), ("公司账号", "self_account"),
-    ("交易账卡号", "self_account"), ("账/卡号", "self_account"), ("查询涉及账（卡）号", "self_account"),
     ("已调单卡号", "self_card"), ("主端卡号", "self_card"), ("本人卡号", "self_card")])
 def test_an_own_identity_heading_names_the_owner(client, make_case, heading, field):
     view = preview(client, make_case(heading), table(heading))
     assert own(view) == {(field, "1")} or own(view) == {(field, 1)}, own(view)
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+
+
+@pytest.mark.parametrize("heading,field", [
+    ("本方账户", "self_account"), ("客户账户", "self_account"), ("已调单账户", "self_account"),
+    ("公司卡号", "self_card")])
+def test_an_own_role_word_before_an_identity_word_names_the_owner(client, make_case, heading, field):
+    view = preview(client, make_case(heading), table(heading))
+    assert {f for f, _ in own(view)} == {field}, own(view)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+
+
+@pytest.mark.parametrize("heading", ["客户号", "子账号", "记账账号", "账户性质", "收款账号", "付款卡号"])
+def test_other_words_around_an_identity_word_are_not_an_own_column(client, make_case, heading):
+    view = preview(client, make_case(heading), table(heading))
+    assert not own(view)
 
 
 @pytest.mark.parametrize("heading", ["对方调单账号", "对端账号", "对手卡号", "对方本人账号", "对方账/卡号",
@@ -93,3 +107,48 @@ def test_an_earlier_reading_replays_without_the_new_headings():
     assert table_structure_reading.POLICIES[-1] == "table-structure-reading-v6"
     assert table_structure_reading.session_reading(5) == 5
     assert table_structure_reading.session_reading(6) is True
+
+
+# A joined account/card own column: each value registered by its own kind.
+CARD = "6222000011112223"        # 16 digits, passes the card check digit (synthetic)
+CARD19 = "6217000011112222337"   # 19 digits, passes it too: read as a card
+ACCOUNT = "6222000011112220"     # 16 digits failing the check digit: an account
+SHORT = "SYN-AC"
+
+
+def _flows(client, case, view):
+    assert complete(client, case, view)["stage"] == "done"
+    return {row["amount"]: row for row in
+            client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
+
+
+@pytest.mark.parametrize("heading", ["账/卡号", "交易账卡号", "查询涉及账（卡）号"])
+def test_a_joined_own_column_registers_each_value_by_its_kind(client, make_case, heading):
+    case = make_case(heading)
+    content = lines([heading, *TAIL], [CARD, *ROWS[0]], [ACCOUNT, *ROWS[1]])
+    view = preview(client, case, content)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    flows = _flows(client, case, view)
+    # The card row keeps the card as its own identifier and display; the account row its account.
+    assert flows["100.00"]["self_account"] == CARD and flows["100.00"]["self_display_account"] == CARD
+    assert flows["20.00"]["self_account"] == ACCOUNT
+
+
+def test_a_short_or_lettered_value_still_keys_its_row(client, make_case):
+    content = lines(["账/卡号", *TAIL], [CARD19, *ROWS[0]], [SHORT, *ROWS[1]])
+    view = preview(client, make_case(), content)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+
+
+@pytest.mark.parametrize("value,reason", [("6222****1111", "own_identity_masked"), ("00000000", "own_identity_zero"),
+                                          ("6.22E+18", "unsafe_account_number")])
+def test_a_masked_zero_or_scientific_value_leaves_its_row_waiting(client, make_case, value, reason):
+    content = lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], [value, *ROWS[1]])
+    view = preview(client, make_case(reason), content)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, reason: 1}
+
+
+def test_a_joined_counterparty_column_is_not_the_owner(client, make_case):
+    content = lines(["对方账/卡号", *TAIL], *([CARD, *row] for row in ROWS))
+    view = preview(client, make_case(), content)
+    assert not own(view)
