@@ -44,14 +44,23 @@
     return result;
   }
 
-  function queryDraft(input) {
-    const source = object(input) ? input : {}, result = {};
-    for (const key of ['account', 'name', 'counter', 'kw', 'min_amount', 'max_amount', 'tfrom', 'tto', 'bulkCount']) {
+  function filterDraft(source) {
+    const result = {};
+    for (const key of ['account', 'name', 'counter', 'kw', 'min_amount', 'max_amount', 'tfrom', 'tto']) {
       if (typeof source[key] === 'string') result[key] = source[key];
     }
-    for (const key of ['page', 'size']) if (Number.isSafeInteger(source[key]) && source[key] > 0) result[key] = source[key];
     if (typeof source.tracked === 'boolean') result.tracked = source.tracked;
-    if (typeof source.accountExact === 'boolean') result.accountExact = source.accountExact;
+    for (const key of ['accountKey', 'counterKey']) {
+      if (typeof source[key] === 'string' && source[key]) result[key] = source[key];
+    }
+    return result;
+  }
+
+  function queryDraft(source) {
+    const result = filterDraft(source);
+    if (object(source.submitted)) result.submitted = filterDraft(source.submitted);
+    if (typeof source.bulkCount === 'string') result.bulkCount = source.bulkCount;
+    for (const key of ['page', 'size']) if (Number.isSafeInteger(source[key]) && source[key] > 0) result[key] = source[key];
     if (Array.isArray(source.anchorIds)) result.anchorIds = ids(source.anchorIds);
     if (object(source.viewport)) {
       const view = source.viewport;

@@ -530,3 +530,44 @@ describe('AccountWorkspace', () => {
     expect(h.api.profile).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: `选择账户 ${accountA}` })).toBeNull();
   });
 });
+
+describe('registry list and profile handoff', () => {
+  it('keeps the identity draft on return and exposes one selection action per account', async () => {
+    const h = fixture(); render(<AccountWorkspace {...h.props} />); await ready();
+    const row = screen.getByRole('button', {name:'选择账户 ' + accountB});
+    fireEvent.click(row.closest('tr')!.querySelector('td:nth-child(2)')!);
+    await within(details()).findByText(accountB);
+    expect(row.getAttribute('aria-controls')).toBe(details().id);
+    expect(row.closest('tr')!.querySelectorAll('button')).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText('身份证号'), { target:{ value:'00000020000101000X' } });
+    fireEvent.click(screen.getByRole('button', {name:'返回账户列表'}));
+    expect(document.activeElement).toBe(row);
+    expect(row.textContent).toContain(accountB);
+    expect(row.closest('tr')!.textContent).toContain('有未提交修改');
+    fireEvent.click(row);
+    expect(screen.getByLabelText<HTMLInputElement>('身份证号').value).toBe('00000020000101000X');
+    expect(h.actions.mutate).not.toHaveBeenCalled();
+  });
+
+  it('does not leave a previous profile editable while a new search is pending or rejected', async () => {
+    const h = fixture(); render(<AccountWorkspace {...h.props} />); await ready();
+    const pending = deferred<void>();
+    h.api.list = vi.fn(async () => { await pending.promise; throw new Error('合成账户列表不可用'); });
+    fireEvent.change(screen.getByLabelText('搜索户名或账号'), { target:{ value:'SYN-OTHER' } });
+    fireEvent.click(screen.getByRole('button', {name:'查询账户'}));
+    expect(screen.queryByLabelText('身份证号')).toBeNull();
+    expect(screen.queryByRole('button', {name:'查看流水'})).toBeNull();
+    await act(async () => pending.resolve());
+    await screen.findByText('合成账户列表不可用');
+    expect(screen.queryByRole('button', {name:'设为主账号'})).toBeNull();
+    expect(h.actions.mutate).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes missing income from a confirmed zero outgoing count', async () => {
+    const h = fixture();
+    h.api.profile = async () => profile(accountA, '1', {in_cnt:null,out_cnt:0,in_totals:[],out_totals:[],in_amt:null,out_amt:'0.00'});
+    render(<AccountWorkspace {...h.props} />); await ready();
+    expect(within(details()).getByText('收入合计').nextElementSibling?.textContent).toBe('—');
+    expect(within(details()).getByText('支出合计').nextElementSibling?.textContent).toBe('0.00');
+  });
+});

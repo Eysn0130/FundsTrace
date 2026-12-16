@@ -27,6 +27,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [generation, setGeneration] = useState(0);
   const [casesLoading, setCasesLoading] = useState(true);
   const [caseSearch, setCaseSearch] = useState('');
+  const [caseListOpen, setCaseListOpen] = useState(true);
+  const currentCaseButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (surface === 'cases' && caseListOpen) currentCaseButton.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [selectedId, surface, caseListOpen]);
   const [caseQuery, setCaseQuery] = useState({ text: '', id: '' });
   const caseSearchComposing = useRef(false);
   const [error, setError] = useState('');
@@ -325,7 +330,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     setCaseActionsOpen(false);
     if (restoreFocus) caseActionsSummary.current?.focus({ preventScroll: true });
   }
-  const caseActions = <details ref={caseActionsMenu} className="case-actions" open={caseActionsOpen} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closeCaseActions(); }} onKeyDown={event => { if (event.key === 'Escape' && caseActionsOpen) { event.preventDefault(); event.stopPropagation(); closeCaseActions(true); } }}><summary ref={caseActionsSummary} aria-disabled={operationBusy} aria-expanded={caseActionsOpen} onClick={event => { event.preventDefault(); if (!operationBusy) setCaseActionsOpen(value => !value); }}>案件操作 <img className="ui-icon" src="/static/ui-icons/chevron-down.svg" alt="" /></summary><div className="case-actions-menu"><button disabled={operationBusy} onClick={() => void runOperation('export')}><img className="ui-icon" src="/static/ui-icons/download.svg" alt="" />导出案件包</button><button className="danger-text" disabled={operationBusy} onClick={() => void runOperation('delete')}><img className="ui-icon" src="/static/ui-icons/trash.svg" alt="" />删除案件…</button><button disabled={operationBusy} onClick={() => { closeCaseActions(true); setCaseInfoOpen(true); }}><img className="ui-icon" src="/static/ui-icons/list.svg" alt="" />案件信息</button></div></details>;
+  const caseActions = <details ref={caseActionsMenu} className="case-actions" open={caseActionsOpen}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closeCaseActions(); }}
+    onKeyDown={event => { if (event.key === 'Escape' && caseActionsOpen) { event.preventDefault(); event.stopPropagation(); closeCaseActions(true); } }}>
+    <summary ref={caseActionsSummary} aria-disabled={operationBusy} aria-expanded={caseActionsOpen}
+      onClick={event => { event.preventDefault(); if (!operationBusy) setCaseActionsOpen(value => !value); }}>
+      案件操作 <img className="ui-icon" src="/static/ui-icons/chevron-down.svg" alt="" />
+    </summary>
+    <div className="case-actions-menu">
+      <button disabled={operationBusy} onClick={() => { closeCaseActions(true); setCaseInfoOpen(true); }}><img className="ui-icon" src="/static/ui-icons/list.svg" alt="" />案件信息</button>
+      <button disabled={operationBusy} onClick={() => void runOperation('export')}><img className="ui-icon" src="/static/ui-icons/download.svg" alt="" />导出案件包</button>
+      <hr />
+      <button className="danger-text" disabled={operationBusy} onClick={() => void runOperation('delete')}><img className="ui-icon" src="/static/ui-icons/trash.svg" alt="" />删除案件…</button>
+    </div>
+  </details>;
   const normalizeCaseQuery = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase();
   const visibleCases = cases.filter(item => caseQuery.id ? item.id === caseQuery.id : [item.name, item.id].some(value => normalizeCaseQuery(value).includes(normalizeCaseQuery(caseQuery.text))));
   const searchCaseSuggestions: EntityPickerSearch = async ({ query, offset, limit, signal }) => {
@@ -342,6 +360,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   };
   const submitCaseSearch = () => {
     if (!pageActive || surface !== 'cases' || operationBusy || caseSearchComposing.current) return;
+    setCaseListOpen(true);
     setCaseQuery({ text: caseSearch, id: '' });
   };
   const caseSuggestionScope = pageActive && surface === 'cases' && !operationBusy && !casesLoading ? JSON.stringify(['cases', selectedId, generation, dataRevision, listReload, cases.length]) : null;
@@ -349,11 +368,50 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     <div className="funds-trace standalone-surface" hidden={surface !== 'accounts'}>{selected ? <AccountWorkspace feedback={session ? connection?.feedback.port : undefined} active={pageActive && surface === 'accounts'} context={{caseId:selected.id,name:selected.name,generation}} cases={cases} onSelectCase={selectCase} revision={accountRevision} actions={accountActions} unresolvedOperations={hostContext?.unresolvedOperations} /> : <div role="status">正在连接案件账户工作区…</div>}</div>
     <div hidden={surface !== 'cases'} className={`funds-trace app-shell cases-workspace${embedded ? ' embedded-workspace' : ''}`}>
     <aside className="sidebar" aria-label="案件导航">
-      <div className="case-section"><div className="section-heading"><h2>案件</h2><span>{cases.length}</span><button className="button primary new-case-button" onClick={() => { setCreating(true); if (!uncertainCreate) { setCreateError(''); setCreatedCase(null); setCaseName(''); } }}><img className="ui-icon" src="/static/ui-icons/file-plus.svg" alt="" />新建案件</button></div><form className="case-filter-field" onSubmit={event => { event.preventDefault(); submitCaseSearch(); }}><EntityPicker className="case-filter" aria-label="筛选案件" placeholder="案件名称或 ID" value={caseSearch} onValueChange={setCaseSearch} scope={caseSuggestionScope} search={searchCaseSuggestions} kind="case" onSelect={item => { setCaseSearch(item.label); setCaseQuery({ text: '', id: item.key }); }} onSubmit={submitCaseSearch} onCompositionChange={value => { caseSearchComposing.current = value; }} disabled={operationBusy || !pageActive} /><button type="submit" className="case-filter-submit" aria-label="查询案件" disabled={operationBusy || !pageActive}><img className="ui-icon" src="/static/ui-icons/search.svg" alt="" /></button></form><div className="case-list" aria-label="案件列表">{casesLoading ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item => <button key={item.id} className={`case-item ${selectedId === item.id ? 'selected' : ''}`} aria-label={item.name} aria-pressed={selectedId === item.id} disabled={operationBusy} onClick={() => void chooseCase(item.id)}><img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" /><span className="case-label">{item.name}<small>案件 ID {item.id} · {selectedId === item.id ? '当前案件' : retainedCaseIds.includes(item.id) ? '工作已保留 · 可继续' : '点击打开案件'}</small></span>{retainedCaseIds.includes(item.id) && <span className="retained-dot" title="工作已保留" />}</button>)}{!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}{!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}</div></div>
-      <div className="sidebar-footer"><button className="button secondary" disabled={operationBusy || (embedded && !hostContext)} onClick={() => void runOperation('import')}><img className="ui-icon" src="/static/ui-icons/upload.svg" alt="" />导入案件包</button><p>案件数据独立保存</p></div>
+      <div className="section-heading workbench-bar">
+        <h2>案件与导入</h2>
+        <button className="case-list-toggle" aria-controls="case-list" aria-expanded={caseListOpen}
+          aria-label={caseListOpen ? '收起案件列表' : '展开案件列表'} onClick={() => setCaseListOpen(open => !open)}>
+          <img className="ui-icon" src="/static/ui-icons/chevron-down.svg" alt="" />
+        </button>
+        <button className="button secondary new-case-button" aria-label="新建案件" onClick={() => {
+          setCreating(true);
+          if (!uncertainCreate) { setCreateError(''); setCreatedCase(null); setCaseName(''); }
+        }}><img className="ui-icon" src="/static/ui-icons/file-plus.svg" alt="" />新建</button>
+      </div>
+      <form className="case-filter-field" onSubmit={event => { event.preventDefault(); submitCaseSearch(); }}>
+        <EntityPicker className="case-filter" aria-label="筛选案件" placeholder="案件名称或 ID" value={caseSearch} onValueChange={setCaseSearch}
+          scope={caseSuggestionScope} search={searchCaseSuggestions} kind="case" onSelect={item => {
+            setCaseListOpen(true); setCaseSearch(item.label); setCaseQuery({ text: '', id: item.key });
+          }} onSubmit={submitCaseSearch} onCompositionChange={value => { caseSearchComposing.current = value; }} disabled={operationBusy || !pageActive} />
+        {(caseSearch || caseQuery.text || caseQuery.id) && <button type="button" className="case-filter-clear" aria-label="清除案件筛选"
+          disabled={operationBusy || !pageActive} onClick={event => {
+            event.currentTarget.form?.querySelector('input')?.focus();
+            setCaseSearch(''); setCaseQuery({ text: '', id: '' }); setCaseListOpen(true);
+          }}><img className="ui-icon" src="/static/ui-icons/x.svg" alt="" /></button>}
+        <button type="submit" className="case-filter-submit" aria-label="查询案件" disabled={operationBusy || !pageActive}><img className="ui-icon" src="/static/ui-icons/search.svg" alt="" /></button>
+      </form>
+      <div className="case-list" id="case-list" aria-label="案件列表" data-expanded={caseListOpen}>
+        {casesLoading ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item =>
+          <button key={item.id} className={selectedId === item.id ? 'case-item selected' : 'case-item'}
+            ref={selectedId === item.id ? currentCaseButton : undefined} aria-label={item.name} aria-pressed={selectedId === item.id}
+            disabled={operationBusy} onClick={() => void chooseCase(item.id)}>
+            <img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" />
+            <span className="case-label"><span>{item.name}</span><small>案件 ID {item.id}
+              {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
+            </small></span>
+          </button>)}
+        {!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}
+        {!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}
+      </div>
+      <div className="sidebar-footer">
+        <p role="status">{visibleCases.length === cases.length ? '共 ' + cases.length + ' 个案件' : '匹配 ' + visibleCases.length + ' / ' + cases.length + ' 个案件'}</p>
+        <button className="button secondary" disabled={operationBusy || (embedded && !hostContext)} onClick={() => void runOperation('import')}>
+          <img className="ui-icon" src="/static/ui-icons/upload.svg" alt="" />导入案件包
+        </button>
+      </div>
     </aside>
     <main className="standalone-main">
-      <div className="case-context-bar"><span>案件与导入</span>{selected && <span className="current-case-label">当前案件 <strong>{selected.name}</strong></span>}</div>
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setListReload(value => value + 1)}>重新加载案件</button></div>}
       {pendingImports.length > 0 && <section aria-label="待核对导入" className="warning-banner"><p>本案导入尚未结束或提交结果未确认；请核对原任务后继续写入。</p>{pendingImports.map(item => <button key={item.importId} disabled={!!checkingImport} onClick={() => void checkImport(item.importId)}>{checkingImport === item.importId ? '正在核对…' : '核对导入结果'} · {item.importId}</button>)}</section>}
       {importError?.caseId === selectedId && <p role="alert" className="warning-banner">{importError.message}</p>}

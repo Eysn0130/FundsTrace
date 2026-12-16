@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Modal } from '../components/Modal';
 import { EntityPicker, type EntityPickerItem, type EntityPickerSearch } from '../components/EntityPicker';
 import { displayTime, formatMoney } from '../lib/format';
@@ -52,8 +52,15 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [selectedAccount, setSelectedAccount] = useState('');
+  const [showDetails, setShowDetails] = useState(false);
+  const listViewport = useRef<HTMLDivElement>(null);
+  const profileViewport = useRef<HTMLElement>(null);
+  const backToList = useRef<HTMLButtonElement>(null);
+  const returnToRow = useRef(false);
   const [profileValue, setProfile] = useState<AccountProfile | null>(null);
-  const profile = profileValue?.case_id === context.caseId && profileValue.account === selectedAccount ? profileValue : null;
+  // A pending or rejected search must never leave the previous row editable.
+  const currentRow = page?.items.find(item => item.account === selectedAccount);
+  const profile = currentRow && profileValue?.case_id === context.caseId && profileValue.account === selectedAccount ? profileValue : null;
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [identity, setIdentity] = useState('');
@@ -130,6 +137,34 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
       .finally(() => { if (current && !controller.signal.aborted && !selection.signal.aborted) setProfileLoading(false); });
     return () => { current = false; controller.abort(); };
   }, [api, context.caseId, selectedAccount, selection, revision, reload, key, drafts, active]);
+
+  useLayoutEffect(() => {
+    if (listViewport.current) listViewport.current.scrollTop = 0;
+    setShowDetails(false);
+  }, [query, source]);
+  useLayoutEffect(() => {
+    if (profileViewport.current) profileViewport.current.scrollTop = 0;
+  }, [selectedAccount]);
+  useLayoutEffect(() => {
+    if (showDetails && backToList.current?.getClientRects().length) {
+      if (profileViewport.current) profileViewport.current.scrollTop = 0;
+      backToList.current.focus({ preventScroll: true });
+    }
+    if (!showDetails && returnToRow.current) {
+      returnToRow.current = false;
+      const row = listViewport.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      (row ?? sourceTabs.current[source])?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [selectedAccount, showDetails, source]);
+  function openDetails(account: string) {
+    if (busy || !active) return;
+    setSelectedAccount(account); setShowDetails(true);
+  }
+  function closeDetails() {
+    returnToRow.current = true;
+    setShowDetails(false);
+  }
 
   function changeIdentity(value: string) {
     setIdentity(value); setStatus('');
@@ -249,26 +284,69 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   }
   const totalPages = page ? Math.max(1, Math.ceil(page.total / page.page_size)) : 1;
   const visibleStatus = busyMessage && (clearIdentity || clearPhoto || cropPreview) ? '' : busyMessage || status;
+  const pendingSearch = (exactAccount || searchDraft.trim()) !== query.q || Boolean(exactAccount) !== Boolean(query.accountExact);
   const progress = busyMessage && <p className="aw-status" role="status" aria-busy="true">{busyMessage}</p>;
 
   return <>
-    <header className="aw-heading"><h1>账户与身份</h1><label className="aw-case-picker">当前案件<select aria-label="当前案件" aria-busy={busy === 'select-case'} value={context.caseId} disabled={writeBlocked} onChange={event => { void hostAction('select-case', () => onSelectCase(event.target.value)); }}>{!cases.some(item => item.id === context.caseId) && <option value={context.caseId}>{context.name}</option>}{cases.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><div className="aw-heading-actions"><button className="aw-button primary" aria-busy={busy === 'import-identity'} disabled={writeBlocked || caseHasDrafts} onClick={() => void hostAction('import-identity', actions.importIdentity)}>{icon('upload')}导入身份证对照表</button><button className="aw-text-button" aria-busy={busy === 'download-template'} disabled={!!busy} onClick={() => void hostAction('download-template', actions.downloadTemplate, true)}>{icon('download')}下载模板</button></div></header>
+    <header className="aw-heading workbench-bar"><h1>账户与身份</h1><label className="aw-case-picker"><span>当前案件</span><select title={context.name} aria-label="当前案件" aria-busy={busy === 'select-case'} value={context.caseId} disabled={writeBlocked} onChange={event => { void hostAction('select-case', () => onSelectCase(event.target.value)); }}>{!cases.some(item => item.id === context.caseId) && <option value={context.caseId}>{context.name}</option>}{cases.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><div className="aw-heading-actions"><button className="aw-button primary" aria-busy={busy === 'import-identity'} disabled={writeBlocked || caseHasDrafts} onClick={() => void hostAction('import-identity', actions.importIdentity)}>{icon('upload')}导入身份证对照表</button><button className="aw-button" aria-busy={busy === 'download-template'} disabled={!!busy} onClick={() => void hostAction('download-template', actions.downloadTemplate, true)}>{icon('download')}下载模板</button></div></header>
     {caseHasDrafts && <p className="aw-draft-note">有未保存的身份证号修改。导入对照表或管理主账号前，请保存或放弃修改。<button className="aw-text-button" disabled={writeBlocked} onClick={() => setDiscardCaseDrafts(true)}>放弃本案未提交修改</button></p>}
     {unknown.length > 0 && <div className="aw-unknown" role="alert"><strong>有 {unknown.length} 项写入结果尚未确认</strong><p>核对前暂停本案的新写入与案件切换；不会自动重放操作。</p>{unknownError && <p>{unknownError}</p>}{unknown.map(operation => <div key={operation.operationId}><span className="mono">{operation.account}</span><span>{operationLabel(operation.kind)}</span><button className="aw-button" aria-busy={busy === `reconcile:${operation.operationId}`} disabled={!!busy} onClick={() => void reconcile(operation)}>核对状态</button></div>)}</div>}
     {actionError && <p className="aw-error" role="alert">{actionError}</p>}{visibleStatus && <p className="aw-status" role="status" aria-busy={!!busy}>{visibleStatus}</p>}
-    <div className="aw-columns">
+    <div className="aw-columns" data-details={showDetails} data-empty={!!listError || page?.items.length === 0}>
       <section className="aw-list" aria-label="账户列表"><div className="aw-list-toolbar"><div className="aw-tabs" role="tablist" aria-label="账户来源">{([{ value: 'flows', label: '本案流水账户' }, { value: 'identity', label: '身份证对照记录' }] as const).map(tab => <button key={tab.value} ref={node => { sourceTabs.current[tab.value] = node; }} id={`${sourceId}-${tab.value}`} role="tab" aria-selected={source === tab.value} aria-controls={`${sourceId}-panel`} tabIndex={source === tab.value ? 0 : -1} disabled={!!busy} onKeyDown={sourceKey} onClick={() => selectSource(tab.value)}>{tab.label}</button>)}</div><button className="aw-button" aria-busy={busy === 'main-accounts'} disabled={writeBlocked || caseHasDrafts} onClick={() => void hostAction('main-accounts', actions.openMainAccounts)}>{icon('settings')}主账号管理</button></div>
-        <form className="aw-search" onSubmit={search}><div className="aw-search-field"><EntityPicker aria-label="搜索户名或账号" value={searchDraft} onValueChange={changeSearch} scope={suggestionScope} search={searchSuggestions} onSelect={selectSuggestion} onSubmit={submitSearch} kind="account" onCompositionChange={value => { composingSearch.current = value; }} placeholder="户名、账号或身份证号" disabled={!!busy || !active} /><button className="aw-search-submit" aria-label="查询账户" type="submit" disabled={!!busy || !active}>{icon('search')}</button></div>{query.q && <button type="button" className="aw-text-button" disabled={!!busy} onClick={() => { setSearchDraft(''); setExactAccount(''); setQuery({ q: '', page: 1 }); }}>重置</button>}</form>
-        <div className="aw-table-scroll" id={`${sourceId}-panel`} role="tabpanel" aria-labelledby={`${sourceId}-${source}`} aria-busy={listLoading}>{listError ? <div className="aw-empty"><p role="alert">{listError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载账户</button></div> : <><table className="aw-account-table"><thead><tr><th>户名与账号</th><th>身份资料</th><th>主账号来源</th><th>操作</th></tr></thead><tbody>{page?.items.map(item => <tr key={item.account} className={selectedAccount === item.account ? 'selected' : ''}><td><button className="aw-account-select" aria-label={`选择账户 ${item.display_account || item.account}`} aria-pressed={selectedAccount === item.account} disabled={!!busy} onClick={() => setSelectedAccount(item.account)}>{icon('user-search')}<span><strong>{item.name || '未提供户名'}</strong><small className="mono">{item.display_account || item.account}</small></span></button></td><td><span className="mono">{item.id_no || '未填写'}</span><small>{drafts.has(draftKey(context.caseId, item.account)) ? '有未提交修改' : item.has_flows ? '本案流水账户' : '仅身份对照记录'}</small></td><td>{item.is_main ? <span className="aw-main-label">是 · {item.main_source === 'auto' ? '自动' : '手动'}</span> : '否'}</td><td><button className="aw-text-button" disabled={!!busy} aria-label={`查看账户资料 ${item.display_account || item.account}`} onClick={() => setSelectedAccount(item.account)}>资料{icon('chevron-right')}</button></td></tr>)}</tbody></table>{listLoading ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无流水账户'}</h2><p>{query.q ? '调整户名或账号后重新查询。' : source === 'identity' ? '可导入对照表，或为流水账户补充身份证号。' : '导入流水后，本案涉及的账户会显示在这里。'}</p></div>}</>}</div>
-        <footer className="aw-pagination"><span>{page ? `显示 ${page.total ? (page.page - 1) * page.page_size + 1 : 0}–${Math.min(page.page * page.page_size, page.total)} 条，共 ${page.total} 条` : '等待加载'}</span><div><button className="aw-button icon-only" aria-label="账户上一页" disabled={listLoading || !page || !!busy || query.page <= 1} onClick={() => setQuery(value => ({ ...value, page: value.page - 1 }))}>{icon('chevron-left')}</button><span>{page ? `第 ${page.page} / ${totalPages} 页` : listLoading ? '正在加载页码…' : '暂无页码'}</span><button className="aw-button icon-only" aria-label="账户下一页" disabled={listLoading || !page || !!busy || query.page >= totalPages} onClick={() => setQuery(value => ({ ...value, page: value.page + 1 }))}>{icon('chevron-right')}</button></div></footer>
+        <form className="aw-search" role="search" aria-label="筛选账户" onSubmit={search}><div className="aw-search-field"><EntityPicker aria-label="搜索户名或账号" value={searchDraft} onValueChange={changeSearch} scope={suggestionScope} search={searchSuggestions} onSelect={selectSuggestion} onSubmit={submitSearch} kind="account" onCompositionChange={value => { composingSearch.current = value; }} placeholder="户名、账号或身份证号" disabled={!!busy || !active} /><button className="aw-search-submit" aria-label="查询账户" type="submit" disabled={!!busy || !active}>{icon('search')}</button></div>{(query.q || pendingSearch) && <button type="button" className="aw-text-button" disabled={!!busy} onClick={event => {
+          event.currentTarget.form?.querySelector('input')?.focus();
+          setSearchDraft(''); setExactAccount('');
+          if (query.q) setQuery({ q: '', page: 1 });
+        }}>重置</button>}</form>
+        <div className="aw-table-scroll" tabIndex={0} ref={listViewport} id={`${sourceId}-panel`} role="tabpanel" aria-labelledby={`${sourceId}-${source}`} aria-busy={listLoading}>{listError ? <div className="aw-empty"><p role="alert">{listError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载账户</button></div> : <><table className="aw-account-table workbench-table">
+            <thead><tr><th scope="col">户名与账号</th><th scope="col">身份证号</th><th scope="col">主账号</th></tr></thead>
+            <tbody>{page?.items.map(item => {
+              const selected = selectedAccount === item.account;
+              const modified = drafts.has(draftKey(context.caseId, item.account));
+              return <tr key={item.account} className={selected ? 'selected' : ''} onClick={event => {
+                if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
+                openDetails(item.account);
+              }}>
+                <td><button className="aw-account-select" aria-label={'选择账户 ' + (item.display_account || item.account)}
+                  aria-pressed={selected} aria-controls={sourceId + '-details'} disabled={!!busy}
+                  onClick={() => openDetails(item.account)}>
+                  <span><strong>{item.name || '未提供户名'}</strong><small className="mono">{item.display_account || item.account}</small></span>
+                </button></td>
+                <td>{item.id_no ? <span className="mono">{item.id_no}</span> : <span className="aw-missing">未填写</span>}
+                  {modified ? <small className="aw-modified">有未提交修改</small> :
+                    source === 'identity' && <small>{item.has_flows ? '本案有流水' : '仅身份对照记录'}</small>}
+                </td>
+                <td><div className="aw-row-end">
+                  {item.is_main ? <span className="aw-main-label">{item.main_source === 'auto' ? '自动' : '手动'}</span> : <span className="aw-missing">未标记</span>}
+                  {icon('chevron-right')}
+                </div></td>
+              </tr>;
+            })}</tbody>
+          </table>{listLoading ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无流水账户'}</h2><p>{query.q ? '调整户名或账号后重新查询。' : source === 'identity' ? '可导入对照表，或为流水账户补充身份证号。' : '导入流水后，本案涉及的账户会显示在这里。'}</p>
+          {!query.q && source === 'identity' && <button className="aw-button" disabled={!!busy} onClick={() => {
+            selectSource('flows'); sourceTabs.current.flows?.focus();
+          }}>查看本案流水账户</button>}
+        </div>}</>}</div>
+        <footer className="aw-pagination workbench-footer"><span>{pendingSearch ? '条件已改，待查询 · ' : query.q ? '已筛选 · ' : ''}{page ? `显示 ${page.total ? (page.page - 1) * page.page_size + 1 : 0}–${Math.min(page.page * page.page_size, page.total)} 条，共 ${page.total} 条` : '等待加载'}</span><div><button className="aw-button icon-only" aria-label="账户上一页" disabled={listLoading || !page || !!busy || query.page <= 1} onClick={() => setQuery(value => ({ ...value, page: value.page - 1 }))}>{icon('chevron-left')}</button><span>{page ? `第 ${page.page} / ${totalPages} 页` : listLoading ? '正在加载页码…' : '暂无页码'}</span><button className="aw-button icon-only" aria-label="账户下一页" disabled={listLoading || !page || !!busy || query.page >= totalPages} onClick={() => setQuery(value => ({ ...value, page: value.page + 1 }))}>{icon('chevron-right')}</button></div></footer>
       </section>
 
-      <aside className="aw-profile" aria-label="账户资料"><h2>账户资料</h2>{profileLoading ? <div className="aw-empty" role="status">正在读取本案账户资料…</div> : profileError ? <div className="aw-empty"><p role="alert">{profileError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载资料</button></div> : !profile ? <div className="aw-empty"><p>选择账户后查看资料。</p></div> : <>
+      <aside className="aw-profile" aria-label="账户资料" id={sourceId + '-details'} ref={profileViewport}
+        onFocus={() => setShowDetails(true)} onKeyDown={event => {
+          if (event.key !== 'Escape' || busy || event.nativeEvent.isComposing || !backToList.current?.getClientRects().length) return;
+          event.stopPropagation(); event.preventDefault(); closeDetails();
+        }}>
+        <div className="aw-profile-heading">
+          <button className="aw-text-button aw-back" ref={backToList} disabled={!!busy} onClick={closeDetails}>{icon('chevron-left')}返回账户列表</button>
+          <h2>账户资料</h2>
+          {profile && <button className="aw-text-button" aria-busy={busy === 'view-flows'} disabled={!!busy || !profile.has_flows} onClick={() => void hostAction('view-flows', signal => actions.viewFlows(profile.account, signal))}>查看流水{icon('chevron-right')}</button>}
+        </div>
+        {profileLoading || listLoading ? <div className="aw-empty" aria-live="polite">正在读取本案账户资料…</div> : profileError ? <div className="aw-empty"><p role="alert">{profileError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载资料</button></div> : !profile ? <div className="aw-empty"><p>选择账户后查看资料。</p></div> : <>
         <dl className="aw-profile-identity"><div><dt>户名</dt><dd>{profile.name || '未提供户名'}</dd></div><div><dt>{profile.cards?.length ? '关联卡号' : profile.kind === 'identifier' ? '来源账卡标识' : profile.kind === 'subaccount' ? '子账户账号' : '账号'}</dt><dd className="mono aw-profile-account"><span>{profile.display_account || profile.account}</span><button className="aw-text-button" aria-label="复制完整账号" title="复制完整账号" onClick={() => void copyAccount()}>{icon('copy')}</button></dd></div>{profile.account_number && profile.account_number !== profile.display_account && <div><dt>来源账号</dt><dd className="mono">{profile.account_number}</dd></div>}</dl>{(profile.cards?.length ?? 0) > 1 && <details className="aw-counterparties"><summary>关联 {profile.cards!.length} 张卡（未推定当前卡）</summary>{profile.cards!.map(card => <p className="mono" key={card}>{card}</p>)}</details>}{(profile.names?.length ?? 0) > 1 && <details className="aw-counterparties"><summary>来源户名存在差异</summary>{profile.names!.map(name => <p key={name}>{name}</p>)}</details>}{profile.status === 'conflict' && <p className="aw-editor-note">卡账关系存在冲突，原始来源声明已保留。</p>}<p className="aw-profile-scope">{profile.has_flows ? '本案流水账户 · 无需上图即可维护资料' : '仅身份对照记录 · 本案暂无导入流水'}</p>
-        <section className="aw-photo-section"><h3>账户头像</h3><div className="aw-photo-controls"><div className="aw-photo">{profile.photo ? <img src={api.photoUrl(context.caseId, profile.account, `${profile.photo.updated_at}:${revision}:${reload}`)} alt={`${profile.display_account || profile.account} 账户照片`} /> : <>{icon('photo')}<span>尚未设置照片</span></>}</div><div><p>JPG / JPEG / PNG / WebP / BMP<br />大小不超过 8 MB</p><label className={`aw-button aw-file-label${writeBlocked ? ' disabled' : ''}`}>{icon('upload')}上传照片<input aria-label="选择账户照片" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/jpeg,image/png,image/webp,image/bmp" disabled={writeBlocked} onChange={event => { selectFile(event.target.files?.[0]); event.target.value = ''; }} /></label>{profile.photo && <div className="aw-photo-secondary"><button className="aw-text-button" disabled={writeBlocked} onClick={recrop}>重新裁剪</button><button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearPhoto(true)}>移除照片</button></div>}</div></div></section>
+        <section className="aw-photo-section"><h3>账户照片</h3><div className="aw-photo-controls"><div className="aw-photo">{profile.photo ? <img src={api.photoUrl(context.caseId, profile.account, `${profile.photo.updated_at}:${revision}:${reload}`)} alt={`${profile.display_account || profile.account} 账户照片`} /> : <>{icon('photo')}<span className="sr-only">尚未设置照片</span></>}</div><div><p>JPG/JPEG、PNG、WebP、BMP <span>最大 8 MB</span></p><label className={`aw-button aw-file-label${writeBlocked ? ' disabled' : ''}`}>{icon('upload')}上传照片<input aria-label="选择账户照片" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/jpeg,image/png,image/webp,image/bmp" disabled={writeBlocked} onChange={event => { selectFile(event.target.files?.[0]); event.target.value = ''; }} /></label>{profile.photo && <div className="aw-photo-secondary"><button className="aw-text-button" disabled={writeBlocked} onClick={recrop}>重新裁剪</button><button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearPhoto(true)}>移除照片</button></div>}</div></div></section>
         <section className="aw-identity-editor"><h3><label htmlFor="aw-identity-input">身份证号</label></h3><div><input id="aw-identity-input" aria-label="身份证号" className="mono" maxLength={32} value={identity} disabled={writeBlocked} onChange={event => changeIdentity(event.target.value)} placeholder="15 或 18 位身份证号" /><button className="aw-button" aria-busy={busy === 'identity-set'} disabled={writeBlocked || !dirty || !identityValid(normalizedIdentity(identity))} onClick={() => void mutate({ kind: 'identity-set', account: profile.account, idNo: normalizedIdentity(identity) })}>保存</button></div>{dirty && <p className="aw-editor-note">未提交的修改会随账户保留。<button className="aw-text-button" disabled={writeBlocked} onClick={abandonIdentity}>放弃修改</button></p>}{identity && !identityValid(normalizedIdentity(identity)) && <p className="aw-editor-note">请输入 15 位数字，或 17 位数字加数字 / X。</p>}{profile.id_no && <button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearIdentity(true)}>清除身份证号…</button>}</section>
-        <section className="aw-main-section"><div><h3>主账号标识</h3><span className={`aw-main-badge${profile.is_main ? ' active' : ''}`}>{profile.is_main ? `是 · ${profile.main_source === 'auto' ? '自动' : '手动'}` : '否'}</span><p>{profile.main_source === 'auto' ? '由已有自动识别规则标记；可明确改为手动。' : profile.is_main ? '已由人工确认标记。' : '尚未标记为主账号。'}{!profile.has_flows && !profile.is_main && <><br />主账号从本案流水账户设置。</>}{profile.main_marked_at && <><br />标记时间：{displayTime(profile.main_marked_at)}</>}</p></div><div className="aw-main-buttons">{profile.main_source === 'auto' && <button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: true })}>改为手动</button>}<button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked || (!profile.has_flows && !profile.is_main)} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: !profile.is_main })}>{profile.is_main ? '取消主账号' : '设为主账号'}</button></div></section>
-        <section className="aw-transactions"><div className="aw-section-heading"><h3>本案交易</h3><button className="aw-text-button" aria-busy={busy === 'view-flows'} disabled={!!busy || !profile.has_flows} onClick={() => void hostAction('view-flows', signal => actions.viewFlows(profile.account, signal))}>查看流水{icon('chevron-right')}</button></div><dl><div><dt>{profile.cnt == null ? '来源观察' : '交易笔数'}</dt><dd>{profile.cnt ?? profile.funds?.observation_count ?? '—'}</dd></div><div><dt>收入笔数</dt><dd>{profile.in_cnt ?? '—'}</dd></div><div><dt>支出笔数</dt><dd>{profile.out_cnt ?? '—'}</dd></div><MoneyRows label="收入合计" totals={profile.in_totals} /><MoneyRows label="支出合计" totals={profile.out_totals} /><div><dt>最早交易时间</dt><dd className="mono">{displayTime(profile.tmin)}</dd></div><div><dt>最晚交易时间</dt><dd className="mono">{displayTime(profile.tmax)}</dd></div></dl>{!profile.has_flows && <p className="aw-editor-note">本案暂无该账户的导入流水；收支为 0，交易时间为空。</p>}<p className="aw-editor-note">按本案全部导入流水、分币种统计；不受当前画布或列表筛选影响。</p>{profile.source_ledger?.count ? <p>另有来源记账 {profile.source_ledger.count} 条：资金影响未确定 {profile.source_ledger.unknown_effect_count} 条，零额 {profile.source_ledger.zero_count} 条，有据抵销 {profile.source_ledger.paired_count} 条。点击查看流水核对原值与来源方向。</p> : null}{profile.top_counterparties.length > 0 && <details className="aw-counterparties"><summary>主要交易对手</summary>{profile.top_counterparties.map(item => <div key={item.acct}><strong>{item.name || '未提供户名'}</strong><span className="mono">{item.display_account || item.acct}</span><small>收入 {item.in_cnt ?? '—'} 笔 · 支出 {item.out_cnt ?? '—'} 笔</small></div>)}</details>}</section>
+        <section className="aw-main-section"><div><h3>主账号标识</h3><span className={`aw-main-badge${profile.is_main ? ' active' : ''}`}>{profile.is_main ? `是 · ${profile.main_source === 'auto' ? '自动' : '手动'}` : '未标记'}</span><p>{profile.main_source === 'auto' ? '由已有自动识别规则标记；可明确改为手动。' : profile.is_main ? '已由人工确认标记。' : ''}{!profile.has_flows && !profile.is_main && <><br />主账号从本案流水账户设置。</>}{profile.main_marked_at && <><br />标记时间：{displayTime(profile.main_marked_at)}</>}</p></div><div className="aw-main-buttons">{profile.main_source === 'auto' && <button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: true })}>改为手动</button>}<button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked || (!profile.has_flows && !profile.is_main)} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: !profile.is_main })}>{profile.is_main ? '取消主账号' : '设为主账号'}</button></div></section>
+        <section className="aw-transactions"><div className="aw-section-heading"><h3>本案交易</h3></div><dl><div><dt>{profile.cnt == null ? '来源观察' : '交易笔数'}</dt><dd>{profile.cnt ?? profile.funds?.observation_count ?? '—'}</dd></div><div><dt>收入笔数</dt><dd>{profile.in_cnt ?? '—'}</dd></div><div><dt>支出笔数</dt><dd>{profile.out_cnt ?? '—'}</dd></div><MoneyRows label="收入合计" totals={profile.in_totals} count={profile.in_cnt} /><MoneyRows label="支出合计" totals={profile.out_totals} count={profile.out_cnt} /><div><dt>最早交易时间</dt><dd className="mono">{displayTime(profile.tmin)}</dd></div><div><dt>最晚交易时间</dt><dd className="mono">{displayTime(profile.tmax)}</dd></div></dl>{!profile.has_flows && <p className="aw-editor-note">本案暂无该账户的导入流水；收支为 0，交易时间为空。</p>}<p className="aw-editor-note">全案流水按币种统计，不受画布和列表筛选影响。</p>{profile.source_ledger?.count ? <p>另有来源记账 {profile.source_ledger.count} 条：资金影响未确定 {profile.source_ledger.unknown_effect_count} 条，零额 {profile.source_ledger.zero_count} 条，有据抵销 {profile.source_ledger.paired_count} 条。点击查看流水核对原值与来源方向。</p> : null}{profile.top_counterparties.length > 0 && <details className="aw-counterparties"><summary>主要交易对手</summary>{profile.top_counterparties.map(item => <div key={item.acct}><strong>{item.name || '未提供户名'}</strong><span className="mono">{item.display_account || item.acct}</span><small>收入 {item.in_cnt ?? '—'} 笔 · 支出 {item.out_cnt ?? '—'} 笔</small></div>)}</details>}</section>
       </>}</aside>
     </div><footer className="aw-footnote">资料仅属于当前案件；同名账户按账号分别维护。</footer>
 
@@ -279,8 +357,8 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   </>;
 }
 
-function MoneyRows({ label, totals }: { label: string; totals: CurrencyTotal[] }) {
-  return totals.length ? totals.map(total => <div key={total.currency}><dt>{label}（{total.currency || '未标注币种'}）</dt><dd className="mono">{total.amount == null ? '—' : formatMoney(total.amount)}</dd></div>) : <div><dt>{label}</dt><dd className="mono">0.00</dd></div>;
+function MoneyRows({ label, totals, count }: { label: string; totals: CurrencyTotal[]; count: number | null }) {
+  return totals.length ? totals.map(total => <div key={total.currency}><dt>{label}（{total.currency || '未标注币种'}）</dt><dd className="mono">{total.amount == null ? '—' : formatMoney(total.amount)}</dd></div>) : <div><dt>{label}</dt><dd className="mono">{count === 0 ? '0.00' : '—'}</dd></div>;
 }
 
 function useAbortLifetime(key: string) {

@@ -808,6 +808,13 @@ test('style reset clears annotations through its normal redraw and undo restores
   f.run(`renderFlows=()=>{};renderGraph();globalThis.resetPaints=0;const renderBeforeReset=renderGraph;
     renderGraph=(...args)=>{resetPaints++;return renderBeforeReset(...args)};`);
   const before=clone(f.state.presentation),facts=JSON.stringify(f.state.lastGraph);
+  f.run('window.FundsFeedbackDialogs={confirm(options){globalThis.resetPrompt=options;return false}}');
+  assert.equal(await f.commands.execute('styleReset'),false);
+  assert.match(f.run('resetPrompt.message'),/整张画布.*1 条自定义标注/);
+  assert.equal(f.run('resetPrompt.danger'),true);
+  assert.deepEqual(clone(f.state.presentation),before);
+  assert.equal(f.editor.history.status().count,0);
+  f.run('window.FundsFeedbackDialogs.confirm=()=>true');
   const result=await f.commands.execute('styleReset');await f.settle();
   assert.equal(result,true,JSON.stringify(f.messages));
   assert.equal(f.run('resetPaints'),1,'the presentation command owns one unified redraw');
