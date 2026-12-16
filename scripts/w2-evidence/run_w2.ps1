@@ -288,7 +288,7 @@ $Summary.contract_exit = Invoke-AsNormalUser 'contract' @('-m', 'pytest', 'tests
 # ---- item 9: fail-fast crashes with WER switched on by policy for these crashes only
 if ($FailFast) {
     $WerPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
-    $WerBefore = Get-RegValue $WerPolicy 'Disabled' 
+    $WerBefore = Get-RegValue $WerPolicy 'Disabled'
     $Summary.wer_policy_disabled_before = $WerBefore
     try {
         if (-not (Test-Path -LiteralPath $WerPolicy)) { New-Item -Path $WerPolicy -Force | Out-Null }
@@ -380,7 +380,7 @@ if ($FailFast) {
     } finally {
         if ($null -eq $WerBefore) { Remove-ItemProperty -LiteralPath $WerPolicy -Name Disabled -ErrorAction SilentlyContinue }
         else { Set-ItemProperty -LiteralPath $WerPolicy -Name Disabled -Value $WerBefore -Type DWord }
-        $Summary.wer_policy_disabled_after = Get-RegValue $WerPolicy 'Disabled' 
+        $Summary.wer_policy_disabled_after = Get-RegValue $WerPolicy 'Disabled'
     }
 }
 
