@@ -46,7 +46,7 @@ def kb(tmp_path, monkeypatch):
     data = (tmp_path / "data").resolve()
     bundle = tmp_path / "bundle"
     (bundle / "static" / "knowledge").mkdir(parents=True)
-    (bundle / "static" / "knowledge" / "desk.js").write_text('window.FTKB="__FTKB_WINDOW__";', "utf8")
+    (bundle / "static" / "knowledge" / "rail.js").write_text('window.FTKB="__FTKB_WINDOW__";', "utf8")
     monkeypatch.setattr(app_paths, "DATA_DIR", data)
     monkeypatch.setattr(app_paths, "BUNDLE_DIR", bundle)
     (tmp_path / "engine").mkdir()
@@ -55,7 +55,9 @@ def kb(tmp_path, monkeypatch):
     knowledge = KnowledgeService(tmp_path / "engine", Models(),
                                  lambda key: (int(key), cases[key]) if key in cases else None)
     app = FastAPI()
+    routes.mount_entry(app)
     routes.attach(app, knowledge)
+    app.state.knowledge = knowledge
     client = TestClient(app)
     client.cases, client.service = cases, knowledge
     yield client
@@ -80,20 +82,27 @@ def opened(client, case="7", scope="case"):
     return window, res.json()
 
 
-def test_window_token_is_required_and_rotates_on_page_load(kb):
+def test_window_token_is_required_and_a_new_page_takes_over_only_by_binding(kb):
     assert bind(kb, None).status_code == 409
+    assert bind(kb, "0" * 32).json()["detail"] == "原页面已关闭。"
     old = open_page(kb)
     new = open_page(kb)
     assert old != new
-    refused = bind(kb, old)
-    assert refused.status_code == 409 and refused.json()["detail"] == "原页面已关闭。"
-    res = bind(kb, new)
+    res = bind(kb, old)
     assert res.status_code == 200 and res.json()["allowed"] is True
-    # The same window cannot go back to an older request.
-    assert bind(kb, new, request=1).json()["detail"] == "旧会话已失效"
     session = res.json()["session"]
-    # Reloading the page ends the session.
+    # The same window cannot go back to an older request.
+    assert bind(kb, old, request=1).json()["detail"] == "旧会话已失效"
+    # Loading the entry script again (a reload, another window) changes nothing.
     open_page(kb)
+    assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 200
+    # A background bind of another page does not take the library over.
+    background = kb.post(P + "/bind", json={"window": new, "generation": 0, "request": 1, "case": "7",
+                                            "scope": "case", "background": True})
+    assert background.json() == {"allowed": False, "busy": True}
+    assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 200
+    # Opening the page in the other window does, and ends the earlier session.
+    assert bind(kb, new, request=2).json()["allowed"] is True
     assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 409
 
 
@@ -219,7 +228,7 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
 
 
-def test_reload_terminates_the_running_worker(kb, monkeypatch):
+def test_reloading_the_entry_keeps_the_running_task_and_opening_another_page_ends_it(kb, monkeypatch):
     _, bound = opened(kb)
     ticket = plan(kb, bound).json()["ticket"]
     started = fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);'
@@ -232,10 +241,16 @@ def test_reload_terminates_the_running_worker(kb, monkeypatch):
     wrong = kb.post(P + "/cancel", json={"case": "7", "session": bound["session"], "seq": 0, "run": "x"})
     assert wrong.status_code == 409 and proc.poll() is None
     assert kb.service.task["run"] == run
-    open_page(kb)
-    assert proc.poll() is not None
+    # A reload or another window loads the entry script again: the task goes on.
+    other = open_page(kb)
+    time.sleep(0.3)
+    assert proc.poll() is None and kb.service.task["busy"]
+    # Opening the knowledge page there takes the library over and stops the task.
+    assert bind(kb, other, request=1).json()["allowed"] is True
+    assert proc.poll() is not None or proc.wait(timeout=10) is not None
     events = [json.loads(line) for line in (paths.knowledge_root() / "events.jsonl").read_text().splitlines()]
-    assert events[-1]["event"] == "superseded" and events[-1]["action"] == "upload"
+    stopped = [e for e in events if e["event"] == "superseded"]
+    assert stopped and stopped[-1]["action"] == "upload"
 
 
 def test_libraries_of_deleted_cases_move_to_removed(kb):
@@ -287,6 +302,11 @@ def test_wiki_extraction_waits_for_the_batch_tier(kb):
     assert "Wiki 提炼暂未开放" in refused.value.detail
 
 
-def test_no_knowledge_entry_without_the_engine(kb):
+def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):
     (kb.service.engine / engine.EXECUTABLE).unlink()
-    assert kb.get(P + "/rail.js").status_code == 404
+    empty = kb.get(P + "/rail.js")
+    assert empty.status_code == 200 and "__FTKB" not in empty.text and "FTKB" not in empty.text
+    app = FastAPI()
+    routes.mount_entry(app)
+    web = TestClient(app).get(P + "/rail.js")
+    assert web.status_code == 200 and web.headers["content-type"].startswith("text/javascript")

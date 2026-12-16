@@ -3,29 +3,13 @@ import {createRoot} from 'react-dom/client'
 import {flushSync} from 'react-dom'
 import {LockSimple} from '@phosphor-icons/react'
 import {Empty} from './atoms.jsx'
-import {KnowledgeRailGlyph} from './icons.jsx'
 import {Workspace} from './workspace.jsx'
-import {sourceLink} from './citation.mjs'
 import {installSettings} from './settings.jsx'
 import './desk.css'
 
 const nav=window.FundsAppNavigation
-const host=document.createElement('section')
-host.id='knowledgePage'
-host.hidden=true
-host.setAttribute('aria-label','知识库')
-Object.assign(host.style,{position:'absolute',inset:'0'})
-document.querySelector('#appPageHost').append(host)
-const rail=document.createElement('button')
-rail.type='button'
-rail.title='知识库'
-rail.setAttribute('aria-label','知识库')
-rail.dataset.navPage='knowledge'
-rail.onclick=()=>nav.show('knowledge')
-document.querySelector('#navAnalysis').after(rail)
-createRoot(rail).render(<KnowledgeRailGlyph/>)
-const face = new FontFace('FTKB Inter', 'url(/static/knowledge/inter.woff2) format("woff2")', {weight:'100 900',display:'swap'})
-document.fonts.add(face)
+// rail.mjs (served as /api/knowledge/rail.js) made the page element, the rail button and the window token.
+const {host,handlers}=window.FTKB
 const shadow=host.attachShadow({mode:'open'})
 const style=document.createElement('link')
 style.rel='stylesheet'
@@ -34,10 +18,16 @@ const container=document.createElement('div')
 container.id='root'
 shadow.append(style,container)
 const root=createRoot(container)
-host.addEventListener('keydown',e=>e.stopPropagation())
+// Workbench shortcuts keep working on this page; only keys the page handled itself, or typing in its fields and
+// editors, stay inside it.
+host.addEventListener('keydown',e=>{
+  const target=e.composedPath()[0]
+  const typing=target instanceof Element&&!!target.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"],.cm-editor')
+  if(e.defaultPrevented||typing)e.stopPropagation()
+})
 let selectedScope='case'
 let visible=false, binding=null, generation=null, requestId=0, citation=null
-const epoch='__FTKB_WINDOW__'
+const epoch=window.FTKB.window
 const valid=b=>visible && binding===b && isCurrentCase(b.context,false)
 
 async function post(path,payload){
@@ -61,7 +51,7 @@ async function post(path,payload){
 }
 
 // Settings live outside a library binding; the server checks the case it last bound.
-installSettings(patch=>post('reading',{case:String(caseContext().caseId||''),window:epoch,patch}))
+handlers.settings=installSettings(patch=>post('reading',{case:String(caseContext().caseId||''),window:epoch,patch}))
 
 /** @extends {React.Component<{children: React.ReactNode}>} */
 class Boundary extends React.Component {
@@ -200,7 +190,7 @@ async function settle(b,detaching=false){
     return false
   }
 }
-window.FundsKnowledgeSaveDraft=async()=>{
+handlers.saveDraft=async()=>{
   await settled
   if(!await settle(binding))return false
   return interrupted?'held':true
@@ -263,17 +253,17 @@ function bind(){
     })
 }
 
-window.FundsKnowledgeLocate=(caseId,event)=>{
-  const target=sourceLink(event,window.location.origin)
-  if(!target||nav.page!=='home'||String(caseContext().caseId)!==caseId)return
+// The link was already claimed by rail.mjs (sourceLink) in the Agent frame's click.
+handlers.locate=(caseId,target)=>{
+  if(nav.page!=='home'||String(caseContext().caseId)!==caseId)return
   citation={caseId,...target}
   if(!nav.show('knowledge'))citation=null
 }
-nav.registerPage('knowledge',{element:host,shown(active){
+handlers.shown=active=>{
   visible=active
   if(active)bind()
   else unbind()
-}})
+}
 window.addEventListener('funds:feedback-binding',()=>{
   if(visible&&binding&&!isCurrentCase(binding.context,false))bind()
   else if(!visible)syncCase()

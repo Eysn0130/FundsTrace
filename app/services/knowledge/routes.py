@@ -4,20 +4,24 @@ from fastapi import File, Form, HTTPException, Request, Response, UploadFile
 PREFIX = "/api/knowledge"
 
 
-def attach(app, service):
+def mount_entry(app):
+    """GET /api/knowledge/rail.js, which every workbench page loads: the entry script with a new window token when the
+    desktop mounted the knowledge base (app.state.knowledge) with its engine and built page, else an empty script.
+    Always mounted, so a page never asks for a missing resource (web mode, an installation without the engine)."""
     @app.get(PREFIX + "/rail.js", include_in_schema=False)
-    def open_page():
-        # An installation without the engine shows no knowledge entry at all (the page loads this script to add it).
-        if not service.engine_installed():
-            raise HTTPException(404, "知识库引擎未安装。")
-        # Each real document load starts a new epoch.
-        try:
-            page = service.open_page()
-        except FileNotFoundError:
-            # A source checkout without the built desk (see frontend/knowledge/README.md).
-            raise HTTPException(404, "知识库页面未构建。") from None
-        return Response(page, media_type="text/javascript", headers={"Cache-Control": "no-store"})
+    def rail():
+        service = getattr(app.state, "knowledge", None)
+        page = ""
+        if service is not None and service.engine_installed():
+            try:
+                page = service.open_page()
+            except FileNotFoundError:
+                page = ""  # a source checkout without the built page (see frontend/knowledge/README.md)
+        return Response(page or "/* FundsTrace: no knowledge base in this run */\n", media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
 
+
+def attach(app, service):
     for name, handler in (("bind", service.bind), ("status", service.status), ("cancel", service.cancel),
                           ("source", service.source), ("reading", service.reading),
                           ("organize", service.organize), ("draft", service.save_draft), ("note", service.note),

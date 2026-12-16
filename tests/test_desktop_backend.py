@@ -50,6 +50,37 @@ def test_bootstrap_rejects_invalid_or_ambiguous_settings(tmp_path, change):
         read_bootstrap(io.StringIO(json.dumps(data) + "\n"))
 
 
+@pytest.mark.parametrize("change", [
+    {"knowledgeEngine": {"path": "relative", "sha256": "0" * 64}},
+    {"knowledgeEngine": {"path": "/abs", "sha256": "A" * 64}},
+    {"knowledgeEngine": {"path": "/abs", "sha256": "0" * 64, "extra": 1}},
+    {"knowledgeNode": "node"},
+])
+def test_bootstrap_rejects_an_invalid_knowledge_engine(tmp_path, change):
+    data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": False, **change}
+    with pytest.raises(ValueError):
+        read_bootstrap(io.StringIO(json.dumps(data) + "\n"))
+
+
+def test_bootstrap_accepts_the_installed_knowledge_engine(tmp_path):
+    engine = {"path": str(tmp_path / "knowledge-engine"), "sha256": "0" * 64}
+    data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": False,
+            "knowledgeEngine": engine, "knowledgeNode": str(tmp_path / "node")}
+    assert read_bootstrap(io.StringIO(json.dumps(data) + "\n"))["knowledgeEngine"] == engine
+
+
+def test_knowledge_workers_start_without_a_bootstrap(monkeypatch):
+    from app.services.knowledge import intake, worker
+    ran = []
+    monkeypatch.setattr(worker, "main", lambda: ran.append("worker"))
+    monkeypatch.setattr(intake, "main", lambda: ran.append("intake"))
+    assert desktop_backend.knowledge_child(["--knowledge-worker"]) is True
+    assert desktop_backend.knowledge_child(["--knowledge-intake"]) is True
+    assert desktop_backend.knowledge_child([]) is False
+    assert desktop_backend.knowledge_child(["--knowledge-worker", "x"]) is False
+    assert ran == ["worker", "intake"]
+
+
 def test_bootstrap_never_enables_synthetic_in_frozen_distribution(tmp_path, monkeypatch):
     data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": True}
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -252,6 +283,12 @@ def test_owned_process_reports_real_listener_and_exits_on_parent_eof(tmp_path, s
             return urllib.request.urlopen(urllib.request.Request(origin + path, headers=headers), timeout=10)
 
         assert json.load(get("/__desktop/health"))["ready"] is True
+        # The knowledge base is mounted even without an engine; an unbound window is refused, not missing.
+        bind = urllib.request.Request(origin + "/api/knowledge/bind", data=b"{}", method="POST",
+                                      headers={**HEADER, "Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as unbound:
+            urllib.request.urlopen(bind, timeout=10)
+        assert unbound.value.code == 409
         for path in ("/", "/analysis", "/api/cases", "/api/v1/cases"):
             assert get(path).status == 200
             for headers in ({}, {"X-FundsTrace-Desktop": "b" * 64}):

@@ -181,3 +181,9 @@ The following packages of that installation declare their licence in package.jso
 ## 白板 (JSON Canvas boards)
 
 The Agent workbench's board (`desktop/harness/client/canvas/client.js`, built from `src/index.jsx`) bundles React Flow (`@xyflow/react` 12.12.1, MIT, © webkid GmbH) and its dependencies `@xyflow/system`, `zustand`, `d3-drag`, `d3-selection`, `d3-zoom`, `d3-interpolate` and related d3 modules (ISC/BSD-3-Clause, © Mike Bostock), `classcat` (MIT) and `use-sync-external-store` (MIT, © Meta Platforms). The licence comments are kept at the end of the bundle. React itself comes from the upstream Harness runtime. The file format follows the JSON Canvas specification (jsoncanvas.org, MIT).
+
+## 知识库 (knowledge base)
+
+- `static/knowledge/marked.umd.js` is marked 18.4.2 (`package/lib/marked.umd.js` from `registry.npmjs.org/marked/-/marked-18.4.2.tgz`, SHA-256 `ea991c98719f156fce04f95081916679f274f1e5c54ae37f33df69daf162b70e`), unmodified; its licence (MIT, with the Markdown.pl BSD notice it carries) is `static/knowledge/MARKED-LICENSE`.
+- The knowledge page (`static/knowledge/desk.js`, `reader.js` and their styles, built from `frontend/knowledge/`) bundles React, CodeMirror, BlockNote, Mantine, Phosphor Icons, d3-force, the Inter font and their dependencies; the build writes every bundled package's licence text to `static/knowledge/THIRD_PARTY_NOTICES.txt`, which ships beside it.
+- The knowledge engine (`fundstrace-kb.exe`, WeKnora Lite at the commit locked in `scripts/knowledge/upstream.json`) ships in its own resource folder with the WeKnora licence and notices and each linked Go module's licence text under `licenses/`, and its `receipt.json`; see `scripts/knowledge/README.md`.

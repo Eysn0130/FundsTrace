@@ -176,13 +176,16 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
-  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase})=>{
+  // kb (optional, case Hosts): the 知识库查证 provider and preset from desktop/harness/knowledge/home-bridge.mjs.
+  // They are offered in the menus only; the default model and preset stay the user's.
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
     if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
+    if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;
@@ -311,6 +314,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
       {cwd:work,env,stdio:['pipe','ignore','ignore','ipc']});
     child.stdin.on('error',()=>{});child.stdin.end(peer);
+    if (role==='case') kb?.attach(child);
     const exited=new Promise(resolve=>{child.once('error',resolve);child.once('exit',resolve);});
     const stop=async()=>{
       // On Windows the Host's own children (terminals, LibreOffice, the Agent's commands) outlive a killed node and can
@@ -335,6 +339,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       });
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
+      // 知识库查证 is optional: a Host whose knowledge provider did not mount still starts, without it.
+      if(role==='case' && kb && !first[0].readback?.modelProviders?.includes('fundstrace-knowledge')) console.error('[agent-workbench] knowledge provider unavailable in this case Host');
       mark('hostReady',phase);
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
